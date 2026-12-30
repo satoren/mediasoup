@@ -107,6 +107,7 @@ pub(crate) struct Message {
 }
 
 impl Message {
+    #[cfg(test)]
     pub(crate) fn new(stream_id: u16, ppid: u32, payload: impl Into<Vec<u8>>) -> Self {
         Self {
             stream_id,

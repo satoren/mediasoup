@@ -22,8 +22,6 @@ pub(crate) enum HandlerId {
 
 /// Entity owned by a Router.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-// NOTE: Remove it once all are used.
-#[allow(dead_code)]
 pub(crate) enum RouterEntity {
     Transport(TransportKey),
     Producer(ProducerKey),

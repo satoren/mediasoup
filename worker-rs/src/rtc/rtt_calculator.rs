@@ -46,6 +46,7 @@ impl RttCalculator {
     }
 
     /// `None` while nothing recent enough has been measured.
+    #[cfg(test)]
     pub(crate) fn avg_rtt_ms(&self) -> Option<i64> {
         self.avg_rtt_ms
     }

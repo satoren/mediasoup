@@ -1,8 +1,5 @@
 //! ICE server and STUN.
 
-// NOTE: Remove it once WebRtcTransport uses all of them.
-#![allow(unused_imports)]
-
 mod candidate;
 mod server;
 mod stun;

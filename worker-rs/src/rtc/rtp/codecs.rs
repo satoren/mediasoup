@@ -19,8 +19,6 @@ pub(crate) mod picture_id_unwrapper;
 pub(crate) mod vp8;
 pub(crate) mod vp9;
 
-// NOTE: Remove the attribute once a Consumer uses it.
-#[allow(unused_imports)]
 pub(crate) use encoding_context::{EncodingContext, EncodingContextParams};
 
 use super::packet::Packet;
@@ -191,6 +189,7 @@ impl PayloadDescriptorHandler {
     }
 
     /// Leaves the packet as it was received.
+    #[cfg(test)]
     pub(crate) fn restore(&self, packet: &mut impl PacketPayload) {
         match self {
             Self::Vp8(descriptor) => descriptor.restore(packet.payload_mut()),
@@ -287,6 +286,7 @@ impl PayloadDescriptorHandlers {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn restore(
         &self,
         packet: &mut impl PacketPayload,

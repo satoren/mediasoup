@@ -50,6 +50,7 @@ impl KeyValueParameters {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn string(&self, key: &str) -> Option<&str> {
         match self.get(key)? {
             KeyValueParametersValue::KeyValueParametersString(value) => Some(&value.value),
@@ -134,12 +135,6 @@ impl CodecMimeType {
             self.subtype,
             Cn | TelephoneEvent | Rtx | Ulpfec | XUlpfecuc | Flexfec | Red
         )
-    }
-
-    pub(crate) fn is_feature_codec(self) -> bool {
-        use MimeSubtype::*;
-
-        matches!(self.subtype, Rtx | Ulpfec | XUlpfecuc | Flexfec | Red)
     }
 
     /// Whether key frames can be told in it, and hence layers can be selected.
@@ -230,7 +225,15 @@ impl RtpCodecParameters {
             clock_rate: data.clock_rate,
             channels: data.channels.unwrap_or(1),
             parameters: KeyValueParameters::from_fbs(data.parameters),
-            rtcp_feedback: data.rtcp_feedback.unwrap_or_default(),
+            rtcp_feedback: data
+                .rtcp_feedback
+                .unwrap_or_default()
+                .into_iter()
+                .map(|feedback| RtcpFeedback {
+                    parameter: feedback.parameter.filter(|parameter| !parameter.is_empty()),
+                    ..feedback
+                })
+                .collect(),
         };
 
         // The payload type field of the RTP header is 7 bits long.

@@ -1,8 +1,5 @@
 //! DTLS transport.
 
-// NOTE: Remove it once WebRtcTransport uses all of them.
-#![allow(unused_imports)]
-
 mod certificate;
 mod negotiation;
 mod transport;

@@ -1,8 +1,5 @@
 //! Common utilities.
 
-// NOTE: Remove it once everything that uses them is ported.
-#![allow(dead_code)]
-
 pub(crate) mod bits;
 pub(crate) mod bytes;
 pub(crate) mod crypto;

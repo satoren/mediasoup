@@ -84,8 +84,6 @@ impl Router {
     }
 
     pub(crate) fn handle_request(&mut self, request: &ChannelRequest<'_>) -> Result<()> {
-        const FUNC: &str = "HandleRequest";
-
         let method = request.method;
         let now_us = self.shared.clock.now_us();
 

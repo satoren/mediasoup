@@ -1,8 +1,5 @@
 //! Media entities.
 
-// NOTE: Most of these modules are not used by any Transport yet. Remove it once they all are.
-#![allow(dead_code)]
-
 pub(crate) mod bwe;
 pub(crate) mod consts;
 pub(crate) mod consumer;

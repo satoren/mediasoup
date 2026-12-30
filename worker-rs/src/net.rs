@@ -204,8 +204,6 @@ impl<O: Copy> Net<O> {
         }
     }
 
-    // NOTE: Remove it once WebRtcTransport uses it.
-    #[allow(dead_code)]
     pub(crate) fn validate_tcp_connection(&self, id: SocketId) {
         if let Some(entry) = self.entry(id) {
             if let Kind::TcpConnection(connection) = &entry.kind {

@@ -341,6 +341,7 @@ impl ProbeController {
     }
 
     /// Repeats the initial bursts for a while until there is something to send.
+    #[cfg(test)]
     pub(crate) fn enable_repeated_initial_probing(&mut self, enable: bool) {
         self.repeated_initial_probing_enabled = enable;
     }
@@ -391,11 +392,13 @@ impl ProbeController {
     }
 
     /// Capacity of the link measured by other means. `None` if unknown.
+    #[cfg(test)]
     pub(crate) fn set_link_capacity_upper_bound(&mut self, upper_bound: Option<i64>) {
         self.link_capacity_upper_bound = upper_bound;
     }
 
     /// Resets everything but the settings.
+    #[cfg(test)]
     pub(crate) fn reset(&mut self, now_us: i64) {
         self.bandwidth_limited_cause = BandwidthLimitedCause::DelayBasedLimited;
         self.state = State::Init;

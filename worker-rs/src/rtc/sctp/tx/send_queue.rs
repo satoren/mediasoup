@@ -362,10 +362,12 @@ impl SendQueue {
         self.scheduler.enable_message_interleaving(enabled);
     }
 
+    #[cfg(test)]
     pub(crate) fn stream_priority(&self, stream_id: u16) -> u16 {
         self.scheduler.priority(stream_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_stream_priority(&mut self, stream_id: u16, priority: u16) {
         self.scheduler.set_priority(stream_id, priority);
     }

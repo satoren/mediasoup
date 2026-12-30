@@ -14,7 +14,6 @@ mod net;
 mod rtc;
 mod settings;
 mod shared;
-#[allow(dead_code)]
 mod timers;
 mod utils;
 mod worker;

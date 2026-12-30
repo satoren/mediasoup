@@ -16,10 +16,12 @@ pub(crate) trait SeqNumber: Copy + Eq {
         other.is_higher_than_n::<BITS>(self)
     }
 
+    #[cfg(test)]
     fn is_higher_or_equal_than(self, other: Self) -> bool {
         self == other || self.is_higher_than(other)
     }
 
+    #[cfg(test)]
     fn is_lower_or_equal_than(self, other: Self) -> bool {
         self == other || self.is_lower_than(other)
     }
@@ -45,6 +47,7 @@ macro_rules! impl_seq_number {
 impl_seq_number!(u8, u16, u32, u64);
 
 /// Steps needed to go from `a` up to `b` when counting modulo `max`. Both must be lower than it.
+#[cfg(test)]
 pub(crate) fn forward_diff(a: u64, b: u64, max: u64) -> u64 {
     debug_assert!(a < max && b < max);
 
@@ -56,6 +59,7 @@ pub(crate) fn forward_diff(a: u64, b: u64, max: u64) -> u64 {
 }
 
 /// Steps needed to go from `a` down to `b` when counting modulo `max`. Both must be lower than it.
+#[cfg(test)]
 pub(crate) fn reverse_diff(a: u64, b: u64, max: u64) -> u64 {
     forward_diff(b, a, max)
 }

@@ -104,6 +104,7 @@ impl TransportWideCc {
         Some(packet)
     }
 
+    #[cfg(test)]
     pub(crate) fn base_sequence_number(&self) -> u16 {
         self.base_sequence_number
     }
@@ -169,6 +170,7 @@ impl TransportWideCc {
     }
 
     /// Wide sequence number and receive delta, in ticks, of the received packets.
+    #[cfg(test)]
     pub(crate) fn received_packets(&self) -> impl Iterator<Item = (u16, i16)> + '_ {
         self.statuses()
             .filter_map(|(sequence_number, ticks)| Some((sequence_number, ticks?)))

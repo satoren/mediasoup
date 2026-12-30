@@ -44,14 +44,6 @@ impl TransportTuple {
         self.socket_id
     }
 
-    pub(crate) fn local_address(&self) -> SocketAddr {
-        self.local_address
-    }
-
-    pub(crate) fn local_announced_address(&self) -> Option<&str> {
-        self.local_announced_address.as_deref()
-    }
-
     pub(crate) fn remote_address(&self) -> SocketAddr {
         self.remote_address
     }

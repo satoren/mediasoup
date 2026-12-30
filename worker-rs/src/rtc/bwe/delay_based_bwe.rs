@@ -113,6 +113,7 @@ impl DelayBasedBwe {
     }
 
     /// What the rate control holds, if it is valid.
+    #[cfg(test)]
     pub(crate) fn latest_estimate(&self) -> Option<i64> {
         self.rate_control
             .is_valid_estimate()

@@ -14,6 +14,8 @@ impl<T> Default for Unwrapper<T> {
 
 macro_rules! impl_unwrapper {
     ($($type:ty),+) => {$(
+        // NOTE: Not all types use all of them.
+        #[allow(dead_code)]
         impl Unwrapper<$type> {
             pub(crate) fn unwrap(&mut self, value: $type) -> i64 {
                 let unwrapped = self.peek_unwrap(value);

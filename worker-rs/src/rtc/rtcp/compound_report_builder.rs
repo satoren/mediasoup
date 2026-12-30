@@ -127,6 +127,7 @@ impl CompoundReportBuilder {
     }
 
     /// Whether nothing has been added yet.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.current.is_empty()
     }

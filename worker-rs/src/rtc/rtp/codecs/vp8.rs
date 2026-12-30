@@ -242,6 +242,7 @@ impl PayloadDescriptor {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn restore(&self, payload: &mut [u8]) {
         if let Some((picture_id, tl0_picture_index)) = self.picture_id.zip(self.tl0_picture_index) {
             self.encode(payload, picture_id, tl0_picture_index);

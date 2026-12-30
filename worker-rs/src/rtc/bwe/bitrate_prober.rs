@@ -162,6 +162,7 @@ impl BitrateProber {
     }
 
     /// A packet that is not part of a burst was sent, which may start the pending one.
+    #[cfg(test)]
     pub(crate) fn on_incoming_packet(&mut self, size: usize) {
         self.maybe_set_active(size);
     }

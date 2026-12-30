@@ -34,8 +34,6 @@ impl Clock {
         (self.now_us() + self.unix_offset_us) / 1000
     }
 
-    // NOTE: Remove it once it is used.
-    #[allow(dead_code)]
     /// Difference between NTP time and this clock.
     pub(crate) fn ntp_offset_us(&self) -> i64 {
         self.unix_offset_us + UNIX_NTP_OFFSET_US

@@ -310,6 +310,7 @@ impl ProducerStreamManager {
     }
 
     /// Same but for the stream that should be sent.
+    #[cfg(test)]
     pub(crate) fn target_mapped_ssrc(&self) -> Option<u32> {
         match &self.strategy {
             Strategy::Simple(_) => self.common.first_mapped_ssrc(),

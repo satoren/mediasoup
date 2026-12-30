@@ -12,10 +12,6 @@ impl<'a> BitReader<'a> {
         Self { data, offset: 0 }
     }
 
-    pub(crate) fn data(&self) -> &'a [u8] {
-        self.data
-    }
-
     /// Number of bits already read.
     pub(crate) fn offset(&self) -> usize {
         self.offset

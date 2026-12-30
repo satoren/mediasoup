@@ -1206,10 +1206,19 @@ impl Router {
 }
 
 /// Reads the list of event types given by an `enableTraceEvent()` request.
-pub(super) fn trace_events<T, E>(
+pub(super) fn trace_events<T: PartialEq, E>(
     events: impl Iterator<Item = std::result::Result<T, E>>,
 ) -> Result<Vec<T>> {
-    events
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|_| ms_new_type_error!("HandleRequest", "invalid trace event type"))
+    let mut unique_events = Vec::new();
+
+    for event in events {
+        let event =
+            event.map_err(|_| ms_new_type_error!("HandleRequest", "invalid trace event type"))?;
+
+        if !unique_events.contains(&event) {
+            unique_events.push(event);
+        }
+    }
+
+    Ok(unique_events)
 }

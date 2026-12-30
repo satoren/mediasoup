@@ -786,14 +786,6 @@ fn to_bitrate(rate: Option<i64>) -> u64 {
     rate.and_then(|rate| u64::try_from(rate).ok()).unwrap_or(0)
 }
 
-/// Whether it may be a SCTP packet. Other kinds of packets must be checked before.
-fn is_sctp(data: &[u8]) -> bool {
-    /// Common header and the shortest chunk.
-    const MIN_LEN: usize = 12;
-
-    data.len() >= MIN_LEN && data.len().is_multiple_of(4)
-}
-
 /// Error of a request sent to an entity which is not in the Transport.
 pub(crate) fn entity_not_found(entity: &str, method: &str) -> Error {
     ms_new_not_found_error!(

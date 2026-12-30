@@ -12,6 +12,7 @@ use crate::rtc::listen_socket::{ListenInfo, ListenSocket};
 use crate::rtc::port_manager::Protocol;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
+use crate::rtc::sctp::is_sctp;
 use crate::rtc::srtp::SrtpCryptoSuite;
 use crate::rtc::transport_tuple::{StoredTuple, TransportTuple};
 use crate::shared::{Shared, SocketOwner};
@@ -398,7 +399,7 @@ impl PlainTransport {
         } else if Packet::is_rtp(data) {
             events.push(TransportEvent::PacketReceived(data.len()));
             self.handle_rtp(source, data, events);
-        } else if super::is_sctp(data) {
+        } else if is_sctp(data) {
             events.push(TransportEvent::PacketReceived(data.len()));
             self.handle_sctp(source, data, events);
         }

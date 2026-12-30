@@ -33,15 +33,12 @@ mod timer;
 mod tx;
 mod types;
 
-// NOTE: Remove it once Transports use them.
-#[allow(unused_imports)]
 pub(crate) use {
     association::Association,
     options::{SctpOptions, SendMessageOptions},
     packet::is_sctp,
     types::{
-        AssociationEvent, AssociationMetrics, AssociationState, ErrorKind, Message,
-        ResetStreamsStatus, SctpImplementation, SctpStreamParameters, SendMessageStatus,
+        AssociationEvent, AssociationState, Message, SctpStreamParameters, SendMessageStatus,
         ZeroChecksumMethod,
     },
 };

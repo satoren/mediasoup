@@ -628,6 +628,7 @@ impl RtpStreamSend {
         self.fraction_lost
     }
 
+    #[cfg(test)]
     pub(crate) fn packets_lost(&self) -> i32 {
         self.packets_lost
     }

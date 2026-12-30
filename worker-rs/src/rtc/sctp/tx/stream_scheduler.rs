@@ -101,12 +101,14 @@ impl StreamScheduler {
         self.use_message_interleaving = enabled;
     }
 
+    #[cfg(test)]
     pub(crate) fn priority(&self, stream_id: u16) -> u16 {
         self.streams
             .get(&stream_id)
             .map_or(self.default_priority, |stream| stream.priority)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_priority(&mut self, stream_id: u16, priority: u16) {
         self.stream(stream_id).priority = priority;
     }
@@ -201,6 +203,7 @@ impl StreamScheduler {
         Some(data_to_send)
     }
 
+    #[cfg(test)]
     pub(crate) fn active_stream_ids(&self) -> BTreeSet<u16> {
         self.active_streams
             .iter()

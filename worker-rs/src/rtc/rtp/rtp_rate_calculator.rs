@@ -36,6 +36,7 @@ impl RtpRateCalculator {
         self.rate.rate(now_us)
     }
 
+    #[cfg(test)]
     pub(crate) fn packets(&self) -> u64 {
         self.packets
     }

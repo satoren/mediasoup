@@ -64,10 +64,6 @@ impl SrtpEndpoint {
         Ok(())
     }
 
-    pub(crate) fn disconnect(&mut self) {
-        self.sessions = None;
-    }
-
     pub(crate) fn is_ready(&self) -> bool {
         self.sessions.is_some()
     }

@@ -17,17 +17,17 @@ pub(crate) mod xr;
 
 pub(crate) use packets::*;
 
-// NOTE: Remove it once all of them are used.
-#[allow(unused_imports)]
 mod packets {
     pub(crate) use super::bye::Bye;
-    pub(crate) use super::compound_report_builder::{CompoundReportBuilder, CompoundReports};
+    pub(crate) use super::compound_report_builder::CompoundReportBuilder;
     pub(crate) use super::fir::{Fir, FirItem};
-    pub(crate) use super::nack::{Nack, NackItem};
+    pub(crate) use super::nack::Nack;
+    #[cfg(test)]
+    pub(crate) use super::nack::NackItem;
     pub(crate) use super::pli::Pli;
     pub(crate) use super::remb::Remb;
     pub(crate) use super::report::{ReceiverReport, ReportBlock, SenderReport};
-    pub(crate) use super::sdes::{Sdes, SdesChunk, SdesItem};
+    pub(crate) use super::sdes::{Sdes, SdesChunk};
     pub(crate) use super::transport_wide_cc::{TransportWideCc, TransportWideCcBuilder};
     pub(crate) use super::unknown::{UnknownFeedback, UnknownPacket};
     pub(crate) use super::xr::{DlrrSubBlock, ExtendedReport, Xr};
@@ -148,6 +148,7 @@ pub(crate) trait RtcpPacket {
         bytes::set_u16(out, start + 2, words as u16);
     }
 
+    #[cfg(test)]
     fn to_vec(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.len());
 

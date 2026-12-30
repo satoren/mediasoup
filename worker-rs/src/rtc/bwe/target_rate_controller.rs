@@ -156,6 +156,7 @@ impl TargetRateController {
     }
 
     /// Forgets everything about the network, including the limits set by the application.
+    #[cfg(test)]
     pub(crate) fn on_route_change(&mut self) {
         self.lost_packets_since_last_loss_update = 0;
         self.expected_packets_since_last_loss_update = 0;

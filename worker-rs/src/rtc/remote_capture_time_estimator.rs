@@ -58,6 +58,7 @@ impl RemoteCaptureTimeEstimator {
     }
 
     /// `None` until the first Producer has been taken into account.
+    #[cfg(test)]
     pub(crate) fn source(&self) -> Option<CaptureTimeSource> {
         self.source
     }

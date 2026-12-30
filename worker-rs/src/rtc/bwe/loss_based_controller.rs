@@ -276,11 +276,13 @@ impl LossBasedController {
         self.is_ready() && self.options.use_in_start_phase
     }
 
+    #[cfg(test)]
     pub(crate) fn is_used_in_start_phase(&self) -> bool {
         self.options.use_in_start_phase
     }
 
     /// Forgets everything, including the limits.
+    #[cfg(test)]
     pub(crate) fn reset(&mut self) {
         *self = Self::new(self.options.clone());
     }
@@ -291,6 +293,7 @@ impl LossBasedController {
     }
 
     /// Latest estimate, or the delay based one if not ready.
+    #[cfg(test)]
     pub(crate) fn result(&self) -> LossBasedResult {
         self.ready_result().unwrap_or(LossBasedResult {
             bitrate: self.delay_based_estimate,

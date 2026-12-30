@@ -4,6 +4,7 @@ use super::types::BITRATE_INFINITE;
 
 /// Weight of the samples. It is low for an overuse since it does not tell where the capacity is.
 const OVERUSE_ALPHA: f64 = 0.05;
+#[cfg(test)]
 const PROBE_ALPHA: f64 = 0.5;
 /// Standard deviations covered by the confidence interval.
 const BOUND_DEVIATIONS: f64 = 3.0;
@@ -34,6 +35,7 @@ impl LinkCapacityEstimator {
         self.update(acked_bitrate, OVERUSE_ALPHA);
     }
 
+    #[cfg(test)]
     pub(crate) fn on_probe_rate(&mut self, probe_bitrate: i64) {
         self.update(probe_bitrate, PROBE_ALPHA);
     }

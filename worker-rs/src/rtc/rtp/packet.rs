@@ -6,12 +6,15 @@ use crate::rtc::consts::{
     INCOMING_RTP_PACKET_MAX_SIZE, MID_RTP_EXTENSION_MAX_LENGTH, RTX_OVERHEAD,
 };
 use crate::rtc::rtp::codecs::{
-    process_rtp_packet, CodecKind, Encoder, EncodingContext, ParsingContext,
-    PayloadDescriptorHandlers, Processed,
+    process_rtp_packet, CodecKind, Encoder, ParsingContext, PayloadDescriptorHandlers,
 };
+#[cfg(test)]
+use crate::rtc::rtp::codecs::{EncodingContext, Processed};
 use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUriType};
+#[cfg(test)]
+use crate::utils::bytes::set_u64;
 use crate::utils::bytes::{
-    get_u16, get_u24, get_u32, get_u64, pad_to_4_bytes, set_u16, set_u24, set_u32, set_u64,
+    get_u16, get_u24, get_u32, get_u64, pad_to_4_bytes, set_u16, set_u24, set_u32,
 };
 use crate::utils::crypto;
 use std::cell::Cell;
@@ -277,11 +280,13 @@ impl Packet {
         self.capture_at_us = Some(capture_at_us);
     }
 
+    #[cfg(test)]
     pub(crate) fn is_rtx(&self) -> bool {
         self.media_ssrc.is_some()
     }
 
     /// SSRC of the media stream, even if the packet is RTX encoded.
+    #[cfg(test)]
     pub(crate) fn media_ssrc(&self) -> u32 {
         self.media_ssrc.unwrap_or_else(|| self.ssrc())
     }
@@ -405,6 +410,7 @@ impl Packet {
         self.extension_mapping = mapping;
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_header_extension(&mut self) {
         if !self.has_header_extension() {
             return;
@@ -663,6 +669,7 @@ impl Packet {
     }
 
     /// The estimated capture clock offset is not modified.
+    #[cfg(test)]
     pub(crate) fn update_abs_capture_time(&mut self, timestamp: u64) -> bool {
         self.extension_by_uri_mut(RtpHeaderExtensionUriType::AbsCaptureTime)
             .filter(|value| matches!(value.len(), 8 | 16))
@@ -671,6 +678,7 @@ impl Packet {
     }
 
     /// Minimum and maximum delay in units of 10 milliseconds.
+    #[cfg(test)]
     pub(crate) fn playout_delay(&self) -> Option<(u16, u16)> {
         self.extension_by_uri(RtpHeaderExtensionUriType::PlayoutDelay)
             .filter(|value| value.len() == 3)
@@ -678,6 +686,7 @@ impl Packet {
             .map(|value| ((value >> 12) as u16, (value & 0xFFF) as u16))
     }
 
+    #[cfg(test)]
     pub(crate) fn mediasoup_packet_id(&self) -> Option<u32> {
         self.extension_by_uri(RtpHeaderExtensionUriType::MediasoupPacketId)
             .filter(|value| value.len() == 4)
@@ -743,6 +752,7 @@ impl Packet {
 
     /// Returns `false`, leaving the packet untouched, if there is no room for it.
     #[must_use]
+    #[cfg(test)]
     pub(crate) fn set_padding_len(&mut self, padding_len: u8) -> bool {
         if self.payload_range().end + usize::from(padding_len) > MAX_LEN {
             return false;
@@ -762,6 +772,7 @@ impl Packet {
 
     /// Replaces the padding by the needed one, if any, to make the length multiple of 4 bytes.
     #[must_use]
+    #[cfg(test)]
     pub(crate) fn pad_to_4_bytes(&mut self) -> bool {
         let end = self.payload_range().end;
 
@@ -880,6 +891,7 @@ impl Packet {
 
     /// Decides whether the packet is sent to a Consumer and rewrites its payload for it. `None` if it
     /// must be dropped.
+    #[cfg(test)]
     pub(crate) fn process_payload(&mut self, context: &mut EncodingContext) -> Option<Processed> {
         // NOTE: Taken out since they need the packet.
         let handlers = std::mem::take(&mut self.payload_descriptors);

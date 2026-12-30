@@ -175,6 +175,7 @@ impl ReassemblyQueue {
         !self.messages.is_empty()
     }
 
+    #[cfg(test)]
     pub(crate) fn queued_bytes(&self) -> usize {
         self.queued_bytes
     }

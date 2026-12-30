@@ -150,6 +150,7 @@ impl<'a> StunPacket<'a> {
         self.value(PRIORITY).map(|value| get_u32(value, 0))
     }
 
+    #[cfg(test)]
     pub(crate) fn ice_controlling(&self) -> Option<u64> {
         self.value(ICE_CONTROLLING).map(|value| get_u64(value, 0))
     }
@@ -168,10 +169,12 @@ impl<'a> StunPacket<'a> {
             .map(|value| get_u32(value, 0))
     }
 
+    #[cfg(test)]
     pub(crate) fn software(&self) -> Option<&'a [u8]> {
         self.value(SOFTWARE)
     }
 
+    #[cfg(test)]
     pub(crate) fn xor_mapped_address(&self) -> Option<SocketAddr> {
         let value = self.value(XOR_MAPPED_ADDRESS)?;
         let port = get_u16(value, 2) ^ get_u16(&MAGIC_COOKIE, 0);
@@ -196,6 +199,7 @@ impl<'a> StunPacket<'a> {
     }
 
     /// Error code and reason phrase.
+    #[cfg(test)]
     pub(crate) fn error_code(&self) -> Option<(u16, &'a [u8])> {
         let value = self.value(ERROR_CODE)?;
         let code = u16::from(value[2] & 0b111) * 100 + u16::from(value[3]);
@@ -203,6 +207,7 @@ impl<'a> StunPacket<'a> {
         Some((code, &value[4..]))
     }
 
+    #[cfg(test)]
     pub(crate) fn has_message_integrity(&self) -> bool {
         self.value(MESSAGE_INTEGRITY).is_some()
     }

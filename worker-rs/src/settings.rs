@@ -42,7 +42,6 @@ macro_rules! log_tags {
     ($($variant:ident => $name:literal),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         // Most tags belong to modules not ported yet.
-        #[allow(dead_code)]
         pub(crate) enum LogTag {
             $($variant),+
         }
@@ -111,8 +110,6 @@ pub(crate) fn has_debug_tag(tag: LogTag) -> bool {
     log_level() == LogLevel::Debug && LOG_TAGS_MASK.get() & tag.bit() != 0
 }
 
-// NOTE: Remove it once `ms_warn_tag!()` is used.
-#[allow(dead_code)]
 pub(crate) fn has_warn_tag(tag: LogTag) -> bool {
     log_level() >= LogLevel::Warn && LOG_TAGS_MASK.get() & tag.bit() != 0
 }

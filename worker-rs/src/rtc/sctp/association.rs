@@ -142,6 +142,8 @@ impl Association {
     /// Closes the association once all the data is sent, so it takes some time.
     ///
     /// NOTE: The C++ worker never uses it, neither does libwebrtc.
+    // NOTE: Transports use `close()` since they cannot wait for the peer.
+    #[allow(dead_code)]
     pub(crate) fn shutdown(&mut self, now_us: i64) {
         if matches!(self.state, State::New | State::Closed) || self.is_shutting_down() {
             return;
@@ -189,6 +191,7 @@ impl Association {
     }
 
     /// Same as `send_message()` but it may send many messages in a single packet.
+    #[cfg(test)]
     pub(crate) fn send_many_messages(
         &mut self,
         messages: impl IntoIterator<Item = Message>,
@@ -1479,19 +1482,18 @@ impl Association {
             .map_or(0, |tcb| tcb.parameters.capabilities.max_inbound_streams)
     }
 
+    #[cfg(test)]
     pub(crate) fn stream_priority(&self, stream_id: u16) -> u16 {
         self.send_queue.stream_priority(stream_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_stream_priority(&mut self, stream_id: u16, priority: u16) {
         self.send_queue.set_stream_priority(stream_id, priority);
     }
 
-    pub(crate) fn set_max_send_message_size(&mut self, size: usize) {
-        self.options.max_send_message_size = size;
-    }
-
     /// Bytes queued but not sent yet, in all streams.
+    #[cfg(test)]
     pub(crate) fn total_buffered_amount(&self) -> usize {
         self.send_queue.total_buffered_amount()
     }

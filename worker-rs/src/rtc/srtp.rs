@@ -1,8 +1,5 @@
 //! SRTP sessions.
 
-// NOTE: Remove it once the Transports use all of them.
-#![allow(unused_imports)]
-
 mod cipher;
 mod replay_window;
 mod session;

@@ -9,27 +9,8 @@ const MAX_VALUE_LEN: usize = 255;
 
 /// Item types.
 pub(crate) const CNAME: u8 = 1;
-pub(crate) const NAME: u8 = 2;
-pub(crate) const EMAIL: u8 = 3;
-pub(crate) const PHONE: u8 = 4;
-pub(crate) const LOC: u8 = 5;
-pub(crate) const TOOL: u8 = 6;
+#[cfg(test)]
 pub(crate) const NOTE: u8 = 7;
-pub(crate) const PRIV: u8 = 8;
-
-pub(crate) fn item_type_to_str(item_type: u8) -> &'static str {
-    match item_type {
-        CNAME => "CNAME",
-        NAME => "NAME",
-        EMAIL => "EMAIL",
-        PHONE => "PHONE",
-        LOC => "LOC",
-        TOOL => "TOOL",
-        NOTE => "NOTE",
-        PRIV => "PRIV",
-        _ => "UNKNOWN",
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SdesItem {

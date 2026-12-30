@@ -52,6 +52,7 @@ impl IntervalBudget {
         self.bytes_remaining = (self.bytes_remaining - bytes).max(-self.max_bytes_in_budget);
     }
 
+    #[cfg(test)]
     pub(crate) fn bytes_remaining(&self) -> i64 {
         self.bytes_remaining.max(0)
     }

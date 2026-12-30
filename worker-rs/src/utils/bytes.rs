@@ -12,6 +12,8 @@ macro_rules! define_accessors {
             <$type>::from_be_bytes(bytes)
         }
 
+        // NOTE: Not all of them are used.
+        #[allow(dead_code)]
         pub(crate) fn $set(data: &mut [u8], offset: usize, value: $type) {
             data[offset..offset + size_of::<$type>()].copy_from_slice(&value.to_be_bytes());
         }
@@ -37,6 +39,7 @@ pub(crate) fn get_i24(data: &[u8], offset: usize) -> i32 {
     ((get_u24(data, offset) << 8) as i32) >> 8
 }
 
+#[cfg(test)]
 pub(crate) fn set_i24(data: &mut [u8], offset: usize, value: i32) {
     set_u24(data, offset, value as u32);
 }

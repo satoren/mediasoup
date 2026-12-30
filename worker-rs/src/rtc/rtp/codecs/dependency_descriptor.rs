@@ -89,7 +89,6 @@ pub(crate) struct RewriteParams {
 
 #[derive(Debug)]
 pub(crate) struct DependencyDescriptor {
-    pub(crate) start_of_frame: bool,
     pub(crate) end_of_frame: bool,
     pub(crate) frame_number: u16,
     pub(crate) spatial_layer: u8,
@@ -216,7 +215,6 @@ impl DependencyDescriptor {
         }
 
         Some(Self {
-            start_of_frame,
             end_of_frame,
             frame_number,
             spatial_layer,
@@ -671,7 +669,7 @@ mod tests {
         ];
         let descriptor = DependencyDescriptor::parse(&data, &mut Context::default()).unwrap();
 
-        assert!(descriptor.start_of_frame && !descriptor.end_of_frame);
+        assert!(!descriptor.end_of_frame);
         assert!(descriptor.is_key_frame);
         assert_eq!((descriptor.template, descriptor.frame_number), (0, 303));
         assert_eq!(

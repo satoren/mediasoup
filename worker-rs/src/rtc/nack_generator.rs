@@ -162,6 +162,7 @@ impl NackGenerator {
         is_recovered
     }
 
+    #[cfg(test)]
     pub(crate) fn nack_list_len(&self) -> usize {
         self.nack_list.len()
     }

@@ -81,6 +81,7 @@ impl RemoteClockOffsetEstimator {
         Some(local_us)
     }
 
+    #[cfg(test)]
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
     }

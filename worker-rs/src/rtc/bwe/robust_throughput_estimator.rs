@@ -46,6 +46,7 @@ pub(crate) struct RobustThroughputEstimator {
 }
 
 impl RobustThroughputEstimator {
+    #[cfg(test)]
     pub(crate) fn new(options: RobustThroughputEstimatorOptions) -> Self {
         Self {
             options,
