@@ -74,7 +74,7 @@ impl RtcpPacket for UnknownFeedback {
 #[cfg(test)]
 mod tests {
     use super::super::tests::check_round_trip;
-    use super::super::{FMT_AFB, PSFB, RTPFB};
+    use super::super::{Packet, FMT_AFB, PSFB, RTPFB};
     use super::*;
 
     #[test]
@@ -108,5 +108,53 @@ mod tests {
                 ],
             );
         }
+    }
+
+    #[test]
+    fn contents() {
+        for data in [
+            // Without content, or whose length is not a multiple of 4 bytes.
+            &[0x80, 222, 0, 0][..],
+            &[0xA5, 222, 0, 2, 0x11, 0x22, 0x33, 0x44, 0x55, 0, 0, 3],
+            &[0x82, PSFB, 0, 2, 0, 0, 4, 87, 0, 0, 8, 0xAE],
+            &[0x83, RTPFB, 0, 2, 0, 0, 4, 87, 0, 0, 8, 0xAE],
+            &[
+                0xA2, PSFB, 0, 3, 0, 0, 4, 87, 0, 0, 8, 0xAE, 0xAA, 0xBB, 0, 2,
+            ],
+            &[
+                0xA3, RTPFB, 0, 3, 0, 0, 4, 87, 0, 0, 8, 0xAE, 0xAA, 0xBB, 0, 2,
+            ],
+        ] {
+            let (packet, len) = Packet::parse(data).unwrap();
+            let padding = match data[0] & 0x20 {
+                0 => 0,
+                _ => usize::from(data[data.len() - 1]),
+            };
+
+            assert_eq!(len, data.len());
+
+            match &packet {
+                Packet::Unknown(packet) => {
+                    assert_eq!(packet.packet_type, 222);
+                    assert_eq!(packet.content, data[4..len - padding]);
+                }
+                Packet::UnknownFeedback(packet) => {
+                    assert_eq!((packet.sender_ssrc, packet.media_ssrc), (1111, 2222));
+                    assert_eq!(packet.message_type, data[0] & 0x1F);
+                    assert_eq!(packet.fci, data[12..len - padding]);
+                }
+                packet => panic!("wrong packet: {packet:?}"),
+            }
+
+            check_round_trip(packet, data);
+        }
+
+        // Only padding.
+        let (packet, _) = Packet::parse(&[0xA5, 222, 0, 1, 0, 0, 0, 4]).unwrap();
+
+        assert!(matches!(
+            packet,
+            Packet::Unknown(UnknownPacket { packet_type: 222, count: 5, content }) if content.is_empty()
+        ));
     }
 }

@@ -475,4 +475,61 @@ mod tests {
         meter.update(1, 2600);
         assert_eq!(meter.rate(3000), Some(16));
     }
+
+    #[test]
+    fn quiet_periods() {
+        let mut meter = Meter::new(500, 8000.0, 500);
+
+        // Empty samples measure that there is no data, until the window is empty.
+        meter.update(0, 0);
+        assert_eq!(meter.rate(499), Some(0));
+        assert_eq!(meter.rate(500), None);
+        meter.update(0, 1500);
+        assert_eq!(meter.rate(1500), None);
+        meter.update(0, 1501);
+        assert_eq!(meter.rate(1501), Some(0));
+
+        // Samples as often as the window.
+        let mut meter = Meter::new(1000, 1000.0, 1000);
+
+        for i in 0..10 {
+            meter.update(1, i * 1000);
+            assert_eq!(meter.rate(i * 1000), (i > 0).then_some(1));
+        }
+
+        for items in [100, 1000] {
+            let mut meter = Meter::new(1000, 8000.0, items);
+
+            for offset in [0, 999, 1001, 2000] {
+                meter.update(1, offset);
+            }
+
+            assert!(meter.rate(2000).is_some());
+            assert_eq!(meter.rate(3001), None);
+        }
+    }
+
+    #[test]
+    fn rate_is_updated_with_samples_at_the_same_time() {
+        let mut meter = Meter::new(1000, 8000.0, 100);
+
+        meter.update(5, 0);
+
+        for rate in [80, 160, 240] {
+            meter.update(5, 500);
+            assert_eq!(meter.rate(500), Some(rate));
+            assert_eq!(meter.rate(500), Some(rate));
+        }
+
+        // Time 0 is not special.
+        let mut calculator = RateCalculator::default();
+
+        for _ in 0..2 {
+            assert_eq!(calculator.rate(0), None);
+            calculator.update(5, 0);
+            calculator.update(5, 500_000);
+            assert_eq!(calculator.rate(500_000), Some(80));
+            calculator.reset();
+        }
+    }
 }

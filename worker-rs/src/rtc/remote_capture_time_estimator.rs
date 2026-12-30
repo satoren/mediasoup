@@ -183,6 +183,11 @@ mod tests {
             (source == CaptureTimeSource::SenderReport).then_some(REMOTE_BASE_US + 3_000_000)
         };
 
+        // Without source yet.
+        assert_eq!(
+            estimator.local_capture_us(true, LOCAL_BASE_US, |_| Some(REMOTE_BASE_US)),
+            None
+        );
         estimator.update_source(true);
 
         for idx in 0..3 {

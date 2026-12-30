@@ -937,6 +937,21 @@ mod tests {
             packets[1].base_delta_us(packets[0].base_time_us()),
             BASE_TIME_TICK_US
         );
+
+        // Reference times are -1, 0 and 1.
+        let [first, second, third] = [0, 1, 2].map(|ticks| {
+            builder(0, max_us + ticks * BASE_TIME_TICK_US)
+                .packet()
+                .clone()
+        });
+
+        assert_eq!(first.base_time_us(), 1_073_741_760_000);
+        assert_eq!(second.base_time_us(), 1_073_741_824_000);
+        assert_eq!(third.base_time_us(), 1_073_741_888_000);
+        assert_eq!(first.base_delta_us(first.base_time_us()), 0);
+        assert_eq!(second.base_delta_us(first.base_time_us()), 64_000);
+        assert_eq!(third.base_delta_us(second.base_time_us()), 64_000);
+        assert_eq!(third.base_delta_us(first.base_time_us()), 128_000);
     }
 
     #[test]
@@ -999,5 +1014,292 @@ mod tests {
         assert!(packet
             .received_packets()
             .all(|(_, ticks)| ticks == i16::MIN));
+    }
+
+    #[test]
+    fn packets_of_chrome() {
+        type Case = (i64, u16, &'static [i16], &'static [u8]);
+
+        // Reference time, base sequence number and deltas given by libwebrtc, and the packet.
+        #[rustfmt::skip]
+        let cases: [Case; 14] = [
+            (
+                1_076_014_080_000,
+                13,
+                &[228],
+                &[
+                    0xAF, 0xCD, 0x00, 0x05, 0xFA, 0x17, 0xFA, 0x17, 0x00, 0x00, 0x04, 0xD2, 0x00, 0x0D,
+                    0x00, 0x01, 0x00, 0x8A, 0xB0, 0x00, 0x20, 0x01, 0xE4, 0x01,
+                ],
+            ),
+            (
+                1_076_014_080_000,
+                14,
+                &[232, 8, 12, 220],
+                &[
+                    0xAF, 0xCD, 0x00, 0x06, 0xFA, 0x17, 0xFA, 0x17, 0x1C, 0xB7, 0xDA, 0xF3, 0x00, 0x0E,
+                    0x00, 0x04, 0x00, 0x8A, 0xB0, 0x01, 0x20, 0x04, 0xE8, 0x08, 0x0C, 0xDC, 0x00, 0x02,
+                ],
+            ),
+            (
+                1_076_014_144_000,
+                18,
+                &[240, 24, 20, 36, 88],
+                &[
+                    0xAF, 0xCD, 0x00, 0x06, 0xFA, 0x17, 0xFA, 0x17, 0x1C, 0xB7, 0xDA, 0xF3, 0x00, 0x12,
+                    0x00, 0x05, 0x00, 0x8A, 0xB1, 0x02, 0x20, 0x05, 0xF0, 0x18, 0x14, 0x24, 0x58, 0x01,
+                ],
+            ),
+            (
+                1_113_285_696_000,
+                2924,
+                &[12, 20, 20, 0, 40, 0, 0, 16, 0, 4, 0, 8, 0, 8, 0, 8, 0, 8, 0, 4, 0, 16],
+                &[
+                    0x8F, 0xCD, 0x00, 0x0A, 0xFA, 0x17, 0xFA, 0x17, 0x06, 0xF5, 0x11, 0x4C, 0x0B, 0x6C,
+                    0x00, 0x16, 0x09, 0x6D, 0x91, 0xEE, 0x20, 0x16, 0x0C, 0x14, 0x14, 0x00, 0x28, 0x00,
+                    0x00, 0x10, 0x00, 0x04, 0x00, 0x08, 0x00, 0x08, 0x00, 0x08, 0x00, 0x08, 0x00, 0x04,
+                    0x00, 0x10,
+                ],
+            ),
+            (
+                794_159_744_000,
+                1,
+                &[140, 68],
+                &[
+                    0x8F, 0xCD, 0x00, 0x05, 0xFA, 0x17, 0xFA, 0x17, 0x39, 0xE9, 0x42, 0x38, 0x00, 0x01,
+                    0x00, 0x02, 0xBD, 0x57, 0xAA, 0x00, 0x20, 0x02, 0x8C, 0x44,
+                ],
+            ),
+            (
+                1_126_157_504_000,
+                930,
+                &[248, 72, 20, 24, 76],
+                &[
+                    0xAF, 0xCD, 0x00, 0x06, 0xFA, 0x17, 0xFA, 0x17, 0x26, 0x9E, 0x8E, 0x50, 0x03, 0xA2,
+                    0x00, 0x05, 0x0C, 0x7F, 0x33, 0x9F, 0x20, 0x05, 0xF8, 0x48, 0x14, 0x18, 0x4C, 0x01,
+                ],
+            ),
+            (
+                1_126_157_568_000,
+                921,
+                &[56, 20, 24, 24, 28, 56, 20],
+                &[
+                    0xAF, 0xCD, 0x00, 0x07, 0xFA, 0x17, 0xFA, 0x17, 0x33, 0xB0, 0x4A, 0xE8, 0x03, 0x99,
+                    0x00, 0x07, 0x0C, 0x7F, 0x34, 0x9F, 0x20, 0x07, 0x38, 0x14, 0x18, 0x18, 0x1C, 0x38,
+                    0x14, 0x00, 0x00, 0x03,
+                ],
+            ),
+            (
+                1_126_157_568_000,
+                935,
+                &[228, 0, 24, 20, 20, 96, 0],
+                &[
+                    0xAF, 0xCD, 0x00, 0x07, 0xFA, 0x17, 0xFA, 0x17, 0x26, 0x9E, 0x8E, 0x50, 0x03, 0xA7,
+                    0x00, 0x07, 0x0C, 0x7F, 0x34, 0xA0, 0x20, 0x07, 0xE4, 0x00, 0x18, 0x14, 0x14, 0x60,
+                    0x00, 0x00, 0x00, 0x03,
+                ],
+            ),
+            (
+                1_126_157_568_000,
+                928,
+                &[252, 44, 84, 24, 0],
+                &[
+                    0xAF, 0xCD, 0x00, 0x06, 0xFA, 0x17, 0xFA, 0x17, 0x33, 0xB0, 0x4A, 0xE8, 0x03, 0xA0,
+                    0x00, 0x05, 0x0C, 0x7F, 0x34, 0xA0, 0x20, 0x05, 0xFC, 0x2C, 0x54, 0x18, 0x00, 0x01,
+                ],
+            ),
+            (
+                1_126_157_632_000,
+                942,
+                &[156, 52, 36, 20, 16, 52],
+                &[
+                    0x8F, 0xCD, 0x00, 0x06, 0xFA, 0x17, 0xFA, 0x17, 0x26, 0x9E, 0x8E, 0x50, 0x03, 0xAE,
+                    0x00, 0x06, 0x0C, 0x7F, 0x35, 0xA1, 0x20, 0x06, 0x9C, 0x34, 0x24, 0x14, 0x10, 0x34,
+                ],
+            ),
+            (
+                1_126_319_296_000,
+                10,
+                &[100, 8, 8, 12, 4, 4, 12],
+                &[
+                    0xAF, 0xCD, 0x00, 0x07, 0xFA, 0x17, 0xFA, 0x17, 0x00, 0x00, 0x04, 0xD2, 0x00, 0x0A,
+                    0x00, 0x07, 0x0C, 0x89, 0x13, 0x00, 0x20, 0x07, 0x64, 0x08, 0x08, 0x0C, 0x04, 0x04,
+                    0x0C, 0x00, 0x00, 0x03,
+                ],
+            ),
+            (
+                1_126_319_360_000,
+                17,
+                &[176, 72],
+                &[
+                    0x8F, 0xCD, 0x00, 0x05, 0xFA, 0x17, 0xFA, 0x17, 0x08, 0xEB, 0x06, 0xD7, 0x00, 0x11,
+                    0x00, 0x02, 0x0C, 0x89, 0x14, 0x01, 0x20, 0x02, 0xB0, 0x48,
+                ],
+            ),
+            (
+                1_126_319_360_000,
+                17,
+                &[248],
+                &[
+                    0xAF, 0xCD, 0x00, 0x05, 0xFA, 0x17, 0xFA, 0x17, 0x20, 0x92, 0x5E, 0xB7, 0x00, 0x11,
+                    0x00, 0x01, 0x0C, 0x89, 0x14, 0x00, 0x20, 0x01, 0xF8, 0x01,
+                ],
+            ),
+            (
+                1_126_319_488_000,
+                19,
+                &[16, 0, 16, 0],
+                &[
+                    0xAF, 0xCD, 0x00, 0x06, 0xFA, 0x17, 0xFA, 0x17, 0x08, 0xEB, 0x06, 0xD7, 0x00, 0x13,
+                    0x00, 0x04, 0x0C, 0x89, 0x16, 0x02, 0x20, 0x04, 0x10, 0x00, 0x10, 0x00, 0x00, 0x02,
+                ],
+            ),
+        ];
+
+        for (base_time_us, base, deltas, data) in cases {
+            let packet = parse(data).unwrap();
+            let expected: Vec<_> = (base..).zip(deltas.iter().copied()).collect();
+
+            assert_eq!(packet.base_time_us(), base_time_us);
+            assert_eq!(packet.base_sequence_number(), base);
+            assert_eq!(usize::from(packet.packet_status_count()), deltas.len());
+            assert_eq!(packet.feedback_packet_count, data[19]);
+            assert_eq!(received(&packet), expected);
+            check_round_trip(packet, data);
+        }
+    }
+
+    #[test]
+    fn received_and_missing_packets() {
+        type Case = (i64, u16, &'static [(u16, i64)]);
+
+        const BASE_US: i64 = 1_000_000_000_000;
+
+        // (time given to set the base, status count, received packets), being times relative to
+        // `BASE_US`.
+        let cases: [Case; 7] = [
+            // Run length of small deltas and a single large one.
+            (
+                0,
+                16,
+                &[
+                    (1000, 0),
+                    (1001, 1000),
+                    (1002, 12_000),
+                    (1003, 15_000),
+                    (1004, 17_000),
+                    (1005, 18_000),
+                    (1006, 18_000),
+                    (1007, 18_000),
+                    (1008, 18_000),
+                    (1009, 19_000),
+                    (1010, 10_000),
+                    (1011, 11_000),
+                    (1012, 11_000),
+                    (1013, 13_000),
+                    (1014, 13_000 - 128_000),
+                    (1015, 15_000),
+                ],
+            ),
+            // Run length of missing packets and a large delta.
+            (0, 51, &[(1000, 0), (1050, 216_000)]),
+            // Mixed chunks.
+            (
+                0,
+                18,
+                &[
+                    (1000, 0),
+                    (1001, 100_000),
+                    (1002, 200_000),
+                    (1015, 300_000),
+                    (1016, 400_000),
+                    (1017, 500_000),
+                ],
+            ),
+            // Incomplete two bit vector.
+            (0, 2, &[(1000, 100_000), (1001, 700_000)]),
+            // Two consecutive feedbacks.
+            (
+                0,
+                8,
+                &[
+                    (1000, 0),
+                    (1001, 3000),
+                    (1002, 3000),
+                    (1003, 3000),
+                    (1004, 4000),
+                    (1005, 5000),
+                    (1006, 5000),
+                    (1007, 7000),
+                ],
+            ),
+            (
+                7000,
+                7,
+                &[
+                    (1008, 8000),
+                    (1009, 9000),
+                    (1010, 10_000),
+                    (1011, 10_000),
+                    (1012, 10_000),
+                    (1013, 14_000),
+                    (1014, 14_000),
+                ],
+            ),
+            (10_000, 4, &[(1000, 10_000), (1003, 12_000)]),
+        ];
+
+        for (base_us, count, packets) in cases {
+            let base = packets[0].0;
+            let mut builder = builder(base, BASE_US + base_us);
+            // The reference time only has whole ticks, and `BASE_US` is a multiple of them.
+            let mut expected: Vec<_> = (base..base + count).map(|seq| (seq, None)).collect();
+
+            for (seq, time_us) in packets {
+                assert!(builder.add_received_packet(*seq, BASE_US + time_us));
+                expected[usize::from(seq - base)].1 = Some(*time_us);
+            }
+
+            let packet = builder.build();
+
+            assert_eq!(packet.packet_status_count(), count);
+            assert_eq!(packet.packets().collect::<Vec<_>>(), expected);
+
+            let parsed = parse(&packet.to_vec()).unwrap();
+
+            assert_eq!(parsed.packets().collect::<Vec<_>>(), expected);
+            assert_eq!(parsed, packet);
+        }
+
+        // Without deltas.
+        let mut builder = TransportWideCcBuilder::new(MAX_PACKET_LEN, false);
+
+        builder.set_base(1000, 10_000);
+        assert!(builder.add_received_packet(1000, 0));
+        assert!(builder.add_received_packet(1003, 0));
+
+        let packet = parse(&builder.build().to_vec()).unwrap();
+
+        assert!(!packet.has_deltas());
+        assert_eq!(
+            packet
+                .packets()
+                .map(|(seq, time_us)| (seq, time_us.is_some()))
+                .collect::<Vec<_>>(),
+            [(1000, true), (1001, false), (1002, false), (1003, true)]
+        );
+    }
+
+    #[test]
+    fn padding() {
+        let mut builder = builder(0, 0);
+
+        assert!(builder.add_received_packet(0, 0));
+        check_round_trip(
+            builder.build(),
+            &[
+                0xAF, 0xCD, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0x20, 1, 0, 1,
+            ],
+        );
     }
 }

@@ -238,4 +238,40 @@ mod tests {
             assert_eq!(Packet::parse(data), None, "{data:?}");
         }
     }
+
+    #[test]
+    fn number_of_blocks() {
+        // Without blocks, and with one without content.
+        for (reports, data) in [
+            (vec![], &[0x80, 207, 0, 1, 0, 0, 0, 1][..]),
+            (
+                vec![ExtendedReport::Unknown {
+                    block_type: 99,
+                    type_specific: 0,
+                    content: Vec::new(),
+                }],
+                &[0x80, 207, 0, 2, 0, 0, 0, 1, 99, 0, 0, 0],
+            ),
+        ] {
+            check_round_trip(Xr { ssrc: 1, reports }, data);
+        }
+
+        // Many sub-blocks.
+        let packet = Xr {
+            ssrc: 1,
+            reports: vec![ExtendedReport::Dlrr(
+                (1..=50)
+                    .map(|idx| DlrrSubBlock {
+                        ssrc: idx,
+                        last_receiver_report: 1000 + idx,
+                        delay_since_last_receiver_report: 2000 + idx,
+                    })
+                    .collect(),
+            )],
+        };
+        let data = packet.to_vec();
+
+        assert_eq!(data.len(), 8 + 4 + 50 * 12);
+        check_round_trip(packet, &data);
+    }
 }

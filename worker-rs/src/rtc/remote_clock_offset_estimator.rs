@@ -195,4 +195,15 @@ mod tests {
         feed(&mut estimator, 1, 2, 0, Some(0));
         assert_eq!(estimator.offset_us(), Some(BASE_OFFSET_US));
     }
+
+    #[test]
+    fn single_delay_is_filtered() {
+        let mut estimator = RemoteClockOffsetEstimator::default();
+
+        feed(&mut estimator, 0, 3, 20_000, None);
+        feed(&mut estimator, 3, 1, 520_000, None);
+        assert_eq!(estimator.offset_us(), Some(BASE_OFFSET_US + 20_000));
+        feed(&mut estimator, 4, 3, 20_000, None);
+        assert_eq!(estimator.offset_us(), Some(BASE_OFFSET_US + 20_000));
+    }
 }

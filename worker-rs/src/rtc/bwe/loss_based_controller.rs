@@ -1121,7 +1121,12 @@ mod tests {
             let mut controller = controller(options, initial, acked);
 
             controller.set_bitrate_limits(10_000, 1_000_000_000);
-            assert_eq!(update(&mut controller, &packets, delay_based).0, expected);
+
+            let (bitrate, state) = update(&mut controller, &packets, delay_based);
+
+            assert_eq!(bitrate, expected);
+            // It was limited by the upper bound.
+            assert!(expected != 200_000 || state == Decreasing);
         }
 
         // The acknowledged bitrate is a candidate.

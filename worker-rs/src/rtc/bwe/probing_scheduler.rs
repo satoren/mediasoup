@@ -219,6 +219,10 @@ mod tests {
 
             assert!(ids.is_sorted());
             assert_eq!(ids[0], 0);
+
+            let bytes: usize = shots.iter().flatten().map(|(len, _)| len).sum();
+
+            assert!(bytes >= if stop { MIN_BYTES } else { 2 * MIN_BYTES });
             assert_eq!(ids.last(), Some(&i64::from(!stop)));
             assert!(!scheduler.is_probing());
 

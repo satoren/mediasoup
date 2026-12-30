@@ -434,6 +434,9 @@ pub(super) fn create_probe_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rtc::bwe::sender_transport_congestion_controller::SenderTransportCongestionControllerEvent;
+    use crate::rtc::rtcp::ReportBlock;
+    use crate::utils::time::Ntp;
 
     #[test]
     fn probe_packets_have_the_wanted_length() {
@@ -457,5 +460,125 @@ mod tests {
         assert_eq!(packet.mid(), Some(BWE_PROBE_RTP_MID));
         assert_eq!(packet.abs_send_time(), Some(0x0A_0B0C));
         assert_eq!(packet.transport_wide_cc01(), Some(0x0203));
+    }
+
+    /// Lets a whole burst out. `on_shot` is called before each packet, and also at the end, along with
+    /// the current time. Returns the sequence numbers and the time at the end.
+    fn run_burst(
+        probator: &mut RtpStreamSend,
+        mut on_shot: impl FnMut(&mut RtpStreamSend, i64),
+    ) -> (Vec<u16>, i64) {
+        let mut now_us = 100_000_000;
+        let mut controller = SenderTransportCongestionController::new(
+            SenderTransportCongestionControllerOptions {
+                start_bitrate: 300_000,
+                min_bitrate: 30_000,
+                max_bitrate: 5_000_000,
+            },
+            now_us,
+        );
+        let end_us = now_us + 500_000;
+        let mut seqs = Vec::new();
+
+        controller.set_transport_cc_feedback_supported(true);
+        controller.set_enable_probing(true);
+        controller.set_network_available(true, now_us);
+
+        while let Some(next_us) = controller.next_timeout().filter(|us| *us < end_us) {
+            now_us = now_us.max(next_us);
+            controller.handle_timeout(now_us);
+
+            while let Some(event) = controller.poll_event() {
+                if let SenderTransportCongestionControllerEvent::SendProbePacket {
+                    packet,
+                    extensions,
+                } = event
+                {
+                    let len = packet.len;
+                    let packet = create_probe_packet(packet, extensions).unwrap();
+
+                    assert_eq!((packet.len(), packet.len() % 4), (len, 0));
+                    assert_eq!(
+                        packet.transport_wide_cc01(),
+                        extensions.sequence_number.map(|seq| seq as u16)
+                    );
+                    assert_eq!(packet.abs_send_time(), extensions.abs_send_time);
+                    on_shot(probator, now_us);
+                    assert!(probator.receive_packet(&packet, &packet, None, now_us));
+                    seqs.push(packet.sequence_number());
+                }
+            }
+        }
+
+        on_shot(probator, now_us);
+
+        (seqs, now_us)
+    }
+
+    fn report_block(extended_highest_seq: u32, total_lost: i32) -> ReportBlock {
+        ReportBlock {
+            ssrc: BWE_PROBE_RTP_SSRC,
+            extended_highest_seq,
+            total_lost,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn loss_of_the_probator() {
+        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID));
+
+        // Nothing was sent yet.
+        let result = probator.receive_report_block(&report_block(1000, 0), 100_000_000, 0);
+
+        assert_eq!(result.loss, None);
+
+        let (seqs, now_us) = run_burst(&mut probator, |_, _| {});
+        let highest_seq = u32::from(*seqs.last().unwrap());
+        let loss = probator
+            .receive_report_block(&report_block(highest_seq, 2), now_us, 0)
+            .loss
+            .unwrap();
+
+        assert!(seqs.len() >= 2);
+        assert_eq!(loss.lost_packets, 2);
+        assert_eq!(loss.expected_packets, seqs.len() as i64);
+    }
+
+    #[test]
+    fn rtt_of_the_probator() {
+        const NTP_OFFSET_US: i64 = 3_900_000_000_000_000;
+
+        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID));
+        let sent_at_us = 100_000_000;
+        // Answered after half a second.
+        let block = ReportBlock {
+            last_sender_report: Ntp::from_time_us(sent_at_us + NTP_OFFSET_US).to_compact(),
+            delay_since_last_sender_report: 0x8000,
+            ..report_block(0, 0)
+        };
+        let rtt_us = probator
+            .receive_report_block(&block, sent_at_us + 750_000, NTP_OFFSET_US)
+            .rtt_us
+            .unwrap();
+
+        assert!((249_000..251_000).contains(&rtt_us));
+    }
+
+    #[test]
+    fn timestamp_of_the_sender_reports_of_the_probator_never_goes_backwards() {
+        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID));
+        let mut timestamps: Vec<u32> = Vec::new();
+
+        run_burst(&mut probator, |probator, now_us| {
+            if let Some(report) = probator.sender_report(now_us, 0) {
+                timestamps.push(report.rtp_timestamp);
+            }
+        });
+
+        assert!(timestamps.len() >= 2);
+        assert!(timestamps
+            .windows(2)
+            .all(|pair| pair[1].wrapping_sub(pair[0]) < 1 << 31));
     }
 }
