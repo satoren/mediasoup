@@ -17,7 +17,7 @@ It implements everything that the C++ worker in `worker/` does, except what is l
   ```
 
 - Each Worker runs in a single thread with its own `mio` event loop. Entities are owned by their parent and found by id, there are no back pointers.
-- Protocols (ICE, DTLS, SRTP, SCTP, RTP streams, BWE...) do not perform any I/O nor read the clock. See [PORTING.md](PORTING.md) for the architecture.
+- Protocols (ICE, DTLS, SRTP, SCTP, RTP streams, BWE...) do not perform any I/O nor read the clock. See [PORTING.md](PORTING.md) for the architecture, and [CPP_BUGS.md](CPP_BUGS.md) for the bugs found in the C++ worker.
 - Packets are copied once per Consumer rather than being modified and restored, so entities do not share mutable state.
 
 ## Limitations
@@ -36,7 +36,7 @@ cargo clippy -p mediasoup-worker --all-targets -- -D warnings
 cargo test -p mediasoup-worker
 ```
 
-The integration tests of the Rust library and the tests of the Node library can also be run with this worker, as told in [Design](#design). The ones that use the RSA certificate in `tests/integration/data` are expected to fail.
+The integration tests of the Rust library and the tests of the Node library can also be run with this worker, as told in [Design](#design). The certificates that they use are RSA, so they must be replaced with ECDSA ones, as `.github/workflows/mediasoup-worker-rs.yaml` does.
 
 Parsers and the whole path of the packets through a Router are fuzzed with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which needs a nightly toolchain. The targets are in `fuzz/fuzz_targets`:
 
