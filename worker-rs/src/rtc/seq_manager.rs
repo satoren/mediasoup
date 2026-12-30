@@ -423,6 +423,107 @@ mod tests {
     }
 
     #[test]
+    fn out_of_order_drops() {
+        let mut cases = vec![
+            // Several drops of the same gap.
+            vec![In(0, 0), Drop(2), Drop(1), In(3, 1)],
+            // Only those higher than the highest forwarded input are accounted.
+            vec![
+                In(0, 0),
+                In(1, 1),
+                Drop(4),
+                In(3, 3),
+                Drop(2),
+                In(5, 4),
+                In(6, 5),
+            ],
+            vec![In(0, 0), Drop(4), In(3, 3), Drop(3), In(5, 4)],
+            vec![
+                In(0, 0),
+                Drop(10),
+                In(5, 5),
+                Drop(7),
+                In(6, 6),
+                In(8, 7),
+                In(9, 8),
+                In(11, 9),
+            ],
+        ];
+        let range = |range: std::ops::RangeInclusive<u16>, offset: u16| {
+            range
+                .map(move |input| In(input, input - offset))
+                .collect::<Vec<_>>()
+        };
+        let drops = |inputs: &[u16]| inputs.iter().map(|input| Drop(*input)).collect::<Vec<_>>();
+
+        cases.push(
+            [
+                range(0..=2, 0),
+                range(4..=5, 0),
+                drops(&[6, 7, 8, 3, 9]),
+                vec![In(10, 6)],
+            ]
+            .concat(),
+        );
+        cases.push([range(1..=4, 0), drops(&[5, 6, 7, 8, 0]), vec![In(9, 5)]].concat());
+        cases.push(
+            [
+                vec![In(0, 0), Drop(31), In(27, 27), In(30, 30)],
+                (1..=26).chain(28..=29).map(Drop).collect(),
+                range(32..=33, 1),
+            ]
+            .concat(),
+        );
+        cases.push(
+            [
+                range(1..=19, 0),
+                range(21..=26, 0),
+                drops(&[27, 28, 29]),
+                vec![In(20, 20)],
+                (30..=36).chain(38..=42).chain(44..=46).map(Drop).collect(),
+                range(47..=49, 18),
+                range(51..=54, 18),
+                (55..=59)
+                    .chain([37])
+                    .chain(60..=64)
+                    .chain([43])
+                    .map(Drop)
+                    .collect(),
+                vec![In(50, 32)],
+            ]
+            .concat(),
+        );
+
+        for steps in &cases {
+            validate::<16>(steps);
+            validate::<15>(steps);
+        }
+
+        // The highest forwarded input is more than half a cycle behind the highest one.
+        validate::<16>(&[In(36960, 36960), Drop(3328), Drop(24589), In(24590, 24588)]);
+    }
+
+    #[test]
+    fn drops_after_sync() {
+        let mut manager = SeqManager::<16>::default();
+
+        // Older than the sync point.
+        assert_eq!(manager.input(0), Some(0));
+        manager.drop(100);
+        manager.sync(100);
+        manager.drop(50);
+        assert_eq!(manager.input(101), Some(1));
+
+        manager = SeqManager::default();
+        assert_eq!(manager.input(1000), Some(1000));
+        manager.sync(0);
+        manager.drop(5);
+        assert_eq!(manager.input(3), Some(1003));
+        manager.drop(4);
+        assert_eq!(manager.input(6), Some(1004));
+    }
+
+    #[test]
     fn max_values() {
         let mut manager = SeqManager::<16>::new(1000);
 

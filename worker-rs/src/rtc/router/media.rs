@@ -1,5 +1,8 @@
 //! RTP and RTCP: what goes through Producers, Consumers and RtpObservers.
 
+#[cfg(test)]
+mod tests;
+
 use super::{unknown_method, Router, Work};
 use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};

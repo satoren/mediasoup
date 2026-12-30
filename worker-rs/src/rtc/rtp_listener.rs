@@ -40,13 +40,13 @@ impl RtpListener {
     ) -> Result<()> {
         const FUNC: &str = "AddProducer";
 
-        for ssrc in declared_ssrcs(parameters) {
+        for (name, ssrc) in declared_ssrcs(parameters) {
             match self.ssrcs.entry(ssrc) {
                 Entry::Vacant(entry) => entry.insert(producer),
                 Entry::Occupied(_) => {
                     return Err(ms_new_error!(
                         FUNC,
-                        "ssrc already exists in RTP listener [ssrc:{ssrc}]"
+                        "{name} already exists in RTP listener [ssrc:{ssrc}]"
                     ));
                 }
             };
@@ -100,7 +100,7 @@ impl RtpListener {
     /// Forgets a SSRC learnt from a packet. `parameters` are those of its Producer, since the ones
     /// declared in them must remain.
     pub(crate) fn remove_ssrc(&mut self, ssrc: u32, parameters: &RtpParameters) {
-        if !declared_ssrcs(parameters).any(|declared| declared == ssrc) {
+        if !declared_ssrcs(parameters).any(|(_, declared)| declared == ssrc) {
             self.ssrcs.remove(&ssrc);
         }
     }
@@ -159,12 +159,15 @@ impl RtpListener {
     }
 }
 
-fn declared_ssrcs(parameters: &RtpParameters) -> impl Iterator<Item = u32> + '_ {
-    parameters
-        .encodings
-        .iter()
-        .flat_map(|encoding| [encoding.ssrc, encoding.rtx_ssrc.filter(|ssrc| *ssrc != 0)])
-        .flatten()
+/// Along with the name given to users.
+fn declared_ssrcs(parameters: &RtpParameters) -> impl Iterator<Item = (&'static str, u32)> + '_ {
+    parameters.encodings.iter().flat_map(|encoding| {
+        let rtx_ssrc = encoding.rtx_ssrc.filter(|ssrc| *ssrc != 0);
+
+        [("ssrc", encoding.ssrc), ("RTX ssrc", rtx_ssrc)]
+            .into_iter()
+            .filter_map(|(name, ssrc)| Some((name, ssrc?)))
+    })
 }
 
 #[cfg(test)]
@@ -260,12 +263,28 @@ mod tests {
             .add_producer(a, &parameters("a", &[(Some(1), Some(2), "r0")]))
             .unwrap();
 
-        for wrong in [
-            parameters("b", &[(Some(3), Some(1), "")]),
-            parameters("a", &[(Some(3), None, "")]),
-            parameters("", &[(Some(3), None, "r0")]),
+        for (wrong, error) in [
+            (
+                parameters("b", &[(Some(1), None, "")]),
+                "ssrc already exists in RTP listener [ssrc:1]",
+            ),
+            (
+                parameters("b", &[(Some(3), Some(1), "")]),
+                "RTX ssrc already exists in RTP listener [ssrc:1]",
+            ),
+            (
+                parameters("a", &[(Some(3), None, "")]),
+                "MID already exists in RTP listener [mid:a]",
+            ),
+            (
+                parameters("", &[(Some(3), None, "r0")]),
+                "RID already exists in RTP listener and no MID is given [rid:r0]",
+            ),
         ] {
-            assert!(listener.add_producer(b, &wrong).is_err());
+            assert_eq!(
+                listener.add_producer(b, &wrong).unwrap_err().to_string(),
+                error
+            );
             assert!(!listener.ssrcs.values().any(|producer| *producer == b));
         }
 

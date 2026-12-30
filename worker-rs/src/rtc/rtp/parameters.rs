@@ -810,30 +810,36 @@ pub(crate) mod tests {
 
     #[test]
     fn key_value_parameters_are_stringified_in_order() {
+        let double = |key: &str, value| fbs::KeyValueParametersEntry {
+            key: key.to_owned(),
+            value: KeyValueParametersValue::KeyValueParametersDouble(Box::new(
+                fbs::KeyValueParametersDouble { value },
+            )),
+        };
+        let string = |key: &str, value: &str| fbs::KeyValueParametersEntry {
+            key: key.to_owned(),
+            value: KeyValueParametersValue::KeyValueParametersString(Box::new(
+                fbs::KeyValueParametersString {
+                    value: value.to_owned(),
+                },
+            )),
+        };
         let parameters = KeyValueParameters::from_fbs(Some(vec![
-            integer_parameter("useinbandfec", 1),
-            fbs::KeyValueParametersEntry {
-                key: "foo".to_owned(),
-                value: KeyValueParametersValue::KeyValueParametersDouble(Box::new(
-                    fbs::KeyValueParametersDouble { value: 1.5 },
-                )),
-            },
-            fbs::KeyValueParametersEntry {
-                key: "profile-level-id".to_owned(),
-                value: KeyValueParametersValue::KeyValueParametersString(Box::new(
-                    fbs::KeyValueParametersString {
-                        value: "4d0032".to_owned(),
-                    },
-                )),
-            },
-            integer_parameter("useinbandfec", 0),
+            string("profile-level-id", "42e01f"),
+            integer_parameter("packetization-mode", 1),
+            string("qux", ""),
+            double("foo", 222.222),
+            integer_parameter("bar", -5),
+            double("baz", 0.123_456_7),
+            // Repeated.
+            integer_parameter("bar", 0),
         ]));
 
         assert_eq!(
             parameters.to_string(),
-            "useinbandfec=1;foo=1.5;profile-level-id=4d0032"
+            "profile-level-id=42e01f;packetization-mode=1;qux=;foo=222.222;bar=-5;baz=0.1234567"
         );
-        assert_eq!(parameters.string("profile-level-id"), Some("4d0032"));
+        assert_eq!(parameters.string("profile-level-id"), Some("42e01f"));
         assert_eq!(parameters.integer("foo"), None);
         assert_eq!(KeyValueParameters::default().to_string(), "");
     }
@@ -845,6 +851,7 @@ pub(crate) mod tests {
             ("S1T3", 1, 3, false),
             ("L3T2_KEY", 3, 2, true),
             ("L3T2_KEY_SHIFT", 3, 2, true),
+            ("S2T3", 2, 3, false),
             ("S20T3", 20, 3, false),
         ] {
             let mode: ScalabilityMode = mode.parse().unwrap();

@@ -234,7 +234,7 @@ impl RetransmissionBuffer {
             .rev()
             .flatten()
             .next()
-            .is_some_and(|older| timestamp < older.timestamp)
+            .is_some_and(|older| timestamp.is_lower_than(older.timestamp))
         {
             warn("packet timestamp is lower than timestamp of immediate older packet in the buffer, discarding it");
 
@@ -246,7 +246,7 @@ impl RetransmissionBuffer {
             .range(index + 1..)
             .flatten()
             .next()
-            .is_some_and(|newer| timestamp > newer.timestamp)
+            .is_some_and(|newer| timestamp.is_higher_than(newer.timestamp))
         {
             warn("packet timestamp is higher than timestamp of immediate newer packet in the buffer, discarding it");
 
@@ -465,6 +465,15 @@ mod tests {
             ],
             &[100, 0, 102, 0, 104, 0, 106, 0, 108],
         );
+        // The timestamps wrap around the gap.
+        for timestamp in [u32::MAX, 0, 1] {
+            validate(
+                SMALL,
+                &[(1, u32::MAX - 1, 0), (3, 2, 0), (2, timestamp, 0)],
+                &[1, 2, 3],
+            );
+        }
+
         // The timestamp does not fit among the ones around.
         validate(
             (5, 5, 0),

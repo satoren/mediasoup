@@ -639,6 +639,9 @@ impl Transport {
         let sequence_number =
             self.bwe
                 .prepare_packet(&mut packet, consumer.kind == MediaKind::Audio, now_us);
+
+        consumer.trace_packet(&packet);
+
         let packet_len = packet.len();
         let len = packet_len + self.rtp_trailer_len();
         let payload_len = packet.payload_len();

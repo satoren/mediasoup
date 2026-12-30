@@ -54,12 +54,18 @@ impl Shared {
     /// Messages sent through its channel are lost.
     #[cfg(any(test, fuzzing))]
     pub(crate) fn new_for_tests() -> Self {
-        let channel = ChannelSocket::from_pipe(
+        Self::with_pipe_for_tests(
             std::fs::OpenOptions::new()
                 .write(true)
                 .open("/dev/null")
                 .expect("cannot open /dev/null"),
-        );
+        )
+    }
+
+    /// Messages sent through its channel are written into the given pipe.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn with_pipe_for_tests(pipe: std::fs::File) -> Self {
+        let channel = ChannelSocket::from_pipe(pipe);
         let poll = mio::Poll::new().expect("cannot create event loop");
 
         Self::new(

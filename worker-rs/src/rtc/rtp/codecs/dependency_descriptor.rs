@@ -900,9 +900,13 @@ mod tests {
         drop(delta_frame);
         assert!(first.upgrade().is_none());
 
-        // Older structures are ignored.
+        // Older structures are ignored, but not the one of the same frame.
         parse_l1t2(&mut context);
         assert!(Rc::ptr_eq(&second, context.structure.as_ref().unwrap()));
+        DependencyDescriptor::parse(&newer, &mut context).unwrap();
+        assert!(!Rc::ptr_eq(&second, context.structure.as_ref().unwrap()));
+
+        let second = context.structure.clone().unwrap();
 
         // As well as the ones that do not start a frame.
         newer[0] = 0;

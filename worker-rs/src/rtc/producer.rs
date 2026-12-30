@@ -135,7 +135,8 @@ impl Producer {
         if !mime_type.is_valid_type(type_) {
             return Err(ms_new_type_error!(
                 FUNC,
-                "{mime_type} codec not supported for {type_:?}"
+                "{mime_type} codec not supported for {}",
+                type_name(type_)
             ));
         }
 
@@ -1215,6 +1216,16 @@ pub(crate) mod mapped_extension_id {
     pub(crate) const ABS_CAPTURE_TIME: u8 = id(Uri::AbsCaptureTime);
     pub(crate) const PLAYOUT_DELAY: u8 = id(Uri::PlayoutDelay);
     pub(crate) const MEDIASOUP_PACKET_ID: u8 = id(Uri::MediasoupPacketId);
+}
+
+/// Name given to users.
+pub(crate) fn type_name(type_: RtpParametersType) -> &'static str {
+    match type_ {
+        RtpParametersType::Simple => "simple",
+        RtpParametersType::Simulcast => "simulcast",
+        RtpParametersType::Svc => "svc",
+        RtpParametersType::Pipe => "pipe",
+    }
 }
 
 /// Parameters of a stream that depend on its codec.
