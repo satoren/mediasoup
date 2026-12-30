@@ -734,7 +734,7 @@ async function release({ args = '' } = {}) {
 	// and uploads the prebuilt binaries.
 	//
 	// The commit message carries a "[no-ci]" marker so the regular branch CI
-	// workflows (node, worker, rust, fuzzer, codeql) skip this commit: it only
+	// workflows skip this commit: it only
 	// bumps version/CHANGELOG (no code change) and its parent already passed CI,
 	// and the release is driven by the tag-triggered workflows instead.
 	//

@@ -127,8 +127,7 @@ async function checkRelease(crate = MEDIASOUP_CRATE) {
 	// it has been bumped and is about to be published). Otherwise Cargo resolves
 	// the dependencies among the four crates against the already-published copies
 	// on crates.io and any schema/API change made since the last release fails
-	// verification spuriously even though nothing is being published (same gating
-	// as in 'mediasoup-rust.yaml').
+	// verification spuriously even though nothing is being published.
 	let published;
 
 	try {
@@ -236,7 +235,7 @@ async function release({ args = '' } = {}) {
 		// Commit the bump, tag it, and push both.
 		//
 		// The commit message carries a "[no-ci]" marker so the regular branch CI
-		// workflows (node, worker, rust, fuzzer, codeql) skip this commit: it only
+		// workflows skip this commit: it only
 		// bumps version/CHANGELOG (no code change) and its parent already passed CI,
 		// and the release is driven by the tag-triggered workflows instead.
 		//
@@ -255,8 +254,8 @@ async function release({ args = '' } = {}) {
 		// "[crate-publish]" marker opts the commit into the workflow, and the crate
 		// name and version are read from the start of the message.
 		//
-		// "[no-ci]" keeps the regular branch CI workflows (node, worker, rust,
-		// fuzzer, codeql) from running on this version-only commit.
+		// "[no-ci]" keeps the regular branch CI workflows from running on
+		// this version-only commit.
 		executeCmd(
 			`git commit -am '${crate.name} ${version} [crate-publish] [no-ci]'`
 		);

@@ -4,10 +4,7 @@ This is an independently maintained fork of [mediasoup](https://github.com/versa
 
 **It is not affiliated with nor endorsed by the authors of mediasoup.** Do not report problems of this fork to them.
 
-[![][badge-worker-rs]][workflow-worker-rs]
-[![][badge-node]][workflow-node]
-[![][badge-rust]][workflow-rust]
-[![][badge-worker]][workflow-worker]
+[![][badge-ci]][workflow-ci]
 
 ## Differences with the original
 
@@ -86,12 +83,6 @@ If it is useful to you, consider [sponsoring the original project](https://media
 
 The SCTP implementations derive from the dcSCTP library of WebRTC, under its [own license](https://github.com/satoren/mediasoup/blob/main/worker-rs/src/rtc/sctp/LICENSE).
 
-[badge-worker-rs]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-worker-rs.yaml/badge.svg?branch=main
-[workflow-worker-rs]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-worker-rs.yaml?query=branch%3Amain
-[badge-node]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-node.yaml/badge.svg?branch=main
-[workflow-node]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-node.yaml?query=branch%3Amain
-[badge-rust]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-rust.yaml/badge.svg?branch=main
-[workflow-rust]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-rust.yaml?query=branch%3Amain
-[badge-worker]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-worker.yaml/badge.svg?branch=main
-[workflow-worker]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-worker.yaml?query=branch%3Amain
+[badge-ci]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-ci.yaml/badge.svg?branch=main
+[workflow-ci]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-ci.yaml?query=branch%3Amain
 [mediasoup-architecture]: https://raw.githubusercontent.com/satoren/mediasoup/main/art/mediasoup-v3-architecture-02.png
