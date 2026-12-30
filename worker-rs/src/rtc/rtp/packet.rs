@@ -1140,6 +1140,27 @@ mod tests {
         assert_eq!(packet.extension(2), Some(&[0x42][..]));
         assert_eq!(packet.extension(200), Some(&[0, 1][..]));
 
+        // Every valid length, and padding at any place.
+        let packet = Packet::parse(data(&[
+            0xBE, 0xDE, 0, 3, 0x10, 0xAA, 0x21, 0xBB, 0xFF, 0, 0, 0x33, 0xFF, 0xFF, 0xFF, 0xFF,
+        ]))
+        .unwrap();
+
+        assert_eq!(packet.extension(1), Some(&[0xAA][..]));
+        assert_eq!(packet.extension(2), Some(&[0xBB, 0xFF][..]));
+        assert_eq!(packet.extension(3), Some(&[0xFF; 4][..]));
+
+        let packet = Packet::parse(data(&[
+            0x10, 0, 0, 4, 0, 0, 1, 0, 2, 1, 0x42, 0, 3, 2, 0x11, 0x22, 0, 0, 4, 0,
+        ]))
+        .unwrap();
+
+        assert_eq!(packet.extension(1), Some(&[][..]));
+        assert_eq!(packet.extension(2), Some(&[0x42][..]));
+        assert_eq!(packet.extension(3), Some(&[0x11, 0x22][..]));
+        assert_eq!(packet.extension(4), Some(&[][..]));
+        assert_eq!(packet.extension(5), None);
+
         // Not RFC 8285 extensions.
         let packet = Packet::parse(data(&[0xAB, 0xCD, 0, 1, 0x11, 1, 2, 3])).unwrap();
 
@@ -1206,6 +1227,71 @@ mod tests {
         assert_eq!(packet.sequence_number(), 12345);
         assert_eq!(packet.timestamp(), 987_654_321);
         assert_eq!(packet.ssrc(), 1_234_567_890);
+    }
+
+    #[test]
+    fn extensions_form_is_chosen() {
+        use ExtensionsForm::{OneByte, TwoByte};
+
+        for (extensions, form, len) in [
+            (&[(1, 1), (14, 16)][..], OneByte, 20),
+            (&[(15, 1)], TwoByte, 4),
+            (&[(1, 0)], TwoByte, 4),
+            (&[(1, 17)], TwoByte, 20),
+            (&[(1, 16), (100, 1)], TwoByte, 24),
+        ] {
+            let value = [7; 17];
+            let extensions: Vec<_> = extensions
+                .iter()
+                .map(|(id, len)| extension(Mid, *id, &value[..*len]))
+                .collect();
+            let mut packet = Packet::new();
+
+            assert!(packet.set_payload(b"hello"));
+            assert!(packet.set_extensions(&extensions));
+            assert_eq!(packet.extensions_form(), Some(form), "{extensions:?}");
+            assert_eq!(packet.extensions_range().len(), len, "{extensions:?}");
+            assert_consistent(&packet);
+        }
+    }
+
+    #[test]
+    fn extensions_with_multibyte_characters() {
+        let mut packet = Packet::new();
+
+        assert!(packet.set_extensions(&[
+            extension(Mid, 1, "mid-€1".as_bytes()),
+            extension(RtpStreamId, 2, "r1-ß".as_bytes()),
+            extension(AbsCaptureTime, 3, &0x83AA_7E80_0000_0000_u64.to_be_bytes()),
+        ]));
+        assert_eq!(packet.mid(), Some("mid-€1"));
+        assert_eq!(packet.rid(), Some("r1-ß"));
+        // Only if there is one of its own.
+        assert_eq!(packet.rrid(), None);
+        assert!(packet.update_mid("mid-®2"));
+        assert_eq!(packet.mid(), Some("mid-®2"));
+        assert!(packet.update_abs_capture_time(0x83AA_7E81_0000_0000));
+        assert_eq!(
+            packet.abs_capture_time().unwrap().timestamp,
+            0x83AA_7E81_0000_0000
+        );
+        assert_consistent(&packet);
+    }
+
+    /// It does not matter how much room the received ones take.
+    #[test]
+    fn received_extensions_are_replaced() {
+        let mut data = vec![0x90, 1, 0, 8, 0, 0, 0, 4, 0, 0, 0, 5, 0xBE, 0xDE, 0, 100];
+
+        data.resize(data.len() + 400, 0);
+        data.extend_from_slice(b"payload");
+
+        let mut packet = Packet::parse(data).unwrap();
+
+        assert!(packet.set_extensions(&[extension(Mid, 1, b"a")]));
+        assert_eq!(packet.payload(), b"payload");
+        assert_eq!(packet.len(), FIXED_HEADER_LEN + 4 + 4 + 7);
+        assert_consistent(&packet);
     }
 
     #[test]
@@ -1330,6 +1416,24 @@ mod tests {
         assert!(packet.rtx_decode(original.payload_type(), original.ssrc()));
         assert!(!packet.is_rtx());
         assert_eq!(packet.data(), original.data());
+
+        // Received ones, whose first 2 bytes are the original sequence number.
+        let mut packet = Packet::new();
+
+        assert!(packet.set_payload(&[0x30, 0x39, 0x11, 0x22, 0x33, 0x44]));
+        assert!(packet.rtx_decode(100, 7));
+        assert!(!packet.is_rtx());
+        assert_eq!(packet.sequence_number(), 12345);
+        assert_eq!(packet.payload(), [0x11, 0x22, 0x33, 0x44]);
+
+        // The padding is not retransmitted.
+        let mut packet = Packet::new();
+
+        assert!(packet.set_payload(&[9; 10]));
+        assert!(packet.pad_to_4_bytes());
+        assert_eq!(packet.padding_len(), 2);
+        assert!(packet.rtx_encode(101, 8, 1));
+        assert_eq!((packet.payload_len(), packet.padding_len()), (12, 0));
 
         let mut packet = Packet::new();
 

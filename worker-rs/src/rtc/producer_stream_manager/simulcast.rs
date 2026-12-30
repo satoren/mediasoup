@@ -975,6 +975,20 @@ mod tests {
         tester.sender_report(1, 1000, 500);
         assert_eq!(tester.switch(&key_frame(1, 2, 55_000)), 10_000);
 
+        // Same if the unknown capture instant is the one of the layer that others are aligned to.
+        let mut tester = self::tester(true);
+
+        tester.set_target(0, 0);
+        tester.switch(&key_frame(0, 1, 1000));
+        tester.sender_report(1, 1000, 500);
+        assert_eq!(tester.best_layers(), None);
+        tester.set_target(1, 0);
+        assert_eq!(
+            tester.process(&key_frame(1, 1, 55_000)),
+            ProcessResult::SilentDrop
+        );
+        assert_eq!(tester.forward(&packet(0, 2, 1000)), Forward::default());
+
         // No key frames are requested if the packet is not one.
         let mut tester = self::tester(false);
 

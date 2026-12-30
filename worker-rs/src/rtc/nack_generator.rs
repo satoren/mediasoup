@@ -430,11 +430,43 @@ mod tests {
         validate(&[
             (1, 0..0, 0),
             (3, 2..3, 1),
+            (5, 4..5, 2),
+            (7, 6..7, 3),
+            (9, 8..9, 4),
+        ]);
+        validate(&[
+            (1, 0..0, 0),
+            (3, 2..3, 1),
             (7, 4..7, 4),
             (9, 8..9, 5),
             (5, 0..0, 4),
         ]);
-        validate(&[(1, 0..0, 0), (300, 2..300, 298), (3, 0..0, 297)]);
+        validate(&[
+            (1, 0..0, 0),
+            (300, 2..300, 298),
+            (3, 0..0, 297),
+            (4, 0..0, 296),
+            (5, 0..0, 295),
+        ]);
+    }
+
+    #[test]
+    fn key_frames_do_not_remove_what_fits() {
+        let mut generator = NackGenerator::new(0);
+
+        for (seq, is_key_frame) in [
+            (65535, false),
+            (1, false),
+            (11, false),
+            (12, true),
+            (13, true),
+        ] {
+            events(&mut generator);
+            generator.receive_packet(seq, is_key_frame, false, 0);
+        }
+
+        assert_eq!(events(&mut generator), []);
+        assert_eq!(generator.nack_list_len(), 10);
     }
 
     #[test]

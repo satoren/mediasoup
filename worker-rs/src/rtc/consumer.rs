@@ -7,7 +7,7 @@ use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::rtc::consts::MID_RTP_EXTENSION_MAX_LENGTH;
 use crate::rtc::consumer_types::VideoLayers;
 use crate::rtc::keys::{ProducerKey, TransportKey};
-use crate::rtc::producer::{is_rtcp_due, stream_params, supports_bwe, Producer};
+use crate::rtc::producer::{is_rtcp_due, stream_params, supports_bwe, type_name, Producer};
 use crate::rtc::producer_stream_manager::{
     BitrateOption, BitrateOptions, ConsumerState, ProcessResult, ProducerStream,
     ProducerStreamManager, ProducerStreamManagerEvent, ProducerStreamManagerParams,
@@ -68,7 +68,9 @@ impl SendStream {
             .partition_point(|other| SeqManager::<16>::is_lower(other.sequence_number(), seq));
 
         match self.pending_packets.get(index) {
-            Some(other) if other.sequence_number() == seq => return,
+            Some(other) if other.sequence_number() == seq => {
+                self.pending_packets[index] = Rc::clone(packet);
+            }
             _ => self.pending_packets.insert(index, Rc::clone(packet)),
         }
 
@@ -868,6 +870,11 @@ impl Consumer {
                 original.timestamp()
             );
 
+            // They cannot be sent without the first one.
+            if forward.send_buffered_packets {
+                send_stream.pending_packets.clear();
+            }
+
             return;
         }
 
@@ -875,32 +882,31 @@ impl Consumer {
             self.last_sent_packet_has_marker = packet.has_marker();
         }
 
-        // It was the first packet of a key frame, and others of it arrived earlier.
-        let pending_packets = if forward.send_buffered_packets {
-            mem::take(&mut send_stream.pending_packets)
-        } else {
-            Vec::new()
-        };
-
-        self.trace_packet(&packet, false);
         self.events.push_back(ConsumerEvent::SendRtpPacket {
             packet,
             stream_index: index,
             is_retransmission: false,
         });
 
-        for pending in pending_packets {
-            if SeqManager::<16>::is_higher(pending.sequence_number(), original_seq) {
-                self.send_rtp_packet(producer, &pending, now_us);
+        // It was the first packet of a key frame, and others of it arrived earlier.
+        if forward.send_buffered_packets {
+            for pending in self.streams[index].pending_packets.clone() {
+                if SeqManager::<16>::is_higher(pending.sequence_number(), original_seq) {
+                    self.send_rtp_packet(producer, &pending, now_us);
+                }
+
+                // Sending it made the others useless.
+                if self.streams[index].pending_packets.is_empty() {
+                    break;
+                }
             }
+
+            self.streams[index].pending_packets.clear();
         }
     }
 
     fn retransmit_packets(&mut self, stream_index: usize, packets: Vec<Packet>) {
-        let is_rtx = self.streams[stream_index].stream.has_rtx();
-
         for packet in packets {
-            self.trace_packet(&packet, is_rtx);
             self.events.push_back(ConsumerEvent::SendRtpPacket {
                 packet,
                 stream_index,
@@ -1068,7 +1074,14 @@ impl Consumer {
         )));
     }
 
-    fn trace_packet(&self, packet: &Packet, is_rtx: bool) {
+    /// It must be called with the packet as it is sent, once its Transport has written its own header
+    /// extensions.
+    pub(crate) fn trace_packet(&self, packet: &Packet) {
+        let is_rtx = self
+            .streams
+            .iter()
+            .any(|stream| stream.stream.rtx_ssrc() == Some(packet.ssrc()));
+
         if self.trace_events.contains(&TraceEventType::Keyframe) && packet.is_key_frame() {
             self.trace(
                 TraceEventType::Keyframe,
@@ -1218,7 +1231,11 @@ fn create_manager(
                 )
             })
             .ok_or_else(|| {
-                ms_new_type_error!(FUNC, "{mime_type} codec not supported for {type_:?}")
+                ms_new_type_error!(
+                    FUNC,
+                    "{mime_type} codec not supported for {}",
+                    type_name(type_)
+                )
             })
     };
 

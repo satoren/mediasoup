@@ -1,0 +1,1664 @@
+//! Everything that goes through Producers and Consumers, from requests and received packets to
+//! notifications and sent packets. DirectTransports are used, so all of it goes through the channel.
+
+use super::*;
+use crate::fbs::channel::{
+    ChannelNotificationBody, ChannelRequest as FbsRequest, ChannelRequestBody as Body,
+    ChannelRequestRef, ChannelSocketMessage, ChannelSocketMessageBody, ChannelSocketMessageRef,
+};
+use crate::fbs::rtc::rtp::types::{
+    MediaKind, RtcpFeedback, RtcpParameters, RtpCodecParameters, RtpEncodingParameters,
+    RtpHeaderExtensionParameters, RtpParameters, RtpParametersType, RtpRtxParameters,
+};
+use crate::fbs::rtc::{consumer_types, producer_types, ConsumerTraceInfo, ProducerTraceInfo};
+use crate::rtc::keys::RouterKey;
+use crate::rtc::producer::mapped_extension_id;
+use crate::rtc::rtp::packet::Extension;
+use crate::rtc::rtp::parameters::tests::{codec, rtx_codec};
+use crate::shared::Shared;
+use planus::ReadAsRoot;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use RtpHeaderExtensionUriType as Uri;
+
+const PAYLOAD_TYPE: u8 = 100;
+const RTX_PAYLOAD_TYPE: u8 = 101;
+const MAPPED_PAYLOAD_TYPE: u8 = 110;
+const MAPPED_RTX_PAYLOAD_TYPE: u8 = 111;
+const SSRC: u32 = 1000;
+const RTX_SSRC: u32 = 1001;
+const MAPPED_SSRC: u32 = 5000;
+const CONSUMER_SSRC: u32 = 7000;
+const CONSUMER_RTX_SSRC: u32 = 7001;
+const NOTHING: [&str; 0] = [];
+
+/// Whatever the Router told.
+#[derive(Default)]
+struct Output {
+    /// Those sent by Consumers.
+    packets: Vec<Packet>,
+    responses: Vec<ChannelRequestResponseBody>,
+    /// Descriptions of the notifications, along with the sent RTCP packets.
+    events: Vec<String>,
+    /// Transport wide sequence numbers of the packets traced by Consumers.
+    traced_wide_seqs: Vec<u16>,
+}
+
+struct Tester {
+    router: Router,
+    shared: Rc<Shared>,
+    pipe: UnixStream,
+    now_us: i64,
+}
+
+impl Tester {
+    /// It has a Transport for Producers ('send') and other for Consumers ('recv').
+    fn new() -> Self {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+
+        ours.set_nonblocking(true).unwrap();
+        theirs.set_nonblocking(true).unwrap();
+
+        let shared = Rc::new(Shared::with_pipe_for_tests(File::from(OwnedFd::from(ours))));
+        let mut tester = Self {
+            router: Router::new(&shared, RouterKey::default(), "router").unwrap(),
+            now_us: shared.clock.now_us(),
+            shared,
+            pipe: theirs,
+        };
+
+        for id in ["send", "recv"] {
+            let base = fbs::TransportOptions {
+                direct: true,
+                enable_bwe: false,
+                ..Default::default()
+            };
+
+            tester
+                .request(
+                    "router",
+                    Body::RouterCreateDirectTransport(Box::new(
+                        fbs::RouterCreateDirectTransportRequest {
+                            transport_id: id.to_owned(),
+                            options: Box::new(fbs::DirectTransportOptions {
+                                base: Box::new(base),
+                            }),
+                        },
+                    )),
+                )
+                .unwrap();
+        }
+
+        tester.take();
+        tester
+    }
+
+    /// With a Producer of a single stream and its Consumer.
+    fn with_consumer(mime_type: &str) -> Self {
+        let mut tester = Self::new();
+
+        tester.produce(produce_request(mime_type, vec![encoding(SSRC)]));
+        tester.consume(consume_request(mime_type, 1));
+        tester.take();
+        tester
+    }
+
+    fn entity(&self, id: &str) -> Option<RouterEntity> {
+        match self.shared.registrator.handler(id) {
+            Some(HandlerId::RouterEntity(_, entity)) => Some(entity),
+            _ => None,
+        }
+    }
+
+    fn transport(&self, id: &str) -> TransportKey {
+        match self.entity(id) {
+            Some(RouterEntity::Transport(key)) => key,
+            entity => panic!("wrong Transport: {entity:?}"),
+        }
+    }
+
+    fn request(&mut self, handler_id: &str, body: Body) -> Result<()> {
+        let mut builder = planus::Builder::new();
+        let message = builder
+            .finish(
+                FbsRequest {
+                    id: 1,
+                    handler_id: handler_id.to_owned(),
+                    body,
+                },
+                None,
+            )
+            .to_vec();
+        let channel = Rc::clone(&self.shared.channel);
+        let request =
+            ChannelRequest::new(&channel, ChannelRequestRef::read_as_root(&message)?).unwrap();
+        let now_us = self.now_us;
+        let router = &mut self.router;
+        let result = match self.shared.registrator.handler(handler_id) {
+            Some(HandlerId::RouterEntity(_, entity)) => match entity {
+                RouterEntity::Transport(key) => {
+                    router.handle_transport_request(key, &request, now_us)
+                }
+                RouterEntity::Producer(key) => {
+                    router.handle_producer_request(key, &request, now_us)
+                }
+                RouterEntity::Consumer(key) => {
+                    router.handle_consumer_request(key, &request, now_us)
+                }
+                entity => panic!("unexpected entity: {entity:?}"),
+            },
+            _ => router.handle_request(&request),
+        };
+
+        router.settle(now_us);
+
+        result
+    }
+
+    /// Error of a request that must fail.
+    fn request_error(&mut self, handler_id: &str, body: Body) -> String {
+        self.request(handler_id, body).unwrap_err().to_string()
+    }
+
+    fn produce(&mut self, request: fbs::TransportProduceRequest) {
+        self.request("send", Body::TransportProduce(Box::new(request)))
+            .unwrap();
+    }
+
+    fn consume(&mut self, request: fbs::TransportConsumeRequest) {
+        self.request("recv", Body::TransportConsume(Box::new(request)))
+            .unwrap();
+    }
+
+    fn set_producer_paused(&mut self, paused: bool) {
+        let body = if paused {
+            Body::ProducerPause(Box::default())
+        } else {
+            Body::ProducerResume(Box::default())
+        };
+
+        self.request("producer", body).unwrap();
+    }
+
+    fn set_consumer_paused(&mut self, paused: bool) {
+        let body = if paused {
+            Body::ConsumerPause(Box::default())
+        } else {
+            Body::ConsumerResume(Box::default())
+        };
+
+        self.request("consumer", body).unwrap();
+    }
+
+    fn request_key_frame(&mut self) {
+        self.request("consumer", Body::ConsumerRequestKeyFrame(Box::default()))
+            .unwrap();
+    }
+
+    /// Reads what was sent through the channel since the last call.
+    fn take(&mut self) -> Output {
+        let mut data = Vec::new();
+
+        loop {
+            let len = data.len();
+
+            self.shared.channel.flush();
+
+            if let Err(error) = self.pipe.read_to_end(&mut data) {
+                assert_eq!(error.kind(), ErrorKind::WouldBlock);
+            }
+
+            if data.len() == len {
+                break;
+            }
+        }
+
+        let mut output = Output::default();
+        let mut rest = &data[..];
+
+        while let Some((prefix, tail)) = rest.split_first_chunk::<4>() {
+            let (message, tail) = tail.split_at(u32::from_le_bytes(*prefix) as usize);
+            let message: ChannelSocketMessage = ChannelSocketMessageRef::read_as_root(message)
+                .and_then(TryInto::try_into)
+                .unwrap();
+
+            match message.data {
+                ChannelSocketMessageBody::ChannelNotification(notification) => {
+                    output.add_notification(&notification.handler_id, notification.body);
+                }
+                ChannelSocketMessageBody::ChannelRequestResponse(response) => {
+                    output.responses.extend(response.body);
+                }
+                ChannelSocketMessageBody::ChannelRequest(_)
+                | ChannelSocketMessageBody::ChannelSocketLog(_) => {}
+            }
+
+            rest = tail;
+        }
+
+        output
+    }
+
+    fn events(&mut self) -> Vec<String> {
+        self.take().events
+    }
+
+    /// Sequence numbers of the sent packets.
+    fn sent_seqs(&mut self) -> Vec<u16> {
+        self.take()
+            .packets
+            .iter()
+            .map(Packet::sequence_number)
+            .collect()
+    }
+
+    /// Checks that the given number of packets was sent with consecutive sequence numbers. Returns the
+    /// last one.
+    fn verify_sent(&mut self, previous: Option<u16>, num: u16) -> Option<u16> {
+        let seqs = self.sent_seqs();
+        let first = previous.map_or_else(
+            || seqs.first().copied().unwrap_or(0),
+            |previous| previous.wrapping_add(1),
+        );
+        let expected: Vec<_> = (0..num).map(|index| first.wrapping_add(index)).collect();
+
+        assert_eq!(seqs, expected);
+        seqs.last().copied().or(previous)
+    }
+
+    fn receive(&mut self, packet: &Packet) {
+        // As received from the network.
+        let packet = Packet::parse(packet.data().to_vec()).unwrap();
+
+        self.router
+            .receive_rtp_packet(self.transport("send"), packet, self.now_us);
+        self.router.settle(self.now_us);
+    }
+
+    fn receive_rtcp(&mut self, transport: &str, packet: impl Into<rtcp::Packet>) {
+        let mut compound = rtcp::CompoundPacket::default();
+
+        compound.push(packet);
+
+        let compound = rtcp::CompoundPacket::parse(&compound.to_vec()).unwrap();
+
+        self.router
+            .receive_rtcp_packets(self.transport(transport), compound, self.now_us);
+        self.router.settle(self.now_us);
+    }
+}
+
+impl Output {
+    fn add_notification(&mut self, id: &str, body: ChannelNotificationBody) {
+        use ChannelNotificationBody::*;
+
+        let event = match body {
+            ConsumerRtp(body) => {
+                self.packets.push(Packet::parse(body.data).unwrap());
+
+                return;
+            }
+            DirectTransportRtcp(body) => {
+                let compound = rtcp::CompoundPacket::parse(&body.data).unwrap();
+
+                self.events.extend(
+                    compound
+                        .packets
+                        .iter()
+                        .map(|packet| format!("{id} rtcp {}", describe_rtcp(packet))),
+                );
+
+                return;
+            }
+            ConsumerScore(body) => format!(
+                "score {}/{} {:?}",
+                body.score.score, body.score.producer_score, body.score.producer_scores
+            ),
+            ConsumerLayersChange(body) => match body.layers {
+                Some(layers) => format!(
+                    "layers {}:{}",
+                    layers.spatial_layer,
+                    layers.temporal_layer.unwrap()
+                ),
+                None => "layers none".to_owned(),
+            },
+            ConsumerProducerPause(_) => "producer pause".to_owned(),
+            ConsumerProducerResume(_) => "producer resume".to_owned(),
+            ConsumerProducerClose(_) => "producer close".to_owned(),
+            ConsumerTrace(body) => {
+                use ConsumerTraceInfo::*;
+
+                let info = match body.info {
+                    None => String::new(),
+                    Some(ConsumerPliTraceInfo(info)) => info.ssrc.to_string(),
+                    Some(ConsumerFirTraceInfo(info)) => info.ssrc.to_string(),
+                    Some(ConsumerRtpTraceInfo(info)) => {
+                        self.traced_wide_seqs
+                            .extend(info.rtp_packet.wide_sequence_number);
+
+                        format!("{} rtx:{}", info.rtp_packet.ssrc, info.is_rtx)
+                    }
+                    Some(ConsumerKeyFrameTraceInfo(info)) => {
+                        format!("{} rtx:{}", info.rtp_packet.ssrc, info.is_rtx)
+                    }
+                };
+
+                format!("trace {:?} {:?} {info}", body.type_, body.direction)
+            }
+            ProducerScore(body) => {
+                let scores: Vec<_> = body
+                    .scores
+                    .iter()
+                    .map(|score| {
+                        let rid = score.rid.as_deref().unwrap_or_default();
+
+                        format!("{}:{}{rid}:{}", score.encoding_idx, score.ssrc, score.score)
+                    })
+                    .collect();
+
+                format!("score {}", scores.join(" "))
+            }
+            ProducerVideoOrientationChange(body) => format!(
+                "orientation {} {} {}",
+                body.camera, body.flip, body.rotation
+            ),
+            ProducerTrace(body) => {
+                use ProducerTraceInfo::*;
+
+                let info = match body.info {
+                    None => String::new(),
+                    Some(ProducerPliTraceInfo(info)) => info.ssrc.to_string(),
+                    Some(ProducerFirTraceInfo(info)) => info.ssrc.to_string(),
+                    Some(ProducerSrTraceInfo(info)) => {
+                        format!("{} {}", info.ssrc, info.packet_count)
+                    }
+                    Some(ProducerRtpTraceInfo(info)) => {
+                        format!("{} rtx:{}", info.rtp_packet.ssrc, info.is_rtx)
+                    }
+                    Some(ProducerKeyFrameTraceInfo(info)) => {
+                        format!("{} rtx:{}", info.rtp_packet.ssrc, info.is_rtx)
+                    }
+                };
+
+                format!("trace {:?} {:?} {info}", body.type_, body.direction)
+            }
+            body => panic!("unexpected notification: {body:?}"),
+        };
+
+        self.events.push(format!("{id} {}", event.trim_end()));
+    }
+}
+
+fn describe_rtcp(packet: &rtcp::Packet) -> String {
+    match packet {
+        rtcp::Packet::Pli(pli) => format!("PLI {}", pli.media_ssrc),
+        rtcp::Packet::Fir(fir) => format!("FIR {}", fir.items[0].ssrc),
+        rtcp::Packet::Nack(nack) => {
+            let item = nack.items[0];
+
+            format!(
+                "NACK {} {}+{:b}",
+                nack.media_ssrc, item.packet_id, item.lost_packet_bitmask
+            )
+        }
+        rtcp::Packet::SenderReport(report) => {
+            format!("SR {} {}", report.ssrc, report.packet_count)
+        }
+        rtcp::Packet::ReceiverReport(report) => {
+            let ssrcs: Vec<_> = report
+                .report_blocks
+                .iter()
+                .map(|block| block.ssrc)
+                .collect();
+
+            format!("RR {ssrcs:?}")
+        }
+        rtcp::Packet::Sdes(_) => "SDES".to_owned(),
+        rtcp::Packet::Xr(_) => "XR".to_owned(),
+        packet => format!("{packet:?}"),
+    }
+}
+
+/// Header extensions that a Producer may forward, with the id that they have within the Router.
+const EXTENSIONS: [(Uri, u8); 9] = [
+    (Uri::Mid, mapped_extension_id::MID),
+    (Uri::AbsSendTime, mapped_extension_id::ABS_SEND_TIME),
+    (
+        Uri::TransportWideCc01,
+        mapped_extension_id::TRANSPORT_WIDE_CC_01,
+    ),
+    (Uri::SsrcAudioLevel, mapped_extension_id::SSRC_AUDIO_LEVEL),
+    (
+        Uri::DependencyDescriptor,
+        mapped_extension_id::DEPENDENCY_DESCRIPTOR,
+    ),
+    (
+        Uri::VideoOrientation,
+        mapped_extension_id::VIDEO_ORIENTATION,
+    ),
+    (Uri::AbsCaptureTime, mapped_extension_id::ABS_CAPTURE_TIME),
+    (Uri::PlayoutDelay, mapped_extension_id::PLAYOUT_DELAY),
+    (
+        Uri::MediasoupPacketId,
+        mapped_extension_id::MEDIASOUP_PACKET_ID,
+    ),
+];
+
+/// Id that a header extension has in the received packets.
+fn received_id(uri: Uri) -> u8 {
+    uri as u8 + 20
+}
+
+fn header_extensions(
+    extensions: impl IntoIterator<Item = (Uri, u8)>,
+) -> Vec<RtpHeaderExtensionParameters> {
+    extensions
+        .into_iter()
+        .map(|(uri, id)| RtpHeaderExtensionParameters {
+            uri,
+            id,
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn codecs(mime_type: &str, payload_type: u8, rtx_payload_type: u8) -> Vec<RtpCodecParameters> {
+    let feedback = |type_: &str, parameter: &str| RtcpFeedback {
+        type_: type_.to_owned(),
+        parameter: Some(parameter.to_owned()),
+    };
+    let media = RtpCodecParameters {
+        rtcp_feedback: Some(vec![
+            feedback("nack", ""),
+            feedback("nack", "pli"),
+            feedback("ccm", "fir"),
+        ]),
+        ..codec(mime_type, payload_type)
+    };
+
+    vec![media, rtx_codec(rtx_payload_type, payload_type.into())]
+}
+
+fn encoding(ssrc: u32) -> RtpEncodingParameters {
+    RtpEncodingParameters {
+        ssrc: Some(ssrc),
+        rtx: Some(Box::new(RtpRtxParameters { ssrc: ssrc + 1 })),
+        ..Default::default()
+    }
+}
+
+fn encodings(num: usize) -> Vec<RtpEncodingParameters> {
+    (0..num as u32)
+        .map(|index| encoding(SSRC + index * 10))
+        .collect()
+}
+
+fn mapped_ssrcs(num: usize) -> impl Iterator<Item = u32> {
+    (0..num as u32).map(|index| MAPPED_SSRC + index * 10)
+}
+
+fn media_kind(mime_type: &str) -> MediaKind {
+    if mime_type.starts_with("audio") {
+        MediaKind::Audio
+    } else {
+        MediaKind::Video
+    }
+}
+
+fn rtcp_parameters() -> Box<RtcpParameters> {
+    Box::new(RtcpParameters {
+        cname: Some("cname".to_owned()),
+        reduced_size: true,
+    })
+}
+
+/// Producer whose id is 'producer'.
+fn produce_request(
+    mime_type: &str,
+    encodings: Vec<RtpEncodingParameters>,
+) -> fbs::TransportProduceRequest {
+    let mapped_payload_types = [
+        (PAYLOAD_TYPE, MAPPED_PAYLOAD_TYPE),
+        (RTX_PAYLOAD_TYPE, MAPPED_RTX_PAYLOAD_TYPE),
+    ];
+
+    fbs::TransportProduceRequest {
+        producer_id: "producer".to_owned(),
+        kind: media_kind(mime_type),
+        rtp_mapping: Box::new(fbs::ProducerRtpMapping {
+            codecs: mapped_payload_types
+                .into_iter()
+                .map(
+                    |(payload_type, mapped_payload_type)| fbs::ProducerRtpCodecMapping {
+                        payload_type,
+                        mapped_payload_type,
+                    },
+                )
+                .collect(),
+            encodings: encodings
+                .iter()
+                .zip(mapped_ssrcs(encodings.len()))
+                .map(|(encoding, mapped_ssrc)| fbs::ProducerRtpEncodingMapping {
+                    rid: encoding.rid.clone(),
+                    ssrc: encoding.ssrc,
+                    mapped_ssrc,
+                })
+                .collect(),
+        }),
+        rtp_parameters: Box::new(RtpParameters {
+            mid: Some("mid".to_owned()),
+            codecs: codecs(mime_type, PAYLOAD_TYPE, RTX_PAYLOAD_TYPE),
+            header_extensions: header_extensions(
+                EXTENSIONS
+                    .iter()
+                    .map(|(uri, _)| *uri)
+                    .chain([Uri::RtpStreamId])
+                    .map(|uri| (uri, received_id(uri))),
+            ),
+            encodings,
+            rtcp: rtcp_parameters(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Consumer of 'producer', which has the given number of encodings, whose id is 'consumer'.
+fn consume_request(mime_type: &str, num_encodings: usize) -> fbs::TransportConsumeRequest {
+    let scalability_mode = Some(format!("L{num_encodings}T3"));
+
+    fbs::TransportConsumeRequest {
+        consumer_id: "consumer".to_owned(),
+        producer_id: "producer".to_owned(),
+        kind: media_kind(mime_type),
+        rtp_parameters: Box::new(RtpParameters {
+            mid: Some("7".to_owned()),
+            codecs: codecs(mime_type, MAPPED_PAYLOAD_TYPE, MAPPED_RTX_PAYLOAD_TYPE),
+            header_extensions: header_extensions(EXTENSIONS),
+            encodings: vec![RtpEncodingParameters {
+                scalability_mode,
+                ..encoding(CONSUMER_SSRC)
+            }],
+            rtcp: rtcp_parameters(),
+            ..Default::default()
+        }),
+        type_: RtpParametersType::Simple,
+        consumable_rtp_encodings: mapped_ssrcs(num_encodings).map(encoding).collect(),
+        ..Default::default()
+    }
+}
+
+/// VP9 payload with whole frames of the lowest spatial layer.
+fn vp9(is_key_frame: bool, temporal_layer: u8) -> [u8; 4] {
+    [
+        if is_key_frame { 0x2C } else { 0x6C },
+        temporal_layer << 5 | 0x10,
+        0,
+        0,
+    ]
+}
+
+/// VP8 payload whose temporal layer is 0.
+fn vp8(is_key_frame: bool) -> [u8; 4] {
+    [0x90, 0x20, 0x20, u8::from(!is_key_frame)]
+}
+
+fn packet(ssrc: u32, seq: u16, payload: &[u8]) -> Packet {
+    let mut packet = Packet::new();
+
+    packet.set_payload_type(PAYLOAD_TYPE);
+    packet.set_ssrc(ssrc);
+    packet.set_sequence_number(seq);
+    packet.set_timestamp(90_000);
+    assert!(packet.set_payload(payload));
+    packet
+}
+
+fn with_payload_type(mut packet: Packet, payload_type: u8) -> Packet {
+    packet.set_payload_type(payload_type);
+    packet
+}
+
+fn with_extensions(mut packet: Packet, extensions: &[(Uri, &[u8])]) -> Packet {
+    let extensions: Vec<_> = extensions
+        .iter()
+        .map(|(uri, value)| Extension {
+            uri: *uri,
+            id: received_id(*uri),
+            value,
+        })
+        .collect();
+
+    assert!(packet.set_extensions(&extensions));
+    packet
+}
+
+/// RTX packet that retransmits the given one.
+fn rtx(packet: &Packet, seq: u16) -> Packet {
+    let mut packet = packet.clone();
+
+    assert!(packet.rtx_encode(RTX_PAYLOAD_TYPE, RTX_SSRC, seq));
+    packet
+}
+
+#[test]
+fn wrong_producers_are_rejected() {
+    type Modify = fn(&mut fbs::TransportProduceRequest);
+
+    let cases: [(&str, usize, Modify, &str); 8] = [
+        (
+            "audio/opus",
+            2,
+            |_| {},
+            "audio/opus codec not supported for simulcast",
+        ),
+        (
+            "audio/opus",
+            1,
+            |request| {
+                request.rtp_parameters.encodings[0].scalability_mode = Some("L1T3".to_owned());
+            },
+            "invalid RTP parameters",
+        ),
+        (
+            "video/VP8",
+            2,
+            |request| request.rtp_mapping.encodings[1].ssrc = None,
+            "wrong entry in rtpMapping.encodings (missing ssrc or rid)",
+        ),
+        (
+            "video/VP8",
+            1,
+            |request| {
+                request.rtp_mapping.encodings[0].ssrc = None;
+                request.rtp_parameters.mid = None;
+            },
+            "wrong entry in rtpMapping.encodings (missing ssrc or rid, or rtpParameters.mid)",
+        ),
+        (
+            "video/VP8",
+            1,
+            |request| request.rtp_mapping.encodings[0].mapped_ssrc = 0,
+            "wrong entry in rtpMapping.encodings (missing mappedSsrc)",
+        ),
+        (
+            "video/VP8",
+            2,
+            |request| {
+                request.rtp_mapping.encodings.pop();
+            },
+            "rtpParameters.encodings size does not match rtpMapping.encodings size",
+        ),
+        (
+            "video/VP8",
+            1,
+            |request| request.rtp_parameters.encodings.clear(),
+            "empty encodings",
+        ),
+        (
+            "video/VP8",
+            2,
+            |request| request.rtp_parameters.encodings[1].ssrc = Some(SSRC),
+            "ssrc already exists in RTP listener [ssrc:1000]",
+        ),
+    ];
+    let mut tester = Tester::new();
+
+    for (mime_type, num_encodings, modify, error) in cases {
+        let mut request = produce_request(mime_type, encodings(num_encodings));
+
+        modify(&mut request);
+        assert_eq!(
+            tester.request_error("send", Body::TransportProduce(Box::new(request))),
+            error
+        );
+        // Nothing of it remains.
+        assert_eq!(tester.entity("producer"), None);
+    }
+
+    let request = produce_request("video/VP8", encodings(1));
+
+    tester.produce(request.clone());
+    assert_eq!(
+        tester.request_error("send", Body::TransportProduce(Box::new(request))),
+        "a Producer with same producerId already exists [method:transport.produce]"
+    );
+}
+
+#[test]
+fn wrong_consumers_are_rejected() {
+    type Modify = fn(&mut fbs::TransportConsumeRequest);
+
+    let cases: [(Modify, &str); 12] = [
+        (
+            |request| request.producer_id = "foo".to_owned(),
+            "Producer not found [producerId:foo]",
+        ),
+        (
+            |request| request.rtp_parameters.mid = Some("123456789".to_owned()),
+            "rtpParameters.mid too long [len:9, max len:8]",
+        ),
+        (
+            |request| request.rtp_parameters.encodings[0].ssrc = None,
+            "invalid encoding in rtpParameters (missing ssrc)",
+        ),
+        (
+            |request| {
+                request.rtp_parameters.encodings[0].rtx =
+                    Some(Box::new(RtpRtxParameters { ssrc: 0 }));
+            },
+            "invalid encoding in rtpParameters (missing rtx.ssrc)",
+        ),
+        (
+            |request| request.rtp_parameters.encodings = vec![encoding(7000), encoding(8000)],
+            "rtpParameters.encodings must have a single encoding in non pipe Consumer",
+        ),
+        (
+            |request| request.consumable_rtp_encodings[1].ssrc = None,
+            "wrong encoding in consumableRtpEncodings (missing ssrc)",
+        ),
+        (
+            |request| request.consumable_rtp_encodings.clear(),
+            "empty consumableRtpEncodings",
+        ),
+        (
+            |request| {
+                request.consumable_rtp_encodings.pop();
+            },
+            "number of consumableRtpEncodings and Producer encodings do not match",
+        ),
+        (
+            |request| request.consumable_rtp_encodings[1].ssrc = Some(1),
+            "SSRC in consumableRtpEncodings is not a mapped SSRC of the Producer [ssrc:1]",
+        ),
+        (
+            |request| request.type_ = RtpParametersType::Pipe,
+            "number of rtpParameters.encodings and consumableRtpEncodings do not match",
+        ),
+        (
+            |request| {
+                request.rtp_parameters.encodings[0].scalability_mode = Some("L3T3".to_owned());
+            },
+            "encoding.spatialLayers does not match number of consumableRtpEncodings",
+        ),
+        (
+            |request| request.rtp_parameters.codecs = vec![codec("audio/opus", 110)],
+            "audio/opus codec not supported for simulcast",
+        ),
+    ];
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request("video/VP8", encodings(2)));
+
+    for (modify, error) in cases {
+        let mut request = consume_request("video/VP8", 2);
+
+        modify(&mut request);
+        assert_eq!(
+            tester.request_error("recv", Body::TransportConsume(Box::new(request))),
+            error
+        );
+        assert_eq!(tester.entity("consumer"), None);
+    }
+
+    let request = consume_request("video/VP8", 2);
+
+    tester.consume(request.clone());
+    assert_eq!(
+        tester.request_error("recv", Body::TransportConsume(Box::new(request))),
+        "a Consumer with same consumerId already exists [method:transport.consume]"
+    );
+}
+
+#[test]
+fn streams_are_found_by_ssrc() {
+    let mut tester = Tester::with_consumer("video/VP8");
+    let media = packet(SSRC, 10, &vp8(true));
+
+    // The media stream does not exist yet, and the payload type is not the one of its codec.
+    tester.receive(&rtx(&media, 1));
+    tester.receive(&with_payload_type(media.clone(), 99));
+    assert_eq!(tester.events(), NOTHING);
+    tester.receive(&media);
+    assert_eq!(
+        tester.events(),
+        ["producer score 0:1000:10", "consumer score 10/10 [10]"]
+    );
+    tester.receive(&packet(SSRC, 12, &vp8(false)));
+    tester.receive(&rtx(&packet(SSRC, 11, &vp8(false)), 1));
+
+    let packets = tester.take().packets;
+
+    assert_eq!(packets.len(), 2);
+    assert_eq!(
+        packets[1].sequence_number(),
+        packets[0].sequence_number().wrapping_sub(1)
+    );
+    assert_eq!(packets[1].payload_type(), MAPPED_PAYLOAD_TYPE);
+    assert_eq!(packets[1].payload(), vp8(false));
+}
+
+#[test]
+fn streams_are_found_by_rid() {
+    let rid_encoding = |rid: &str| RtpEncodingParameters {
+        rid: Some(rid.to_owned()),
+        ..Default::default()
+    };
+    let received = |ssrc, rid: &str| {
+        with_extensions(
+            packet(ssrc, 1, &vp8(true)),
+            &[(Uri::Mid, b"mid"), (Uri::RtpStreamId, rid.as_bytes())],
+        )
+    };
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request(
+        "video/VP8",
+        vec![rid_encoding("r0"), rid_encoding("r1")],
+    ));
+    tester.receive(&received(1, "r1"));
+    assert_eq!(tester.events(), ["producer score 1:1r1:10"]);
+    tester.receive(&received(2, "r0"));
+    assert_eq!(tester.events(), ["producer score 0:2r0:10 1:1r1:10"]);
+    // An unknown RID, and other SSRC for an encoding that already has a stream.
+    tester.receive(&received(3, "r2"));
+    tester.receive(&received(4, "r1"));
+    assert_eq!(tester.events(), NOTHING);
+
+    // SSRCs that end up having no stream are forgotten.
+    let listener = &tester.router.transports[tester.transport("send")].rtp_listener;
+
+    assert_eq!(
+        [1, 2, 3, 4].map(|ssrc| listener.producer_for_ssrc(ssrc).is_some()),
+        [true, true, false, false]
+    );
+}
+
+#[test]
+fn single_encoding_without_ssrc_nor_rid() {
+    let received = |ssrc| with_extensions(packet(ssrc, 1, &vp8(true)), &[(Uri::Mid, b"mid")]);
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request(
+        "video/VP8",
+        vec![RtpEncodingParameters::default()],
+    ));
+    tester.receive(&received(5));
+    assert_eq!(tester.events(), ["producer score 0:5:10"]);
+    tester.receive(&received(6));
+    assert_eq!(tester.events(), NOTHING);
+}
+
+#[test]
+fn key_frames_are_requested_when_needed() {
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request("video/VP8", encodings(1)));
+    // The first packets were lost.
+    tester.receive(&packet(SSRC, 10, &vp8(false)));
+    assert_eq!(
+        tester.events(),
+        ["producer score 0:1000:10", "send rtcp PLI 1000"]
+    );
+    // It is not requested again while there is one pending.
+    tester.consume(consume_request("video/VP8", 1));
+    assert_eq!(tester.events(), NOTHING);
+    tester.receive(&packet(SSRC, 11, &vp8(true)));
+    tester.request_key_frame();
+    assert_eq!(tester.events(), ["send rtcp PLI 1000"]);
+    tester.receive(&packet(SSRC, 12, &vp8(true)));
+    // Requested by the remote side.
+    tester.receive_rtcp(
+        "recv",
+        rtcp::Pli {
+            sender_ssrc: 0,
+            media_ssrc: CONSUMER_SSRC,
+        },
+    );
+    assert_eq!(tester.events(), ["send rtcp PLI 1000"]);
+    tester.receive(&packet(SSRC, 13, &vp8(true)));
+
+    // Not while paused, but always once resumed even if the Consumer has just done it.
+    tester.set_producer_paused(true);
+    tester.request_key_frame();
+    assert_eq!(tester.events(), ["consumer producer pause"]);
+    tester.set_producer_paused(false);
+
+    assert_eq!(
+        tester.events(),
+        [
+            "consumer producer resume",
+            "send rtcp PLI 1000",
+            "send rtcp PLI 1000",
+        ]
+    );
+}
+
+#[test]
+fn the_first_key_frame_needs_no_request() {
+    let mut tester = Tester::with_consumer("video/VP8");
+
+    tester.receive(&packet(SSRC, 10, &vp8(true)));
+
+    let output = tester.take();
+
+    assert_eq!(output.packets.len(), 1);
+    assert!(!output.events.iter().any(|event| event.contains("PLI")));
+}
+
+#[test]
+fn video_packets_are_mangled() {
+    let mut tester = Tester::with_consumer("video/VP8");
+
+    tester.receive(&with_extensions(
+        packet(SSRC, 10, &vp8(true)),
+        &[
+            (Uri::Mid, b"mid"),
+            (Uri::AbsSendTime, &[1, 2, 3]),
+            (Uri::TransportWideCc01, &[4, 5]),
+            (Uri::SsrcAudioLevel, &[6]),
+            (Uri::VideoOrientation, &[0b1101]),
+            (Uri::AbsCaptureTime, &[1, 2, 3, 4, 5, 6, 7, 8]),
+            (Uri::PlayoutDelay, &[7, 8, 9]),
+            (Uri::MediasoupPacketId, &[1, 1, 1, 1]),
+        ],
+    ));
+
+    let output = tester.take();
+    let sent = &output.packets[0];
+
+    assert_eq!(sent.payload_type(), MAPPED_PAYLOAD_TYPE);
+    assert_eq!(sent.ssrc(), CONSUMER_SSRC);
+    assert_eq!(sent.timestamp(), 90_000);
+    assert_eq!(sent.payload(), vp8(true));
+
+    for (uri, id) in EXTENSIONS {
+        let expected: Option<&[u8]> = match uri {
+            Uri::Mid => Some(b"7"),
+            // Written by the Transport if needed.
+            Uri::AbsSendTime => Some(&[0; 3]),
+            Uri::TransportWideCc01 => Some(&[0; 2]),
+            Uri::VideoOrientation => Some(&[0b1101]),
+            // The offset between clocks is not known yet.
+            Uri::AbsCaptureTime => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0]),
+            Uri::PlayoutDelay => Some(&[7, 8, 9]),
+            Uri::MediasoupPacketId => Some(&[1, 1, 1, 1]),
+            _ => None,
+        };
+
+        assert_eq!(sent.extension(id), expected, "{uri:?}");
+    }
+
+    assert!(output
+        .events
+        .contains(&"producer orientation true true 90".to_owned()));
+
+    // It is only notified if it changes.
+    for (seq, orientation, expected) in [
+        (11, Some(0b1101), None),
+        (12, None, None),
+        (
+            13,
+            Some(0b0010),
+            Some("producer orientation false false 180"),
+        ),
+    ] {
+        let value = [orientation.unwrap_or_default()];
+        let extensions: &[(Uri, &[u8])] = &[(Uri::VideoOrientation, &value)];
+        let num = usize::from(orientation.is_some());
+
+        tester.receive(&with_extensions(
+            packet(SSRC, seq, &vp8(false)),
+            &extensions[..num],
+        ));
+        assert_eq!(tester.events(), Vec::from_iter(expected));
+    }
+}
+
+#[test]
+fn audio_packets_are_mangled() {
+    let mut tester = Tester::new();
+    let mut request = produce_request("audio/opus", encodings(1));
+
+    request.enable_mediasoup_packet_id_header_extension = true;
+    tester.produce(request);
+    tester.consume(consume_request("audio/opus", 1));
+
+    for seq in [1, 2] {
+        tester.receive(&with_extensions(
+            packet(SSRC, seq, &[1, 2, 3, 4]),
+            &[
+                (Uri::SsrcAudioLevel, &[0x85]),
+                (Uri::AbsSendTime, &[1, 2, 3]),
+                (Uri::VideoOrientation, &[1]),
+                // Its length is wrong.
+                (Uri::AbsCaptureTime, &[1, 2, 3]),
+            ],
+        ));
+    }
+
+    let packets = tester.take().packets;
+
+    // NOTE: Tests that run at the same time may use ids too.
+    assert!(packets.iter().all(|packet| packet
+        .extension(mapped_extension_id::MEDIASOUP_PACKET_ID)
+        .is_some_and(|value| value.len() == 4)));
+    assert_eq!(
+        packets[0].extension(mapped_extension_id::SSRC_AUDIO_LEVEL),
+        Some(&[0x85][..])
+    );
+
+    for id in [
+        mapped_extension_id::ABS_SEND_TIME,
+        mapped_extension_id::VIDEO_ORIENTATION,
+        mapped_extension_id::ABS_CAPTURE_TIME,
+    ] {
+        assert_eq!(packets[0].extension(id), None);
+    }
+}
+
+#[test]
+fn packets_that_cannot_be_forwarded_are_discarded() {
+    let mut tester = Tester::new();
+    let mut request = produce_request("video/VP8", encodings(1));
+
+    // Its payload type has no mapping.
+    request.rtp_mapping.codecs.remove(0);
+    tester.produce(request);
+    tester.consume(consume_request("video/VP8", 1));
+    tester.receive(&packet(SSRC, 1, &vp8(true)));
+    tester.verify_sent(None, 0);
+
+    // It would be longer than what receivers accept once RTX encoded and protected.
+    for (len, num_sent) in [(1900, 1), (2020, 0)] {
+        let mut payload = vec![0; len];
+        let mut tester = Tester::with_consumer("video/VP8");
+
+        payload[..4].copy_from_slice(&vp8(true));
+        tester.receive(&packet(SSRC, 1, &payload));
+        tester.verify_sent(None, num_sent);
+    }
+}
+
+#[test]
+fn audio_packets_that_are_not_sent_leave_no_gaps() {
+    let mut tester = Tester::with_consumer("audio/opus");
+    let payload = [0xFF; 4];
+
+    // The Consumer is not active.
+    tester.set_consumer_paused(true);
+    tester.receive(&packet(SSRC, 1, &payload));
+    tester.verify_sent(None, 0);
+    tester.set_consumer_paused(false);
+
+    for seq in 2..=4 {
+        tester.receive(&packet(SSRC, seq, &payload));
+    }
+
+    let last = tester.verify_sent(None, 3);
+
+    // It has no payload.
+    tester.receive(&packet(SSRC, 5, &[]));
+    tester.verify_sent(last, 0);
+    tester.receive(&packet(SSRC, 6, &payload));
+    tester.verify_sent(last, 1);
+}
+
+#[test]
+fn unsupported_payload_types_are_not_sent() {
+    let mut tester = Tester::new();
+    let mut request = produce_request("audio/opus", encodings(1));
+
+    // NOTE: The Producer maps the payload type to one that the Consumer does not have.
+    request.rtp_mapping.codecs[0].mapped_payload_type = 112;
+    tester.produce(request);
+    tester.consume(consume_request("audio/opus", 1));
+    tester.receive(&packet(SSRC, 1, &[0xFF; 4]));
+    tester.verify_sent(None, 0);
+}
+
+/// NOTE: The Producer discards duplicated packets, so the Consumer is given them here.
+#[test]
+fn already_dropped_sequence_numbers_are_not_sent() {
+    let mut tester = Tester::with_consumer("audio/opus");
+    let send = |tester: &mut Tester, seq, payload_type| {
+        let mut packet = packet(MAPPED_SSRC, seq, &[0xFF; 4]);
+
+        packet.set_payload_type(payload_type);
+
+        let Some(RouterEntity::Producer(key)) = tester.entity("producer") else {
+            panic!("no Producer");
+        };
+
+        tester.router.forward_rtp_packet(key, packet, tester.now_us);
+    };
+
+    tester.receive(&packet(SSRC, 1, &[0xFF; 4]));
+
+    for seq in 2..=3 {
+        send(&mut tester, seq, MAPPED_PAYLOAD_TYPE);
+    }
+
+    let last = tester.verify_sent(None, 3);
+
+    send(&mut tester, 4, MAPPED_PAYLOAD_TYPE + 5);
+    send(&mut tester, 4, MAPPED_PAYLOAD_TYPE);
+    tester.verify_sent(last, 0);
+    send(&mut tester, 5, MAPPED_PAYLOAD_TYPE);
+    tester.verify_sent(last, 1);
+}
+
+#[test]
+fn packets_previous_to_the_key_frame_are_sent_after_it() {
+    let mut tester = Tester::with_consumer("video/VP8");
+
+    tester.receive(&packet(SSRC, 65_533, &vp8(true)));
+    tester.receive(&packet(SSRC, 65_534, &vp8(false)));
+
+    let last = tester.verify_sent(None, 2);
+
+    tester.set_consumer_paused(true);
+    tester.set_consumer_paused(false);
+
+    // They wait for the key frame, which comes right before the last one across the wrap.
+    for seq in [65_534, 0] {
+        tester.receive(&packet(SSRC, seq, &vp8(false)));
+    }
+
+    tester.verify_sent(last, 0);
+    tester.receive(&packet(SSRC, 65_535, &vp8(true)));
+
+    let last = tester.verify_sent(last, 2);
+
+    // They were not kept.
+    tester.receive(&packet(SSRC, 1, &vp8(true)));
+    tester.verify_sent(last, 1);
+}
+
+/// NOTE: In the C++ worker the packets that wait for the key frame have the MID of the first Consumer
+/// that kept them.
+#[test]
+fn every_consumer_has_its_own_mid() {
+    let mut tester = Tester::with_consumer("video/VP8");
+    let mut request = consume_request("video/VP8", 1);
+
+    request.consumer_id = "other".to_owned();
+    request.rtp_parameters.mid = Some("8".to_owned());
+    request.rtp_parameters.encodings = vec![encoding(8000)];
+    tester.consume(request);
+
+    for (seq, is_key_frame) in [(2, false), (1, true), (3, false)] {
+        tester.receive(&packet(SSRC, seq, &vp8(is_key_frame)));
+    }
+
+    let packets = tester.take().packets;
+
+    assert_eq!(packets.len(), 6);
+
+    for packet in packets {
+        let expected: &[u8] = if packet.ssrc() == CONSUMER_SSRC {
+            b"7"
+        } else {
+            b"8"
+        };
+
+        assert_eq!(packet.extension(mapped_extension_id::MID), Some(expected));
+    }
+}
+
+#[test]
+fn sync_survives_a_key_frame_dropped_because_of_its_layers() {
+    let mut tester = Tester::new();
+    let mut request = consume_request("video/VP9", 1);
+
+    request.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+        spatial_layer: 0,
+        temporal_layer: Some(0),
+    }));
+    tester.produce(produce_request("video/VP9", encodings(1)));
+
+    // The Consumer needs that the layer is being received.
+    for seq in 901..=1000 {
+        tester.receive(&packet(SSRC, seq, &vp9(seq == 901, 0)));
+        tester.now_us += 1000;
+    }
+
+    let scalability_mode = Some("L1T3".to_owned());
+
+    request.consumable_rtp_encodings[0].scalability_mode = scalability_mode;
+    tester.consume(request);
+    tester.take();
+
+    for seq in 1001..=1003 {
+        tester.receive(&packet(SSRC, seq, &vp9(seq == 1001, 0)));
+    }
+
+    let last = tester.verify_sent(None, 3);
+
+    tester.set_consumer_paused(true);
+    tester.set_consumer_paused(false);
+    tester.receive(&packet(SSRC, 1004, &vp9(false, 0)));
+    // That temporal layer does not exist.
+    tester.receive(&packet(SSRC, 1005, &vp9(true, 3)));
+    tester.verify_sent(last, 0);
+    tester.receive(&packet(SSRC, 1006, &vp9(true, 0)));
+    tester.verify_sent(last, 1);
+}
+
+#[test]
+fn nothing_is_sent_while_the_producer_is_paused() {
+    let mut tester = Tester::with_consumer("video/VP8");
+
+    tester.receive(&packet(SSRC, 1, &vp8(true)));
+
+    let last = tester.verify_sent(None, 1);
+
+    tester.set_producer_paused(true);
+    tester.receive(&packet(SSRC, 2, &vp8(true)));
+
+    let output = tester.take();
+
+    assert_eq!(output.packets.len(), 0);
+    assert_eq!(output.events, ["consumer producer pause"]);
+    tester.set_producer_paused(false);
+    tester.receive(&packet(SSRC, 3, &vp8(true)));
+    tester.verify_sent(last, 1);
+}
+
+#[test]
+fn lost_packets_are_retransmitted() {
+    let mut tester = Tester::with_consumer("video/VP8");
+
+    for (seq, is_key_frame) in [(1, true), (2, false)] {
+        tester.receive(&packet(SSRC, seq, &vp8(is_key_frame)));
+    }
+
+    let sent = tester.take().packets;
+
+    tester
+        .request(
+            "consumer",
+            Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
+                events: vec![
+                    consumer_types::TraceEventType::Nack,
+                    consumer_types::TraceEventType::Rtp,
+                ],
+            })),
+        )
+        .unwrap();
+    tester.receive_rtcp(
+        "recv",
+        rtcp::Nack {
+            sender_ssrc: 0,
+            media_ssrc: CONSUMER_SSRC,
+            items: vec![rtcp::NackItem {
+                packet_id: sent[0].sequence_number(),
+                lost_packet_bitmask: 1,
+            }],
+        },
+    );
+
+    let output = tester.take();
+
+    assert_eq!(
+        output.events,
+        [
+            "consumer trace Nack DirectionIn",
+            "consumer trace Rtp DirectionOut 7001 rtx:true",
+            "consumer trace Rtp DirectionOut 7001 rtx:true",
+        ]
+    );
+    assert_eq!(output.packets.len(), 2);
+
+    for (mut packet, original) in output.packets.into_iter().zip(&sent) {
+        assert_eq!(packet.payload_type(), MAPPED_RTX_PAYLOAD_TYPE);
+        assert_eq!(packet.ssrc(), CONSUMER_RTX_SSRC);
+        assert!(packet.rtx_decode(MAPPED_PAYLOAD_TYPE, CONSUMER_SSRC));
+        assert_eq!(packet.data(), original.data());
+    }
+}
+
+#[test]
+fn traces() {
+    use consumer_types::TraceEventType as ConsumerType;
+    use producer_types::TraceEventType as ProducerType;
+
+    let mut tester = Tester::with_consumer("video/VP8");
+
+    tester.receive(&packet(SSRC, 1, &vp8(true)));
+    tester
+        .request(
+            "producer",
+            Body::ProducerEnableTraceEvent(Box::new(fbs::ProducerEnableTraceEventRequest {
+                events: vec![
+                    ProducerType::Keyframe,
+                    ProducerType::Rtp,
+                    ProducerType::Pli,
+                    ProducerType::Sr,
+                    ProducerType::Nack,
+                ],
+            })),
+        )
+        .unwrap();
+    tester
+        .request(
+            "consumer",
+            Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
+                events: vec![
+                    ConsumerType::Keyframe,
+                    ConsumerType::Rtp,
+                    ConsumerType::Pli,
+                    ConsumerType::Fir,
+                ],
+            })),
+        )
+        .unwrap();
+    tester.take();
+    tester.receive(&packet(SSRC, 2, &vp8(true)));
+    tester.receive(&packet(SSRC, 3, &vp8(false)));
+    assert_eq!(
+        tester.events(),
+        [
+            "producer trace Keyframe DirectionIn 1000 rtx:false",
+            "consumer trace Keyframe DirectionOut 7000 rtx:false",
+            "producer trace Rtp DirectionIn 1000 rtx:false",
+            "consumer trace Rtp DirectionOut 7000 rtx:false",
+        ]
+    );
+    tester.receive_rtcp(
+        "recv",
+        rtcp::Pli {
+            sender_ssrc: 0,
+            media_ssrc: CONSUMER_SSRC,
+        },
+    );
+    assert_eq!(
+        tester.events(),
+        [
+            "consumer trace Pli DirectionIn 7000",
+            "producer trace Pli DirectionOut 1000",
+            "send rtcp PLI 1000",
+        ]
+    );
+    tester.receive_rtcp(
+        "recv",
+        rtcp::Fir {
+            sender_ssrc: 0,
+            media_ssrc: 0,
+            items: vec![rtcp::FirItem {
+                ssrc: CONSUMER_SSRC,
+                sequence_number: 1,
+            }],
+        },
+    );
+    assert_eq!(tester.events(), ["consumer trace Fir DirectionIn 7000"]);
+    tester.receive_rtcp(
+        "send",
+        rtcp::SenderReport {
+            ssrc: SSRC,
+            ntp: Ntp::from_time_us(1_000_000),
+            rtp_timestamp: 90_000,
+            packet_count: 3,
+            octet_count: 12,
+            report_blocks: Vec::new(),
+        },
+    );
+    assert_eq!(tester.events(), ["producer trace Sr DirectionIn 1000 3"]);
+}
+
+/// The header extensions written by the Transport are also traced.
+#[test]
+fn traced_packets_are_the_sent_ones() {
+    let mut tester = Tester::new();
+    let mut request = consume_request("video/VP8", 1);
+
+    // There is no bandwidth estimation in DirectTransports.
+    tester
+        .request(
+            "router",
+            Body::RouterCreatePlainTransport(Box::new(fbs::RouterCreatePlainTransportRequest {
+                transport_id: "plain".to_owned(),
+                options: Box::new(fbs::PlainTransportOptions {
+                    listen_info: Box::new(fbs::transport_types::ListenInfo {
+                        ip: "127.0.0.1".to_owned(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            })),
+        )
+        .unwrap();
+    tester
+        .request(
+            "plain",
+            Body::PlainTransportConnect(Box::new(fbs::PlainTransportConnectRequest {
+                ip: Some("127.0.0.1".to_owned()),
+                port: Some(9),
+                ..Default::default()
+            })),
+        )
+        .unwrap();
+
+    request.rtp_parameters.codecs[0]
+        .rtcp_feedback
+        .get_or_insert_default()
+        .push(RtcpFeedback {
+            type_: "transport-cc".to_owned(),
+            parameter: None,
+        });
+    tester.produce(produce_request("video/VP8", encodings(1)));
+    tester
+        .request("plain", Body::TransportConsume(Box::new(request)))
+        .unwrap();
+    tester
+        .request(
+            "consumer",
+            Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
+                events: vec![consumer_types::TraceEventType::Rtp],
+            })),
+        )
+        .unwrap();
+
+    for seq in 1..=3 {
+        tester.receive(&packet(SSRC, seq, &vp8(seq == 1)));
+    }
+
+    let wide_seqs = tester.take().traced_wide_seqs;
+
+    assert_eq!(wide_seqs.len(), 3);
+    assert_eq!(wide_seqs[2], wide_seqs[0] + 2);
+}
+
+#[test]
+fn simulcast_layers() {
+    let set_preferred_layers = |tester: &mut Tester, spatial_layer, temporal_layer| {
+        tester
+            .request(
+                "consumer",
+                Body::ConsumerSetPreferredLayers(Box::new(
+                    fbs::ConsumerSetPreferredLayersRequest {
+                        preferred_layers: Box::new(fbs::ConsumerLayers {
+                            spatial_layer,
+                            temporal_layer,
+                        }),
+                    },
+                )),
+            )
+            .unwrap();
+    };
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request("video/VP8", encodings(2)));
+
+    let mut request = consume_request("video/VP8", 2);
+
+    request.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+        spatial_layer: 0,
+        temporal_layer: Some(7),
+    }));
+    tester.take();
+    tester.consume(request);
+
+    let response = tester.take().responses.pop();
+
+    assert_eq!(
+        response,
+        Some(ChannelRequestResponseBody::TransportConsumeResponse(
+            Box::new(fbs::TransportConsumeResponse {
+                paused: false,
+                producer_paused: false,
+                score: Box::new(fbs::ConsumerScore {
+                    score: 10,
+                    producer_score: 0,
+                    producer_scores: vec![0, 0],
+                }),
+                // Limited to the existing ones.
+                preferred_layers: Some(Box::new(fbs::ConsumerLayers {
+                    spatial_layer: 0,
+                    temporal_layer: Some(2),
+                })),
+            })
+        ))
+    );
+
+    for (index, ssrc) in [SSRC, SSRC + 10].into_iter().enumerate() {
+        tester.receive(&packet(ssrc, 1, &vp8(true)));
+        tester.now_us += 1000;
+        tester.receive(&packet(ssrc, 2, &vp8(false)));
+
+        let output = tester.take();
+
+        assert_eq!(output.packets.len(), if index == 0 { 2 } else { 0 });
+        assert_eq!(
+            output
+                .events
+                .iter()
+                .any(|event| event == "consumer layers 0:0"),
+            index == 0
+        );
+    }
+
+    // The highest temporal layer is the default one.
+    for (spatial_layer, temporal_layer, expected) in [
+        (9, None, (1, 2)),
+        (0, Some(1), (0, 1)),
+        (1, Some(5), (1, 2)),
+    ] {
+        set_preferred_layers(&mut tester, spatial_layer, temporal_layer);
+
+        let response = tester.take().responses.pop();
+
+        assert_eq!(
+            response,
+            Some(
+                ChannelRequestResponseBody::ConsumerSetPreferredLayersResponse(Box::new(
+                    fbs::ConsumerSetPreferredLayersResponse {
+                        preferred_layers: Some(Box::new(fbs::ConsumerLayers {
+                            spatial_layer: expected.0,
+                            temporal_layer: Some(expected.1),
+                        })),
+                    }
+                ))
+            )
+        );
+    }
+
+    tester.set_consumer_paused(true);
+    assert_eq!(tester.events(), ["consumer layers none"]);
+}
+
+#[test]
+fn priority() {
+    let body = |priority| {
+        Body::ConsumerSetPriority(Box::new(fbs::ConsumerSetPriorityRequest { priority }))
+    };
+    let mut tester = Tester::with_consumer("audio/opus");
+
+    assert_eq!(
+        tester.request_error("consumer", body(0)),
+        "wrong priority (must be higher than 0)"
+    );
+    tester.request("consumer", body(7)).unwrap();
+    assert_eq!(
+        tester.take().responses,
+        [ChannelRequestResponseBody::ConsumerSetPriorityResponse(
+            Box::new(fbs::ConsumerSetPriorityResponse { priority: 7 })
+        )]
+    );
+}
+
+#[test]
+fn pipe_consumers_send_every_stream() {
+    let mut tester = Tester::new();
+    let mut request = consume_request("video/VP8", 2);
+
+    request.type_ = RtpParametersType::Pipe;
+    request.rtp_parameters.encodings = vec![encoding(7000), encoding(7010)];
+    tester.produce(produce_request("video/VP8", encodings(2)));
+    tester.consume(request);
+
+    for (ssrc, expected) in [(SSRC, 7000), (SSRC + 10, 7010), (SSRC, 7000)] {
+        tester.receive(&packet(ssrc, tester.now_us as u16, &vp8(true)));
+        tester.now_us += 1;
+
+        let output = tester.take();
+
+        assert_eq!(output.packets[0].ssrc(), expected);
+        // Their score is hardcoded.
+        assert!(!output.events.iter().any(|event| event.contains("consumer")));
+    }
+}
+
+#[test]
+fn closing_a_producer_closes_its_consumers() {
+    let mut tester = Tester::with_consumer("video/VP8");
+
+    tester.receive(&packet(SSRC, 1, &vp8(true)));
+    tester.take();
+    tester
+        .request(
+            "send",
+            Body::TransportCloseProducer(Box::new(fbs::TransportCloseProducerRequest {
+                producer_id: "producer".to_owned(),
+            })),
+        )
+        .unwrap();
+    assert_eq!(tester.events(), ["consumer producer close"]);
+    assert_eq!(tester.entity("producer"), None);
+    assert_eq!(tester.entity("consumer"), None);
+    // Its ids and SSRCs can be used again.
+    tester.produce(produce_request("video/VP8", encodings(1)));
+    tester.consume(consume_request("video/VP8", 1));
+    tester.receive(&packet(SSRC, 1, &vp8(true)));
+    tester.verify_sent(None, 1);
+}
+
+#[test]
+fn periodic_rtcp() {
+    let mut tester = Tester::with_consumer("video/VP8");
+
+    for seq in 1..=3 {
+        tester.receive(&packet(SSRC, seq, &vp8(seq == 1)));
+    }
+
+    tester.take();
+    tester.now_us += 1_600_000;
+
+    for (transport, expected) in [
+        ("recv", "recv rtcp SR 7000 3"),
+        ("send", "send rtcp RR [1000]"),
+    ] {
+        let entity = tester.entity(transport).unwrap();
+
+        tester.router.handle_entity_timeout(entity, tester.now_us);
+
+        let events = tester.events();
+
+        assert!(events.contains(&expected.to_owned()), "{events:?}");
+        // It is not its time yet.
+        tester.router.handle_entity_timeout(entity, tester.now_us);
+        assert_eq!(tester.events(), NOTHING);
+    }
+}
