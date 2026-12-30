@@ -4,7 +4,6 @@
 #include "RTC/SCTP/packet/Chunk.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
-#include "Utils.hpp"
 #include "RTC/SCTP/packet/errorCauses/CookieReceivedWhileShuttingDownErrorCause.hpp"
 #include "RTC/SCTP/packet/errorCauses/InvalidMandatoryParameterErrorCause.hpp"
 #include "RTC/SCTP/packet/errorCauses/InvalidStreamIdentifierErrorCause.hpp"
@@ -36,38 +35,12 @@
 #include "RTC/SCTP/packet/parameters/UnknownParameter.hpp"
 #include "RTC/SCTP/packet/parameters/UnrecognizedParameterParameter.hpp"
 #include "RTC/SCTP/packet/parameters/ZeroChecksumAcceptableParameter.hpp"
+#include "Utils.hpp"
 
 namespace RTC
 {
 	namespace SCTP
 	{
-		/* Class variables. */
-
-		// clang-format off
-		std::unordered_map<Chunk::ChunkType, std::string> Chunk::chunkType2String =
-		{
-			{ Chunk::ChunkType::DATA,              "DATA"              },
-			{ Chunk::ChunkType::INIT,              "INIT"              },
-			{ Chunk::ChunkType::INIT_ACK,          "INIT_ACK"          },
-			{ Chunk::ChunkType::SACK,              "SACK"              },
-			{ Chunk::ChunkType::HEARTBEAT_REQUEST, "HEARTBEAT_REQUEST" },
-			{ Chunk::ChunkType::HEARTBEAT_ACK,     "HEARTBEAT_ACK"     },
-			{ Chunk::ChunkType::ABORT,             "ABORT"             },
-			{ Chunk::ChunkType::SHUTDOWN,          "SHUTDOWN"          },
-			{ Chunk::ChunkType::SHUTDOWN_ACK,      "SHUTDOWN_ACK"      },
-			{ Chunk::ChunkType::OPERATION_ERROR,   "OPERATION_ERROR"   },
-			{ Chunk::ChunkType::COOKIE_ECHO,       "COOKIE_ECHO"       },
-			{ Chunk::ChunkType::COOKIE_ACK,        "COOKIE_ACK"        },
-			{ Chunk::ChunkType::ECNE,              "ECNE"              },
-			{ Chunk::ChunkType::CWR,               "CWR"               },
-			{ Chunk::ChunkType::SHUTDOWN_COMPLETE, "SHUTDOWN_COMPLETE" },
-			{ Chunk::ChunkType::FORWARD_TSN,       "FORWARD_TSN"       },
-			{ Chunk::ChunkType::RE_CONFIG,         "RE_CONFIG"         },
-			{ Chunk::ChunkType::I_DATA,            "I_DATA"            },
-			{ Chunk::ChunkType::I_FORWARD_TSN,     "I_FORWARD_TSN"     },
-		};
-		// clang-format on
-
 		/* Class methods. */
 
 		bool Chunk::IsChunk(
@@ -89,22 +62,6 @@ namespace RTC
 			return true;
 		}
 
-		const std::string& Chunk::ChunkType2String(ChunkType chunkType)
-		{
-			MS_TRACE();
-
-			static const std::string Unknown("UNKNOWN");
-
-			auto it = Chunk::chunkType2String.find(chunkType);
-
-			if (it == Chunk::chunkType2String.end())
-			{
-				return Unknown;
-			}
-
-			return it->second;
-		}
-
 		/* Instance methods. */
 
 		Chunk::Chunk(uint8_t* buffer, size_t bufferLength) : TLV(buffer, bufferLength)
@@ -116,8 +73,8 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			// NOTE: Here we cannot check CanHaveParameters() or CanHaveErrorCauses()
-			// because this is the destructor of Chunk so the subclass has been
+			// NOTE: Here we cannot check `CanHaveParameters()` or `CanHaveErrorCauses()`
+			// because this is the destructor of chunk so the subclass has been
 			// already destroyed (its destructor runs first).
 
 			for (const auto* parameter : this->parameters)
@@ -135,7 +92,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			const auto* previousBuffer = GetBuffer();
+			const auto* const previousBuffer = GetBuffer();
 
 			// Invoke the parent method to copy the whole buffer.
 			Serializable::Serialize(buffer, bufferLength);
@@ -144,7 +101,7 @@ namespace RTC
 			{
 				for (auto* parameter : this->parameters)
 				{
-					size_t offset = parameter->GetBuffer() - previousBuffer;
+					const size_t offset = parameter->GetBuffer() - previousBuffer;
 
 					parameter->SoftSerialize(buffer + offset);
 				}
@@ -154,7 +111,7 @@ namespace RTC
 			{
 				for (auto* errorCause : this->errorCauses)
 				{
-					size_t offset = errorCause->GetBuffer() - previousBuffer;
+					const size_t offset = errorCause->GetBuffer() - previousBuffer;
 
 					errorCause->SoftSerialize(buffer + offset);
 				}
@@ -165,23 +122,35 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
 			AssertCanHaveParameters();
+			AssertDoesNotNeedConsolidation();
 
-			size_t previousLength = GetLength();
+			const size_t previousLength        = GetLength();
+			const uint16_t previousLengthField = GetLengthField();
 
-			// This will update the total length and Length field of the Chunk.
+			// This will update the total length and length field of the chunk.
 			// NOTE: It may throw.
 			AddItem(parameter);
 
-			// Let's append the Parameter at the end of existing Parameters.
-			auto* clonedParameter =
-			  parameter->Clone(const_cast<uint8_t*>(GetBuffer()) + previousLength, parameter->GetLength());
+			Parameter* clonedParameter{ nullptr };
 
-			// Freeze the cloned Parameter.
-			clonedParameter->Freeze();
+			try
+			{
+				// Let's append the parameter at the end of existing parameters.
+				// NOTE: It may throw if the buffer of the given parameter shares memory
+				// with the position where it would be cloned.
+				clonedParameter = parameter->Clone(
+				  const_cast<uint8_t*>(GetBuffer()) + previousLength, parameter->GetLength());
+			}
+			catch (const MediaSoupError&)
+			{
+				// Rollback.
+				UndoAddItem(previousLength, previousLengthField);
 
-			// Add the Parameter to the list.
+				throw;
+			}
+
+			// Add the parameter to the list.
 			this->parameters.push_back(clonedParameter);
 		}
 
@@ -189,22 +158,35 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
 			AssertCanHaveErrorCauses();
+			AssertDoesNotNeedConsolidation();
 
-			size_t previousLength = GetLength();
+			const size_t previousLength        = GetLength();
+			const uint16_t previousLengthField = GetLengthField();
 
-			// This will update the total length and Length field of the Chunk.
+			// This will update the total length and length field of the chunk.
 			// NOTE: It may throw.
 			AddItem(errorCause);
 
-			// Let's append the Error Cause at the end of existing Error Causes.
-			auto* clonedErrorCause = errorCause->Clone(
-			  const_cast<uint8_t*>(GetBuffer()) + previousLength, errorCause->GetLength());
+			ErrorCause* clonedErrorCause{ nullptr };
 
-			// Freeze the cloned Error Cause.
-			clonedErrorCause->Freeze();
+			try
+			{
+				// Let's append the error cause at the end of existing error causes.
+				// NOTE: It may throw if the buffer of the given error cause shares
+				// memory with the position where it would be cloned.
+				clonedErrorCause = errorCause->Clone(
+				  const_cast<uint8_t*>(GetBuffer()) + previousLength, errorCause->GetLength());
+			}
+			catch (const MediaSoupError&)
+			{
+				// Rollback.
+				UndoAddItem(previousLength, previousLengthField);
 
+				throw;
+			}
+
+			// Add the error cause to the list.
 			this->errorCauses.push_back(clonedErrorCause);
 		}
 
@@ -212,15 +194,22 @@ namespace RTC
 		{
 			MS_TRACE();
 
+			const auto typeStringView = Chunk::ChunkTypeToString(GetType());
+
 			MS_DUMP_CLEAN(
 			  indentation,
-			  "  type: %" PRIu8 " (%s) (unknown: %s)",
+			  "  type: %" PRIu8 " (%.*s) (unknown: %s)",
 			  static_cast<uint8_t>(GetType()),
-			  Chunk::ChunkType2String(GetType()).c_str(),
+			  static_cast<int>(typeStringView.size()),
+			  typeStringView.data(),
 			  HasUnknownType() ? "yes" : "no");
 			MS_DUMP_CLEAN(
 			  indentation, "  flags: " MS_UINT8_TO_BINARY_PATTERN, MS_UINT8_TO_BINARY(GetFlags()));
 			TLV::DumpCommon(indentation);
+			MS_DUMP_CLEAN(
+			  indentation,
+			  "  needs consolidation of parameters or error causes: %s",
+			  NeedsConsolidation() ? "yes" : "no");
 		}
 
 		void Chunk::DumpParameters(int indentation) const
@@ -255,7 +244,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			const auto* previousBuffer = GetBuffer();
+			const auto* const previousBuffer = GetBuffer();
 
 			SetBuffer(const_cast<uint8_t*>(buffer));
 
@@ -263,7 +252,7 @@ namespace RTC
 			{
 				for (auto* parameter : this->parameters)
 				{
-					size_t offset = parameter->GetBuffer() - previousBuffer;
+					const size_t offset = parameter->GetBuffer() - previousBuffer;
 
 					parameter->SoftSerialize(buffer + offset);
 				}
@@ -273,7 +262,7 @@ namespace RTC
 			{
 				for (auto* errorCause : this->errorCauses)
 				{
-					size_t offset = errorCause->GetBuffer() - previousBuffer;
+					const size_t offset = errorCause->GetBuffer() - previousBuffer;
 
 					errorCause->SoftSerialize(buffer + offset);
 				}
@@ -284,51 +273,43 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			// Soft clone Parameters into the given Chunk.
+			// Soft clone parameters into the given chunk.
 			if (CanHaveParameters())
 			{
-				for (auto* parameter : this->parameters)
+				for (const auto* parameter : this->parameters)
 				{
-					size_t offset = parameter->GetBuffer() - GetBuffer();
+					const size_t offset = parameter->GetBuffer() - GetBuffer();
 
-					auto* softClonedParameter = parameter->SoftClone(chunk->GetBuffer() + offset);
-
-					// Parameter constructors don't freeze the Parameter so we
-					// must do it manually.
-					softClonedParameter->Freeze();
+					auto* const softClonedParameter = parameter->SoftClone(chunk->GetBuffer() + offset);
 
 					chunk->parameters.push_back(softClonedParameter);
 				}
 			}
 
-			// Soft clone Error Causes into the given Chunk.
+			// Soft clone error causes into the given chunk.
 			if (CanHaveErrorCauses())
 			{
-				for (auto* errorCause : this->errorCauses)
+				for (const auto* errorCause : this->errorCauses)
 				{
-					size_t offset = errorCause->GetBuffer() - GetBuffer();
+					const size_t offset = errorCause->GetBuffer() - GetBuffer();
 
-					auto* softClonedErrorCause = errorCause->SoftClone(chunk->GetBuffer() + offset);
-
-					// ErrorCause constructors don't freeze the ErrorCause so we must do
-					// it manually.
-					softClonedErrorCause->Freeze();
+					auto* const softClonedErrorCause = errorCause->SoftClone(chunk->GetBuffer() + offset);
 
 					chunk->errorCauses.push_back(softClonedErrorCause);
 				}
 			}
 
-			// Need to manually set Serializable length.
+			// Need to manually set `Serializable` length.
 			chunk->SetLength(GetLength());
 		}
 
-		void Chunk::InitializeHeader(ChunkType chunkType, uint8_t flags, uint16_t lengthFieldValue)
+		void Chunk::InitializeHeader(ChunkType chunkType, uint8_t flags, uint16_t length)
 		{
 			MS_TRACE();
 
 			SetType(chunkType);
 			SetFlags(flags);
-			InitializeTLVHeader(lengthFieldValue);
+			InitializeTLVHeader(length);
 		}
 
 		bool Chunk::ParseParameters()
@@ -337,28 +318,30 @@ namespace RTC
 
 			AssertCanHaveParameters();
 
-			// Here we assume that the Chunk buffer has been validated and
-			// GetLength() returns the fixed minimum length of the specific Chunk
-			// subclass, so GetBuffer() + GetLength() points to the beginning of the
-			// potential Parameters. And of course we assume that a Chunk cannot have
-			// both Parameters and Error Causes.
-			auto* ptr = const_cast<uint8_t*>(GetBuffer()) + GetLength();
+			// Here we assume that the chunk buffer has been validated and
+			// `GetLength()` returns the fixed minimum length of the specific chunk
+			// subclass, so `GetBuffer() + GetLength()` points to the beginning of the
+			// potential parameters. And of course we assume that a chunk cannot have
+			// both parameters and error causes.
+			const auto* ptr = GetBuffer() + GetLength();
 
-			// Here we assume that the Chunk has been validated so Length field is
-			// reliable. We want to be ready for Length field to include or not the
-			// possible padding of the last Parameter (as per RFC recommendation). In
-			// fact, we rely on parameter->GetLength() while parsing the buffer so we
-			// want to provide each Parameter::StrictParse() call with a 4-bytes
+			// Here we assume that the chunk has been validated so length field is
+			// reliable. We want to be ready for length field to include or not the
+			// possible padding of the last parameter (as per RFC recommendation). In
+			// fact, we rely on `parameter->GetLength()` while parsing the buffer so
+			// we want to provide each `Parameter::ParseStrict()` call with a 4-bytes
 			// padded buffer length.
-			const auto* end = GetBuffer() + Utils::Byte::PadTo4Bytes(GetLengthField());
+			// NOTE: We must cast to `size_t`, otherwise a length field value of 65533
+			// or more would generate a padded length of 0 bytes.
+			const auto* const end = GetBuffer() + Utils::Byte::PadTo4Bytes(size_t{ GetLengthField() });
 
 			while (ptr < end)
 			{
 				// The remaining length in the given length is the potential buffer
-				// length of the Parameter.
-				size_t parameterMaxBufferLength = end - ptr;
+				// length of the parameter.
+				const size_t parameterMaxBufferLength = end - ptr;
 
-				// Here we must anticipate the type of each Parameter to use its
+				// Here we must anticipate the type of each parameter to use its
 				// appropriate parser.
 				Parameter::ParameterType parameterType;
 				uint16_t parameterLength;
@@ -367,7 +350,7 @@ namespace RTC
 				if (!Parameter::IsParameter(
 				      ptr, parameterMaxBufferLength, parameterType, parameterLength, padding))
 				{
-					MS_WARN_TAG(sctp, "not a SCTP Parameter");
+					MS_WARN_TAG(sctp, "not an SCTP parameter");
 
 					return false;
 				}
@@ -523,8 +506,8 @@ namespace RTC
 
 			if (ptr != end)
 			{
-				auto expectedLength = end - GetBuffer();
-				auto computedLength = ptr - GetBuffer();
+				const auto expectedLength = static_cast<size_t>(end - GetBuffer());
+				const auto computedLength = static_cast<size_t>(ptr - GetBuffer());
 
 				MS_WARN_TAG(
 				  sctp,
@@ -544,28 +527,30 @@ namespace RTC
 
 			AssertCanHaveErrorCauses();
 
-			// Here we assume that the Chunk buffer has been validated and GetLength()
-			// returns the fixed minimum length of the specific Chunk subclass, so
-			// GetBuffer() + GetLength() points to the beginning of the potential
-			// Error Causes. And of course we assume that a Chunk cannot have both
-			// Parameters and Error Causes.
-			auto* ptr = const_cast<uint8_t*>(GetBuffer()) + GetLength();
+			// Here we assume that the chunk buffer has been validated and
+			// `GetLength()` returns the fixed minimum length of the specific chunk
+			// subclass, so `GetBuffer() + GetLength()` points to the beginning of the
+			// potential error causes. And of course we assume that a chunk cannot
+			// have both parameters and error causes.
+			const auto* ptr = GetBuffer() + GetLength();
 
-			// Here we assume that the Chunk has been validated so Length field is
-			// reliable. We want to be ready for Length field to include or not the
-			// possible padding of the last Error Cause (as per RFCrecommendation).
-			// In fact, we rely on errorCause->GetLength() while parsing the buffer
-			// so we want to provide each ErrorCause::StrictParse() call with a
+			// Here we assume that the chunk has been validated so length field is
+			// reliable. We want to be ready for length field to include or not the
+			// possible padding of the last error cause (as per RFC recommendation).
+			// In fact, we rely on `errorCause->GetLength()` while parsing the buffer
+			// so we want to provide each `ErrorCause::ParseStrict()` call with a
 			// 4-bytes padded buffer length.
-			const auto* end = GetBuffer() + Utils::Byte::PadTo4Bytes(GetLengthField());
+			// NOTE: We must cast to `size_t`, otherwise a length field value of 65533
+			// or more would generate a padded length of 0 bytes.
+			const auto* const end = GetBuffer() + Utils::Byte::PadTo4Bytes(size_t{ GetLengthField() });
 
 			while (ptr < end)
 			{
 				// The remaining length in the given length is the potential buffer
-				// length of the Error Cause.
-				size_t errorCauseMaxBufferLength = end - ptr;
+				// length of the error cause.
+				const size_t errorCauseMaxBufferLength = end - ptr;
 
-				// Here we must anticipate the type of each Error Cause to use its
+				// Here we must anticipate the type of each error cause to use its
 				// appropriate parser.
 				ErrorCause::ErrorCauseCode causeCode;
 				uint16_t causeLength;
@@ -573,7 +558,7 @@ namespace RTC
 
 				if (!ErrorCause::IsErrorCause(ptr, errorCauseMaxBufferLength, causeCode, causeLength, padding))
 				{
-					MS_WARN_TAG(sctp, "not a SCTP Error Cause");
+					MS_WARN_TAG(sctp, "not an SCTP error cause");
 
 					return false;
 				}
@@ -705,8 +690,8 @@ namespace RTC
 
 			if (ptr != end)
 			{
-				auto expectedLength = end - GetBuffer();
-				auto computedLength = ptr - GetBuffer();
+				const auto expectedLength = static_cast<size_t>(end - GetBuffer());
+				const auto computedLength = static_cast<size_t>(ptr - GetBuffer());
 
 				MS_WARN_TAG(
 				  sctp,
@@ -724,23 +709,43 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			// When the application completes the Parameter it must call
-			// `parameter->Consolidate()` and that will trigger this event.
-			parameter->SetConsolidatedListener(
-			  [this, parameter]()
+			SetNeedsConsolidation(true);
+
+			// When the application completes the parameter it must call
+			// `parameter->Consolidate()` or `parameter->Discard()` and that will
+			// trigger this event.
+			parameter->SetBuildInPlaceListener(
+			  [this, parameter](bool consolidate) -> void
 			  {
-				  // Fix buffer length assigned to the Parameter.
-				  parameter->SetBufferLength(parameter->GetLength());
+				  if (!consolidate)
+				  {
+					  SetNeedsConsolidation(false);
 
-				  // This will update the total length and Length field of the Chunk.
-				  // NOTE: It may throw.
-				  AddItem(parameter);
+					  delete parameter;
 
-				  // Freeze the Parameter.
-				  parameter->Freeze();
+					  return;
+				  }
 
-				  // Add the Parameter to the list.
-				  this->parameters.push_back(parameter);
+				  try
+				  {
+					  // Fix buffer length assigned to the parameter.
+					  parameter->SetBufferLength(parameter->GetLength());
+
+					  // This will update the total length and length field of the chunk.
+					  // NOTE: It may throw.
+					  AddItem(parameter);
+
+					  // Add the parameter to the list.
+					  this->parameters.push_back(parameter);
+
+					  SetNeedsConsolidation(false);
+				  }
+				  catch (const MediaSoupError&)
+				  {
+					  SetNeedsConsolidation(false);
+
+					  throw;
+				  }
 			  });
 		}
 
@@ -748,23 +753,43 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			// When the application completes the Error Cause it must call
-			// `errorCause->Consolidate()` and that will trigger this event.
-			errorCause->SetConsolidatedListener(
-			  [this, errorCause]()
+			SetNeedsConsolidation(true);
+
+			// When the application completes the error cause it must call
+			// `errorCause->Consolidate()` or `errorCause->Discard()` and that will
+			// trigger this event.
+			errorCause->SetBuildInPlaceListener(
+			  [this, errorCause](bool consolidate) -> void
 			  {
-				  // Fix buffer length assigned to the Error Cause.
-				  errorCause->SetBufferLength(errorCause->GetLength());
+				  if (!consolidate)
+				  {
+					  SetNeedsConsolidation(false);
 
-				  // This will update the total length and Length field of the Chunk.
-				  // NOTE: It may throw.
-				  AddItem(errorCause);
+					  delete errorCause;
 
-				  // Freeze the Error Cause.
-				  errorCause->Freeze();
+					  return;
+				  }
 
-				  // Add the Error Cause to the list.
-				  this->errorCauses.push_back(errorCause);
+				  try
+				  {
+					  // Fix buffer length assigned to the error cause.
+					  errorCause->SetBufferLength(errorCause->GetLength());
+
+					  // This will update the total length and length field of the chunk.
+					  // NOTE: It may throw.
+					  AddItem(errorCause);
+
+					  // Add the error cause to the list.
+					  this->errorCauses.push_back(errorCause);
+
+					  SetNeedsConsolidation(false);
+				  }
+				  catch (const MediaSoupError&)
+				  {
+					  SetNeedsConsolidation(false);
+
+					  throw;
+				  }
 			  });
 		}
 
@@ -774,7 +799,7 @@ namespace RTC
 
 			if (!CanHaveParameters())
 			{
-				MS_THROW_ERROR("this Chunk class cannot have Parameters");
+				MS_THROW_ERROR("this chunk class cannot have parameters");
 			}
 		}
 
@@ -784,7 +809,7 @@ namespace RTC
 
 			if (!CanHaveErrorCauses())
 			{
-				MS_THROW_ERROR("this Chunk class cannot have Error Causes");
+				MS_THROW_ERROR("this chunk class cannot have error causes");
 			}
 		}
 	} // namespace SCTP

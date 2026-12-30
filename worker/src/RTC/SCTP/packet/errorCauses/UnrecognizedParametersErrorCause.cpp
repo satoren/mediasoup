@@ -27,7 +27,7 @@ namespace RTC
 
 			if (causeCode != ErrorCause::ErrorCauseCode::UNRECOGNIZED_PARAMETERS)
 			{
-				MS_WARN_DEV("invalid Error Cause code");
+				MS_WARN_DEV("invalid error cause code");
 
 				return nullptr;
 			}
@@ -45,12 +45,12 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* errorCause = new UnrecognizedParametersErrorCause(buffer, bufferLength);
+			auto* const errorCause = new UnrecognizedParametersErrorCause(buffer, bufferLength);
 
 			errorCause->InitializeHeader(
 			  ErrorCause::ErrorCauseCode::UNRECOGNIZED_PARAMETERS, ErrorCause::ErrorCauseHeaderLength);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return errorCause;
 		}
@@ -60,15 +60,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* errorCause =
+			auto* const errorCause =
 			  new UnrecognizedParametersErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			errorCause->SetLength(causeLength + padding);
-
-			// Mark the Error Cause as frozen since we are parsing.
-			errorCause->Freeze();
 
 			return errorCause;
 		}
@@ -107,7 +104,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedErrorCause = new UnrecognizedParametersErrorCause(buffer, bufferLength);
+			auto* const clonedErrorCause = new UnrecognizedParametersErrorCause(buffer, bufferLength);
 
 			CloneInto(clonedErrorCause);
 
@@ -119,8 +116,6 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			SetVariableLengthValue(parameters, parametersLength);
 		}
 
@@ -129,7 +124,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedErrorCause =
+			auto* const softClonedErrorCause =
 			  new UnrecognizedParametersErrorCause(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedErrorCause);

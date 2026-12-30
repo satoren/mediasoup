@@ -9,7 +9,7 @@ namespace RTC
 	namespace SCTP
 	{
 		/**
-		 * SCTP HeartbeatInfo Parameter (HEARBEAT_INFO) (1).
+		 * SCTP Heartbeat Info Parameter (HEARTBEAT-INFO) (1).
 		 *
 		 * @see RFC 9260.
 		 *
@@ -23,55 +23,52 @@ namespace RTC
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 */
 
-		// Forward declaration.
-		class Chunk;
-
 		class HeartbeatInfoParameter : public Parameter
 		{
-			// We need that Chunk calls protected and private methods in this class.
+			// We need that `Chunk` calls protected and private methods in this class.
 			friend class Chunk;
 
 		public:
 			/**
-			 * Parse a HeartbeatInfoParameter.
+			 * Parse a `HeartbeatInfoParameter`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Parameter.
+			 * - `bufferLength` may exceed the exact length of the parameter.
 			 */
 			static HeartbeatInfoParameter* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a HeartbeatInfoParameter.
+			 * Create a `HeartbeatInfoParameter`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Parameter real length.
+			 * - `bufferLength` could be greater than the parameter real length.
 			 */
 			static HeartbeatInfoParameter* Factory(uint8_t* buffer, size_t bufferLength);
 
 		private:
 			/**
-			 * Parse a HeartbeatInfoParameter.
+			 * Parse a `HeartbeatInfoParameter`.
 			 *
 			 * @remarks
-			 * To be used only by `Chunk::ParseParameters()`.
+			 * - To be used only by `Chunk::ParseParameters()`.
 			 */
 			static HeartbeatInfoParameter* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			HeartbeatInfoParameter(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~HeartbeatInfoParameter() override;
+			~HeartbeatInfoParameter() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual HeartbeatInfoParameter* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			HeartbeatInfoParameter* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			virtual bool HasInfo() const final
+			bool HasInfo() const
 			{
 				return HasVariableLengthValue();
 			}
@@ -89,7 +86,7 @@ namespace RTC
 			void SetInfo(const uint8_t* info, uint16_t infoLength);
 
 		protected:
-			virtual HeartbeatInfoParameter* SoftClone(const uint8_t* buffer) const final override;
+			HeartbeatInfoParameter* SoftClone(const uint8_t* buffer) const final;
 		};
 	} // namespace SCTP
 } // namespace RTC

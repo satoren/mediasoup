@@ -9,7 +9,7 @@ namespace RTC
 	namespace SCTP
 	{
 		/**
-		 * SCTP Heartbeat Acknowledgement Chunk (HEARTBEAT_ACK) (5)
+		 * SCTP Heartbeat Acknowledgement Chunk (HEARTBEAT-ACK) (5)
 		 *
 		 * @see RFC 9260.
 		 *
@@ -23,70 +23,81 @@ namespace RTC
 		 * \                                                               \
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
-		 * - Chunk Type (8 bits): 5.
+		 * - Chunk type (8 bits): 5.
 		 * - Flags (8 bits): All set to 0.
 		 * - Length (16 bits).
 		 * - Heartbeat Information (variable length).
 		 *
-		 * Mandatory Variable-Length Parameters:
+		 * Mandatory variable-length Parameters:
 		 * - Heartbeat Info (1), mandatory.
 		 */
 
-		// Forward declaration.
-		class Packet;
-
 		class HeartbeatAckChunk : public Chunk
 		{
-			// We need that Packet calls protected and private methods in this class.
+			// We need that `Packet` calls protected and private methods in this class.
 			friend class Packet;
 
 		public:
 			/**
-			 * Parse a HeartbeatAckChunk.
+			 * Parse a `HeartbeatAckChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Chunk.
+			 * - `bufferLength` may exceed the exact length of the chunk.
 			 */
 			static HeartbeatAckChunk* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a HeartbeatAckChunk.
+			 * Create a `HeartbeatAckChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Chunk real length.
+			 * - `bufferLength` could be greater than the chunk real length.
 			 */
 			static HeartbeatAckChunk* Factory(uint8_t* buffer, size_t bufferLength);
 
+			/**
+			 * Length (in bytes) of a `HeartbeatAckChunk` carrying the given
+			 * parameters.
+			 *
+			 * @param parametersLength - Sum of the lengths of the parameters the chunk
+			 *   will carry, padding included.
+			 */
+			static size_t ComputeLengthFor(size_t parametersLength);
+
 		private:
 			/**
-			 * Parse a HeartbeatAckChunk.
+			 * Parse a `HeartbeatAckChunk`.
 			 *
 			 * @remarks
-			 * To be used only by `Packet::Parse()`.
+			 * - To be used only by `Packet::Parse()`.
 			 */
 			static HeartbeatAckChunk* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			HeartbeatAckChunk(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~HeartbeatAckChunk() override;
+			~HeartbeatAckChunk() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual HeartbeatAckChunk* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			HeartbeatAckChunk* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			virtual bool CanHaveParameters() const final
+			bool CanHaveParameters() const final
 			{
 				return true;
 			}
 
+			bool CanHaveErrorCauses() const final
+			{
+				return false;
+			}
+
 		protected:
-			virtual HeartbeatAckChunk* SoftClone(const uint8_t* buffer) const final override;
+			HeartbeatAckChunk* SoftClone(const uint8_t* buffer) const final;
 		};
 	} // namespace SCTP
 } // namespace RTC

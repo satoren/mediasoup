@@ -1,21 +1,17 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
+import type { TransportListenInfo, Transport } from './TransportTypes';
 import type {
-	Transport,
-	TransportListenInfo,
-	TransportListenIp,
-} from './TransportTypes';
-import type {
-	WebRtcTransport,
 	WebRtcTransportOptions,
+	WebRtcTransport,
 } from './WebRtcTransportTypes';
 import type {
-	PlainTransport,
 	PlainTransportOptions,
+	PlainTransport,
 } from './PlainTransportTypes';
-import type { PipeTransport, PipeTransportOptions } from './PipeTransportTypes';
+import type { PipeTransportOptions, PipeTransport } from './PipeTransportTypes';
 import type {
-	DirectTransport,
 	DirectTransportOptions,
+	DirectTransport,
 } from './DirectTransportTypes';
 import type { Producer } from './ProducerTypes';
 import type { Consumer } from './ConsumerTypes';
@@ -23,22 +19,22 @@ import type { DataProducer } from './DataProducerTypes';
 import type { DataConsumer } from './DataConsumerTypes';
 import type { RtpObserver } from './RtpObserverTypes';
 import type {
-	ActiveSpeakerObserver,
 	ActiveSpeakerObserverOptions,
+	ActiveSpeakerObserver,
 } from './ActiveSpeakerObserverTypes';
 import type {
-	AudioLevelObserver,
 	AudioLevelObserverOptions,
+	AudioLevelObserver,
 } from './AudioLevelObserverTypes';
-import type { RtpCapabilities, RtpCodecCapability } from './rtpParametersTypes';
-import type { NumSctpStreams } from './sctpParametersTypes';
-import type { Either, AppData } from './types';
+import type { RouterRtpCodecCapability, RtpCapabilities } from './rtpTypes';
+import type { SctpZeroChecksum } from './sctpTypes';
+import type { AppData } from './types';
 
 export type RouterOptions<RouterAppData extends AppData = AppData> = {
 	/**
 	 * Router media codecs.
 	 */
-	mediaCodecs?: RtpCodecCapability[];
+	mediaCodecs?: RouterRtpCodecCapability[];
 
 	/**
 	 * Custom application data.
@@ -63,14 +59,73 @@ export type PipeToRouterOptions = {
 	router: Router;
 
 	/**
+	 * Whether the `id` of the returned Producer or DataProducer should be the
+	 * same than the `id` of the original Producer or DataProducer. Default true.
+	 *
+	 * @remarks
+	 * - If set to true, then the origin router and target router cannot be in the
+	 *   same worker (if so, `pipeToRouter()` with throw).
+	 */
+	keepId?: boolean;
+
+	/**
+	 * Listening info used in the PipeTransport pair. Default
+	 * `{ protocol: 'udp', ip: '127.0.0.1' }`.
+	 */
+	listenInfo?: TransportListenInfo;
+
+	/**
 	 * Create a SCTP association. Default true.
 	 */
 	enableSctp?: boolean;
 
 	/**
-	 * SCTP streams number.
+	 * Maximum allowed size for SCTP messages sent by DataConsumers (in bytes).
+	 * Default 262144.
 	 */
-	numSctpStreams?: NumSctpStreams;
+	maxSendMessageSize?: number;
+
+	/**
+	 * Maximum allowed size for SCTP messages received by DataProducers (in bytes).
+	 * Default 262144.
+	 */
+	maxReceiveMessageSize?: number;
+
+	/**
+	 * Maximum SCTP send buffer used by DataConsumers (in bytes).
+	 * Default 2000000. It must be greater than 0.
+	 */
+	sctpSendBufferSize?: number;
+
+	/**
+	 * Per stream send queue size limit. Similar to `sctpSendBufferSize`, but
+	 * limiting the size of individual streams.
+	 * Default 2000000. It must be greater than 0.
+	 */
+	sctpPerStreamSendQueueLimit?: number;
+
+	/**
+	 * Maximum received window buffer size (in bytes). This should be a bit larger
+	 * than the largest sized message you want to be able to receive.
+	 * Default 5242880. Minimum 65536.
+	 */
+	sctpMaxReceiverWindowBufferSize?: number;
+
+	/**
+	 * SCTP default stream buffered amount low threshold (in bytes). When the
+	 * buffered amount of a DataConsumer stream drops to or below this value, the
+	 * 'bufferedamountlow' event is emitted. It can be overridden per DataConsumer
+	 * via `dataConsumer.setBufferedAmountLowThreshold()`.
+	 * Default 1024. It must be lower than `sctpPerStreamSendQueueLimit`.
+	 */
+	sctpDefaultStreamBufferedAmountLowThreshold?: number;
+
+	/**
+	 * SCTP Zero Checksum (RFC 9653) alternate error detection method to
+	 * announce. Default 'trusted-network' (the PipeTransports listen on
+	 * localhost by default).
+	 */
+	sctpZeroChecksum?: SctpZeroChecksum;
 
 	/**
 	 * Enable RTX and NACK for RTP retransmission.
@@ -81,19 +136,6 @@ export type PipeToRouterOptions = {
 	 * Enable SRTP.
 	 */
 	enableSrtp?: boolean;
-} & PipeToRouterListen;
-
-type PipeToRouterListen = Either<PipeToRouterListenInfo, PipeToRouterListenIp>;
-
-type PipeToRouterListenInfo = {
-	listenInfo: TransportListenInfo;
-};
-
-type PipeToRouterListenIp = {
-	/**
-	 * IP used in the PipeTransport pair. Default '127.0.0.1'.
-	 */
-	listenIp?: TransportListenIp | string;
 };
 
 export type PipeToRouterResult = {
@@ -171,8 +213,9 @@ export type RouterObserverEvents = {
 	newrtpobserver: [RtpObserver];
 };
 
-export interface Router<RouterAppData extends AppData = AppData>
-	extends EnhancedEventEmitter<RouterEvents> {
+export interface Router<
+	RouterAppData extends AppData = AppData,
+> extends EnhancedEventEmitter<RouterEvents> {
 	/**
 	 * Router id.
 	 */
@@ -254,14 +297,6 @@ export interface Router<RouterAppData extends AppData = AppData>
 	pipeToRouter(options: PipeToRouterOptions): Promise<PipeToRouterResult>;
 
 	/**
-	 * @private
-	 */
-	addPipeTransportPair(
-		pipeTransportPairKey: string,
-		pipeTransportPairPromise: Promise<PipeTransportPair>
-	): void;
-
-	/**
 	 * Create an ActiveSpeakerObserver
 	 */
 	createActiveSpeakerObserver<
@@ -287,4 +322,10 @@ export interface Router<RouterAppData extends AppData = AppData>
 		producerId: string;
 		rtpCapabilities: RtpCapabilities;
 	}): boolean;
+
+	/**
+	 * Update the Router media codecs. Once called, the return value of the
+	 * router.rtpCapabilities getter changes.
+	 */
+	updateMediaCodecs(mediaCodecs: RouterRtpCodecCapability[]): void;
 }

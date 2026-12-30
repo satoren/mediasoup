@@ -1,23 +1,24 @@
 #include "common.hpp"
-#include "MediaSoupErrors.hpp"
-#include "RTC/SCTP/common.hpp" // in worker/test/include/
 #include "RTC/SCTP/packet/Chunk.hpp"
+#include "RTC/SCTP/packet/chunks/AnyForwardTsnChunk.hpp"
 #include "RTC/SCTP/packet/chunks/ForwardTsnChunk.hpp"
+#include "test/include/RTC/SCTP/sctpCommon.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
+#include <vector>
 
-SCENARIO("Forward Cumulative TSN Chunk (192)", "[sctp][serializable]")
+SCENARIO("Forward Cumulative TSN Chunk (192)", "[serializable][sctp][chunk]")
 {
-	resetBuffers();
+	sctpCommon::ResetBuffers();
 
 	SECTION("ForwardTsnChunk::Parse() succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
-			// Type:192 (FORWARD_TSN), Flags: 0b00000000, Length: 16
+			// Type:192 (FORWARD-TSN), Flags: 0b00000000, Length: 16
 			0xC0, 0b00000000, 0x00, 0x10,
-			// New Cumulative TSN: 287454020,
+			// New Cumulative TSN: 287454020
 			0x11, 0x22, 0x33, 0x44,
 			// Stream 1: 4660, Stream Sequence 1: 17185
 			0x12, 0x34, 0x43, 0x21,
@@ -29,17 +30,17 @@ SCENARIO("Forward Cumulative TSN Chunk (192)", "[sctp][serializable]")
 		};
 		// clang-format on
 
-		auto* chunk = ForwardTsnChunk::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::ForwardTsnChunk> chunk{ RTC::SCTP::ForwardTsnChunk::Parse(
+			buffer, sizeof(buffer)) };
 
-		CHECK_CHUNK(
-		  /*chunk*/ chunk,
+		CHECK_SCTP_CHUNK(
+		  /*chunk*/ chunk.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 16,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::FORWARD_TSN,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::FORWARD_TSN,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -47,32 +48,27 @@ SCENARIO("Forward Cumulative TSN Chunk (192)", "[sctp][serializable]")
 		  /*errorCausesCount*/ 0);
 
 		REQUIRE(chunk->GetNewCumulativeTsn() == 287454020);
-		REQUIRE(chunk->GetNumberOfStreams() == 2);
-		REQUIRE(chunk->GetStreamAt(0) == 4660);
-		REQUIRE(chunk->GetStreamSequenceAt(0) == 17185);
-		REQUIRE(chunk->GetStreamAt(1) == 22136);
-		REQUIRE(chunk->GetStreamSequenceAt(1) == 34661);
-
-		/* Should throw if modifications are attempted when it's frozen. */
-
-		REQUIRE_THROWS_AS(chunk->SetNewCumulativeTsn(1234), MediaSoupError);
-		REQUIRE_THROWS_AS(chunk->AddStream(1111, 3333), MediaSoupError);
+		REQUIRE(chunk->GetNumberOfSkippedStreams() == 2);
+		REQUIRE(
+		  chunk->GetSkippedStreams() == std::vector<RTC::SCTP::AnyForwardTsnChunk::SkippedStream>{
+		                                  { 4660,  17185 },
+                                      { 22136, 34661 }
+    });
 
 		/* Serialize it. */
 
-		chunk->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		chunk->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_CHUNK(
-		  /*chunk*/ chunk,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_CHUNK(
+		  /*chunk*/ chunk.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 16,
-		  /*frozen*/ false,
-		  /*chunkType*/ Chunk::ChunkType::FORWARD_TSN,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::FORWARD_TSN,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -80,78 +76,75 @@ SCENARIO("Forward Cumulative TSN Chunk (192)", "[sctp][serializable]")
 		  /*errorCausesCount*/ 0);
 
 		REQUIRE(chunk->GetNewCumulativeTsn() == 287454020);
-		REQUIRE(chunk->GetNumberOfStreams() == 2);
-		REQUIRE(chunk->GetStreamAt(0) == 4660);
-		REQUIRE(chunk->GetStreamSequenceAt(0) == 17185);
-		REQUIRE(chunk->GetStreamAt(1) == 22136);
-		REQUIRE(chunk->GetStreamSequenceAt(1) == 34661);
+		REQUIRE(chunk->GetNumberOfSkippedStreams() == 2);
+		REQUIRE(
+		  chunk->GetSkippedStreams() == std::vector<RTC::SCTP::AnyForwardTsnChunk::SkippedStream>{
+		                                  { 4660,  17185 },
+                                      { 22136, 34661 }
+    });
 
 		/* Clone it. */
 
-		auto* clonedChunk = chunk->Clone(CloneBuffer, sizeof(CloneBuffer));
+		chunk.reset(chunk->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete chunk;
-
-		CHECK_CHUNK(
-		  /*chunk*/ clonedChunk,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_CHUNK(
+		  /*chunk*/ chunk.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 16,
-		  /*frozen*/ false,
-		  /*chunkType*/ Chunk::ChunkType::FORWARD_TSN,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::FORWARD_TSN,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
 		  /*canHaveErrorCauses*/ false,
 		  /*errorCausesCount*/ 0);
 
-		REQUIRE(clonedChunk->GetNewCumulativeTsn() == 287454020);
-		REQUIRE(clonedChunk->GetNumberOfStreams() == 2);
-		REQUIRE(clonedChunk->GetStreamAt(0) == 4660);
-		REQUIRE(clonedChunk->GetStreamSequenceAt(0) == 17185);
-		REQUIRE(clonedChunk->GetStreamAt(1) == 22136);
-		REQUIRE(clonedChunk->GetStreamSequenceAt(1) == 34661);
-
-		delete clonedChunk;
+		REQUIRE(chunk->GetNewCumulativeTsn() == 287454020);
+		REQUIRE(chunk->GetNumberOfSkippedStreams() == 2);
+		REQUIRE(
+		  chunk->GetSkippedStreams() == std::vector<RTC::SCTP::AnyForwardTsnChunk::SkippedStream>{
+		                                  { 4660,  17185 },
+                                      { 22136, 34661 }
+    });
 	}
 
 	SECTION("ForwardTsnChunk::Parse() fails")
 	{
-		// Length field is not even.
+		// Length field minus the 8 bytes header is not a multiple of 4.
 		// clang-format off
-		uint8_t buffer1[] =
+		alignas(4) const uint8_t buffer1[] =
 		{
-			// Type:192 (FORWARD_TSN), Flags: 0b00000000, Length: 14 (should be 16)
+			// Type:192 (FORWARD-TSN), Flags: 0b00000000, Length: 14 (should be 16)
 			0xC0, 0b00000000, 0x00, 0x0E,
-			// New Cumulative TSN: 287454020,
+			// New Cumulative TSN: 287454020
 			0x11, 0x22, 0x33, 0x44,
 			// Stream 1: 4660, Stream Sequence 1: 17185
 			0x12, 0x34, 0x43, 0x21,
-			// Stream 2: 22136, Stream Sequence 2 (missing in Length field)
-			0x56, 0x78, 0x87, 0x65,
+			// Stream 2: 22136, Stream Sequence 2 (missing in length field)
+			0x56, 0x78, 0x87, 0x65
 		};
 		// clang-format on
 
-		REQUIRE(!ForwardTsnChunk::Parse(buffer1, sizeof(buffer1)));
+		REQUIRE(!RTC::SCTP::ForwardTsnChunk::Parse(buffer1, sizeof(buffer1)));
 	}
 
 	SECTION("ForwardTsnChunk::Factory() succeeds")
 	{
-		auto* chunk = ForwardTsnChunk::Factory(FactoryBuffer, sizeof(FactoryBuffer));
+		std::unique_ptr<RTC::SCTP::ForwardTsnChunk> chunk{ RTC::SCTP::ForwardTsnChunk::Factory(
+			sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer)) };
 
-		CHECK_CHUNK(
-		  /*chunk*/ chunk,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_CHUNK(
+		  /*chunk*/ chunk.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*chunkType*/ Chunk::ChunkType::FORWARD_TSN,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::FORWARD_TSN,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -159,24 +152,27 @@ SCENARIO("Forward Cumulative TSN Chunk (192)", "[sctp][serializable]")
 		  /*errorCausesCount*/ 0);
 
 		REQUIRE(chunk->GetNewCumulativeTsn() == 0);
-		REQUIRE(chunk->GetNumberOfStreams() == 0);
+		REQUIRE(chunk->GetNumberOfSkippedStreams() == 0);
+		REQUIRE(chunk->GetSkippedStreams().empty());
 
 		/* Modify it. */
 
 		chunk->SetNewCumulativeTsn(1234);
-		chunk->AddStream(1111, 11110);
-		chunk->AddStream(2222, 22220);
-		chunk->AddStream(3333, 33330);
+		chunk->AddSkippedStream(
+		  RTC::SCTP::AnyForwardTsnChunk::SkippedStream{ /*streamId*/ 1111, /*ssn*/ 11110 });
+		chunk->AddSkippedStream(
+		  RTC::SCTP::AnyForwardTsnChunk::SkippedStream{ /*streamId*/ 2222, /*ssn*/ 22220 });
+		chunk->AddSkippedStream(
+		  RTC::SCTP::AnyForwardTsnChunk::SkippedStream{ /*streamId*/ 3333, /*ssn*/ 33330 });
 
-		CHECK_CHUNK(
-		  /*chunk*/ chunk,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_CHUNK(
+		  /*chunk*/ chunk.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 20,
-		  /*frozen*/ false,
-		  /*chunkType*/ Chunk::ChunkType::FORWARD_TSN,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::FORWARD_TSN,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -184,44 +180,57 @@ SCENARIO("Forward Cumulative TSN Chunk (192)", "[sctp][serializable]")
 		  /*errorCausesCount*/ 0);
 
 		REQUIRE(chunk->GetNewCumulativeTsn() == 1234);
-		REQUIRE(chunk->GetNumberOfStreams() == 3);
-		REQUIRE(chunk->GetStreamAt(0) == 1111);
-		REQUIRE(chunk->GetStreamSequenceAt(0) == 11110);
-		REQUIRE(chunk->GetStreamAt(1) == 2222);
-		REQUIRE(chunk->GetStreamSequenceAt(1) == 22220);
-		REQUIRE(chunk->GetStreamAt(2) == 3333);
-		REQUIRE(chunk->GetStreamSequenceAt(2) == 33330);
+		REQUIRE(chunk->GetNumberOfSkippedStreams() == 3);
+		REQUIRE(
+		  chunk->GetSkippedStreams() == std::vector<RTC::SCTP::AnyForwardTsnChunk::SkippedStream>{
+		                                  { 1111, 11110 },
+                                      { 2222, 22220 },
+                                      { 3333, 33330 }
+    });
 
 		/* Parse itself and compare. */
 
-		auto* parsedChunk = ForwardTsnChunk::Parse(chunk->GetBuffer(), chunk->GetLength());
+		chunk.reset(RTC::SCTP::ForwardTsnChunk::Parse(chunk->GetBuffer(), chunk->GetLength()));
 
-		delete chunk;
-
-		CHECK_CHUNK(
-		  /*chunk*/ parsedChunk,
-		  /*buffer*/ FactoryBuffer,
+		CHECK_SCTP_CHUNK(
+		  /*chunk*/ chunk.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
 		  /*bufferLength*/ 20,
 		  /*length*/ 20,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::FORWARD_TSN,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::FORWARD_TSN,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
 		  /*canHaveErrorCauses*/ false,
 		  /*errorCausesCount*/ 0);
 
-		REQUIRE(parsedChunk->GetNewCumulativeTsn() == 1234);
-		REQUIRE(parsedChunk->GetNumberOfStreams() == 3);
-		REQUIRE(parsedChunk->GetStreamAt(0) == 1111);
-		REQUIRE(parsedChunk->GetStreamSequenceAt(0) == 11110);
-		REQUIRE(parsedChunk->GetStreamAt(1) == 2222);
-		REQUIRE(parsedChunk->GetStreamSequenceAt(1) == 22220);
-		REQUIRE(parsedChunk->GetStreamAt(2) == 3333);
-		REQUIRE(parsedChunk->GetStreamSequenceAt(2) == 33330);
+		REQUIRE(chunk->GetNewCumulativeTsn() == 1234);
+		REQUIRE(chunk->GetNumberOfSkippedStreams() == 3);
+		REQUIRE(
+		  chunk->GetSkippedStreams() == std::vector<RTC::SCTP::AnyForwardTsnChunk::SkippedStream>{
+		                                  { 1111, 11110 },
+                                      { 2222, 22220 },
+                                      { 3333, 33330 }
+    });
+	}
 
-		delete parsedChunk;
+	SECTION("ForwardTsnChunk::ComputeLengthFor() succeeds")
+	{
+		REQUIRE(RTC::SCTP::ForwardTsnChunk::ComputeLengthFor(0) == 8);
+
+		const std::unique_ptr<RTC::SCTP::ForwardTsnChunk> chunk{ RTC::SCTP::ForwardTsnChunk::Factory(
+			sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer)) };
+
+		chunk->AddSkippedStream(
+		  RTC::SCTP::AnyForwardTsnChunk::SkippedStream{ /*streamId*/ 1111, /*ssn*/ 11110 });
+		chunk->AddSkippedStream(
+		  RTC::SCTP::AnyForwardTsnChunk::SkippedStream{ /*streamId*/ 2222, /*ssn*/ 22220 });
+		chunk->AddSkippedStream(
+		  RTC::SCTP::AnyForwardTsnChunk::SkippedStream{ /*streamId*/ 3333, /*ssn*/ 33330 });
+
+		REQUIRE(RTC::SCTP::ForwardTsnChunk::ComputeLengthFor(3) == 20);
+		REQUIRE(chunk->GetLength() == RTC::SCTP::ForwardTsnChunk::ComputeLengthFor(3));
 	}
 }

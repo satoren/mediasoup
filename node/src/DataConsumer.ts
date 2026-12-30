@@ -1,25 +1,43 @@
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
+import { Channel } from './Channel';
 import type {
-	DataConsumer,
 	DataConsumerType,
 	DataConsumerDump,
-	DataConsumerStat,
 	DataConsumerEvents,
 	DataConsumerObserver,
 	DataConsumerObserverEvents,
+	DataConsumer,
 } from './DataConsumerTypes';
-import { Channel } from './Channel';
 import type { TransportInternal } from './Transport';
-import type { SctpStreamParameters } from './sctpParametersTypes';
-import { parseSctpStreamParameters } from './sctpParametersFbsUtils';
+import type { SctpStreamParameters } from './sctpTypes';
+import type { DataConsumerStats } from './statsTypes';
 import type { AppData } from './types';
-import * as fbsUtils from './fbsUtils';
-import { Event, Notification } from './fbs/notification';
-import * as FbsTransport from './fbs/transport';
-import * as FbsRequest from './fbs/request';
-import * as FbsDataConsumer from './fbs/data-consumer';
-import * as FbsDataProducer from './fbs/data-producer';
+import * as utils from './utils';
+import * as fbsConversions from './fbsConversions';
+import type { ChannelNotification as FbsChannelNotification } from './fbs/channel/channel-notification';
+import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
+import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
+import { DataConsumerAddSubchannelRequest as FbsDataConsumerAddSubchannelRequest } from './fbs/rtc/data-consumer-add-subchannel-request';
+import { DataConsumerAddSubchannelResponse as FbsDataConsumerAddSubchannelResponse } from './fbs/rtc/data-consumer-add-subchannel-response';
+import { DataConsumerBufferedAmountLowNotification as FbsDataConsumerBufferedAmountLowNotification } from './fbs/rtc/data-consumer-buffered-amount-low-notification';
+import { DataConsumerDump as FbsDataConsumerDump } from './fbs/rtc/data-consumer-dump';
+import { DataConsumerDumpRequest as FbsDataConsumerDumpRequest } from './fbs/rtc/data-consumer-dump-request';
+import { DataConsumerGetBufferedAmountRequest as FbsDataConsumerGetBufferedAmountRequest } from './fbs/rtc/data-consumer-get-buffered-amount-request';
+import { DataConsumerGetBufferedAmountResponse as FbsDataConsumerGetBufferedAmountResponse } from './fbs/rtc/data-consumer-get-buffered-amount-response';
+import { DataConsumerGetStatsRequest as FbsDataConsumerGetStatsRequest } from './fbs/rtc/data-consumer-get-stats-request';
+import { DataConsumerMessageNotification as FbsDataConsumerMessageNotification } from './fbs/rtc/data-consumer-message-notification';
+import { DataConsumerPauseRequest as FbsDataConsumerPauseRequest } from './fbs/rtc/data-consumer-pause-request';
+import { DataConsumerRemoveSubchannelRequest as FbsDataConsumerRemoveSubchannelRequest } from './fbs/rtc/data-consumer-remove-subchannel-request';
+import { DataConsumerRemoveSubchannelResponse as FbsDataConsumerRemoveSubchannelResponse } from './fbs/rtc/data-consumer-remove-subchannel-response';
+import { DataConsumerResumeRequest as FbsDataConsumerResumeRequest } from './fbs/rtc/data-consumer-resume-request';
+import { DataConsumerSendRequest as FbsDataConsumerSendRequest } from './fbs/rtc/data-consumer-send-request';
+import { DataConsumerSendResponse as FbsDataConsumerSendResponse } from './fbs/rtc/data-consumer-send-response';
+import { DataConsumerSetBufferedAmountLowThresholdRequest as FbsDataConsumerSetBufferedAmountLowThresholdRequest } from './fbs/rtc/data-consumer-set-buffered-amount-low-threshold-request';
+import { DataConsumerSetSubchannelsRequestT as FbsDataConsumerSetSubchannelsRequestT } from './fbs/rtc/data-consumer-set-subchannels-request';
+import { DataConsumerSetSubchannelsResponse as FbsDataConsumerSetSubchannelsResponse } from './fbs/rtc/data-consumer-set-subchannels-response';
+import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
+import { TransportCloseDataConsumerRequestT as FbsTransportCloseDataConsumerRequestT } from './fbs/rtc/transport-close-data-consumer-request';
 
 type DataConsumerInternal = TransportInternal & {
 	dataConsumerId: string;
@@ -118,7 +136,7 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 	}
 
 	get sctpStreamParameters(): SctpStreamParameters | undefined {
-		return this.#data.sctpStreamParameters;
+		return utils.clone(this.#data.sctpStreamParameters);
 	}
 
 	get label(): string {
@@ -166,14 +184,13 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 		this.#channel.removeAllListeners(this.#internal.dataConsumerId);
 
 		/* Build Request. */
-		const requestOffset = new FbsTransport.CloseDataConsumerRequestT(
+		const requestOffset = new FbsTransportCloseDataConsumerRequestT(
 			this.#internal.dataConsumerId
 		).pack(this.#channel.bufferBuilder);
 
 		this.#channel
 			.request(
-				FbsRequest.Method.TRANSPORT_CLOSE_DATACONSUMER,
-				FbsRequest.Body.Transport_CloseDataConsumerRequest,
+				FbsChannelRequestBody.TransportCloseDataConsumer,
 				requestOffset,
 				this.#internal.transportId
 			)
@@ -207,45 +224,48 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 		logger.debug('dump()');
 
 		const response = await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_DUMP,
-			undefined,
-			undefined,
+			FbsChannelRequestBody.DataConsumerDump,
+			FbsDataConsumerDumpRequest.createDataConsumerDumpRequest(
+				this.#channel.bufferBuilder
+			),
 			this.#internal.dataConsumerId
 		);
 
 		/* Decode Response. */
-		const dumpResponse = new FbsDataConsumer.DumpResponse();
+		const dumpResponse = new FbsDataConsumerDump();
 
 		response.body(dumpResponse);
 
-		return parseDataConsumerDumpResponse(dumpResponse);
+		return fbsConversions.dataConsumerDumpFromFbs(dumpResponse);
 	}
 
-	async getStats(): Promise<DataConsumerStat[]> {
+	async getStats(): Promise<DataConsumerStats[]> {
 		logger.debug('getStats()');
 
 		const response = await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_GET_STATS,
-			undefined,
-			undefined,
+			FbsChannelRequestBody.DataConsumerGetStats,
+			FbsDataConsumerGetStatsRequest.createDataConsumerGetStatsRequest(
+				this.#channel.bufferBuilder
+			),
 			this.#internal.dataConsumerId
 		);
 
 		/* Decode Response. */
-		const data = new FbsDataConsumer.GetStatsResponse();
+		const data = new FbsStatsCollectorGetStatsResponse();
 
 		response.body(data);
 
-		return [parseDataConsumerStats(data)];
+		return fbsConversions.statsFromFbs<DataConsumerStats>(data);
 	}
 
 	async pause(): Promise<void> {
 		logger.debug('pause()');
 
 		await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_PAUSE,
-			undefined,
-			undefined,
+			FbsChannelRequestBody.DataConsumerPause,
+			FbsDataConsumerPauseRequest.createDataConsumerPauseRequest(
+				this.#channel.bufferBuilder
+			),
 			this.#internal.dataConsumerId
 		);
 
@@ -263,9 +283,10 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 		logger.debug('resume()');
 
 		await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_RESUME,
-			undefined,
-			undefined,
+			FbsChannelRequestBody.DataConsumerResume,
+			FbsDataConsumerResumeRequest.createDataConsumerResumeRequest(
+				this.#channel.bufferBuilder
+			),
 			this.#internal.dataConsumerId
 		);
 
@@ -284,14 +305,13 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 
 		/* Build Request. */
 		const requestOffset =
-			FbsDataConsumer.SetBufferedAmountLowThresholdRequest.createSetBufferedAmountLowThresholdRequest(
+			FbsDataConsumerSetBufferedAmountLowThresholdRequest.createDataConsumerSetBufferedAmountLowThresholdRequest(
 				this.#channel.bufferBuilder,
 				threshold
 			);
 
 		await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_SET_BUFFERED_AMOUNT_LOW_THRESHOLD,
-			FbsRequest.Body.DataConsumer_SetBufferedAmountLowThresholdRequest,
+			FbsChannelRequestBody.DataConsumerSetBufferedAmountLowThreshold,
 			requestOffset,
 			this.#internal.dataConsumerId
 		);
@@ -301,25 +321,30 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 		logger.debug('getBufferedAmount()');
 
 		const response = await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_GET_BUFFERED_AMOUNT,
-			undefined,
-			undefined,
+			FbsChannelRequestBody.DataConsumerGetBufferedAmount,
+			FbsDataConsumerGetBufferedAmountRequest.createDataConsumerGetBufferedAmountRequest(
+				this.#channel.bufferBuilder
+			),
 			this.#internal.dataConsumerId
 		);
 
-		const data = new FbsDataConsumer.GetBufferedAmountResponse();
+		const data = new FbsDataConsumerGetBufferedAmountResponse();
 
 		response.body(data);
 
 		return data.bufferedAmount();
 	}
 
-	async send(message: string | Buffer, ppid?: number): Promise<void> {
+	async send(message: string | Buffer, ppid?: number): Promise<number> {
 		if (typeof message !== 'string' && !Buffer.isBuffer(message)) {
 			throw new TypeError('message must be a string or a Buffer');
 		}
 
 		/*
+		 * PPID values defined for WebRTC DataChannel messages (RFC 8831). The IANA
+		 * 'SCTP Payload Protocol Identifiers' registry defines other PPID values for
+		 * other SCTP usages.
+		 *
 		 * +-------------------------------+----------+
 		 * | Value                         | SCTP     |
 		 * |                               | PPID     |
@@ -355,110 +380,131 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 
 		const builder = this.#channel.bufferBuilder;
 
-		let dataOffset = 0;
-
 		if (typeof message === 'string') {
 			message = Buffer.from(message);
 		}
 
-		dataOffset = FbsDataConsumer.SendRequest.createDataVector(builder, message);
-
-		const requestOffset = FbsDataConsumer.SendRequest.createSendRequest(
+		const dataOffset = FbsDataConsumerSendRequest.createDataVector(
 			builder,
-			ppid,
-			dataOffset
+			message
 		);
 
-		await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_SEND,
-			FbsRequest.Body.DataConsumer_SendRequest,
+		const requestOffset =
+			FbsDataConsumerSendRequest.createDataConsumerSendRequest(
+				builder,
+				ppid,
+				dataOffset
+			);
+
+		const response = await this.#channel.request(
+			FbsChannelRequestBody.DataConsumerSend,
 			requestOffset,
 			this.#internal.dataConsumerId
 		);
+
+		const data = new FbsDataConsumerSendResponse();
+
+		response.body(data);
+
+		return data.bufferedAmount();
 	}
 
 	async setSubchannels(subchannels: number[]): Promise<void> {
 		logger.debug('setSubchannels()');
 
+		if (
+			!Array.isArray(subchannels) ||
+			!subchannels.every(subchannel => utils.isSafeUint16(subchannel))
+		) {
+			throw new TypeError(
+				'subchannels must be an array of integers between 0 and 65535'
+			);
+		}
+
 		/* Build Request. */
-		const requestOffset = new FbsDataConsumer.SetSubchannelsRequestT(
+		const requestOffset = new FbsDataConsumerSetSubchannelsRequestT(
 			subchannels
 		).pack(this.#channel.bufferBuilder);
 
 		const response = await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_SET_SUBCHANNELS,
-			FbsRequest.Body.DataConsumer_SetSubchannelsRequest,
+			FbsChannelRequestBody.DataConsumerSetSubchannels,
 			requestOffset,
 			this.#internal.dataConsumerId
 		);
 
 		/* Decode Response. */
-		const data = new FbsDataConsumer.SetSubchannelsResponse();
+		const data = new FbsDataConsumerSetSubchannelsResponse();
 
 		response.body(data);
 
 		// Update subchannels.
-		this.#subchannels = fbsUtils.parseVector(data, 'subchannels');
+		this.#subchannels = fbsConversions.vectorFromFbs(data, 'subchannels');
 	}
 
 	async addSubchannel(subchannel: number): Promise<void> {
 		logger.debug('addSubchannel()');
 
+		if (!utils.isSafeUint16(subchannel)) {
+			throw new TypeError('subchannel must be an integer between 0 and 65535');
+		}
+
 		/* Build Request. */
 		const requestOffset =
-			FbsDataConsumer.AddSubchannelRequest.createAddSubchannelRequest(
+			FbsDataConsumerAddSubchannelRequest.createDataConsumerAddSubchannelRequest(
 				this.#channel.bufferBuilder,
 				subchannel
 			);
 
 		const response = await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_ADD_SUBCHANNEL,
-			FbsRequest.Body.DataConsumer_AddSubchannelRequest,
+			FbsChannelRequestBody.DataConsumerAddSubchannel,
 			requestOffset,
 			this.#internal.dataConsumerId
 		);
 
 		/* Decode Response. */
-		const data = new FbsDataConsumer.AddSubchannelResponse();
+		const data = new FbsDataConsumerAddSubchannelResponse();
 
 		response.body(data);
 
 		// Update subchannels.
-		this.#subchannels = fbsUtils.parseVector(data, 'subchannels');
+		this.#subchannels = fbsConversions.vectorFromFbs(data, 'subchannels');
 	}
 
 	async removeSubchannel(subchannel: number): Promise<void> {
 		logger.debug('removeSubchannel()');
 
+		if (!utils.isSafeUint16(subchannel)) {
+			throw new TypeError('subchannel must be an integer between 0 and 65535');
+		}
+
 		/* Build Request. */
 		const requestOffset =
-			FbsDataConsumer.RemoveSubchannelRequest.createRemoveSubchannelRequest(
+			FbsDataConsumerRemoveSubchannelRequest.createDataConsumerRemoveSubchannelRequest(
 				this.#channel.bufferBuilder,
 				subchannel
 			);
 
 		const response = await this.#channel.request(
-			FbsRequest.Method.DATACONSUMER_REMOVE_SUBCHANNEL,
-			FbsRequest.Body.DataConsumer_RemoveSubchannelRequest,
+			FbsChannelRequestBody.DataConsumerRemoveSubchannel,
 			requestOffset,
 			this.#internal.dataConsumerId
 		);
 
 		/* Decode Response. */
-		const data = new FbsDataConsumer.RemoveSubchannelResponse();
+		const data = new FbsDataConsumerRemoveSubchannelResponse();
 
 		response.body(data);
 
 		// Update subchannels.
-		this.#subchannels = fbsUtils.parseVector(data, 'subchannels');
+		this.#subchannels = fbsConversions.vectorFromFbs(data, 'subchannels');
 	}
 
 	private handleWorkerNotifications(): void {
 		this.#channel.on(
 			this.#internal.dataConsumerId,
-			(event: Event, data?: Notification) => {
-				switch (event) {
-					case Event.DATACONSUMER_DATAPRODUCER_CLOSE: {
+			(notification: FbsChannelNotification) => {
+				switch (notification.bodyType()) {
+					case FbsChannelNotificationBody.DataConsumerDataProducerClose: {
 						if (this.#closed) {
 							break;
 						}
@@ -477,7 +523,7 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 						break;
 					}
 
-					case Event.DATACONSUMER_DATAPRODUCER_PAUSE: {
+					case FbsChannelNotificationBody.DataConsumerDataProducerPause: {
 						if (this.#dataProducerPaused) {
 							break;
 						}
@@ -494,7 +540,7 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 						break;
 					}
 
-					case Event.DATACONSUMER_DATAPRODUCER_RESUME: {
+					case FbsChannelNotificationBody.DataConsumerDataProducerResume: {
 						if (!this.#dataProducerPaused) {
 							break;
 						}
@@ -511,45 +557,49 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 						break;
 					}
 
-					case Event.DATACONSUMER_SCTP_SENDBUFFER_FULL: {
+					case FbsChannelNotificationBody.DataConsumerSctpSendBufferFull: {
 						this.safeEmit('sctpsendbufferfull');
 
 						break;
 					}
 
-					case Event.DATACONSUMER_BUFFERED_AMOUNT_LOW: {
-						const notification =
-							new FbsDataConsumer.BufferedAmountLowNotification();
+					case FbsChannelNotificationBody.DataConsumerBufferedAmountLow: {
+						const bufferedAmountLowNotification =
+							new FbsDataConsumerBufferedAmountLowNotification();
 
-						data!.body(notification);
+						notification.body(bufferedAmountLowNotification);
 
-						const bufferedAmount = notification.bufferedAmount();
+						const bufferedAmount =
+							bufferedAmountLowNotification.bufferedAmount();
 
 						this.safeEmit('bufferedamountlow', bufferedAmount);
 
 						break;
 					}
 
-					case Event.DATACONSUMER_MESSAGE: {
+					case FbsChannelNotificationBody.DataConsumerMessage: {
 						if (this.#closed) {
 							break;
 						}
 
-						const notification = new FbsDataConsumer.MessageNotification();
+						const messageNotification =
+							new FbsDataConsumerMessageNotification();
 
-						data!.body(notification);
+						notification.body(messageNotification);
 
 						this.safeEmit(
 							'message',
-							Buffer.from(notification.dataArray()!),
-							notification.ppid()
+							Buffer.from(messageNotification.dataArray()!),
+							messageNotification.ppid()
 						);
 
 						break;
 					}
 
 					default: {
-						logger.error(`ignoring unknown event "${event}"`);
+						logger.error(
+							`ignoring unknown event "${FbsChannelNotificationBody[notification.bodyType()]}"`
+						);
 					}
 				}
 			}
@@ -564,70 +614,4 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 			);
 		});
 	}
-}
-
-export function dataConsumerTypeToFbs(
-	type: DataConsumerType
-): FbsDataProducer.Type {
-	switch (type) {
-		case 'sctp': {
-			return FbsDataProducer.Type.SCTP;
-		}
-
-		case 'direct': {
-			return FbsDataProducer.Type.DIRECT;
-		}
-
-		default: {
-			throw new TypeError('invalid DataConsumerType: ${type}');
-		}
-	}
-}
-
-export function dataConsumerTypeFromFbs(
-	type: FbsDataProducer.Type
-): DataConsumerType {
-	switch (type) {
-		case FbsDataProducer.Type.SCTP: {
-			return 'sctp';
-		}
-
-		case FbsDataProducer.Type.DIRECT: {
-			return 'direct';
-		}
-	}
-}
-
-export function parseDataConsumerDumpResponse(
-	data: FbsDataConsumer.DumpResponse
-): DataConsumerDump {
-	return {
-		id: data.id()!,
-		dataProducerId: data.dataProducerId()!,
-		type: dataConsumerTypeFromFbs(data.type()),
-		sctpStreamParameters:
-			data.sctpStreamParameters() !== null
-				? parseSctpStreamParameters(data.sctpStreamParameters()!)
-				: undefined,
-		label: data.label()!,
-		protocol: data.protocol()!,
-		bufferedAmountLowThreshold: data.bufferedAmountLowThreshold(),
-		paused: data.paused(),
-		dataProducerPaused: data.dataProducerPaused(),
-		subchannels: fbsUtils.parseVector(data, 'subchannels'),
-	};
-}
-
-function parseDataConsumerStats(
-	binary: FbsDataConsumer.GetStatsResponse
-): DataConsumerStat {
-	return {
-		type: 'data-consumer',
-		timestamp: Number(binary.timestamp()),
-		label: binary.label()!,
-		protocol: binary.protocol()!,
-		messagesSent: Number(binary.messagesSent()),
-		bytesSent: Number(binary.bytesSent()),
-		bufferedAmount: binary.bufferedAmount(),
-	};
 }

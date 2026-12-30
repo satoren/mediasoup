@@ -9,7 +9,7 @@ namespace RTC
 	namespace SCTP
 	{
 		/**
-		 * SCTP Re-Config Chunk (RE_CONFIG) (130).
+		 * SCTP Re-Config Chunk (RE-CONFIG) (130).
 		 *
 		 * @see RFC 6525.
 		 *
@@ -27,74 +27,84 @@ namespace RTC
 		 * \                                                               \
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
-		 * - Chunk Type (8 bits): 130.
+		 * - Chunk type (8 bits): 130.
 		 * - Flags (8 bits): All set to 0.
 		 * - Length (16 bits).
-		 * - Re-configuration Parameter (variable Length): This field holds a
+		 * - Re-configuration parameter (variable length): This field holds a
 		 *   Re-configuration Request Parameter or a Re-configuration Response
-		 *   Parameter.
+		 *   parameter.
 		 *
-		 * Variable-Length Parameters:
+		 * Variable-length Parameters:
 		 * - Re-configuration Request Parameter or a Re-configuration Response
-		 *   Parameter, mandatory.
-		 * - Another Parameter, optional.
+		 *   parameter, mandatory.
+		 * - Another parameter, optional.
 		 */
-
-		// Forward declaration.
-		class Packet;
 
 		class ReConfigChunk : public Chunk
 		{
-			// We need that Packet calls protected and private methods in this class.
+			// We need that `Packet` calls protected and private methods in this class.
 			friend class Packet;
 
 		public:
 			/**
-			 * Parse a ReConfigChunk.
+			 * Parse a `ReConfigChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Chunk.
+			 * - `bufferLength` may exceed the exact length of the chunk.
 			 */
 			static ReConfigChunk* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a ReConfigChunk.
+			 * Create a `ReConfigChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Chunk real length.
+			 * - `bufferLength` could be greater than the chunk real length.
 			 */
 			static ReConfigChunk* Factory(uint8_t* buffer, size_t bufferLength);
 
+			/**
+			 * Length (in bytes) of a `ReConfigChunk` carrying the given parameters.
+			 *
+			 * @param parametersLength - Sum of what `ComputeLengthFor()` of each
+			 *   parameter the chunk will carry returns.
+			 */
+			static size_t ComputeLengthFor(size_t parametersLength);
+
 		private:
 			/**
-			 * Parse a ReConfigChunk.
+			 * Parse a `ReConfigChunk`.
 			 *
 			 * @remarks
-			 * To be used only by `Packet::Parse()`.
+			 * - To be used only by `Packet::Parse()`.
 			 */
 			static ReConfigChunk* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			ReConfigChunk(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~ReConfigChunk() override;
+			~ReConfigChunk() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual ReConfigChunk* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			ReConfigChunk* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			virtual bool CanHaveParameters() const final
+			bool CanHaveParameters() const final
 			{
 				return true;
 			}
 
+			bool CanHaveErrorCauses() const final
+			{
+				return false;
+			}
+
 		protected:
-			virtual ReConfigChunk* SoftClone(const uint8_t* buffer) const final override;
+			ReConfigChunk* SoftClone(const uint8_t* buffer) const final;
 		};
 	} // namespace SCTP
 } // namespace RTC

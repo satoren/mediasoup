@@ -9,7 +9,7 @@ namespace RTC
 	namespace SCTP
 	{
 		/**
-		 * SCTP Operation Error Chunk (OPERATION_ERROR) (9).
+		 * SCTP Operation Error Chunk (OPERATION-ERROR) (9).
 		 *
 		 * @see RFC 9260.
 		 *
@@ -23,68 +23,79 @@ namespace RTC
 		 * \                                                               \
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
-		 * - Chunk Type (8 bits): 9.
+		 * - Chunk type (8 bits): 9.
 		 * - Flags (8 bits): All set to 0.
 		 * - Length (16 bits).
 		 *
-		 * Optional Variable-Length Error Causes (anyone).
+		 * Optional variable-length error causes (anyone).
 		 */
-
-		// Forward declaration.
-		class Packet;
 
 		class OperationErrorChunk : public Chunk
 		{
-			// We need that Packet calls protected and private methods in this class.
+			// We need that `Packet` calls protected and private methods in this class.
 			friend class Packet;
 
 		public:
 			/**
-			 * Parse a OperationErrorChunk.
+			 * Parse an `OperationErrorChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Chunk.
+			 * - `bufferLength` may exceed the exact length of the chunk.
 			 */
 			static OperationErrorChunk* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a OperationErrorChunk.
+			 * Create an `OperationErrorChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Chunk real length.
+			 * - `bufferLength` could be greater than the chunk real length.
 			 */
 			static OperationErrorChunk* Factory(uint8_t* buffer, size_t bufferLength);
 
+			/**
+			 * Length (in bytes) of an `OperationErrorChunk` carrying the given error
+			 * causes.
+			 *
+			 * @param errorCausesLength - Sum of what `ComputeLengthFor()` of each error
+			 *   cause the chunk will carry returns.
+			 */
+			static size_t ComputeLengthFor(size_t errorCausesLength);
+
 		private:
 			/**
-			 * Parse a OperationErrorChunk.
+			 * Parse an `OperationErrorChunk`.
 			 *
 			 * @remarks
-			 * To be used only by `Packet::Parse()`.
+			 * - To be used only by `Packet::Parse()`.
 			 */
 			static OperationErrorChunk* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			OperationErrorChunk(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~OperationErrorChunk() override;
+			~OperationErrorChunk() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual OperationErrorChunk* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			OperationErrorChunk* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			virtual bool CanHaveErrorCauses() const final
+			bool CanHaveParameters() const final
+			{
+				return false;
+			}
+
+			bool CanHaveErrorCauses() const final
 			{
 				return true;
 			}
 
 		protected:
-			virtual OperationErrorChunk* SoftClone(const uint8_t* buffer) const final override;
+			OperationErrorChunk* SoftClone(const uint8_t* buffer) const final;
 		};
 	} // namespace SCTP
 } // namespace RTC

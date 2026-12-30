@@ -2,194 +2,164 @@
 // #define MS_LOG_DEV_LEVEL 3
 
 #include "RTC/Router.hpp"
-#ifdef MS_LIBURING_SUPPORTED
-#include "DepLibUring.hpp"
-#endif
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
 #include "RTC/ActiveSpeakerObserver.hpp"
 #include "RTC/AudioLevelObserver.hpp"
+#include "RTC/DataConsumerTypes.hpp"
 #include "RTC/DirectTransport.hpp"
 #include "RTC/PipeTransport.hpp"
 #include "RTC/PlainTransport.hpp"
+#include "RTC/RTP/PacketUtils.hpp"
 #include "RTC/WebRtcTransport.hpp"
+#include <flatbuffers/string.h>
 
 namespace RTC
 {
 	/* Instance methods. */
 
-	Router::Router(RTC::Shared* shared, const std::string& id, Listener* listener)
+	Router::Router(SharedInterface* shared, const std::string& id, Listener* listener)
 	  : id(id), shared(shared), listener(listener)
 	{
 		MS_TRACE();
 
 		// NOTE: This may throw.
-		this->shared->channelMessageRegistrator->RegisterHandler(
+		this->shared->GetChannelMessageRegistrator()->RegisterHandler(
 		  this->id,
 		  /*channelRequestHandler*/ this,
-		  /*ChannelNotificationHandler*/ nullptr);
+		  /*channelNotificationHandler*/ nullptr);
 	}
 
 	Router::~Router()
 	{
 		MS_TRACE();
 
-		this->shared->channelMessageRegistrator->UnregisterHandler(this->id);
-
-		// Close all Transports.
-		for (auto& kv : this->mapTransports)
-		{
-			auto* transport = kv.second;
-
-			delete transport;
-		}
-		this->mapTransports.clear();
-
-		// Close all RtpObservers.
-		for (auto& kv : this->mapRtpObservers)
-		{
-			auto* rtpObserver = kv.second;
-
-			delete rtpObserver;
-		}
-		this->mapRtpObservers.clear();
-
-		// Clear other maps.
-		this->mapProducerConsumers.clear();
-		this->mapConsumerProducer.clear();
-		this->mapProducerRtpObservers.clear();
-		this->mapProducers.clear();
-		this->mapDataProducerDataConsumers.clear();
-		this->mapDataConsumerDataProducer.clear();
-		this->mapDataProducers.clear();
+		this->shared->GetChannelMessageRegistrator()->UnregisterHandler(this->id);
 	}
 
-	flatbuffers::Offset<FBS::Router::DumpResponse> Router::FillBuffer(
-	  flatbuffers::FlatBufferBuilder& builder) const
+	flatbuffers::Offset<FBS::RTC::RouterDump> Router::FillBuffer(flatbuffers::FlatBufferBuilder& builder) const
 	{
 		MS_TRACE();
 
 		// Add transportIds.
 		std::vector<flatbuffers::Offset<flatbuffers::String>> transportIds;
+
 		transportIds.reserve(this->mapTransports.size());
 
-		for (const auto& kv : this->mapTransports)
+		for (const auto& [transportId, transport] : this->mapTransports)
 		{
-			const auto& transportId = kv.first;
-
 			transportIds.push_back(builder.CreateString(transportId));
 		}
 
 		// Add rtpObserverIds.
 		std::vector<flatbuffers::Offset<flatbuffers::String>> rtpObserverIds;
+
 		rtpObserverIds.reserve(this->mapRtpObservers.size());
 
-		for (const auto& kv : this->mapRtpObservers)
+		for (const auto& [rtpObserverId, rtpObserver] : this->mapRtpObservers)
 		{
-			const auto& rtpObserverId = kv.first;
-
 			rtpObserverIds.push_back(builder.CreateString(rtpObserverId));
 		}
 
 		// Add mapProducerIdConsumerIds.
-		std::vector<flatbuffers::Offset<FBS::Common::StringStringArray>> mapProducerIdConsumerIds;
+		std::vector<flatbuffers::Offset<FBS::RTC::RouterProducerIdConsumerIdsEntry>> mapProducerIdConsumerIds;
+
 		mapProducerIdConsumerIds.reserve(this->mapProducerConsumers.size());
 
-		for (const auto& kv : this->mapProducerConsumers)
+		for (const auto& [producer, consumers] : this->mapProducerConsumers)
 		{
-			auto* producer        = kv.first;
-			const auto& consumers = kv.second;
-
 			std::vector<flatbuffers::Offset<flatbuffers::String>> consumerIds;
+
 			consumerIds.reserve(consumers.size());
 
-			for (auto* consumer : consumers)
+			for (const auto* const consumer : consumers)
 			{
 				consumerIds.emplace_back(builder.CreateString(consumer->id));
 			}
 
 			mapProducerIdConsumerIds.emplace_back(
-			  FBS::Common::CreateStringStringArrayDirect(builder, producer->id.c_str(), &consumerIds));
+			  FBS::RTC::CreateRouterProducerIdConsumerIdsEntryDirect(
+			    builder, producer->id.c_str(), std::addressof(consumerIds)));
 		}
 
 		// Add mapConsumerIdProducerId.
-		std::vector<flatbuffers::Offset<FBS::Common::StringString>> mapConsumerIdProducerId;
+		std::vector<flatbuffers::Offset<FBS::RTC::RouterConsumerIdProducerIdEntry>> mapConsumerIdProducerId;
+
 		mapConsumerIdProducerId.reserve(this->mapConsumerProducer.size());
 
-		for (const auto& kv : this->mapConsumerProducer)
+		for (const auto& [consumer, producer] : this->mapConsumerProducer)
 		{
-			auto* consumer = kv.first;
-			auto* producer = kv.second;
-
 			mapConsumerIdProducerId.emplace_back(
-			  FBS::Common::CreateStringStringDirect(builder, consumer->id.c_str(), producer->id.c_str()));
+			  FBS::RTC::CreateRouterConsumerIdProducerIdEntryDirect(
+			    builder, consumer->id.c_str(), producer->id.c_str()));
 		}
 
 		// Add mapProducerIdObserverIds.
-		std::vector<flatbuffers::Offset<FBS::Common::StringStringArray>> mapProducerIdObserverIds;
+		std::vector<flatbuffers::Offset<FBS::RTC::RouterProducerIdObserverIdsEntry>> mapProducerIdObserverIds;
+
 		mapProducerIdObserverIds.reserve(this->mapProducerRtpObservers.size());
 
-		for (const auto& kv : this->mapProducerRtpObservers)
+		for (const auto& [producer, rtpObservers] : this->mapProducerRtpObservers)
 		{
-			auto* producer           = kv.first;
-			const auto& rtpObservers = kv.second;
-
 			std::vector<flatbuffers::Offset<flatbuffers::String>> observerIds;
+
 			observerIds.reserve(rtpObservers.size());
 
-			for (auto* rtpObserver : rtpObservers)
+			for (const auto* const rtpObserver : rtpObservers)
 			{
 				observerIds.emplace_back(builder.CreateString(rtpObserver->id));
 			}
 
 			mapProducerIdObserverIds.emplace_back(
-			  FBS::Common::CreateStringStringArrayDirect(builder, producer->id.c_str(), &observerIds));
+			  FBS::RTC::CreateRouterProducerIdObserverIdsEntryDirect(
+			    builder, producer->id.c_str(), std::addressof(observerIds)));
 		}
 
 		// Add mapDataProducerIdDataConsumerIds.
-		std::vector<flatbuffers::Offset<FBS::Common::StringStringArray>> mapDataProducerIdDataConsumerIds;
+		std::vector<flatbuffers::Offset<FBS::RTC::RouterDataProducerIdDataConsumerIdsEntry>>
+		  mapDataProducerIdDataConsumerIds;
+
 		mapDataProducerIdDataConsumerIds.reserve(this->mapDataProducerDataConsumers.size());
 
-		for (const auto& kv : this->mapDataProducerDataConsumers)
+		for (const auto& [dataProducer, dataConsumers] : this->mapDataProducerDataConsumers)
 		{
-			auto* dataProducer        = kv.first;
-			const auto& dataConsumers = kv.second;
-
 			std::vector<flatbuffers::Offset<flatbuffers::String>> dataConsumerIds;
+
 			dataConsumerIds.reserve(dataConsumers.size());
 
-			for (auto* dataConsumer : dataConsumers)
+			for (const auto* const dataConsumer : dataConsumers)
 			{
 				dataConsumerIds.emplace_back(builder.CreateString(dataConsumer->id));
 			}
 
-			mapDataProducerIdDataConsumerIds.emplace_back(FBS::Common::CreateStringStringArrayDirect(
-			  builder, dataProducer->id.c_str(), &dataConsumerIds));
+			mapDataProducerIdDataConsumerIds.emplace_back(
+			  FBS::RTC::CreateRouterDataProducerIdDataConsumerIdsEntryDirect(
+			    builder, dataProducer->id.c_str(), std::addressof(dataConsumerIds)));
 		}
 
 		// Add mapDataConsumerIdDataProducerId.
-		std::vector<flatbuffers::Offset<FBS::Common::StringString>> mapDataConsumerIdDataProducerId;
+		std::vector<flatbuffers::Offset<FBS::RTC::RouterDataConsumerIdDataProducerIdEntry>>
+		  mapDataConsumerIdDataProducerId;
+
 		mapDataConsumerIdDataProducerId.reserve(this->mapDataConsumerDataProducer.size());
 
-		for (const auto& kv : this->mapDataConsumerDataProducer)
+		for (const auto& [dataConsumer, dataProducer] : this->mapDataConsumerDataProducer)
 		{
-			auto* dataConsumer = kv.first;
-			auto* dataProducer = kv.second;
-
-			mapDataConsumerIdDataProducerId.emplace_back(FBS::Common::CreateStringStringDirect(
-			  builder, dataConsumer->id.c_str(), dataProducer->id.c_str()));
+			mapDataConsumerIdDataProducerId.emplace_back(
+			  FBS::RTC::CreateRouterDataConsumerIdDataProducerIdEntryDirect(
+			    builder, dataConsumer->id.c_str(), dataProducer->id.c_str()));
 		}
 
-		return FBS::Router::CreateDumpResponseDirect(
+		return FBS::RTC::CreateRouterDumpDirect(
 		  builder,
 		  this->id.c_str(),
-		  &transportIds,
-		  &rtpObserverIds,
-		  &mapProducerIdConsumerIds,
-		  &mapConsumerIdProducerId,
-		  &mapProducerIdObserverIds,
-		  &mapDataProducerIdDataConsumerIds,
-		  &mapDataConsumerIdDataProducerId);
+		  std::addressof(transportIds),
+		  std::addressof(rtpObserverIds),
+		  std::addressof(mapProducerIdConsumerIds),
+		  std::addressof(mapConsumerIdProducerId),
+		  std::addressof(mapProducerIdObserverIds),
+		  std::addressof(mapDataProducerIdDataConsumerIds),
+		  std::addressof(mapDataConsumerIdDataProducerId));
 	}
 
 	void Router::HandleRequest(Channel::ChannelRequest* request)
@@ -198,162 +168,172 @@ namespace RTC
 
 		switch (request->method)
 		{
-			case Channel::ChannelRequest::Method::ROUTER_DUMP:
+			case Channel::ChannelRequest::Method::RouterDump:
 			{
-				auto dumpOffset = FillBuffer(request->GetBufferBuilder());
+				const auto dumpOffset = FillBuffer(request->GetBufferBuilder());
 
-				request->Accept(FBS::Response::Body::Router_DumpResponse, dumpOffset);
+				request->Accept(dumpOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::ROUTER_CREATE_WEBRTCTRANSPORT:
+			case Channel::ChannelRequest::Method::RouterCreateWebRtcTransport:
 			{
-				const auto* body = request->data->body_as<FBS::Router::CreateWebRtcTransportRequest>();
-
-				auto transportId = body->transportId()->str();
-
-				// This may throw.
-				CheckNoTransport(transportId);
+				const auto* const body =
+				  request->data->body_as<FBS::RTC::RouterCreateWebRtcTransportRequest>();
+				const auto transportId    = body->transportId()->str();
+				const auto* const options = body->options();
 
 				// This may throw.
-				auto* webRtcTransport =
-				  new RTC::WebRtcTransport(this->shared, transportId, this, body->options());
+				CheckNoTransport(transportId, request->methodStr);
 
-				// Insert into the map.
-				this->mapTransports[transportId] = webRtcTransport;
+				std::unique_ptr<RTC::WebRtcTransport> webRtcTransportUniquePtr;
 
-				MS_DEBUG_DEV("WebRtcTransport created [transportId:%s]", transportId.c_str());
-
-				auto dumpOffset = webRtcTransport->FillBuffer(request->GetBufferBuilder());
-
-				request->Accept(FBS::Response::Body::WebRtcTransport_DumpResponse, dumpOffset);
-
-				break;
-			}
-
-			case Channel::ChannelRequest::Method::ROUTER_CREATE_WEBRTCTRANSPORT_WITH_SERVER:
-			{
-				const auto* body = request->data->body_as<FBS::Router::CreateWebRtcTransportRequest>();
-				auto transportId = body->transportId()->str();
-
-				// This may throw.
-				CheckNoTransport(transportId);
-
-				const auto* options    = body->options();
-				const auto* listenInfo = options->listen_as<FBS::WebRtcTransport::ListenServer>();
-
-				auto webRtcServerId = listenInfo->webRtcServerId()->str();
-
-				auto* webRtcServer = this->listener->OnRouterNeedWebRtcServer(this, webRtcServerId);
-
-				if (!webRtcServer)
+				switch (options->listen_type())
 				{
-					MS_THROW_ERROR("wrong webRtcServerId (no associated WebRtcServer found)");
+					case FBS::RTC::WebRtcTransportListen::WebRtcTransportListenIndividual:
+					{
+						// This may throw.
+						webRtcTransportUniquePtr =
+						  std::make_unique<RTC::WebRtcTransport>(this->shared, transportId, this, options);
+
+						MS_DEBUG_DEV("WebRtcTransport created [transportId:%s]", transportId.c_str());
+
+						break;
+					}
+
+					case FBS::RTC::WebRtcTransportListen::WebRtcTransportListenServer:
+					{
+						const auto* const listenServer =
+						  options->listen_as<FBS::RTC::WebRtcTransportListenServer>();
+						const auto webRtcServerId = listenServer->webRtcServerId()->str();
+						auto* const webRtcServer = this->listener->OnRouterNeedWebRtcServer(this, webRtcServerId);
+
+						if (!webRtcServer)
+						{
+							MS_THROW_ERROR("wrong webRtcServerId (no associated WebRtcServer found)");
+						}
+
+						const auto iceCandidates = webRtcServer->GetIceCandidates(
+						  options->enableUdp(), options->enableTcp(), options->preferUdp(), options->preferTcp());
+
+						// This may throw.
+						webRtcTransportUniquePtr = std::make_unique<RTC::WebRtcTransport>(
+						  this->shared, transportId, this, webRtcServer, iceCandidates, options);
+
+						MS_DEBUG_DEV(
+						  "WebRtcTransport with WebRtcServer created [transportId:%s]", transportId.c_str());
+
+						break;
+					}
+
+					default:
+					{
+						MS_THROW_TYPE_ERROR("invalid listen type");
+					}
 				}
 
-				auto iceCandidates = webRtcServer->GetIceCandidates(
-				  options->enableUdp(), options->enableTcp(), options->preferUdp(), options->preferTcp());
-
-				// This may throw.
-				auto* webRtcTransport = new RTC::WebRtcTransport(
-				  this->shared, transportId, this, webRtcServer, iceCandidates, options);
+				const auto* const webRtcTransport = webRtcTransportUniquePtr.get();
 
 				// Insert into the map.
-				this->mapTransports[transportId] = webRtcTransport;
+				this->mapTransports[transportId] = std::move(webRtcTransportUniquePtr);
 
-				MS_DEBUG_DEV(
-				  "WebRtcTransport with WebRtcServer created [transportId:%s]", transportId.c_str());
+				const auto dumpOffset = webRtcTransport->FillBuffer(request->GetBufferBuilder());
 
-				auto dumpOffset = webRtcTransport->FillBuffer(request->GetBufferBuilder());
-
-				request->Accept(FBS::Response::Body::WebRtcTransport_DumpResponse, dumpOffset);
+				request->Accept(dumpOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::ROUTER_CREATE_PLAINTRANSPORT:
+			case Channel::ChannelRequest::Method::RouterCreatePlainTransport:
 			{
-				const auto* body = request->data->body_as<FBS::Router::CreatePlainTransportRequest>();
-				auto transportId = body->transportId()->str();
+				const auto* const body =
+				  request->data->body_as<FBS::RTC::RouterCreatePlainTransportRequest>();
+				const auto transportId = body->transportId()->str();
 
 				// This may throw.
-				CheckNoTransport(transportId);
+				CheckNoTransport(transportId, request->methodStr);
 
-				auto* plainTransport =
-				  new RTC::PlainTransport(this->shared, transportId, this, body->options());
+				auto plainTransportUniquePtr =
+				  std::make_unique<RTC::PlainTransport>(this->shared, transportId, this, body->options());
+
+				const auto* const plainTransport = plainTransportUniquePtr.get();
 
 				// Insert into the map.
-				this->mapTransports[transportId] = plainTransport;
+				this->mapTransports[transportId] = std::move(plainTransportUniquePtr);
 
 				MS_DEBUG_DEV("PlainTransport created [transportId:%s]", transportId.c_str());
 
-				auto dumpOffset = plainTransport->FillBuffer(request->GetBufferBuilder());
+				const auto dumpOffset = plainTransport->FillBuffer(request->GetBufferBuilder());
 
-				request->Accept(FBS::Response::Body::PlainTransport_DumpResponse, dumpOffset);
+				request->Accept(dumpOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::ROUTER_CREATE_PIPETRANSPORT:
+			case Channel::ChannelRequest::Method::RouterCreatePipeTransport:
 			{
-				const auto* body = request->data->body_as<FBS::Router::CreatePipeTransportRequest>();
-				auto transportId = body->transportId()->str();
+				const auto* const body = request->data->body_as<FBS::RTC::RouterCreatePipeTransportRequest>();
+				const auto transportId = body->transportId()->str();
 
 				// This may throw.
-				CheckNoTransport(transportId);
+				CheckNoTransport(transportId, request->methodStr);
 
-				auto* pipeTransport =
-				  new RTC::PipeTransport(this->shared, transportId, this, body->options());
+				auto pipeTransportUniquePtr =
+				  std::make_unique<RTC::PipeTransport>(this->shared, transportId, this, body->options());
+
+				const auto* const pipeTransport = pipeTransportUniquePtr.get();
 
 				// Insert into the map.
-				this->mapTransports[transportId] = pipeTransport;
+				this->mapTransports[transportId] = std::move(pipeTransportUniquePtr);
 
 				MS_DEBUG_DEV("PipeTransport created [transportId:%s]", transportId.c_str());
 
-				auto dumpOffset = pipeTransport->FillBuffer(request->GetBufferBuilder());
+				const auto dumpOffset = pipeTransport->FillBuffer(request->GetBufferBuilder());
 
-				request->Accept(FBS::Response::Body::PipeTransport_DumpResponse, dumpOffset);
+				request->Accept(dumpOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::ROUTER_CREATE_DIRECTTRANSPORT:
+			case Channel::ChannelRequest::Method::RouterCreateDirectTransport:
 			{
-				const auto* body = request->data->body_as<FBS::Router::CreateDirectTransportRequest>();
-				auto transportId = body->transportId()->str();
+				const auto* const body =
+				  request->data->body_as<FBS::RTC::RouterCreateDirectTransportRequest>();
+				const auto transportId = body->transportId()->str();
 
 				// This may throw.
-				CheckNoTransport(transportId);
+				CheckNoTransport(transportId, request->methodStr);
 
-				auto* directTransport =
-				  new RTC::DirectTransport(this->shared, transportId, this, body->options());
+				auto directTransportUniquePtr =
+				  std::make_unique<RTC::DirectTransport>(this->shared, transportId, this, body->options());
+
+				const auto* const directTransport = directTransportUniquePtr.get();
 
 				// Insert into the map.
-				this->mapTransports[transportId] = directTransport;
+				this->mapTransports[transportId] = std::move(directTransportUniquePtr);
 
 				MS_DEBUG_DEV("DirectTransport created [transportId:%s]", transportId.c_str());
 
-				auto dumpOffset = directTransport->FillBuffer(request->GetBufferBuilder());
+				const auto dumpOffset = directTransport->FillBuffer(request->GetBufferBuilder());
 
-				request->Accept(FBS::Response::Body::DirectTransport_DumpResponse, dumpOffset);
+				request->Accept(dumpOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::ROUTER_CREATE_ACTIVESPEAKEROBSERVER:
+			case Channel::ChannelRequest::Method::RouterCreateActiveSpeakerObserver:
 			{
-				const auto* body = request->data->body_as<FBS::Router::CreateActiveSpeakerObserverRequest>();
-				auto rtpObserverId = body->rtpObserverId()->str();
+				const auto* const body =
+				  request->data->body_as<FBS::RTC::RouterCreateActiveSpeakerObserverRequest>();
+				const auto rtpObserverId = body->rtpObserverId()->str();
 
 				// This may throw.
-				CheckNoRtpObserver(rtpObserverId);
-
-				auto* activeSpeakerObserver =
-				  new RTC::ActiveSpeakerObserver(this->shared, rtpObserverId, this, body->options());
+				CheckNoRtpObserver(rtpObserverId, request->methodStr);
 
 				// Insert into the map.
-				this->mapRtpObservers[rtpObserverId] = activeSpeakerObserver;
+				this->mapRtpObservers[rtpObserverId] = std::make_unique<RTC::ActiveSpeakerObserver>(
+				  this->shared, rtpObserverId, this, body->options());
 
 				MS_DEBUG_DEV("ActiveSpeakerObserver created [rtpObserverId:%s]", rtpObserverId.c_str());
 
@@ -362,19 +342,18 @@ namespace RTC
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::ROUTER_CREATE_AUDIOLEVELOBSERVER:
+			case Channel::ChannelRequest::Method::RouterCreateAudioLevelObserver:
 			{
-				const auto* body   = request->data->body_as<FBS::Router::CreateAudioLevelObserverRequest>();
-				auto rtpObserverId = body->rtpObserverId()->str();
+				const auto* const body =
+				  request->data->body_as<FBS::RTC::RouterCreateAudioLevelObserverRequest>();
+				const auto rtpObserverId = body->rtpObserverId()->str();
 
 				// This may throw.
-				CheckNoRtpObserver(rtpObserverId);
-
-				auto* audioLevelObserver =
-				  new RTC::AudioLevelObserver(this->shared, rtpObserverId, this, body->options());
+				CheckNoRtpObserver(rtpObserverId, request->methodStr);
 
 				// Insert into the map.
-				this->mapRtpObservers[rtpObserverId] = audioLevelObserver;
+				this->mapRtpObservers[rtpObserverId] = std::make_unique<RTC::AudioLevelObserver>(
+				  this->shared, rtpObserverId, this, body->options());
 
 				MS_DEBUG_DEV("AudioLevelObserver created [rtpObserverId:%s]", rtpObserverId.c_str());
 
@@ -383,54 +362,51 @@ namespace RTC
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::ROUTER_CLOSE_TRANSPORT:
+			case Channel::ChannelRequest::Method::RouterCloseTransport:
 			{
-				const auto* body = request->data->body_as<FBS::Router::CloseTransportRequest>();
-				auto transportId = body->transportId()->str();
+				const auto* const body = request->data->body_as<FBS::RTC::RouterCloseTransportRequest>();
+				const auto transportId = body->transportId()->str();
 
 				// This may throw.
-				RTC::Transport* transport = GetTransportById(transportId);
+				RTC::Transport* const transport = AssertAndGetTransportById(transportId, request->methodStr);
+
+				// Remove it from the map. The extracted entry also keeps the Transport
+				// alive, so `transport` remains valid below, and deletes it when leaving
+				// this block.
+				const auto extractedTransport = this->mapTransports.extract(transport->id);
 
 				// Tell the Transport to close all its Producers and Consumers so it will
 				// notify us about their closures.
 				transport->CloseProducersAndConsumers();
 
-				// Remove it from the map.
-				this->mapTransports.erase(transport->id);
-
 				MS_DEBUG_DEV("Transport closed [transportId:%s]", transport->id.c_str());
-
-				// Delete it.
-				delete transport;
 
 				request->Accept();
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::ROUTER_CLOSE_RTPOBSERVER:
+			case Channel::ChannelRequest::Method::RouterCloseRtpObserver:
 			{
-				const auto* body   = request->data->body_as<FBS::Router::CloseRtpObserverRequest>();
-				auto rtpObserverId = body->rtpObserverId()->str();
+				const auto* const body = request->data->body_as<FBS::RTC::RouterCloseRtpObserverRequest>();
+				const auto rtpObserverId = body->rtpObserverId()->str();
 
 				// This may throw.
-				RTC::RtpObserver* rtpObserver = GetRtpObserverById(rtpObserverId);
+				RTC::RtpObserver* const rtpObserver =
+				  AssertAndGetRtpObserverById(rtpObserverId, request->methodStr);
 
-				// Remove it from the map.
-				this->mapRtpObservers.erase(rtpObserver->id);
+				// Remove it from the map. The extracted entry also keeps the RtpObserver
+				// alive, so `rtpObserver` remains valid below, and deletes it when
+				// leaving this block.
+				const auto extractedRtpObserver = this->mapRtpObservers.extract(rtpObserver->id);
 
-				// Iterate all entries in mapProducerRtpObservers and remove the closed one.
-				for (auto& kv : this->mapProducerRtpObservers)
+				// Iterate all entries in `mapProducerRtpObservers` and remove the closed one.
+				for (auto& [producer, rtpObservers] : this->mapProducerRtpObservers)
 				{
-					auto& rtpObservers = kv.second;
-
 					rtpObservers.erase(rtpObserver);
 				}
 
 				MS_DEBUG_DEV("RtpObserver closed [rtpObserverId:%s]", rtpObserver->id.c_str());
-
-				// Delete it.
-				delete rtpObserver;
 
 				request->Accept();
 
@@ -439,64 +415,85 @@ namespace RTC
 
 			default:
 			{
-				MS_THROW_ERROR("unknown method '%s'", Channel::ChannelRequest::method2String[request->method]);
+				MS_THROW_ERROR(
+				  "unknown method '%.*s'",
+				  static_cast<int>(request->methodStr.size()),
+				  request->methodStr.data());
 			}
 		}
 	}
 
-	void Router::CheckNoTransport(const std::string& transportId) const
-	{
-		if (this->mapTransports.find(transportId) != this->mapTransports.end())
-		{
-			MS_THROW_ERROR("a Transport with same id already exists");
-		}
-	}
-
-	void Router::CheckNoRtpObserver(const std::string& rtpObserverId) const
-	{
-		if (this->mapRtpObservers.find(rtpObserverId) != this->mapRtpObservers.end())
-		{
-			MS_THROW_ERROR("an RtpObserver with same id already exists");
-		}
-	}
-
-	RTC::Transport* Router::GetTransportById(const std::string& transportId) const
+	RTC::Transport* Router::AssertAndGetTransportById(
+	  const std::string& transportId, std::string_view method) const
 	{
 		MS_TRACE();
 
-		auto it = this->mapTransports.find(transportId);
+		const auto it = this->mapTransports.find(transportId);
 
-		if (this->mapTransports.find(transportId) == this->mapTransports.end())
+		if (it == this->mapTransports.end())
 		{
-			MS_THROW_ERROR("Transport not found");
+			MS_THROW_NOT_FOUND_ERROR(
+			  "Transport not found [method:%.*s]", static_cast<int>(method.size()), method.data());
 		}
 
-		return it->second;
+		auto* const transport = it->second.get();
+
+		return transport;
 	}
 
-	RTC::RtpObserver* Router::GetRtpObserverById(const std::string& rtpObserverId) const
+	RTC::RtpObserver* Router::AssertAndGetRtpObserverById(
+	  const std::string& rtpObserverId, std::string_view method) const
 	{
 		MS_TRACE();
 
-		auto it = this->mapRtpObservers.find(rtpObserverId);
+		const auto it = this->mapRtpObservers.find(rtpObserverId);
 
-		if (this->mapRtpObservers.find(rtpObserverId) == this->mapRtpObservers.end())
+		if (it == this->mapRtpObservers.end())
 		{
-			MS_THROW_ERROR("RtpObserver not found");
+			MS_THROW_NOT_FOUND_ERROR(
+			  "RtpObserver not found [method:%.*s]", static_cast<int>(method.size()), method.data());
 		}
 
-		return it->second;
+		auto* const rtpObserver = it->second.get();
+
+		return rtpObserver;
 	}
 
-	inline void Router::OnTransportNewProducer(RTC::Transport* /*transport*/, RTC::Producer* producer)
+	void Router::CheckNoTransport(const std::string& transportId, std::string_view method) const
+	{
+		MS_TRACE();
+
+		if (this->mapTransports.contains(transportId))
+		{
+			MS_THROW_ERROR(
+			  "a Transport with same id already exists [method:%.*s]",
+			  static_cast<int>(method.size()),
+			  method.data());
+		}
+	}
+
+	void Router::CheckNoRtpObserver(const std::string& rtpObserverId, std::string_view method) const
+	{
+		MS_TRACE();
+
+		if (this->mapRtpObservers.contains(rtpObserverId))
+		{
+			MS_THROW_ERROR(
+			  "an RtpObserver with same id already exists [method:%.*s]",
+			  static_cast<int>(method.size()),
+			  method.data());
+		}
+	}
+
+	void Router::OnTransportNewProducer(RTC::Transport* /*transport*/, RTC::Producer* producer)
 	{
 		MS_TRACE();
 
 		MS_ASSERT(
-		  this->mapProducerConsumers.find(producer) == this->mapProducerConsumers.end(),
+		  !this->mapProducerConsumers.contains(producer),
 		  "Producer already present in mapProducerConsumers");
 
-		if (this->mapProducers.find(producer->id) != this->mapProducers.end())
+		if (this->mapProducers.contains(producer->id))
 		{
 			MS_THROW_ERROR("Producer already present in mapProducers [producerId:%s]", producer->id.c_str());
 		}
@@ -507,13 +504,13 @@ namespace RTC
 		this->mapProducerRtpObservers[producer];
 	}
 
-	inline void Router::OnTransportProducerClosed(RTC::Transport* /*transport*/, RTC::Producer* producer)
+	void Router::OnTransportProducerClosed(RTC::Transport* /*transport*/, RTC::Producer* producer)
 	{
 		MS_TRACE();
 
-		auto mapProducerConsumersIt    = this->mapProducerConsumers.find(producer);
-		auto mapProducersIt            = this->mapProducers.find(producer->id);
-		auto mapProducerRtpObserversIt = this->mapProducerRtpObservers.find(producer);
+		const auto mapProducerConsumersIt    = this->mapProducerConsumers.find(producer);
+		const auto mapProducersIt            = this->mapProducers.find(producer->id);
+		const auto mapProducerRtpObserversIt = this->mapProducerRtpObservers.find(producer);
 
 		MS_ASSERT(
 		  mapProducerConsumersIt != this->mapProducerConsumers.end(),
@@ -524,24 +521,25 @@ namespace RTC
 		  "Producer not present in mapProducerRtpObservers");
 
 		// Close all Consumers associated to the closed Producer.
-		auto& consumers = mapProducerConsumersIt->second;
+		const auto& consumers = mapProducerConsumersIt->second;
 
-		// NOTE: While iterating the set of Consumers, we call ProducerClosed() on each
-		// one, which will end calling Router::OnTransportConsumerProducerClosed(),
-		// which will remove the Consumer from mapConsumerProducer but won't remove the
-		// closed Consumer from the set of Consumers in mapProducerConsumers (here will
-		// erase the complete entry in that map).
-		for (auto* consumer : consumers)
+		// NOTE: While iterating the set of Consumers, we call `ProducerClosed()` on
+		// each one, which will end calling `Router::OnTransportConsumerProducerClosed()`,
+		// which will remove the Consumer from `mapConsumerProducer` but won't remove
+		// the closed Consumer from the set of Consumers in `mapProducerConsumers`
+		// (here will erase the complete entry in that map).
+		for (auto* const consumer : consumers)
 		{
-			// Call consumer->ProducerClosed() so the Consumer will notify the Node process,
-			// will notify its Transport, and its Transport will delete the Consumer.
+			// Call `consumer->ProducerClosed()` so the Consumer will notify the Node
+			// process, will notify its Transport, and its Transport will delete the
+			// Consumer.
 			consumer->ProducerClosed();
 		}
 
 		// Tell all RtpObservers that the Producer has been closed.
-		auto& rtpObservers = mapProducerRtpObserversIt->second;
+		const auto& rtpObservers = mapProducerRtpObserversIt->second;
 
-		for (auto* rtpObserver : rtpObservers)
+		for (auto* const rtpObserver : rtpObservers)
 		{
 			rtpObserver->RemoveProducer(producer);
 		}
@@ -552,102 +550,122 @@ namespace RTC
 		this->mapProducerRtpObservers.erase(mapProducerRtpObserversIt);
 	}
 
-	inline void Router::OnTransportProducerPaused(RTC::Transport* /*transport*/, RTC::Producer* producer)
+	void Router::OnTransportProducerPaused(RTC::Transport* /*transport*/, RTC::Producer* producer)
 	{
 		MS_TRACE();
 
-		auto& consumers = this->mapProducerConsumers.at(producer);
+		const auto& consumers = this->mapProducerConsumers.at(producer);
 
-		for (auto* consumer : consumers)
+		for (auto* const consumer : consumers)
 		{
 			consumer->ProducerPaused();
 		}
 
-		auto it = this->mapProducerRtpObservers.find(producer);
+		const auto it = this->mapProducerRtpObservers.find(producer);
 
 		if (it != this->mapProducerRtpObservers.end())
 		{
-			auto& rtpObservers = it->second;
+			const auto& rtpObservers = it->second;
 
-			for (auto* rtpObserver : rtpObservers)
+			for (auto* const rtpObserver : rtpObservers)
 			{
 				rtpObserver->ProducerPaused(producer);
 			}
 		}
 	}
 
-	inline void Router::OnTransportProducerResumed(RTC::Transport* /*transport*/, RTC::Producer* producer)
+	void Router::OnTransportProducerResumed(RTC::Transport* /*transport*/, RTC::Producer* producer)
 	{
 		MS_TRACE();
 
-		auto& consumers = this->mapProducerConsumers.at(producer);
+		const auto& consumers = this->mapProducerConsumers.at(producer);
 
-		for (auto* consumer : consumers)
+		for (auto* const consumer : consumers)
 		{
 			consumer->ProducerResumed();
 		}
 
-		auto it = this->mapProducerRtpObservers.find(producer);
+		const auto it = this->mapProducerRtpObservers.find(producer);
 
 		if (it != this->mapProducerRtpObservers.end())
 		{
-			auto& rtpObservers = it->second;
+			const auto& rtpObservers = it->second;
 
-			for (auto* rtpObserver : rtpObservers)
+			for (auto* const rtpObserver : rtpObservers)
 			{
 				rtpObserver->ProducerResumed(producer);
 			}
 		}
 	}
 
-	inline void Router::OnTransportProducerNewRtpStream(
+	void Router::OnTransportProducerNewRtpStream(
 	  RTC::Transport* /*transport*/,
 	  RTC::Producer* producer,
-	  RTC::RtpStreamRecv* rtpStream,
+	  RTC::RTP::RtpStreamRecv* rtpStream,
 	  uint32_t mappedSsrc)
 	{
 		MS_TRACE();
 
-		auto& consumers = this->mapProducerConsumers.at(producer);
+		const auto& consumers = this->mapProducerConsumers.at(producer);
 
-		for (auto* consumer : consumers)
+		for (auto* const consumer : consumers)
 		{
 			consumer->ProducerNewRtpStream(rtpStream, mappedSsrc);
 		}
 	}
 
-	inline void Router::OnTransportProducerRtpStreamScore(
+	void Router::OnTransportProducerRtpStreamScore(
 	  RTC::Transport* /*transport*/,
 	  RTC::Producer* producer,
-	  RTC::RtpStreamRecv* rtpStream,
+	  const RTC::RTP::RtpStreamRecv* rtpStream,
 	  uint8_t score,
 	  uint8_t previousScore)
 	{
 		MS_TRACE();
 
-		auto& consumers = this->mapProducerConsumers.at(producer);
+		const auto& consumers = this->mapProducerConsumers.at(producer);
 
-		for (auto* consumer : consumers)
+		for (auto* const consumer : consumers)
 		{
 			consumer->ProducerRtpStreamScore(rtpStream, score, previousScore);
 		}
 	}
 
-	inline void Router::OnTransportProducerRtcpSenderReport(
-	  RTC::Transport* /*transport*/, RTC::Producer* producer, RTC::RtpStreamRecv* rtpStream, bool first)
+	void Router::OnTransportProducerRtcpSenderReport(
+	  RTC::Transport* /*transport*/,
+	  RTC::Producer* producer,
+	  const RTC::RTP::RtpStreamRecv* rtpStream,
+	  bool first)
 	{
 		MS_TRACE();
 
-		auto& consumers = this->mapProducerConsumers.at(producer);
+		const auto& consumers = this->mapProducerConsumers.at(producer);
 
-		for (auto* consumer : consumers)
+		for (auto* const consumer : consumers)
 		{
 			consumer->ProducerRtcpSenderReport(rtpStream, first);
 		}
 	}
 
-	inline void Router::OnTransportProducerRtpPacketReceived(
-	  RTC::Transport* /*transport*/, RTC::Producer* producer, RTC::RtpPacket* packet)
+	void Router::OnTransportProducerSpatialLayerActivityChanged(
+	  RTC::Transport* /*transport*/,
+	  RTC::Producer* producer,
+	  const RTC::RTP::RtpStreamRecv* rtpStream,
+	  uint8_t spatialLayer,
+	  bool isActive)
+	{
+		MS_TRACE();
+
+		const auto& consumers = this->mapProducerConsumers.at(producer);
+
+		for (auto* const consumer : consumers)
+		{
+			consumer->ProducerSpatialLayerActivityChanged(rtpStream, spatialLayer, isActive);
+		}
+	}
+
+	void Router::OnTransportProducerRtpPacketReceived(
+	  RTC::Transport* /*transport*/, RTC::Producer* producer, RTC::RTP::Packet* packet)
 	{
 		MS_TRACE();
 
@@ -655,24 +673,16 @@ namespace RTC
 		packet->logger.routerId = this->id;
 #endif
 
-		auto& consumers = this->mapProducerConsumers.at(producer);
+		const auto& consumers = this->mapProducerConsumers.at(producer);
 
 		if (!consumers.empty())
 		{
-			// Cloned ref-counted packet that RtpStreamSend will store for as long as
-			// needed avoiding multiple allocations unless absolutely necessary.
-			// Clone only happens if needed.
-			std::shared_ptr<RTC::RtpPacket> sharedPacket;
+			// Cloned ref-counted packet shared by all Consumers that need to store
+			// this packet, avoiding multiple allocations. Clone only happens if
+			// needed and only once.
+			std::shared_ptr<RTC::RTP::Packet> sharedPacket{ nullptr };
 
-#ifdef MS_LIBURING_SUPPORTED
-			if (DepLibUring::IsEnabled())
-			{
-				// Activate liburing usage.
-				DepLibUring::SetActive();
-			}
-#endif
-
-			for (auto* consumer : consumers)
+			for (auto* const consumer : consumers)
 			{
 				// Update MID RTP extension value.
 				const auto& mid = consumer->GetRtpParameters().mid;
@@ -683,67 +693,91 @@ namespace RTC
 				}
 
 				consumer->SendRtpPacket(packet, sharedPacket);
-			}
 
-#ifdef MS_LIBURING_SUPPORTED
-			if (DepLibUring::IsEnabled())
-			{
-				// Submit all prepared submission entries.
-				DepLibUring::Submit();
+				// Assert that, if this Consumer filled sharedPacket or it was already
+				// filled, both packet and sharedPacket are the very same RTP packet.
+				if (sharedPacket)
+				{
+					RTC::RTP::PacketUtils::AssertSamePacket(sharedPacket, packet);
+				}
 			}
-#endif
 		}
 
-		auto it = this->mapProducerRtpObservers.find(producer);
+		const auto it = this->mapProducerRtpObservers.find(producer);
 
 		if (it != this->mapProducerRtpObservers.end())
 		{
-			auto& rtpObservers = it->second;
+			const auto& rtpObservers = it->second;
 
-			for (auto* rtpObserver : rtpObservers)
+			for (auto* const rtpObserver : rtpObservers)
 			{
 				rtpObserver->ReceiveRtpPacket(producer, packet);
 			}
 		}
 	}
 
-	inline void Router::OnTransportNeedWorstRemoteFractionLost(
-	  RTC::Transport* /*transport*/,
-	  RTC::Producer* producer,
-	  uint32_t mappedSsrc,
-	  uint8_t& worstRemoteFractionLost)
+	uint8_t Router::OnTransportNeedWorstRemoteFractionLost(
+	  RTC::Transport* /*transport*/, RTC::Producer* producer, uint32_t mappedSsrc)
 	{
 		MS_TRACE();
 
-		auto& consumers = this->mapProducerConsumers.at(producer);
+		const auto& consumers = this->mapProducerConsumers.at(producer);
 
-		for (auto* consumer : consumers)
+		uint8_t worstRemoteFractionLost{ 0 };
+
+		for (const auto* const consumer : consumers)
 		{
-			consumer->NeedWorstRemoteFractionLost(mappedSsrc, worstRemoteFractionLost);
+			worstRemoteFractionLost =
+			  std::max(consumer->GetWorstRemoteFractionLost(mappedSsrc), worstRemoteFractionLost);
 		}
+
+		return worstRemoteFractionLost;
 	}
 
-	inline void Router::OnTransportNewConsumer(
+	void Router::OnTransportNewConsumer(
 	  RTC::Transport* /*transport*/, RTC::Consumer* consumer, const std::string& producerId)
 	{
 		MS_TRACE();
 
-		auto mapProducersIt = this->mapProducers.find(producerId);
+		const auto mapProducersIt = this->mapProducers.find(producerId);
 
 		if (mapProducersIt == this->mapProducers.end())
 		{
-			MS_THROW_ERROR("Producer not found [producerId:%s]", producerId.c_str());
+			MS_THROW_NOT_FOUND_ERROR("Producer not found [producerId:%s]", producerId.c_str());
 		}
 
-		auto* producer              = mapProducersIt->second;
-		auto mapProducerConsumersIt = this->mapProducerConsumers.find(producer);
+		auto* const producer              = mapProducersIt->second;
+		const auto mapProducerConsumersIt = this->mapProducerConsumers.find(producer);
 
 		MS_ASSERT(
 		  mapProducerConsumersIt != this->mapProducerConsumers.end(),
 		  "Producer not present in mapProducerConsumers");
 		MS_ASSERT(
-		  this->mapConsumerProducer.find(consumer) == this->mapConsumerProducer.end(),
+		  !this->mapConsumerProducer.contains(consumer),
 		  "Consumer already present in mapConsumerProducer");
+
+		// The Consumer must consume exactly the encodings of the Producer, since
+		// every stream of the Producer is handed to it by its mapped SSRC.
+		const auto mappedSsrcs             = producer->GetMappedSsrcs();
+		const auto& consumableRtpEncodings = consumer->GetConsumableRtpEncodings();
+
+		if (consumableRtpEncodings.size() != mappedSsrcs.size())
+		{
+			MS_THROW_TYPE_ERROR("number of consumableRtpEncodings and Producer encodings do not match");
+		}
+
+		for (const auto& consumableRtpEncoding : consumableRtpEncodings)
+		{
+			// NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+			const uint32_t ssrc = consumableRtpEncoding.ssrc.value();
+
+			if (std::ranges::find(mappedSsrcs, ssrc) == mappedSsrcs.end())
+			{
+				MS_THROW_TYPE_ERROR(
+				  "SSRC in consumableRtpEncodings is not a mapped SSRC of the Producer [ssrc:%" PRIu32 "]",
+				  ssrc);
+			}
+		}
 
 		// Update the Consumer status based on the Producer status.
 		if (producer->IsPaused())
@@ -758,11 +792,8 @@ namespace RTC
 		this->mapConsumerProducer[consumer] = producer;
 
 		// Get all streams in the Producer and provide the Consumer with them.
-		for (const auto& kv : producer->GetRtpStreams())
+		for (const auto& [rtpStream, mappedSsrc] : producer->GetRtpStreams())
 		{
-			auto* rtpStream           = kv.first;
-			const uint32_t mappedSsrc = kv.second;
-
 			consumer->ProducerRtpStream(rtpStream, mappedSsrc);
 		}
 
@@ -770,30 +801,31 @@ namespace RTC
 		consumer->ProducerRtpStreamScores(producer->GetRtpStreamScores());
 	}
 
-	inline void Router::OnTransportConsumerClosed(RTC::Transport* /*transport*/, RTC::Consumer* consumer)
+	void Router::OnTransportConsumerClosed(RTC::Transport* /*transport*/, RTC::Consumer* consumer)
 	{
 		MS_TRACE();
 
 		// NOTE:
 		// This callback is called when the Consumer has been closed but its Producer
-		// remains alive, so the entry in mapProducerConsumers still exists and must
+		// remains alive, so the entry in `mapProducerConsumers` still exists and must
 		// be removed.
 
-		auto mapConsumerProducerIt = this->mapConsumerProducer.find(consumer);
+		const auto mapConsumerProducerIt = this->mapConsumerProducer.find(consumer);
 
 		MS_ASSERT(
 		  mapConsumerProducerIt != this->mapConsumerProducer.end(),
 		  "Consumer not present in mapConsumerProducer");
 
 		// Get the associated Producer.
-		auto* producer = mapConsumerProducerIt->second;
+		auto* const producer              = mapConsumerProducerIt->second;
+		const auto mapProducerConsumersIt = this->mapProducerConsumers.find(producer);
 
 		MS_ASSERT(
-		  this->mapProducerConsumers.find(producer) != this->mapProducerConsumers.end(),
+		  mapProducerConsumersIt != this->mapProducerConsumers.end(),
 		  "Producer not present in mapProducerConsumers");
 
 		// Remove the Consumer from the set of Consumers of the Producer.
-		auto& consumers = this->mapProducerConsumers.at(producer);
+		auto& consumers = mapProducerConsumersIt->second;
 
 		consumers.erase(consumer);
 
@@ -801,17 +833,16 @@ namespace RTC
 		this->mapConsumerProducer.erase(mapConsumerProducerIt);
 	}
 
-	inline void Router::OnTransportConsumerProducerClosed(
-	  RTC::Transport* /*transport*/, RTC::Consumer* consumer)
+	void Router::OnTransportConsumerProducerClosed(RTC::Transport* /*transport*/, RTC::Consumer* consumer)
 	{
 		MS_TRACE();
 
 		// NOTE:
 		// This callback is called when the Consumer has been closed because its
-		// Producer was closed, so the entry in mapProducerConsumers has already been
+		// Producer was closed, so the entry in `mapProducerConsumers` has already been
 		// removed.
 
-		auto mapConsumerProducerIt = this->mapConsumerProducer.find(consumer);
+		const auto mapConsumerProducerIt = this->mapConsumerProducer.find(consumer);
 
 		MS_ASSERT(
 		  mapConsumerProducerIt != this->mapConsumerProducer.end(),
@@ -821,27 +852,25 @@ namespace RTC
 		this->mapConsumerProducer.erase(mapConsumerProducerIt);
 	}
 
-	inline void Router::OnTransportConsumerKeyFrameRequested(
+	void Router::OnTransportConsumerKeyFrameRequested(
 	  RTC::Transport* /*transport*/, RTC::Consumer* consumer, uint32_t mappedSsrc)
 	{
 		MS_TRACE();
 
-		auto* producer = this->mapConsumerProducer.at(consumer);
+		auto* const producer = this->mapConsumerProducer.at(consumer);
 
 		producer->RequestKeyFrame(mappedSsrc);
 	}
 
-	inline void Router::OnTransportNewDataProducer(
-	  RTC::Transport* /*transport*/, RTC::DataProducer* dataProducer)
+	void Router::OnTransportNewDataProducer(RTC::Transport* /*transport*/, RTC::DataProducer* dataProducer)
 	{
 		MS_TRACE();
 
 		MS_ASSERT(
-		  this->mapDataProducerDataConsumers.find(dataProducer) ==
-		    this->mapDataProducerDataConsumers.end(),
+		  !this->mapDataProducerDataConsumers.contains(dataProducer),
 		  "DataProducer already present in mapDataProducerDataConsumers");
 
-		if (this->mapDataProducers.find(dataProducer->id) != this->mapDataProducers.end())
+		if (this->mapDataProducers.contains(dataProducer->id))
 		{
 			MS_THROW_ERROR(
 			  "DataProducer already present in mapDataProducers [dataProducerId:%s]",
@@ -853,13 +882,12 @@ namespace RTC
 		this->mapDataProducerDataConsumers[dataProducer];
 	}
 
-	inline void Router::OnTransportDataProducerClosed(
-	  RTC::Transport* /*transport*/, RTC::DataProducer* dataProducer)
+	void Router::OnTransportDataProducerClosed(RTC::Transport* /*transport*/, RTC::DataProducer* dataProducer)
 	{
 		MS_TRACE();
 
-		auto mapDataProducerDataConsumersIt = this->mapDataProducerDataConsumers.find(dataProducer);
-		auto mapDataProducersIt             = this->mapDataProducers.find(dataProducer->id);
+		const auto mapDataProducerDataConsumersIt = this->mapDataProducerDataConsumers.find(dataProducer);
+		const auto mapDataProducersIt = this->mapDataProducers.find(dataProducer->id);
 
 		MS_ASSERT(
 		  mapDataProducerDataConsumersIt != this->mapDataProducerDataConsumers.end(),
@@ -869,18 +897,19 @@ namespace RTC
 		  "DataProducer not present in mapDataProducers");
 
 		// Close all DataConsumers associated to the closed DataProducer.
-		auto& dataConsumers = mapDataProducerDataConsumersIt->second;
+		const auto& dataConsumers = mapDataProducerDataConsumersIt->second;
 
-		// NOTE: While iterating the set of DataConsumers, we call DataProducerClosed()
-		// on each one, which will end calling
-		// Router::OnTransportDataConsumerDataProducerClosed(), which will remove the
-		// DataConsumer from mapDataConsumerDataProducer but won't remove the closed
-		// DataConsumer from the set of DataConsumers in mapDataProducerDataConsumers
+		// NOTE: While iterating the set of DataConsumers, we call
+		// `DataProducerClosed()` on each one, which will end calling
+		// `Router::OnTransportDataConsumerDataProducerClosed()`, which will remove the
+		// DataConsumer from `mapDataConsumerDataProducer` but won't remove the closed
+		// DataConsumer from the set of DataConsumers in `mapDataProducerDataConsumers`
 		// (here will erase the complete entry in that map).
-		for (auto* dataConsumer : dataConsumers)
+		for (auto* const dataConsumer : dataConsumers)
 		{
-			// Call dataConsumer->DataProducerClosed() so the DataConsumer will notify the Node
-			// process, will notify its Transport, and its Transport will delete the DataConsumer.
+			// Call `dataConsumer->DataProducerClosed()` so the DataConsumer will notify
+			// the Node process, will notify its Transport, and its Transport will
+			// delete the DataConsumer.
 			dataConsumer->DataProducerClosed();
 		}
 
@@ -889,92 +918,117 @@ namespace RTC
 		this->mapDataProducerDataConsumers.erase(mapDataProducerDataConsumersIt);
 	}
 
-	inline void Router::OnTransportDataProducerPaused(
-	  RTC::Transport* /*transport*/, RTC::DataProducer* dataProducer)
+	void Router::OnTransportDataProducerPaused(RTC::Transport* /*transport*/, RTC::DataProducer* dataProducer)
 	{
 		MS_TRACE();
 
-		auto& dataConsumers = this->mapDataProducerDataConsumers.at(dataProducer);
+		const auto& dataConsumers = this->mapDataProducerDataConsumers.at(dataProducer);
 
-		for (auto* dataConsumer : dataConsumers)
+		for (auto* const dataConsumer : dataConsumers)
 		{
 			dataConsumer->DataProducerPaused();
 		}
 	}
 
-	inline void Router::OnTransportDataProducerResumed(
+	void Router::OnTransportDataProducerResumed(
 	  RTC::Transport* /*transport*/, RTC::DataProducer* dataProducer)
 	{
 		MS_TRACE();
 
-		auto& dataConsumers = this->mapDataProducerDataConsumers.at(dataProducer);
+		const auto& dataConsumers = this->mapDataProducerDataConsumers.at(dataProducer);
 
-		for (auto* dataConsumer : dataConsumers)
+		for (auto* const dataConsumer : dataConsumers)
 		{
 			dataConsumer->DataProducerResumed();
 		}
 	}
 
-	inline void Router::OnTransportDataProducerMessageReceived(
+	void Router::OnTransportDataProducerMessageReceived(
 	  RTC::Transport* /*transport*/,
 	  RTC::DataProducer* dataProducer,
-	  const uint8_t* msg,
-	  size_t len,
-	  uint32_t ppid,
-	  std::vector<uint16_t>& subchannels,
-	  std::optional<uint16_t> requiredSubchannel)
+	  RTC::SCTP::Message message,
+	  const std::vector<uint16_t>& subchannels,
+	  std::optional<uint16_t> requiredSubchannel,
+	  std::optional<uint16_t> ignoredSubchannel)
 	{
 		MS_TRACE();
 
-		auto& dataConsumers = this->mapDataProducerDataConsumers.at(dataProducer);
+		const auto& dataConsumers = this->mapDataProducerDataConsumers.at(dataProducer);
 
-		if (!dataConsumers.empty())
+		const auto getStreamId = [](const RTC::DataConsumer* dataConsumer) -> uint16_t
 		{
-#ifdef MS_LIBURING_SUPPORTED
-			if (DepLibUring::IsEnabled())
-			{
-				// Activate liburing usage.
-				// The effective sending could be synchronous, thus we would send those
-				// messages within a single system call.
-				DepLibUring::SetActive();
-			}
-#endif
+			return dataConsumer->GetType() == RTC::DataConsumerTypes::Type::SCTP
+			         ? dataConsumer->GetSctpStreamParameters().streamId
+							 : 0;
+		};
 
-			for (auto* dataConsumer : dataConsumers)
+		// NOTE: We don't send the message to a matching DataConsumer right away.
+		// Instead we hold it as pending until we know whether there is another
+		// matching DataConsumer after it. This way just the last matching one needs
+		// no message clone since it can take ownership of the original message.
+		RTC::DataConsumer* pendingDataConsumer{ nullptr };
+
+		for (auto* const dataConsumer : dataConsumers)
+		{
+			// Verify subchannels first to avoid cloning the message needlessly.
+			if (!dataConsumer->IsActive() || !dataConsumer->VerifySubchannels(subchannels, requiredSubchannel, ignoredSubchannel))
 			{
-				dataConsumer->SendMessage(msg, len, ppid, subchannels, requiredSubchannel);
+				continue;
 			}
 
-#ifdef MS_LIBURING_SUPPORTED
-			if (DepLibUring::IsEnabled())
+			// There is a matching DataConsumer after the pending one, so the pending
+			// one must be given a clone of the message.
+			// NOTE: Here we are cloning the message before passing it to the
+			// DataConsumer because each DataConsumer will pass std::move(message)
+			// internally to its SCTP association.
+			if (pendingDataConsumer)
 			{
-				// Submit all prepared submission entries.
-				DepLibUring::Submit();
+				auto clonedMessage = message.Clone();
+
+				// We must update the message's `streamId` for each destination
+				// DataConsumer.
+				clonedMessage.SetStreamId(getStreamId(pendingDataConsumer));
+
+				pendingDataConsumer->SendMessage(
+				  std::move(clonedMessage), subchannels, requiredSubchannel, ignoredSubchannel);
 			}
-#endif
+
+			pendingDataConsumer = dataConsumer;
+		}
+
+		// The last matching DataConsumer (if any) takes ownership of the original
+		// message.
+		if (pendingDataConsumer)
+		{
+			// We must update the message's `streamId` for each destination
+			// DataConsumer.
+			message.SetStreamId(getStreamId(pendingDataConsumer));
+
+			pendingDataConsumer->SendMessage(
+			  std::move(message), subchannels, requiredSubchannel, ignoredSubchannel);
 		}
 	}
 
-	inline void Router::OnTransportNewDataConsumer(
-	  RTC::Transport* /*transport*/, RTC::DataConsumer* dataConsumer, std::string& dataProducerId)
+	void Router::OnTransportNewDataConsumer(
+	  RTC::Transport* /*transport*/, RTC::DataConsumer* dataConsumer, const std::string& dataProducerId)
 	{
 		MS_TRACE();
 
-		auto mapDataProducersIt = this->mapDataProducers.find(dataProducerId);
+		const auto mapDataProducersIt = this->mapDataProducers.find(dataProducerId);
 
 		if (mapDataProducersIt == this->mapDataProducers.end())
 		{
-			MS_THROW_ERROR("DataProducer not found [dataProducerId:%s]", dataProducerId.c_str());
+			MS_THROW_NOT_FOUND_ERROR("DataProducer not found [dataProducerId:%s]", dataProducerId.c_str());
 		}
 
-		auto* dataProducer                  = mapDataProducersIt->second;
-		auto mapDataProducerDataConsumersIt = this->mapDataProducerDataConsumers.find(dataProducer);
+		auto* const dataProducer = mapDataProducersIt->second;
+		const auto mapDataProducerDataConsumersIt = this->mapDataProducerDataConsumers.find(dataProducer);
 
 		MS_ASSERT(
 		  mapDataProducerDataConsumersIt != this->mapDataProducerDataConsumers.end(),
 		  "DataProducer not present in mapDataProducerDataConsumers");
 		MS_ASSERT(
-		  this->mapDataConsumerDataProducer.find(dataConsumer) == this->mapDataConsumerDataProducer.end(),
+		  !this->mapDataConsumerDataProducer.contains(dataConsumer),
 		  "DataConsumer already present in mapDataConsumerDataProducer");
 
 		// Update the DataConsumer status based on the DataProducer status.
@@ -990,32 +1044,31 @@ namespace RTC
 		this->mapDataConsumerDataProducer[dataConsumer] = dataProducer;
 	}
 
-	inline void Router::OnTransportDataConsumerClosed(
-	  RTC::Transport* /*transport*/, RTC::DataConsumer* dataConsumer)
+	void Router::OnTransportDataConsumerClosed(RTC::Transport* /*transport*/, RTC::DataConsumer* dataConsumer)
 	{
 		MS_TRACE();
 
 		// NOTE:
-		// This callback is called when the DataConsumer has been closed but its DataProducer
-		// remains alive, so the entry in mapDataProducerDataConsumers still exists and must
-		// be removed.
+		// This callback is called when the DataConsumer has been closed but its
+		// DataProducer remains alive, so the entry in `mapDataProducerDataConsumers`
+		// still exists and must be removed.
 
-		auto mapDataConsumerDataProducerIt = this->mapDataConsumerDataProducer.find(dataConsumer);
+		const auto mapDataConsumerDataProducerIt = this->mapDataConsumerDataProducer.find(dataConsumer);
 
 		MS_ASSERT(
 		  mapDataConsumerDataProducerIt != this->mapDataConsumerDataProducer.end(),
 		  "DataConsumer not present in mapDataConsumerDataProducer");
 
 		// Get the associated DataProducer.
-		auto* dataProducer = mapDataConsumerDataProducerIt->second;
+		auto* const dataProducer = mapDataConsumerDataProducerIt->second;
+		const auto mapDataProducerDataConsumersIt = this->mapDataProducerDataConsumers.find(dataProducer);
 
 		MS_ASSERT(
-		  this->mapDataProducerDataConsumers.find(dataProducer) !=
-		    this->mapDataProducerDataConsumers.end(),
+		  mapDataProducerDataConsumersIt != this->mapDataProducerDataConsumers.end(),
 		  "DataProducer not present in mapDataProducerDataConsumers");
 
 		// Remove the DataConsumer from the set of DataConsumers of the DataProducer.
-		auto& dataConsumers = this->mapDataProducerDataConsumers.at(dataProducer);
+		auto& dataConsumers = mapDataProducerDataConsumersIt->second;
 
 		dataConsumers.erase(dataConsumer);
 
@@ -1023,17 +1076,17 @@ namespace RTC
 		this->mapDataConsumerDataProducer.erase(mapDataConsumerDataProducerIt);
 	}
 
-	inline void Router::OnTransportDataConsumerDataProducerClosed(
+	void Router::OnTransportDataConsumerDataProducerClosed(
 	  RTC::Transport* /*transport*/, RTC::DataConsumer* dataConsumer)
 	{
 		MS_TRACE();
 
 		// NOTE:
 		// This callback is called when the DataConsumer has been closed because its
-		// DataProducer was closed, so the entry in mapDataProducerDataConsumers has already
-		// been removed.
+		// DataProducer was closed, so the entry in `mapDataProducerDataConsumers` has
+		// already been removed.
 
-		auto mapDataConsumerDataProducerIt = this->mapDataConsumerDataProducer.find(dataConsumer);
+		const auto mapDataConsumerDataProducerIt = this->mapDataConsumerDataProducer.find(dataConsumer);
 
 		MS_ASSERT(
 		  mapDataConsumerDataProducerIt != this->mapDataConsumerDataProducer.end(),
@@ -1043,49 +1096,50 @@ namespace RTC
 		this->mapDataConsumerDataProducer.erase(mapDataConsumerDataProducerIt);
 	}
 
-	inline void Router::OnTransportListenServerClosed(RTC::Transport* transport)
+	void Router::OnTransportListenServerClosed(RTC::Transport* transport)
 	{
 		MS_TRACE();
 
-		MS_ASSERT(
-		  this->mapTransports.find(transport->id) != this->mapTransports.end(),
-		  "Transport not present in mapTransports");
+		MS_ASSERT(this->mapTransports.contains(transport->id), "Transport not present in mapTransports");
+
+		// Remove it from the map. The extracted entry also keeps the Transport alive,
+		// so `transport` remains valid below, and deletes it when leaving this block.
+		const auto extractedTransport = this->mapTransports.extract(transport->id);
 
 		// Tell the Transport to close all its Producers and Consumers so it will
 		// notify us about their closures.
 		transport->CloseProducersAndConsumers();
+	}
 
-		// Remove it from the map.
-		this->mapTransports.erase(transport->id);
+	RTC::Producer* Router::RtpObserverGetProducer(RTC::RtpObserver* /*rtpObserver*/, const std::string& id)
+	{
+		MS_TRACE();
 
-		// Delete it.
-		delete transport;
+		const auto it = this->mapProducers.find(id);
+
+		if (it == this->mapProducers.end())
+		{
+			MS_THROW_NOT_FOUND_ERROR("Producer not found");
+		}
+
+		auto* const producer = it->second;
+
+		return producer;
 	}
 
 	void Router::OnRtpObserverAddProducer(RTC::RtpObserver* rtpObserver, RTC::Producer* producer)
 	{
+		MS_TRACE();
+
 		// Add to the map.
 		this->mapProducerRtpObservers[producer].insert(rtpObserver);
 	}
 
 	void Router::OnRtpObserverRemoveProducer(RTC::RtpObserver* rtpObserver, RTC::Producer* producer)
 	{
+		MS_TRACE();
+
 		// Remove from the map.
 		this->mapProducerRtpObservers[producer].erase(rtpObserver);
-	}
-
-	RTC::Producer* Router::RtpObserverGetProducer(
-	  RTC::RtpObserver* /* rtpObserver */, const std::string& id)
-	{
-		auto it = this->mapProducers.find(id);
-
-		if (it == this->mapProducers.end())
-		{
-			MS_THROW_ERROR("Producer not found");
-		}
-
-		RTC::Producer* producer = it->second;
-
-		return producer;
 	}
 } // namespace RTC

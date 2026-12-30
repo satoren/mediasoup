@@ -2,316 +2,322 @@
 // #define MS_LOG_DEV_LEVEL 3
 
 #include "RTC/WebRtcTransport.hpp"
+#include "FbsConversions.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
+#include "RTC/Consts.hpp"
+#include "RTC/PortManager.hpp"
+#include "RTC/TransportTypes.hpp"
 #include "Settings.hpp"
 #include "Utils.hpp"
-#include "FBS/webRtcTransport.h"
-// TODO: For testing purposes. Must be removed.
-#ifdef MS_SCTP_STACK
-#include "RTC/SCTP/packet/Packet.hpp"
-#endif
-#include <cmath> // std::pow()
 
 namespace RTC
 {
 	/* Static. */
 
 	static constexpr uint16_t IceCandidateDefaultLocalPriority{ 10000 };
+
 	// We just provide "host" candidates so type preference is fixed.
 	static constexpr uint16_t IceTypePreference{ 64 };
+
 	// We do not support non rtcp-mux so component is always 1.
 	static constexpr uint16_t IceComponent{ 1 };
 
-	static inline uint32_t generateIceCandidatePriority(uint16_t localPreference)
+	static uint32_t generateIceCandidatePriority(uint16_t localPreference)
 	{
 		MS_TRACE();
 
-		return std::pow(2, 24) * IceTypePreference + std::pow(2, 8) * localPreference +
-		       std::pow(2, 0) * (256 - IceComponent);
+		// Recommended formula in RFC 8445 section 5.1.2.1:
+		//   (2^24) * type preference + (2^8) * local preference + (2^0) * (256 - component ID).
+		return (static_cast<uint32_t>(IceTypePreference) << 24) +
+		       (static_cast<uint32_t>(localPreference) << 8) + (256 - IceComponent);
 	}
 
 	/* Instance methods. */
 
-	/**
-	 * This constructor is used when the WebRtcTransport doesn't use a WebRtcServer.
-	 */
 	WebRtcTransport::WebRtcTransport(
-	  RTC::Shared* shared,
+	  SharedInterface* shared,
 	  const std::string& id,
 	  RTC::Transport::Listener* listener,
-	  const FBS::WebRtcTransport::WebRtcTransportOptions* options)
-	  : RTC::Transport::Transport(shared, id, listener, options->base())
+	  const FBS::RTC::WebRtcTransportOptions* options)
+	  // SCTP over WebRtcTransport runs within a DTLS session, so State Cookie
+	  // authentication is not needed.
+	  : RTC::Transport::Transport(
+	      shared,
+	      id,
+	      listener,
+	      options->base(),
+	      /*requireSctpStateCookieAuthentication*/ false,
+	      /*maxSubchannelsHeaderLen*/ 0)
 	{
 		MS_TRACE();
 
-		try
+		const auto* const listenIndividual =
+		  options->listen_as<FBS::RTC::WebRtcTransportListenIndividual>();
+		const auto* const listenInfos = listenIndividual->listenInfos();
+
+		uint16_t iceLocalPreferenceDecrement{ 0 };
+
+		if (listenInfos->size() > RTC::Consts::MaxNumberOfTransportListenInfos)
 		{
-			const auto* listenIndividual = options->listen_as<FBS::WebRtcTransport::ListenIndividual>();
-			const auto* listenInfos      = listenIndividual->listenInfos();
-			uint16_t iceLocalPreferenceDecrement{ 0u };
-
-			this->iceCandidates.reserve(listenInfos->size());
-
-			for (const auto* listenInfo : *listenInfos)
-			{
-				auto ip = listenInfo->ip()->str();
-
-				// This may throw.
-				Utils::IP::NormalizeIp(ip);
-
-				std::string announcedAddress;
-
-				if (flatbuffers::IsFieldPresent(listenInfo, FBS::Transport::ListenInfo::VT_ANNOUNCEDADDRESS))
-				{
-					announcedAddress = listenInfo->announcedAddress()->str();
-				}
-
-				RTC::Transport::SocketFlags flags;
-
-				flags.ipv6Only     = listenInfo->flags()->ipv6Only();
-				flags.udpReusePort = listenInfo->flags()->udpReusePort();
-
-				const uint16_t iceLocalPreference =
-				  IceCandidateDefaultLocalPriority - iceLocalPreferenceDecrement;
-				const uint32_t icePriority = generateIceCandidatePriority(iceLocalPreference);
-
-				if (listenInfo->protocol() == FBS::Transport::Protocol::UDP)
-				{
-					RTC::UdpSocket* udpSocket;
-
-					if (listenInfo->portRange()->min() != 0 && listenInfo->portRange()->max() != 0)
-					{
-						uint64_t portRangeHash{ 0u };
-
-						udpSocket = new RTC::UdpSocket(
-						  this,
-						  ip,
-						  listenInfo->portRange()->min(),
-						  listenInfo->portRange()->max(),
-						  flags,
-						  portRangeHash);
-					}
-					else if (listenInfo->port() != 0)
-					{
-						udpSocket = new RTC::UdpSocket(this, ip, listenInfo->port(), flags);
-					}
-					// NOTE: This is temporal to allow deprecated usage of worker port range.
-					// In the future this should throw since |port| or |portRange| will be
-					// required.
-					else
-					{
-						uint64_t portRangeHash{ 0u };
-
-						udpSocket = new RTC::UdpSocket(
-						  this,
-						  ip,
-						  Settings::configuration.rtcMinPort,
-						  Settings::configuration.rtcMaxPort,
-						  flags,
-						  portRangeHash);
-					}
-
-					this->udpSockets[udpSocket] = announcedAddress;
-
-					if (announcedAddress.empty())
-					{
-						this->iceCandidates.emplace_back(udpSocket, icePriority);
-					}
-					else
-					{
-						this->iceCandidates.emplace_back(udpSocket, icePriority, announcedAddress);
-					}
-
-					if (listenInfo->sendBufferSize() != 0)
-					{
-						// NOTE: This may throw.
-						udpSocket->SetSendBufferSize(listenInfo->sendBufferSize());
-					}
-
-					if (listenInfo->recvBufferSize() != 0)
-					{
-						// NOTE: This may throw.
-						udpSocket->SetRecvBufferSize(listenInfo->recvBufferSize());
-					}
-
-					MS_DEBUG_TAG(
-					  info,
-					  "UDP socket buffer sizes [send:%" PRIu32 ", recv:%" PRIu32 "]",
-					  udpSocket->GetSendBufferSize(),
-					  udpSocket->GetRecvBufferSize());
-				}
-				else if (listenInfo->protocol() == FBS::Transport::Protocol::TCP)
-				{
-					RTC::TcpServer* tcpServer;
-
-					if (listenInfo->portRange()->min() != 0 && listenInfo->portRange()->max() != 0)
-					{
-						uint64_t portRangeHash{ 0u };
-
-						tcpServer = new RTC::TcpServer(
-						  this,
-						  this,
-						  ip,
-						  listenInfo->portRange()->min(),
-						  listenInfo->portRange()->max(),
-						  flags,
-						  portRangeHash);
-					}
-					else if (listenInfo->port() != 0)
-					{
-						tcpServer = new RTC::TcpServer(this, this, ip, listenInfo->port(), flags);
-					}
-					// NOTE: This is temporal to allow deprecated usage of worker port range.
-					// In the future this should throw since |port| or |portRange| will be
-					// required.
-					else
-					{
-						uint64_t portRangeHash{ 0u };
-
-						tcpServer = new RTC::TcpServer(
-						  this,
-						  this,
-						  ip,
-						  Settings::configuration.rtcMinPort,
-						  Settings::configuration.rtcMaxPort,
-						  flags,
-						  portRangeHash);
-					}
-
-					this->tcpServers[tcpServer] = announcedAddress;
-
-					if (announcedAddress.empty())
-					{
-						this->iceCandidates.emplace_back(tcpServer, icePriority);
-					}
-					else
-					{
-						this->iceCandidates.emplace_back(tcpServer, icePriority, announcedAddress);
-					}
-
-					if (listenInfo->sendBufferSize() != 0)
-					{
-						// NOTE: This may throw.
-						tcpServer->SetSendBufferSize(listenInfo->sendBufferSize());
-					}
-
-					if (listenInfo->recvBufferSize() != 0)
-					{
-						// NOTE: This may throw.
-						tcpServer->SetRecvBufferSize(listenInfo->recvBufferSize());
-					}
-
-					MS_DEBUG_TAG(
-					  info,
-					  "TCP sockets buffer sizes [send:%" PRIu32 ", recv:%" PRIu32 "]",
-					  tcpServer->GetSendBufferSize(),
-					  tcpServer->GetRecvBufferSize());
-				}
-
-				// Decrement initial ICE local preference for next IP.
-				iceLocalPreferenceDecrement += 100;
-			}
-
-			auto iceConsentTimeout = options->iceConsentTimeout();
-
-			// Create a ICE server.
-			this->iceServer = new RTC::IceServer(
-			  this, Utils::Crypto::GetRandomString(32), Utils::Crypto::GetRandomString(32), iceConsentTimeout);
-
-			// Create a DTLS transport.
-			this->dtlsTransport = new RTC::DtlsTransport(this);
-
-			// NOTE: This may throw.
-			this->shared->channelMessageRegistrator->RegisterHandler(
-			  this->id,
-			  /*channelRequestHandler*/ this,
-			  /*channelNotificationHandler*/ this);
+			MS_THROW_TYPE_ERROR(
+			  "too many listenInfos [max:%zu]", RTC::Consts::MaxNumberOfTransportListenInfos);
 		}
-		catch (const MediaSoupError& error)
+
+		// Multiply by 2 to preallocate space in case `exposeInternalIp` is set.
+		this->iceCandidates.reserve(listenInfos->size() * 2);
+
+		for (const auto* const fbsListenInfo : *listenInfos)
 		{
-			// Must delete everything since the destructor won't be called.
+			const uint16_t iceLocalPreference =
+			  IceCandidateDefaultLocalPriority - iceLocalPreferenceDecrement;
+			const uint32_t icePriority = generateIceCandidatePriority(iceLocalPreference);
 
-			delete this->dtlsTransport;
-			this->dtlsTransport = nullptr;
+			// This may throw.
+			auto listenInfo = FbsConversions::TransportListenInfoFromFbs(fbsListenInfo);
 
-			delete this->iceServer;
-			this->iceServer = nullptr;
-
-			for (auto& kv : this->udpSockets)
+			if (listenInfo.protocol == RTC::TransportTypes::Protocol::UDP)
 			{
-				auto* udpSocket = kv.first;
+				std::unique_ptr<RTC::UdpSocket> udpSocketUniquePtr;
 
-				delete udpSocket;
+				if (listenInfo.portRange.min != 0 && listenInfo.portRange.max != 0)
+				{
+					RTC::PortManager::PortRangeKey portRangeKey;
+
+					udpSocketUniquePtr = std::make_unique<RTC::UdpSocket>(
+					  this,
+					  this->shared,
+					  listenInfo.ip,
+					  listenInfo.announcedAddress,
+					  listenInfo.portRange.min,
+					  listenInfo.portRange.max,
+					  listenInfo.flags,
+					  portRangeKey);
+				}
+				else if (listenInfo.port != 0)
+				{
+					udpSocketUniquePtr = std::make_unique<RTC::UdpSocket>(
+					  this,
+					  this->shared,
+					  listenInfo.ip,
+					  listenInfo.announcedAddress,
+					  listenInfo.port,
+					  listenInfo.flags);
+				}
+				// NOTE: This is temporal to allow deprecated usage of worker port range.
+				// In the future this should throw since `port` or `portRange` will be
+				// required.
+				else
+				{
+					RTC::PortManager::PortRangeKey portRangeKey;
+
+					udpSocketUniquePtr = std::make_unique<RTC::UdpSocket>(
+					  this,
+					  this->shared,
+					  listenInfo.ip,
+					  listenInfo.announcedAddress,
+					  Settings::configuration.rtcMinPort,
+					  Settings::configuration.rtcMaxPort,
+					  listenInfo.flags,
+					  portRangeKey);
+				}
+
+				auto* const udpSocket = udpSocketUniquePtr.get();
+
+				this->udpSockets.push_back(std::move(udpSocketUniquePtr));
+
+				if (listenInfo.announcedAddress.empty())
+				{
+					this->iceCandidates.emplace_back(udpSocket, icePriority);
+				}
+				else
+				{
+					this->iceCandidates.emplace_back(udpSocket, icePriority, listenInfo.announcedAddress);
+
+					if (listenInfo.exposeInternalIp)
+					{
+						this->iceCandidates.emplace_back(udpSocket, icePriority - 1000);
+					}
+				}
+
+				if (listenInfo.sendBufferSize != 0)
+				{
+					// NOTE: This may throw.
+					udpSocket->SetSendBufferSize(listenInfo.sendBufferSize);
+				}
+
+				if (listenInfo.recvBufferSize != 0)
+				{
+					// NOTE: This may throw.
+					udpSocket->SetRecvBufferSize(listenInfo.recvBufferSize);
+				}
+
+				MS_DEBUG_TAG(
+				  info,
+				  "UDP socket buffer sizes [send:%" PRIu32 ", recv:%" PRIu32 "]",
+				  udpSocket->GetSendBufferSize(),
+				  udpSocket->GetRecvBufferSize());
 			}
-			this->udpSockets.clear();
-
-			for (auto& kv : this->tcpServers)
+			else if (listenInfo.protocol == RTC::TransportTypes::Protocol::TCP)
 			{
-				auto* tcpServer = kv.first;
+				std::unique_ptr<RTC::TcpServer> tcpServerUniquePtr;
 
-				delete tcpServer;
+				if (listenInfo.portRange.min != 0 && listenInfo.portRange.max != 0)
+				{
+					RTC::PortManager::PortRangeKey portRangeKey{};
+
+					tcpServerUniquePtr = std::make_unique<RTC::TcpServer>(
+					  this,
+					  this,
+					  this->shared,
+					  listenInfo.ip,
+					  listenInfo.announcedAddress,
+					  listenInfo.portRange.min,
+					  listenInfo.portRange.max,
+					  listenInfo.flags,
+					  listenInfo.tcpValidationTimeoutMs,
+					  portRangeKey);
+				}
+				else if (listenInfo.port != 0)
+				{
+					tcpServerUniquePtr = std::make_unique<RTC::TcpServer>(
+					  this,
+					  this,
+					  this->shared,
+					  listenInfo.ip,
+					  listenInfo.announcedAddress,
+					  listenInfo.port,
+					  listenInfo.flags,
+					  listenInfo.tcpValidationTimeoutMs);
+				}
+				// NOTE: This is temporal to allow deprecated usage of worker port range.
+				// In the future this should throw since `port` or `portRange` will be
+				// required.
+				else
+				{
+					RTC::PortManager::PortRangeKey portRangeKey{};
+
+					tcpServerUniquePtr = std::make_unique<RTC::TcpServer>(
+					  this,
+					  this,
+					  this->shared,
+					  listenInfo.ip,
+					  listenInfo.announcedAddress,
+					  Settings::configuration.rtcMinPort,
+					  Settings::configuration.rtcMaxPort,
+					  listenInfo.flags,
+					  listenInfo.tcpValidationTimeoutMs,
+					  portRangeKey);
+				}
+
+				auto* const tcpServer = tcpServerUniquePtr.get();
+
+				this->tcpServers.push_back(std::move(tcpServerUniquePtr));
+
+				if (listenInfo.announcedAddress.empty())
+				{
+					this->iceCandidates.emplace_back(tcpServer, icePriority);
+				}
+				else
+				{
+					this->iceCandidates.emplace_back(tcpServer, icePriority, listenInfo.announcedAddress);
+
+					if (listenInfo.exposeInternalIp)
+					{
+						this->iceCandidates.emplace_back(tcpServer, icePriority - 1000);
+					}
+				}
+
+				if (listenInfo.sendBufferSize != 0)
+				{
+					// NOTE: This may throw.
+					tcpServer->SetSendBufferSize(listenInfo.sendBufferSize);
+				}
+
+				if (listenInfo.recvBufferSize != 0)
+				{
+					// NOTE: This may throw.
+					tcpServer->SetRecvBufferSize(listenInfo.recvBufferSize);
+				}
+
+				MS_DEBUG_TAG(
+				  info,
+				  "TCP sockets buffer sizes [send:%" PRIu32 ", recv:%" PRIu32 "]",
+				  tcpServer->GetSendBufferSize(),
+				  tcpServer->GetRecvBufferSize());
 			}
-			this->tcpServers.clear();
 
-			this->iceCandidates.clear();
-
-			throw;
+			// Decrement initial ICE local preference for next IP.
+			iceLocalPreferenceDecrement += 100;
 		}
+
+		const auto iceConsentTimeoutSec = options->iceConsentTimeout();
+
+		// Create a ICE server.
+		this->iceServer = std::make_unique<RTC::ICE::IceServer>(
+		  this,
+		  this->shared,
+		  Utils::Crypto::GetRandomString(32),
+		  Utils::Crypto::GetRandomString(32),
+		  iceConsentTimeoutSec);
+
+		// Create a DTLS transport.
+		this->dtlsTransport = std::make_unique<RTC::DTLS::DtlsTransport>(this, this->shared);
+
+		// NOTE: This may throw.
+		this->shared->GetChannelMessageRegistrator()->RegisterHandler(
+		  this->id,
+		  /*channelRequestHandler*/ this,
+		  /*channelNotificationHandler*/ this);
 	}
 
-	/**
-	 * This constructor is used when the WebRtcTransport uses a WebRtcServer.
-	 */
 	WebRtcTransport::WebRtcTransport(
-	  RTC::Shared* shared,
+	  SharedInterface* shared,
 	  const std::string& id,
 	  RTC::Transport::Listener* listener,
 	  WebRtcTransportListener* webRtcTransportListener,
-	  const std::vector<RTC::IceCandidate>& iceCandidates,
-	  const FBS::WebRtcTransport::WebRtcTransportOptions* options)
-	  : RTC::Transport::Transport(shared, id, listener, options->base()),
-	    webRtcTransportListener(webRtcTransportListener), iceCandidates(iceCandidates)
+	  const std::vector<RTC::ICE::IceCandidate>& iceCandidates,
+	  const FBS::RTC::WebRtcTransportOptions* options)
+	  // SCTP over WebRtcTransport runs within a DTLS session, so State Cookie
+	  // authentication is not needed.
+	  : RTC::Transport::Transport(
+	      shared,
+	      id,
+	      listener,
+	      options->base(),
+	      /*requireSctpStateCookieAuthentication*/ false,
+	      /*maxSubchannelsHeaderLen*/ 0),
+	    webRtcTransportListener(webRtcTransportListener),
+	    iceCandidates(iceCandidates)
 	{
 		MS_TRACE();
 
-		try
+		if (iceCandidates.empty())
 		{
-			if (iceCandidates.empty())
-			{
-				MS_THROW_TYPE_ERROR("empty iceCandidates");
-			}
-
-			auto iceConsentTimeout = options->iceConsentTimeout();
-
-			// Create a ICE server.
-			this->iceServer = new RTC::IceServer(
-			  this, Utils::Crypto::GetRandomString(32), Utils::Crypto::GetRandomString(32), iceConsentTimeout);
-
-			// Create a DTLS transport.
-			this->dtlsTransport = new RTC::DtlsTransport(this);
-
-			// Notify the webRtcTransportListener.
-			this->webRtcTransportListener->OnWebRtcTransportCreated(this);
-
-			// NOTE: This may throw.
-			this->shared->channelMessageRegistrator->RegisterHandler(
-			  this->id,
-			  /*channelRequestHandler*/ this,
-			  /*channelNotificationHandler*/ this);
+			MS_THROW_TYPE_ERROR("empty iceCandidates");
 		}
-		catch (const MediaSoupError& error)
-		{
-			// Must delete everything since the destructor won't be called.
 
-			delete this->dtlsTransport;
-			this->dtlsTransport = nullptr;
+		const auto iceConsentTimeoutSec = options->iceConsentTimeout();
 
-			delete this->iceServer;
-			this->iceServer = nullptr;
+		// Create a ICE server.
+		this->iceServer = std::make_unique<RTC::ICE::IceServer>(
+		  this,
+		  this->shared,
+		  Utils::Crypto::GetRandomString(32),
+		  Utils::Crypto::GetRandomString(32),
+		  iceConsentTimeoutSec);
 
-			throw;
-		}
+		// Create a DTLS transport.
+		this->dtlsTransport = std::make_unique<RTC::DTLS::DtlsTransport>(this, this->shared);
+
+		// NOTE: This may throw.
+		this->shared->GetChannelMessageRegistrator()->RegisterHandler(
+		  this->id,
+		  /*channelRequestHandler*/ this,
+		  /*channelNotificationHandler*/ this);
+
+		// Notify the webRtcTransportListener.
+		this->webRtcTransportListener->OnWebRtcTransportCreated(this);
 	}
 
 	WebRtcTransport::~WebRtcTransport()
@@ -320,42 +326,20 @@ namespace RTC
 
 		// We need to tell the Transport parent class that we are about to destroy
 		// the class instance. This is because child's destructor runs before
-		// parent's destructor. See comment in Transport::OnSctpAssociationSendData().
-		Destroying();
+		// parent's destructor. See comment in `Transport::OnAssociationSendData()`.
+		SetDestroying();
 
-		this->shared->channelMessageRegistrator->UnregisterHandler(this->id);
+		this->shared->GetChannelMessageRegistrator()->UnregisterHandler(this->id);
 
 		// Must delete the DTLS transport first since it will generate a DTLS alert
 		// to be sent.
-		delete this->dtlsTransport;
-		this->dtlsTransport = nullptr;
+		this->dtlsTransport.reset();
 
-		delete this->iceServer;
-		this->iceServer = nullptr;
-
-		for (auto& kv : this->udpSockets)
-		{
-			auto* udpSocket = kv.first;
-
-			delete udpSocket;
-		}
-		this->udpSockets.clear();
-
-		for (auto& kv : this->tcpServers)
-		{
-			auto* tcpServer = kv.first;
-
-			delete tcpServer;
-		}
-		this->tcpServers.clear();
-
-		this->iceCandidates.clear();
-
-		delete this->srtpSendSession;
-		this->srtpSendSession = nullptr;
-
-		delete this->srtpRecvSession;
-		this->srtpRecvSession = nullptr;
+		// Must delete the ICE server here, since it would otherwise be destroyed
+		// after the UDP sockets and TCP servers, and its destructor notifies the
+		// removal of every tuple, which closes the TCP connections owned by those
+		// TCP servers.
+		this->iceServer.reset();
 
 		// Notify the webRtcTransportListener.
 		if (this->webRtcTransportListener)
@@ -364,19 +348,20 @@ namespace RTC
 		}
 	}
 
-	flatbuffers::Offset<FBS::WebRtcTransport::DumpResponse> WebRtcTransport::FillBuffer(
+	flatbuffers::Offset<FBS::RTC::WebRtcTransportDump> WebRtcTransport::FillBuffer(
 	  flatbuffers::FlatBufferBuilder& builder) const
 	{
 		MS_TRACE();
 
 		// Add iceParameters.
-		auto iceParameters = FBS::WebRtcTransport::CreateIceParametersDirect(
+		const auto iceParameters = FBS::RTC::ICE::Types::CreateIceParametersDirect(
 		  builder,
 		  this->iceServer->GetUsernameFragment().c_str(),
 		  this->iceServer->GetPassword().c_str(),
 		  true);
 
-		std::vector<flatbuffers::Offset<FBS::WebRtcTransport::IceCandidate>> iceCandidates;
+		std::vector<flatbuffers::Offset<FBS::RTC::ICE::IceCandidate>> iceCandidates;
+
 		iceCandidates.reserve(this->iceCandidates.size());
 
 		for (const auto& iceCandidate : this->iceCandidates)
@@ -384,11 +369,14 @@ namespace RTC
 			iceCandidates.emplace_back(iceCandidate.FillBuffer(builder));
 		}
 
+		// Add iceRole.
+		const auto iceRole = FbsConversions::IceRoleToFbs(this->iceServer->GetRole());
+
 		// Add iceState.
-		auto iceState = RTC::IceServer::IceStateToFbs(this->iceServer->GetState());
+		const auto iceState = FbsConversions::IceStateToFbs(this->iceServer->GetState());
 
 		// Add iceSelectedTuple.
-		flatbuffers::Offset<FBS::Transport::Tuple> iceSelectedTuple;
+		flatbuffers::Offset<FBS::RTC::TransportTuple> iceSelectedTuple;
 
 		if (this->iceServer->GetSelectedTuple())
 		{
@@ -396,68 +384,89 @@ namespace RTC
 		}
 
 		// Add dtlsParameters.fingerprints.
-		std::vector<flatbuffers::Offset<FBS::WebRtcTransport::Fingerprint>> fingerprints;
+		std::vector<flatbuffers::Offset<FBS::RTC::DTLS::Types::DtlsFingerprint>> fingerprints;
 
-		for (const auto& fingerprint : RTC::DtlsTransport::GetLocalFingerprints())
+		for (const auto& fingerprint : RTC::DTLS::DtlsTransport::GetLocalFingerprints())
 		{
-			auto algorithm    = DtlsTransport::AlgorithmToFbs(fingerprint.algorithm);
-			const auto& value = fingerprint.value;
+			const auto algorithm = FbsConversions::DtlsFingerprintAlgorithmToFbs(fingerprint.algorithm);
+			const auto& value    = fingerprint.value;
 
 			fingerprints.emplace_back(
-			  FBS::WebRtcTransport::CreateFingerprintDirect(builder, algorithm, value.c_str()));
+			  FBS::RTC::DTLS::Types::CreateDtlsFingerprintDirect(builder, algorithm, value.c_str()));
 		}
 
 		// Add dtlsParameters.role.
-		auto dtlsRole  = DtlsTransport::RoleToFbs(this->dtlsRole);
-		auto dtlsState = DtlsTransport::StateToFbs(this->dtlsTransport->GetState());
+		const auto dtlsRole  = FbsConversions::DtlsRoleToFbs(this->dtlsRole);
+		const auto dtlsState = FbsConversions::DtlsStateToFbs(this->dtlsTransport->GetState());
 
 		// Add base transport dump.
-		auto base = Transport::FillBuffer(builder);
-		// Add dtlsParameters.
-		auto dtlsParameters =
-		  FBS::WebRtcTransport::CreateDtlsParametersDirect(builder, &fingerprints, dtlsRole);
+		const auto base = Transport::FillBufferBase(builder);
 
-		return FBS::WebRtcTransport::CreateDumpResponseDirect(
+		// Add dtlsParameters.
+		const auto dtlsParameters = FBS::RTC::DTLS::Types::CreateDtlsParametersDirect(
+		  builder, std::addressof(fingerprints), dtlsRole);
+
+		return FBS::RTC::CreateWebRtcTransportDumpDirect(
 		  builder,
 		  base,
-		  FBS::WebRtcTransport::IceRole::CONTROLLED,
+		  iceRole,
 		  iceParameters,
-		  &iceCandidates,
+		  std::addressof(iceCandidates),
 		  iceState,
 		  iceSelectedTuple,
 		  dtlsParameters,
 		  dtlsState);
 	}
 
-	flatbuffers::Offset<FBS::WebRtcTransport::GetStatsResponse> WebRtcTransport::FillBufferStats(
-	  flatbuffers::FlatBufferBuilder& builder)
+	void WebRtcTransport::ProcessStunPacketFromWebRtcServer(
+	  RTC::TransportTuple* tuple, const RTC::ICE::StunPacket* packet, int64_t /*receivedAtUs*/)
 	{
 		MS_TRACE();
 
-		// Add iceState.
-		auto iceState = RTC::IceServer::IceStateToFbs(this->iceServer->GetState());
+		// Pass it to the IceServer.
+		this->iceServer->ProcessStunPacket(packet, tuple);
+	}
 
-		// Add iceSelectedTuple.
-		flatbuffers::Offset<FBS::Transport::Tuple> iceSelectedTuple;
+	void WebRtcTransport::ProcessNonStunPacketFromWebRtcServer(
+	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len, size_t bufferLen, int64_t receivedAtUs)
+	{
+		MS_TRACE();
 
-		if (this->iceServer->GetSelectedTuple())
+		// Check if it's RTCP.
+		if (RTC::RTCP::Packet::IsRtcp(data, len))
 		{
-			iceSelectedTuple = this->iceServer->GetSelectedTuple()->FillBuffer(builder);
+			// Increase receive transmission.
+			RTC::Transport::PacketReceived(len);
+
+			OnRtcpDataReceived(tuple, data, len, receivedAtUs);
 		}
+		// Check if it's RTP.
+		else if (RTC::RTP::Packet::IsRtp(data, len))
+		{
+			// Increase receive transmission.
+			RTC::Transport::PacketReceived(len);
 
-		auto dtlsState = DtlsTransport::StateToFbs(this->dtlsTransport->GetState());
+			OnRtpDataReceived(tuple, data, len, bufferLen, receivedAtUs);
+		}
+		// Check if it's DTLS.
+		else if (RTC::DTLS::DtlsTransport::IsDtls(data, len))
+		{
+			// Increase receive transmission.
+			RTC::Transport::PacketReceived(len);
 
-		// Base Transport stats.
-		auto base = Transport::FillBufferStats(builder);
+			OnDtlsDataReceived(tuple, data, len, receivedAtUs);
+		}
+		else
+		{
+			MS_WARN_DEV("ignoring received packet of unknown type");
+		}
+	}
 
-		return FBS::WebRtcTransport::CreateGetStatsResponse(
-		  builder,
-		  base,
-		  // iceRole (we are always "controlled").
-		  FBS::WebRtcTransport::IceRole::CONTROLLED,
-		  iceState,
-		  iceSelectedTuple,
-		  dtlsState);
+	void WebRtcTransport::RemoveTuple(RTC::TransportTuple* tuple)
+	{
+		MS_TRACE();
+
+		this->iceServer->RemoveTuple(tuple);
 	}
 
 	void WebRtcTransport::HandleRequest(Channel::ChannelRequest* request)
@@ -466,25 +475,16 @@ namespace RTC
 
 		switch (request->method)
 		{
-			case Channel::ChannelRequest::Method::TRANSPORT_GET_STATS:
+			case Channel::ChannelRequest::Method::TransportDump:
 			{
-				auto responseOffset = FillBufferStats(request->GetBufferBuilder());
+				const auto dumpOffset = FillBuffer(request->GetBufferBuilder());
 
-				request->Accept(FBS::Response::Body::WebRtcTransport_GetStatsResponse, responseOffset);
+				request->Accept(dumpOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::TRANSPORT_DUMP:
-			{
-				auto dumpOffset = FillBuffer(request->GetBufferBuilder());
-
-				request->Accept(FBS::Response::Body::WebRtcTransport_DumpResponse, dumpOffset);
-
-				break;
-			}
-
-			case Channel::ChannelRequest::Method::WEBRTCTRANSPORT_CONNECT:
+			case Channel::ChannelRequest::Method::WebRtcTransportConnect:
 			{
 				// Ensure this method is not called twice.
 				if (this->connectCalled)
@@ -492,12 +492,8 @@ namespace RTC
 					MS_THROW_ERROR("connect() already called");
 				}
 
-				const auto* body = request->data->body_as<FBS::WebRtcTransport::ConnectRequest>();
-
-				const auto* dtlsParameters = body->dtlsParameters();
-
-				RTC::DtlsTransport::Fingerprint dtlsRemoteFingerprint;
-				RTC::DtlsTransport::Role dtlsRemoteRole;
+				const auto* const body = request->data->body_as<FBS::RTC::WebRtcTransportConnectRequest>();
+				const auto* const dtlsParameters = body->dtlsParameters();
 
 				if (dtlsParameters->fingerprints()->size() == 0)
 				{
@@ -505,32 +501,29 @@ namespace RTC
 				}
 
 				// NOTE: Just take the first fingerprint.
-				for (const auto& fingerprint : *dtlsParameters->fingerprints())
-				{
-					dtlsRemoteFingerprint.algorithm = DtlsTransport::AlgorithmFromFbs(fingerprint->algorithm());
+				const auto* const fingerprint = dtlsParameters->fingerprints()->Get(0);
+				const RTC::DTLS::Types::DtlsFingerprint dtlsRemoteFingerprint{
+					.algorithm = FbsConversions::DtlsFingerprintAlgorithmFromFbs(fingerprint->algorithm()),
+					.value     = fingerprint->value()->str()
+				};
 
-					dtlsRemoteFingerprint.value = fingerprint->value()->str();
-
-					// Just use the first fingerprint.
-					break;
-				}
-
-				dtlsRemoteRole = RTC::DtlsTransport::RoleFromFbs(dtlsParameters->role());
+				const RTC::DTLS::Types::DtlsRole dtlsRemoteRole =
+				  FbsConversions::DtlsRoleFromFbs(dtlsParameters->role());
 
 				// Set local DTLS role.
 				switch (dtlsRemoteRole)
 				{
-					case RTC::DtlsTransport::Role::CLIENT:
+					case RTC::DTLS::Types::DtlsRole::CLIENT:
 					{
-						this->dtlsRole = RTC::DtlsTransport::Role::SERVER;
+						this->dtlsRole = RTC::DTLS::Types::DtlsRole::SERVER;
 
 						break;
 					}
 					// If the peer has role "auto" we become "client" since we are ICE controlled.
-					case RTC::DtlsTransport::Role::SERVER:
-					case RTC::DtlsTransport::Role::AUTO:
+					case RTC::DTLS::Types::DtlsRole::SERVER:
+					case RTC::DTLS::Types::DtlsRole::AUTO:
 					{
-						this->dtlsRole = RTC::DtlsTransport::Role::CLIENT;
+						this->dtlsRole = RTC::DTLS::Types::DtlsRole::CLIENT;
 
 						break;
 					}
@@ -546,17 +539,17 @@ namespace RTC
 				}
 
 				// Tell the caller about the selected local DTLS role.
-				auto dtlsLocalRole = DtlsTransport::RoleToFbs(this->dtlsRole);
+				const auto dtlsLocalRole = FbsConversions::DtlsRoleToFbs(this->dtlsRole);
 
-				auto responseOffset =
-				  FBS::WebRtcTransport::CreateConnectResponse(request->GetBufferBuilder(), dtlsLocalRole);
+				const auto responseOffset =
+				  FBS::RTC::CreateWebRtcTransportConnectResponse(request->GetBufferBuilder(), dtlsLocalRole);
 
-				request->Accept(FBS::Response::Body::WebRtcTransport_ConnectResponse, responseOffset);
+				request->Accept(responseOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::TRANSPORT_RESTART_ICE:
+			case Channel::ChannelRequest::Method::WebRtcTransportRestartIce:
 			{
 				const std::string usernameFragment = Utils::Crypto::GetRandomString(32);
 				const std::string password         = Utils::Crypto::GetRandomString(32);
@@ -567,14 +560,15 @@ namespace RTC
 				  "WebRtcTransport ICE usernameFragment and password changed [id:%s]", this->id.c_str());
 
 				// Reply with the updated ICE local parameters.
-				auto responseOffset = FBS::Transport::CreateRestartIceResponseDirect(
+				const auto iceParametersOffset = FBS::RTC::ICE::Types::CreateIceParametersDirect(
 				  request->GetBufferBuilder(),
 				  this->iceServer->GetUsernameFragment().c_str(),
 				  this->iceServer->GetPassword().c_str(),
-				  true /* iceLite */
-				);
+				  /*iceLite*/ true);
+				const auto responseOffset = FBS::RTC::CreateWebRtcTransportRestartIceResponse(
+				  request->GetBufferBuilder(), iceParametersOffset);
 
-				request->Accept(FBS::Response::Body::Transport_RestartIceResponse, responseOffset);
+				request->Accept(responseOffset);
 
 				break;
 			}
@@ -595,69 +589,133 @@ namespace RTC
 		RTC::Transport::HandleNotification(notification);
 	}
 
-	void WebRtcTransport::ProcessStunPacketFromWebRtcServer(
-	  RTC::TransportTuple* tuple, RTC::StunPacket* packet)
+	void WebRtcTransport::FillBufferStats(
+	  flatbuffers::FlatBufferBuilder& builder, RTC::StatsCollector& statsCollector)
 	{
 		MS_TRACE();
 
-		// Pass it to the IceServer.
-		this->iceServer->ProcessStunPacket(packet, tuple);
-	}
+		// Call the parent method.
+		RTC::Transport::FillBufferStats(builder, statsCollector);
 
-	void WebRtcTransport::ProcessNonStunPacketFromWebRtcServer(
-	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
-	{
-		MS_TRACE();
+		const int64_t nowMs           = this->shared->GetTimeEpochMs();
+		const auto& localCertificate  = this->dtlsTransport->GetLocalCertificate();
+		const auto& remoteCertificate = this->dtlsTransport->GetRemoteCertificate();
 
-		// Increase receive transmission.
-		RTC::Transport::DataReceived(len);
+		for (const auto& tuple : this->iceServer->GetTuples())
+		{
+			tuple.FillBufferStats(builder, statsCollector, nowMs, this->statsId, std::nullopt);
+		}
 
-		// Check if it's RTCP.
-		if (RTC::RTCP::Packet::IsRtcp(data, len))
+		localCertificate.FillBufferStats(builder, statsCollector, nowMs);
+
+		// NOTE: A remote certificate equal to the local one is the same stats object.
+		if (
+		  remoteCertificate.has_value() &&
+		  remoteCertificate.value().fingerprint.value != localCertificate.fingerprint.value)
 		{
-			OnRtcpDataReceived(tuple, data, len);
-		}
-		// Check if it's RTP.
-		else if (RTC::RtpPacket::IsRtp(data, len))
-		{
-			OnRtpDataReceived(tuple, data, len);
-		}
-		// Check if it's DTLS.
-		else if (RTC::DtlsTransport::IsDtls(data, len))
-		{
-			OnDtlsDataReceived(tuple, data, len);
-		}
-		else
-		{
-			MS_WARN_DEV("ignoring received packet of unknown type");
+			remoteCertificate.value().FillBufferStats(builder, statsCollector, nowMs);
 		}
 	}
 
-	void WebRtcTransport::RemoveTuple(RTC::TransportTuple* tuple)
+	bool WebRtcTransport::IsConnected() const
 	{
 		MS_TRACE();
 
-		this->iceServer->RemoveTuple(tuple);
-	}
-
-	inline bool WebRtcTransport::IsConnected() const
-	{
-		MS_TRACE();
-
-		// clang-format off
 		return (
-			(
-				this->iceServer->GetState() == RTC::IceServer::IceState::CONNECTED ||
-				this->iceServer->GetState() == RTC::IceServer::IceState::COMPLETED
-			) &&
-			this->dtlsTransport->GetState() == RTC::DtlsTransport::DtlsState::CONNECTED
-		);
-		// clang-format on
+		  (this->iceServer->GetState() == RTC::ICE::Types::IceState::CONNECTED ||
+			 this->iceServer->GetState() == RTC::ICE::Types::IceState::COMPLETED) &&
+		  this->dtlsTransport->GetState() == RTC::DTLS::Types::DtlsState::CONNECTED);
+	}
+
+	size_t WebRtcTransport::GetPacketOverhead() const
+	{
+		MS_TRACE();
+
+		const auto* const tuple = this->iceServer->GetSelectedTuple();
+
+		if (!tuple)
+		{
+			return 0;
+		}
+
+		size_t overhead = tuple->GetPacketOverhead();
+
+		if (this->srtpSendSession)
+		{
+			overhead += this->srtpSendSession->GetRtpProtectTrailerLength();
+		}
+
+		return overhead;
+	}
+
+	size_t WebRtcTransport::GetRecvRtpTrailerLength() const
+	{
+		MS_TRACE();
+
+		if (!this->srtpRecvSession)
+		{
+			return 0;
+		}
+
+		return this->srtpRecvSession->GetRtpProtectTrailerLength();
+	}
+
+	size_t WebRtcTransport::GetSendRtpTrailerLength() const
+	{
+		MS_TRACE();
+
+		if (!this->srtpSendSession)
+		{
+			return 0;
+		}
+
+		return this->srtpSendSession->GetRtpProtectTrailerLength();
+	}
+
+	void WebRtcTransport::FillPerTransportStats(PerTransportStats& perTransportStats) const
+	{
+		MS_TRACE();
+
+		const auto& remoteCertificate = this->dtlsTransport->GetRemoteCertificate();
+		const auto* selectedTuple     = this->iceServer->GetSelectedTuple();
+
+		perTransportStats.iceRole                  = this->iceServer->GetRole();
+		perTransportStats.iceLocalUsernameFragment = this->iceServer->GetUsernameFragment();
+		perTransportStats.iceState                 = this->iceServer->GetState();
+		perTransportStats.dtlsState                = this->dtlsTransport->GetState();
+		perTransportStats.dtlsRole =
+		  this->dtlsTransport->GetLocalRole().value_or(RTC::DTLS::Types::DtlsRole::AUTO);
+		perTransportStats.tlsVersion           = this->dtlsTransport->GetNegotiatedDtlsVersion();
+		perTransportStats.dtlsCipher           = this->dtlsTransport->GetNegotiatedCipher();
+		perTransportStats.tlsGroup             = this->dtlsTransport->GetNegotiatedGroup();
+		perTransportStats.localCertificateId   = this->dtlsTransport->GetLocalCertificate().statsId;
+		perTransportStats.selectedTupleChanges = this->iceServer->GetSelectedTupleChanges();
+
+		if (remoteCertificate.has_value())
+		{
+			perTransportStats.remoteCertificateId = remoteCertificate.value().statsId;
+		}
+
+		if (selectedTuple)
+		{
+			perTransportStats.selectedTupleId = selectedTuple->GetStatsId();
+		}
+
+		if (this->srtpSendSession)
+		{
+			perTransportStats.srtpCipher = this->srtpSendSession->GetCryptoSuite();
+		}
 	}
 
 	void WebRtcTransport::MayRunDtlsTransport()
 	{
 		MS_TRACE();
+
+		// Don't start DTLS handshake if ICE is not connected/completed.
+		if (!this->iceServer->GetSelectedTuple())
+		{
+			return;
+		}
 
 		// Do nothing if we have the same local DTLS role as the DTLS transport.
 		// NOTE: local role in DTLS transport can be NONE, but not ours.
@@ -671,20 +729,17 @@ namespace RTC
 		{
 			// If still 'auto' then transition to 'server' if ICE is 'connected' or
 			// 'completed'.
-			case RTC::DtlsTransport::Role::AUTO:
+			case RTC::DTLS::Types::DtlsRole::AUTO:
 			{
-				// clang-format off
 				if (
-					this->iceServer->GetState() == RTC::IceServer::IceState::CONNECTED ||
-					this->iceServer->GetState() == RTC::IceServer::IceState::COMPLETED
-				)
-				// clang-format on
+				  this->iceServer->GetState() == RTC::ICE::Types::IceState::CONNECTED ||
+				  this->iceServer->GetState() == RTC::ICE::Types::IceState::COMPLETED)
 				{
 					MS_DEBUG_TAG(
 					  dtls, "transition from DTLS local role 'auto' to 'server' and running DTLS transport");
 
-					this->dtlsRole = RTC::DtlsTransport::Role::SERVER;
-					this->dtlsTransport->Run(RTC::DtlsTransport::Role::SERVER);
+					this->dtlsRole = RTC::DTLS::Types::DtlsRole::SERVER;
+					this->dtlsTransport->Run(RTC::DTLS::Types::DtlsRole::SERVER);
 				}
 
 				break;
@@ -697,18 +752,15 @@ namespace RTC
 			//
 			// NOTE: This is the theory, however let's be more flexible as told here:
 			//   https://bugs.chromium.org/p/webrtc/issues/detail?id=3661
-			case RTC::DtlsTransport::Role::CLIENT:
+			case RTC::DTLS::Types::DtlsRole::CLIENT:
 			{
-				// clang-format off
 				if (
-					this->iceServer->GetState() == RTC::IceServer::IceState::CONNECTED ||
-					this->iceServer->GetState() == RTC::IceServer::IceState::COMPLETED
-				)
-				// clang-format on
+				  this->iceServer->GetState() == RTC::ICE::Types::IceState::CONNECTED ||
+				  this->iceServer->GetState() == RTC::ICE::Types::IceState::COMPLETED)
 				{
 					MS_DEBUG_TAG(dtls, "running DTLS transport in local role 'client'");
 
-					this->dtlsTransport->Run(RTC::DtlsTransport::Role::CLIENT);
+					this->dtlsTransport->Run(RTC::DTLS::Types::DtlsRole::CLIENT);
 				}
 
 				break;
@@ -716,18 +768,15 @@ namespace RTC
 
 			// If 'server' then run the DTLS transport if ICE is 'connected' (not yet
 			// USE-CANDIDATE) or 'completed'.
-			case RTC::DtlsTransport::Role::SERVER:
+			case RTC::DTLS::Types::DtlsRole::SERVER:
 			{
-				// clang-format off
 				if (
-					this->iceServer->GetState() == RTC::IceServer::IceState::CONNECTED ||
-					this->iceServer->GetState() == RTC::IceServer::IceState::COMPLETED
-				)
-				// clang-format on
+				  this->iceServer->GetState() == RTC::ICE::Types::IceState::CONNECTED ||
+				  this->iceServer->GetState() == RTC::ICE::Types::IceState::COMPLETED)
 				{
 					MS_DEBUG_TAG(dtls, "running DTLS transport in local role 'server'");
 
-					this->dtlsTransport->Run(RTC::DtlsTransport::Role::SERVER);
+					this->dtlsTransport->Run(RTC::DTLS::Types::DtlsRole::SERVER);
 				}
 
 				break;
@@ -736,7 +785,7 @@ namespace RTC
 	}
 
 	void WebRtcTransport::SendRtpPacket(
-	  RTC::Consumer* /*consumer*/, RTC::RtpPacket* packet, RTC::Transport::onSendCallback* cb)
+	  RTC::Consumer* /*consumer*/, RTC::RTP::Packet* packet, onSendCallback cb)
 	{
 		MS_TRACE();
 
@@ -744,8 +793,7 @@ namespace RTC
 		{
 			if (cb)
 			{
-				(*cb)(false);
-				delete cb;
+				cb(SendResult::TRANSPORT_NOT_CONNECTED);
 			}
 
 			return;
@@ -758,34 +806,32 @@ namespace RTC
 
 			if (cb)
 			{
-				(*cb)(false);
-				delete cb;
+				cb(SendResult::TRANSPORT_NOT_CONNECTED);
 			}
 
 			return;
 		}
 
-		const uint8_t* data = packet->GetData();
-		auto len            = packet->GetSize();
+		const uint8_t* data = packet->GetBuffer();
+		size_t len          = packet->GetLength();
 
-		if (!this->srtpSendSession->EncryptRtp(&data, &len))
+		if (!this->srtpSendSession->EncryptRtp(std::addressof(data), std::addressof(len)))
 		{
 			if (cb)
 			{
-				(*cb)(false);
-				delete cb;
+				cb(SendResult::ENCRYPTION_FAILED);
 			}
 
 			return;
 		}
 
-		this->iceServer->GetSelectedTuple()->Send(data, len, cb);
+		this->iceServer->GetSelectedTuple()->Send(data, len, std::move(cb));
 
 		// Increase send transmission.
-		RTC::Transport::DataSent(len);
+		RTC::Transport::PacketSent(len);
 	}
 
-	void WebRtcTransport::SendRtcpPacket(RTC::RTCP::Packet* packet)
+	void WebRtcTransport::SendRtcpPacket(const RTC::RTCP::Packet* packet)
 	{
 		MS_TRACE();
 
@@ -794,8 +840,8 @@ namespace RTC
 			return;
 		}
 
-		const uint8_t* data = packet->GetData();
-		auto len            = packet->GetSize();
+		const uint8_t* data = packet->GetBuffer();
+		size_t len          = packet->GetLength();
 
 		// Ensure there is sending SRTP session.
 		if (!this->srtpSendSession)
@@ -805,7 +851,7 @@ namespace RTC
 			return;
 		}
 
-		if (!this->srtpSendSession->EncryptRtcp(&data, &len))
+		if (!this->srtpSendSession->EncryptRtcp(std::addressof(data), std::addressof(len)))
 		{
 			return;
 		}
@@ -813,10 +859,10 @@ namespace RTC
 		this->iceServer->GetSelectedTuple()->Send(data, len);
 
 		// Increase send transmission.
-		RTC::Transport::DataSent(len);
+		RTC::Transport::PacketSent(len);
 	}
 
-	void WebRtcTransport::SendRtcpCompoundPacket(RTC::RTCP::CompoundPacket* packet)
+	void WebRtcTransport::SendRtcpCompoundPacket(const RTC::RTCP::CompoundPacket* compoundPacket)
 	{
 		MS_TRACE();
 
@@ -825,10 +871,8 @@ namespace RTC
 			return;
 		}
 
-		packet->Serialize(RTC::RTCP::Buffer);
-
-		const uint8_t* data = packet->GetData();
-		auto len            = packet->GetSize();
+		const uint8_t* data = compoundPacket->GetBuffer();
+		size_t len          = compoundPacket->GetLength();
 
 		// Ensure there is sending SRTP session.
 		if (!this->srtpSendSession)
@@ -838,7 +882,7 @@ namespace RTC
 			return;
 		}
 
-		if (!this->srtpSendSession->EncryptRtcp(&data, &len))
+		if (!this->srtpSendSession->EncryptRtcp(std::addressof(data), std::addressof(len)))
 		{
 			return;
 		}
@@ -846,48 +890,29 @@ namespace RTC
 		this->iceServer->GetSelectedTuple()->Send(data, len);
 
 		// Increase send transmission.
-		RTC::Transport::DataSent(len);
+		RTC::Transport::PacketSent(len);
 	}
 
 	void WebRtcTransport::SendMessage(
-	  RTC::DataConsumer* dataConsumer, const uint8_t* msg, size_t len, uint32_t ppid, onQueuedCallback* cb)
+	  RTC::DataConsumer* dataConsumer, RTC::SCTP::Message message, onMessageQueuedCallback cb)
 	{
 		MS_TRACE();
 
-		this->sctpAssociation->SendSctpMessage(dataConsumer, msg, len, ppid, cb);
+		SendSctpMessage(dataConsumer, std::move(message), std::move(cb));
 	}
 
-	void WebRtcTransport::SendSctpData(const uint8_t* data, size_t len)
+	bool WebRtcTransport::SendData(const uint8_t* data, size_t len)
 	{
 		MS_TRACE();
 
-		// clang-format on
 		if (!IsConnected())
 		{
-			MS_WARN_TAG(sctp, "DTLS not connected, cannot send SCTP data");
+			MS_WARN_TAG(sctp, "not connected, cannot send SCTP data");
 
-			return;
+			return false;
 		}
 
-// TODO: For testing purposes. Must be removed.
-#ifdef MS_SCTP_STACK
-		MS_DUMP(">>> sending SCTP packet...");
-
-		auto* packet = RTC::SCTP::Packet::Parse(data, len);
-
-		if (!packet)
-		{
-			MS_WARN_TAG(sctp, "data to be sent is not a valid SCTP packet");
-
-			return;
-		}
-
-		packet->Dump();
-
-		delete packet;
-#endif
-
-		this->dtlsTransport->SendApplicationData(data, len);
+		return this->dtlsTransport->SendApplicationData(data, len);
 	}
 
 	void WebRtcTransport::RecvStreamClosed(uint32_t ssrc)
@@ -910,33 +935,40 @@ namespace RTC
 		}
 	}
 
-	inline void WebRtcTransport::OnPacketReceived(
-	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
+	void WebRtcTransport::OnPacketReceived(
+	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len, size_t bufferLen, int64_t receivedAtUs)
 	{
 		MS_TRACE();
 
-		// Increase receive transmission.
-		RTC::Transport::DataReceived(len);
-
 		// Check if it's STUN.
-		if (RTC::StunPacket::IsStun(data, len))
+		if (RTC::ICE::StunPacket::IsStun(data, len))
 		{
-			OnStunDataReceived(tuple, data, len);
+			// NOTE: STUN packets are not accounted in the receive transmission.
+			OnStunDataReceived(tuple, data, len, receivedAtUs);
 		}
 		// Check if it's RTCP.
 		else if (RTC::RTCP::Packet::IsRtcp(data, len))
 		{
-			OnRtcpDataReceived(tuple, data, len);
+			// Increase receive transmission.
+			RTC::Transport::PacketReceived(len);
+
+			OnRtcpDataReceived(tuple, data, len, receivedAtUs);
 		}
 		// Check if it's RTP.
-		else if (RTC::RtpPacket::IsRtp(data, len))
+		else if (RTC::RTP::Packet::IsRtp(data, len))
 		{
-			OnRtpDataReceived(tuple, data, len);
+			// Increase receive transmission.
+			RTC::Transport::PacketReceived(len);
+
+			OnRtpDataReceived(tuple, data, len, bufferLen, receivedAtUs);
 		}
 		// Check if it's DTLS.
-		else if (RTC::DtlsTransport::IsDtls(data, len))
+		else if (RTC::DTLS::DtlsTransport::IsDtls(data, len))
 		{
-			OnDtlsDataReceived(tuple, data, len);
+			// Increase receive transmission.
+			RTC::Transport::PacketReceived(len);
+
+			OnDtlsDataReceived(tuple, data, len, receivedAtUs);
 		}
 		else
 		{
@@ -944,12 +976,12 @@ namespace RTC
 		}
 	}
 
-	inline void WebRtcTransport::OnStunDataReceived(
-	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
+	void WebRtcTransport::OnStunDataReceived(
+	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len, int64_t /*receivedAtUs*/)
 	{
 		MS_TRACE();
 
-		RTC::StunPacket* packet = RTC::StunPacket::Parse(data, len);
+		const std::unique_ptr<const RTC::ICE::StunPacket> packet{ RTC::ICE::StunPacket::Parse(data, len) };
 
 		if (!packet)
 		{
@@ -959,13 +991,11 @@ namespace RTC
 		}
 
 		// Pass it to the IceServer.
-		this->iceServer->ProcessStunPacket(packet, tuple);
-
-		delete packet;
+		this->iceServer->ProcessStunPacket(packet.get(), tuple);
 	}
 
-	inline void WebRtcTransport::OnDtlsDataReceived(
-	  const RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
+	void WebRtcTransport::OnDtlsDataReceived(
+	  const RTC::TransportTuple* tuple, const uint8_t* data, size_t len, int64_t receivedAtUs)
 	{
 		MS_TRACE();
 
@@ -977,17 +1007,20 @@ namespace RTC
 			return;
 		}
 
-		// Trick for clients performing aggressive ICE regardless we are ICE-Lite.
-		this->iceServer->MayForceSelectedTuple(tuple);
-
 		// Check that DTLS status is 'connecting' or 'connected'.
 		if (
-		  this->dtlsTransport->GetState() == RTC::DtlsTransport::DtlsState::CONNECTING ||
-		  this->dtlsTransport->GetState() == RTC::DtlsTransport::DtlsState::CONNECTED)
+		  this->dtlsTransport->GetState() == RTC::DTLS::Types::DtlsState::CONNECTING ||
+		  this->dtlsTransport->GetState() == RTC::DTLS::Types::DtlsState::CONNECTED)
 		{
 			MS_DEBUG_DEV("DTLS data received, passing it to the DTLS transport");
 
-			this->dtlsTransport->ProcessDtlsData(data, len);
+			// Trick for clients performing aggressive ICE regardless we are ICE-Lite.
+			// Only done if the data carried authenticated DTLS records, since the
+			// source address of a valid tuple can be spoofed.
+			if (this->dtlsTransport->ProcessDtlsData(data, len, receivedAtUs))
+			{
+				this->iceServer->MayForceSelectedTuple(tuple);
+			}
 		}
 		else
 		{
@@ -997,13 +1030,24 @@ namespace RTC
 		}
 	}
 
-	inline void WebRtcTransport::OnRtpDataReceived(
-	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
+	void WebRtcTransport::OnRtpDataReceived(
+	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len, size_t bufferLen, int64_t receivedAtUs)
 	{
 		MS_TRACE();
 
+		if (len > RTC::Consts::IncomingRtpPacketMaxSize)
+		{
+			MS_WARN_TAG(
+			  rtp,
+			  "ignoring RTP packet exceeding maximum size [len:%zu, max len:%zu]",
+			  len,
+			  RTC::Consts::IncomingRtpPacketMaxSize);
+
+			return;
+		}
+
 		// Ensure DTLS is connected.
-		if (this->dtlsTransport->GetState() != RTC::DtlsTransport::DtlsState::CONNECTED)
+		if (this->dtlsTransport->GetState() != RTC::DTLS::Types::DtlsState::CONNECTED)
 		{
 			MS_DEBUG_2TAGS(dtls, rtp, "ignoring RTP packet while DTLS not connected");
 
@@ -1027,9 +1071,10 @@ namespace RTC
 		}
 
 		// Decrypt the SRTP packet.
-		if (!this->srtpRecvSession->DecryptSrtp(const_cast<uint8_t*>(data), &len))
+		if (!this->srtpRecvSession->DecryptSrtp(const_cast<uint8_t*>(data), std::addressof(len)))
 		{
-			RTC::RtpPacket* packet = RTC::RtpPacket::Parse(data, len);
+			const std::unique_ptr<const RTC::RTP::Packet> packet{ RTC::RTP::Packet::Parse(
+				data, len, bufferLen) };
 
 			if (!packet)
 			{
@@ -1044,13 +1089,13 @@ namespace RTC
 				  packet->GetPayloadType(),
 				  packet->GetSequenceNumber());
 
-				delete packet;
+				RTC::Transport::ReceiveRtpPacketFailedDecryption(packet.get());
 			}
 
 			return;
 		}
 
-		RTC::RtpPacket* packet = RTC::RtpPacket::Parse(data, len);
+		const std::unique_ptr<RTC::RTP::Packet> packet{ RTC::RTP::Packet::Parse(data, len, bufferLen) };
 
 		if (!packet)
 		{
@@ -1063,16 +1108,27 @@ namespace RTC
 		this->iceServer->MayForceSelectedTuple(tuple);
 
 		// Pass the packet to the parent transport.
-		RTC::Transport::ReceiveRtpPacket(packet);
+		RTC::Transport::ReceiveRtpPacket(packet.get(), receivedAtUs);
 	}
 
-	inline void WebRtcTransport::OnRtcpDataReceived(
-	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
+	void WebRtcTransport::OnRtcpDataReceived(
+	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len, int64_t receivedAtUs)
 	{
 		MS_TRACE();
 
+		if (len > RTC::Consts::IncomingRtcpPacketMaxSize)
+		{
+			MS_WARN_TAG(
+			  rtcp,
+			  "ignoring RTCP packet exceeding maximum size [len:%zu, max len:%zu]",
+			  len,
+			  RTC::Consts::IncomingRtcpPacketMaxSize);
+
+			return;
+		}
+
 		// Ensure DTLS is connected.
-		if (this->dtlsTransport->GetState() != RTC::DtlsTransport::DtlsState::CONNECTED)
+		if (this->dtlsTransport->GetState() != RTC::DTLS::Types::DtlsState::CONNECTED)
 		{
 			MS_DEBUG_2TAGS(dtls, rtcp, "ignoring RTCP packet while DTLS not connected");
 
@@ -1096,68 +1152,85 @@ namespace RTC
 		}
 
 		// Decrypt the SRTCP packet.
-		if (!this->srtpRecvSession->DecryptSrtcp(const_cast<uint8_t*>(data), &len))
+		if (!this->srtpRecvSession->DecryptSrtcp(const_cast<uint8_t*>(data), std::addressof(len)))
 		{
 			return;
 		}
 
-		RTC::RTCP::Packet* packet = RTC::RTCP::Packet::Parse(data, len);
+		const std::unique_ptr<RTC::RTCP::CompoundPacket> compoundPacket{ RTC::RTCP::CompoundPacket::Parse(
+			data, len) };
 
-		if (!packet)
+		if (!compoundPacket)
 		{
 			MS_WARN_TAG(rtcp, "received data is not a valid RTCP compound or single packet");
 
 			return;
 		}
 
+		// Trick for clients performing aggressive ICE regardless we are ICE-Lite.
+		this->iceServer->MayForceSelectedTuple(tuple);
+
 		// Pass the packet to the parent transport.
-		RTC::Transport::ReceiveRtcpPacket(packet);
+		RTC::Transport::ReceiveRtcpCompoundPacket(compoundPacket.get(), receivedAtUs);
 	}
 
-	inline void WebRtcTransport::OnUdpSocketPacketReceived(
-	  RTC::UdpSocket* socket, const uint8_t* data, size_t len, const struct sockaddr* remoteAddr)
+	void WebRtcTransport::OnUdpSocketPacketReceived(
+	  RTC::UdpSocket* socket,
+	  const uint8_t* data,
+	  size_t len,
+	  size_t bufferLen,
+	  const sockaddr* remoteAddr,
+	  int64_t receivedAtUs)
 	{
 		MS_TRACE();
 
 		RTC::TransportTuple tuple(socket, remoteAddr);
 
-		OnPacketReceived(&tuple, data, len);
+		OnPacketReceived(std::addressof(tuple), data, len, bufferLen, receivedAtUs);
 	}
 
-	inline void WebRtcTransport::OnRtcTcpConnectionClosed(
+	void WebRtcTransport::OnRtcTcpConnectionClosed(
 	  RTC::TcpServer* /*tcpServer*/, RTC::TcpConnection* connection)
 	{
 		MS_TRACE();
 
+		// In standalone WebRtcTransport (without WebRtcServer), the IceServer
+		// destructor closes the TCP connections, which invokes this callback once
+		// `iceServer` has already been reset.
+		if (!this->iceServer)
+		{
+			return;
+		}
+
 		RTC::TransportTuple tuple(connection);
 
-		this->iceServer->RemoveTuple(&tuple);
+		this->iceServer->RemoveTuple(std::addressof(tuple));
 	}
 
-	inline void WebRtcTransport::OnTcpConnectionPacketReceived(
-	  RTC::TcpConnection* connection, const uint8_t* data, size_t len)
+	void WebRtcTransport::OnTcpConnectionPacketReceived(
+	  RTC::TcpConnection* connection, const uint8_t* data, size_t len, size_t bufferLen, int64_t receivedAtUs)
 	{
 		MS_TRACE();
 
 		RTC::TransportTuple tuple(connection);
 
-		OnPacketReceived(&tuple, data, len);
+		OnPacketReceived(std::addressof(tuple), data, len, bufferLen, receivedAtUs);
 	}
 
-	inline void WebRtcTransport::OnIceServerSendStunPacket(
-	  const RTC::IceServer* /*iceServer*/, const RTC::StunPacket* packet, RTC::TransportTuple* tuple)
+	void WebRtcTransport::OnIceServerSendStunPacket(
+	  RTC::ICE::IceServer* /*iceServer*/,
+	  const RTC::ICE::StunPacket* packet,
+	  const RTC::TransportTuple* tuple)
 	{
 		MS_TRACE();
 
 		// Send the STUN response over the same transport tuple.
-		tuple->Send(packet->GetData(), packet->GetSize());
-
-		// Increase send transmission.
-		RTC::Transport::DataSent(packet->GetSize());
+		// NOTE: STUN packets are not accounted in the send transmission.
+		tuple->Send(packet->GetBuffer(), packet->GetLength());
 	}
 
-	inline void WebRtcTransport::OnIceServerLocalUsernameFragmentAdded(
-	  const RTC::IceServer* /*iceServer*/, const std::string& usernameFragment)
+	void WebRtcTransport::OnIceServerLocalUsernameFragmentAdded(
+	  RTC::ICE::IceServer* /*iceServer*/, const std::string& usernameFragment)
 	{
 		MS_TRACE();
 
@@ -1168,8 +1241,8 @@ namespace RTC
 		}
 	}
 
-	inline void WebRtcTransport::OnIceServerLocalUsernameFragmentRemoved(
-	  const RTC::IceServer* /*iceServer*/, const std::string& usernameFragment)
+	void WebRtcTransport::OnIceServerLocalUsernameFragmentRemoved(
+	  RTC::ICE::IceServer* /*iceServer*/, const std::string& usernameFragment)
 	{
 		MS_TRACE();
 
@@ -1180,10 +1253,17 @@ namespace RTC
 		}
 	}
 
-	inline void WebRtcTransport::OnIceServerTupleAdded(
-	  const RTC::IceServer* /*iceServer*/, RTC::TransportTuple* tuple)
+	void WebRtcTransport::OnIceServerTupleAdded(
+	  RTC::ICE::IceServer* /*iceServer*/, RTC::TransportTuple* tuple)
 	{
 		MS_TRACE();
+
+		// If this is a TCP tuple, validate its underlying TCP connection so it is
+		// not closed.
+		if (tuple->GetProtocol() == RTC::TransportTypes::Protocol::TCP)
+		{
+			tuple->ValidateTcpConnection();
+		}
 
 		if (this->webRtcTransportListener)
 		{
@@ -1191,8 +1271,8 @@ namespace RTC
 		}
 	}
 
-	inline void WebRtcTransport::OnIceServerTupleRemoved(
-	  const RTC::IceServer* /*iceServer*/, RTC::TransportTuple* tuple)
+	void WebRtcTransport::OnIceServerTupleRemoved(
+	  RTC::ICE::IceServer* /*iceServer*/, RTC::TransportTuple* tuple)
 	{
 		MS_TRACE();
 
@@ -1201,158 +1281,138 @@ namespace RTC
 			this->webRtcTransportListener->OnWebRtcTransportTransportTupleRemoved(this, tuple);
 		}
 
-		// If this is a TCP tuple, close its underlaying TCP connection.
-		if (tuple->GetProtocol() == RTC::TransportTuple::Protocol::TCP)
+		// If this is a TCP tuple, close its underlying TCP connection.
+		if (tuple->GetProtocol() == RTC::TransportTypes::Protocol::TCP)
 		{
 			tuple->CloseTcpConnection();
 		}
 	}
 
-	inline void WebRtcTransport::OnIceServerSelectedTuple(
-	  const RTC::IceServer* /*iceServer*/, RTC::TransportTuple* /*tuple*/)
+	void WebRtcTransport::OnIceServerSelectedTuple(
+	  RTC::ICE::IceServer* /*iceServer*/, const RTC::TransportTuple* /*tuple*/)
 	{
 		MS_TRACE();
 
-		/*
-		 * RFC 5245 section 11.2 "Receiving Media":
-		 *
-		 * ICE implementations MUST be prepared to receive media on each component
-		 * on any candidates provided for that component.
-		 */
+		// RFC 5245 section 11.2 "Receiving Media":
+		//
+		// ICE implementations MUST be prepared to receive media on each component
+		// on any candidates provided for that component.
 
 		MS_DEBUG_TAG(ice, "ICE selected tuple");
 
-		// Notify the Node WebRtcTransport.
-		auto tuple = this->iceServer->GetSelectedTuple()->FillBuffer(
-		  this->shared->channelNotifier->GetBufferBuilder());
+		const auto tuple = this->iceServer->GetSelectedTuple()->FillBuffer(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder());
 
-		auto notification = FBS::WebRtcTransport::CreateIceSelectedTupleChangeNotification(
-		  this->shared->channelNotifier->GetBufferBuilder(), tuple);
+		const auto notification = FBS::RTC::CreateWebRtcTransportIceSelectedTupleChangeNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(), tuple);
 
-		this->shared->channelNotifier->Emit(
-		  this->id,
-		  FBS::Notification::Event::WEBRTCTRANSPORT_ICE_SELECTED_TUPLE_CHANGE,
-		  FBS::Notification::Body::WebRtcTransport_IceSelectedTupleChangeNotification,
-		  notification);
+		this->shared->GetChannelNotifier()->Emit(this->id, notification);
+
+		// The selected tuple may change while connected, without going through
+		// ICE disconnected, so the parent class must be told here.
+		RTC::Transport::RouteChanged();
 	}
 
-	inline void WebRtcTransport::OnIceServerConnected(const RTC::IceServer* /*iceServer*/)
+	void WebRtcTransport::OnIceServerConnected(RTC::ICE::IceServer* /*iceServer*/)
 	{
 		MS_TRACE();
 
 		MS_DEBUG_TAG(ice, "ICE connected");
 
-		// Notify the Node WebRtcTransport.
-		auto iceStateChangeOffset = FBS::WebRtcTransport::CreateIceStateChangeNotification(
-		  this->shared->channelNotifier->GetBufferBuilder(), FBS::WebRtcTransport::IceState::CONNECTED);
+		const auto iceStateChangeOffset = FBS::RTC::CreateWebRtcTransportIceStateChangeNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(),
+		  FBS::RTC::ICE::Types::IceState::CONNECTED);
 
-		this->shared->channelNotifier->Emit(
-		  this->id,
-		  FBS::Notification::Event::WEBRTCTRANSPORT_ICE_STATE_CHANGE,
-		  FBS::Notification::Body::WebRtcTransport_IceStateChangeNotification,
-		  iceStateChangeOffset);
+		this->shared->GetChannelNotifier()->Emit(this->id, iceStateChangeOffset);
 
 		// If ready, run the DTLS handler.
 		MayRunDtlsTransport();
 
 		// If DTLS was already connected, notify the parent class.
-		if (this->dtlsTransport->GetState() == RTC::DtlsTransport::DtlsState::CONNECTED)
+		if (this->dtlsTransport->GetState() == RTC::DTLS::Types::DtlsState::CONNECTED)
 		{
 			RTC::Transport::Connected();
 		}
 	}
 
-	inline void WebRtcTransport::OnIceServerCompleted(const RTC::IceServer* /*iceServer*/)
+	void WebRtcTransport::OnIceServerCompleted(RTC::ICE::IceServer* /*iceServer*/)
 	{
 		MS_TRACE();
 
 		MS_DEBUG_TAG(ice, "ICE completed");
 
-		// Notify the Node WebRtcTransport.
-		auto iceStateChangeOffset = FBS::WebRtcTransport::CreateIceStateChangeNotification(
-		  this->shared->channelNotifier->GetBufferBuilder(), FBS::WebRtcTransport::IceState::COMPLETED);
+		const auto iceStateChangeOffset = FBS::RTC::CreateWebRtcTransportIceStateChangeNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(),
+		  FBS::RTC::ICE::Types::IceState::COMPLETED);
 
-		this->shared->channelNotifier->Emit(
-		  this->id,
-		  FBS::Notification::Event::WEBRTCTRANSPORT_ICE_STATE_CHANGE,
-		  FBS::Notification::Body::WebRtcTransport_IceStateChangeNotification,
-		  iceStateChangeOffset);
+		this->shared->GetChannelNotifier()->Emit(this->id, iceStateChangeOffset);
 
 		// If ready, run the DTLS handler.
 		MayRunDtlsTransport();
 
 		// If DTLS was already connected, notify the parent class.
-		if (this->dtlsTransport->GetState() == RTC::DtlsTransport::DtlsState::CONNECTED)
+		if (this->dtlsTransport->GetState() == RTC::DTLS::Types::DtlsState::CONNECTED)
 		{
 			RTC::Transport::Connected();
 		}
 	}
 
-	inline void WebRtcTransport::OnIceServerDisconnected(const RTC::IceServer* /*iceServer*/)
+	void WebRtcTransport::OnIceServerDisconnected(RTC::ICE::IceServer* /*iceServer*/)
 	{
 		MS_TRACE();
 
 		MS_DEBUG_TAG(ice, "ICE disconnected");
 
-		// Notify the Node WebRtcTransport.
-		auto iceStateChangeOffset = FBS::WebRtcTransport::CreateIceStateChangeNotification(
-		  this->shared->channelNotifier->GetBufferBuilder(),
-		  FBS::WebRtcTransport::IceState::DISCONNECTED);
+		const auto iceStateChangeOffset = FBS::RTC::CreateWebRtcTransportIceStateChangeNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(),
+		  FBS::RTC::ICE::Types::IceState::DISCONNECTED);
 
-		this->shared->channelNotifier->Emit(
-		  this->id,
-		  FBS::Notification::Event::WEBRTCTRANSPORT_ICE_STATE_CHANGE,
-		  FBS::Notification::Body::WebRtcTransport_IceStateChangeNotification,
-		  iceStateChangeOffset);
+		this->shared->GetChannelNotifier()->Emit(this->id, iceStateChangeOffset);
 
 		// If DTLS was already connected, notify the parent class.
-		if (this->dtlsTransport->GetState() == RTC::DtlsTransport::DtlsState::CONNECTED)
+		if (this->dtlsTransport->GetState() == RTC::DTLS::Types::DtlsState::CONNECTED)
 		{
 			RTC::Transport::Disconnected();
 		}
 	}
 
-	inline void WebRtcTransport::OnDtlsTransportConnecting(const RTC::DtlsTransport* /*dtlsTransport*/)
+	void WebRtcTransport::OnDtlsTransportConnecting(RTC::DTLS::DtlsTransport* /*dtlsTransport*/)
 	{
 		MS_TRACE();
 
 		MS_DEBUG_TAG(dtls, "DTLS connecting");
 
-		// Notify the Node WebRtcTransport.
-		auto dtlsStateChangeOffset = FBS::WebRtcTransport::CreateDtlsStateChangeNotification(
-		  this->shared->channelNotifier->GetBufferBuilder(), FBS::WebRtcTransport::DtlsState::CONNECTING);
+		const auto dtlsStateChangeOffset = FBS::RTC::CreateWebRtcTransportDtlsStateChangeNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(),
+		  FBS::RTC::DTLS::Types::DtlsState::CONNECTING);
 
-		this->shared->channelNotifier->Emit(
-		  this->id,
-		  FBS::Notification::Event::WEBRTCTRANSPORT_DTLS_STATE_CHANGE,
-		  FBS::Notification::Body::WebRtcTransport_DtlsStateChangeNotification,
-		  dtlsStateChangeOffset);
+		this->shared->GetChannelNotifier()->Emit(this->id, dtlsStateChangeOffset);
 	}
 
-	inline void WebRtcTransport::OnDtlsTransportConnected(
-	  const RTC::DtlsTransport* /*dtlsTransport*/,
-	  RTC::SrtpSession::CryptoSuite srtpCryptoSuite,
-	  uint8_t* srtpLocalKey,
+	void WebRtcTransport::OnDtlsTransportConnected(
+	  RTC::DTLS::DtlsTransport* dtlsTransport,
+	  RTC::SRTP::Types::SrtpCryptoSuite srtpCryptoSuite,
+	  const uint8_t* srtpLocalKey,
 	  size_t srtpLocalKeyLen,
-	  uint8_t* srtpRemoteKey,
-	  size_t srtpRemoteKeyLen,
-	  std::string& remoteCert)
+	  const uint8_t* srtpRemoteKey,
+	  size_t srtpRemoteKeyLen)
 	{
 		MS_TRACE();
 
 		MS_DEBUG_TAG(dtls, "DTLS connected");
 
-		// Close it if it was already set and update it.
-		delete this->srtpSendSession;
-		this->srtpSendSession = nullptr;
+		const auto& remoteCertificate = dtlsTransport->GetRemoteCertificate();
 
-		delete this->srtpRecvSession;
-		this->srtpRecvSession = nullptr;
+		MS_ASSERT(remoteCertificate.has_value(), "remote certificate not set");
+
+		// Close it if it was already set and update it.
+		this->srtpSendSession.reset();
+		this->srtpRecvSession.reset();
 
 		try
 		{
-			this->srtpSendSession = new RTC::SrtpSession(
-			  RTC::SrtpSession::Type::OUTBOUND, srtpCryptoSuite, srtpLocalKey, srtpLocalKeyLen);
+			this->srtpSendSession = std::make_unique<RTC::SRTP::SrtpSession>(
+			  RTC::SRTP::SrtpSession::Type::OUTBOUND, srtpCryptoSuite, srtpLocalKey, srtpLocalKeyLen);
 		}
 		catch (const MediaSoupError& error)
 		{
@@ -1361,20 +1421,16 @@ namespace RTC
 
 		try
 		{
-			this->srtpRecvSession = new RTC::SrtpSession(
-			  RTC::SrtpSession::Type::INBOUND, srtpCryptoSuite, srtpRemoteKey, srtpRemoteKeyLen);
+			this->srtpRecvSession = std::make_unique<RTC::SRTP::SrtpSession>(
+			  RTC::SRTP::SrtpSession::Type::INBOUND, srtpCryptoSuite, srtpRemoteKey, srtpRemoteKeyLen);
 
-			// Notify the Node WebRtcTransport.
-			auto dtlsStateChangeOffset = FBS::WebRtcTransport::CreateDtlsStateChangeNotificationDirect(
-			  this->shared->channelNotifier->GetBufferBuilder(),
-			  FBS::WebRtcTransport::DtlsState::CONNECTED,
-			  remoteCert.c_str());
+			const auto dtlsStateChangeOffset =
+			  FBS::RTC::CreateWebRtcTransportDtlsStateChangeNotificationDirect(
+			    this->shared->GetChannelNotifier()->GetBufferBuilder(),
+			    FBS::RTC::DTLS::Types::DtlsState::CONNECTED,
+			    remoteCertificate.value().pem.c_str());
 
-			this->shared->channelNotifier->Emit(
-			  this->id,
-			  FBS::Notification::Event::WEBRTCTRANSPORT_DTLS_STATE_CHANGE,
-			  FBS::Notification::Body::WebRtcTransport_DtlsStateChangeNotification,
-			  dtlsStateChangeOffset);
+			this->shared->GetChannelNotifier()->Emit(this->id, dtlsStateChangeOffset);
 
 			// Tell the parent class.
 			RTC::Transport::Connected();
@@ -1383,50 +1439,41 @@ namespace RTC
 		{
 			MS_ERROR("error creating SRTP receiving session: %s", error.what());
 
-			delete this->srtpSendSession;
-			this->srtpSendSession = nullptr;
+			this->srtpSendSession.reset();
 		}
 	}
 
-	inline void WebRtcTransport::OnDtlsTransportFailed(const RTC::DtlsTransport* /*dtlsTransport*/)
+	void WebRtcTransport::OnDtlsTransportFailed(RTC::DTLS::DtlsTransport* /*dtlsTransport*/)
 	{
 		MS_TRACE();
 
 		MS_WARN_TAG(dtls, "DTLS failed");
 
-		// Notify the Node WebRtcTransport.
-		auto dtlsStateChangeOffset = FBS::WebRtcTransport::CreateDtlsStateChangeNotification(
-		  this->shared->channelNotifier->GetBufferBuilder(), FBS::WebRtcTransport::DtlsState::FAILED);
+		const auto dtlsStateChangeOffset = FBS::RTC::CreateWebRtcTransportDtlsStateChangeNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(),
+		  FBS::RTC::DTLS::Types::DtlsState::FAILED);
 
-		this->shared->channelNotifier->Emit(
-		  this->id,
-		  FBS::Notification::Event::WEBRTCTRANSPORT_DTLS_STATE_CHANGE,
-		  FBS::Notification::Body::WebRtcTransport_DtlsStateChangeNotification,
-		  dtlsStateChangeOffset);
+		this->shared->GetChannelNotifier()->Emit(this->id, dtlsStateChangeOffset);
 	}
 
-	inline void WebRtcTransport::OnDtlsTransportClosed(const RTC::DtlsTransport* /*dtlsTransport*/)
+	void WebRtcTransport::OnDtlsTransportClosed(RTC::DTLS::DtlsTransport* /*dtlsTransport*/)
 	{
 		MS_TRACE();
 
 		MS_WARN_TAG(dtls, "DTLS remotely closed");
 
-		// Notify the Node WebRtcTransport.
-		auto dtlsStateChangeOffset = FBS::WebRtcTransport::CreateDtlsStateChangeNotification(
-		  this->shared->channelNotifier->GetBufferBuilder(), FBS::WebRtcTransport::DtlsState::CLOSED);
+		const auto dtlsStateChangeOffset = FBS::RTC::CreateWebRtcTransportDtlsStateChangeNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(),
+		  FBS::RTC::DTLS::Types::DtlsState::CLOSED);
 
-		this->shared->channelNotifier->Emit(
-		  this->id,
-		  FBS::Notification::Event::WEBRTCTRANSPORT_DTLS_STATE_CHANGE,
-		  FBS::Notification::Body::WebRtcTransport_DtlsStateChangeNotification,
-		  dtlsStateChangeOffset);
+		this->shared->GetChannelNotifier()->Emit(this->id, dtlsStateChangeOffset);
 
 		// Tell the parent class.
 		RTC::Transport::Disconnected();
 	}
 
-	inline void WebRtcTransport::OnDtlsTransportSendData(
-	  const RTC::DtlsTransport* /*dtlsTransport*/, const uint8_t* data, size_t len)
+	void WebRtcTransport::OnDtlsTransportSendData(
+	  RTC::DTLS::DtlsTransport* /*dtlsTransport*/, const uint8_t* data, size_t len)
 	{
 		MS_TRACE();
 
@@ -1440,33 +1487,15 @@ namespace RTC
 		this->iceServer->GetSelectedTuple()->Send(data, len);
 
 		// Increase send transmission.
-		RTC::Transport::DataSent(len);
+		RTC::Transport::PacketSent(len);
 	}
 
-	inline void WebRtcTransport::OnDtlsTransportApplicationDataReceived(
-	  const RTC::DtlsTransport* /*dtlsTransport*/, const uint8_t* data, size_t len)
+	void WebRtcTransport::OnDtlsTransportApplicationDataReceived(
+	  RTC::DTLS::DtlsTransport* /*dtlsTransport*/, const uint8_t* data, size_t len, int64_t receivedAtUs)
 	{
 		MS_TRACE();
 
-// TODO: For testing purposes. Must be removed.
-#ifdef MS_SCTP_STACK
-		MS_DUMP("<<< receiving SCTP packet...");
-
-		auto* packet = RTC::SCTP::Packet::Parse(data, len);
-
-		if (!packet)
-		{
-			MS_WARN_TAG(sctp, "received data is not a valid SCTP packet");
-
-			return;
-		}
-
-		packet->Dump();
-
-		delete packet;
-#endif
-
 		// Pass it to the parent transport.
-		RTC::Transport::ReceiveSctpData(data, len);
+		RTC::Transport::ReceiveSctpData(data, len, receivedAtUs);
 	}
 } // namespace RTC

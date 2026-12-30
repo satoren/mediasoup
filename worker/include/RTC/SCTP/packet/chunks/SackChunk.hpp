@@ -2,8 +2,10 @@
 #define MS_RTC_SCTP_SACK_CHUNK_HPP
 
 #include "common.hpp"
-#include "Utils.hpp"
 #include "RTC/SCTP/packet/Chunk.hpp"
+#include "Utils.hpp"
+#include <ostream>
+#include <vector>
 
 namespace RTC
 {
@@ -42,7 +44,7 @@ namespace RTC
 		 * |                        Duplicate TSN M                        |
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
-		 * - Chunk Type (8 bits): 3.
+		 * - Chunk type (8 bits): 3.
 		 * - Res (4 bits): All set to 0.
 		 * - Length (16 bits).
 		 * - Cumulative TSN Ack (32 bits): The largest TSN, such that all TSNs
@@ -68,108 +70,125 @@ namespace RTC
 		 *   received in duplicate since the last SACK chunk was sent.
 		 */
 
-		// Forward declaration.
-		class Packet;
-
 		class SackChunk : public Chunk
 		{
-			// We need that Packet calls protected and private methods in this class.
+			// We need that `Packet` calls protected and private methods in this class.
 			friend class Packet;
 
 		public:
-			static const size_t SackChunkHeaderLength{ 16 };
+			static constexpr size_t SackChunkHeaderLength{ 16 };
+
+		public:
+			struct GapAckBlock
+			{
+				GapAckBlock(uint16_t start, uint16_t end) : start(start), end(end)
+				{
+				}
+
+				GapAckBlock() = default;
+
+				uint16_t start{ 0 };
+				uint16_t end{ 0 };
+
+				bool operator==(const GapAckBlock& other) const
+				{
+					return this->start == other.start && this->end == other.end;
+				}
+			};
 
 		public:
 			/**
-			 * Parse a SackChunk.
+			 * Parse a `SackChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Chunk.
+			 * - `bufferLength` may exceed the exact length of the chunk.
 			 */
 			static SackChunk* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a SackChunk.
+			 * Create a `SackChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Chunk real length.
+			 * - `bufferLength` could be greater than the chunk real length.
 			 */
 			static SackChunk* Factory(uint8_t* buffer, size_t bufferLength);
 
+			/**
+			 * Length (in bytes) of a `SackChunk` with the given number of Gap Ack
+			 * Blocks and duplicate TSNs.
+			 */
+			static size_t ComputeLengthFor(size_t numGapAckBlocks, size_t numDuplicateTsns);
+
 		private:
 			/**
-			 * Parse a SackChunk.
+			 * Parse a `SackChunk`.
 			 *
 			 * @remarks
-			 * To be used only by `Packet::Parse()`.
+			 * - To be used only by `Packet::Parse()`.
 			 */
 			static SackChunk* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			SackChunk(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~SackChunk() override;
+			~SackChunk() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual SackChunk* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			SackChunk* Clone(uint8_t* buffer, size_t bufferLength) const final;
+
+			bool CanHaveParameters() const final
+			{
+				return false;
+			}
+
+			bool CanHaveErrorCauses() const final
+			{
+				return false;
+			}
 
 			uint32_t GetCumulativeTsnAck() const
 			{
 				return Utils::Byte::Get4Bytes(GetBuffer(), 4);
 			}
 
-			void SetCumulativeTsnAck(uint32_t value);
+			void SetCumulativeTsnAck(uint32_t tsn);
 
 			uint32_t GetAdvertisedReceiverWindowCredit() const
 			{
 				return Utils::Byte::Get4Bytes(GetBuffer(), 8);
 			}
 
-			void SetAdvertisedReceiverWindowCredit(uint32_t value);
+			void SetAdvertisedReceiverWindowCredit(uint32_t aRwnd);
 
-			uint16_t GetNumberOfGapAckBlocks() const
-			{
-				return Utils::Byte::Get2Bytes(GetBuffer(), 12);
-			}
+			std::vector<SackChunk::GapAckBlock> GetGapAckBlocks() const;
 
-			uint16_t GetNumberOfDuplicateTsns() const
-			{
-				return Utils::Byte::Get2Bytes(GetBuffer(), 14);
-			}
+			std::vector<GapAckBlock> GetValidatedGapAckBlocks() const;
 
-			uint16_t GetAckBlockStartAt(uint16_t idx) const
-			{
-				return Utils::Byte::Get2Bytes(GetAckBlocksPointer(), (idx * 4));
-			}
-
-			uint16_t GetAckBlockEndAt(uint16_t idx) const
-			{
-				return Utils::Byte::Get2Bytes(GetAckBlocksPointer(), (idx * 4) + 2);
-			}
-
-			uint32_t GetDuplicateTsnAt(uint16_t idx) const
-			{
-				return Utils::Byte::Get4Bytes(GetDuplicateTsnsPointer(), (idx * 4));
-			}
+			std::vector<uint32_t> GetDuplicateTsns() const;
 
 			void AddAckBlock(uint16_t start, uint16_t end);
+
+			void AddAckBlock(GapAckBlock gapAckBlock)
+			{
+				AddAckBlock(gapAckBlock.start, gapAckBlock.end);
+			}
 
 			void AddDuplicateTsn(uint32_t tsn);
 
 		protected:
-			virtual SackChunk* SoftClone(const uint8_t* buffer) const final override;
+			SackChunk* SoftClone(const uint8_t* buffer) const final;
 
 			/**
-			 * We need to override this method since this Chunk has a variable-length
+			 * We need to override this method since this chunk has a variable-length
 			 * value and the fixed header doesn't have default length.
 			 */
-			virtual size_t GetHeaderLength() const override final
+			size_t GetHeaderLength() const final
 			{
 				return SackChunk::SackChunkHeaderLength;
 			}
@@ -188,7 +207,42 @@ namespace RTC
 			{
 				return GetVariableLengthValuePointer() + (GetNumberOfGapAckBlocks() * 4);
 			}
+
+			uint16_t GetNumberOfGapAckBlocks() const
+			{
+				return Utils::Byte::Get2Bytes(GetBuffer(), 12);
+			}
+
+			uint16_t GetAckBlockStartAt(uint16_t idx) const
+			{
+				return Utils::Byte::Get2Bytes(GetAckBlocksPointer(), (idx * 4));
+			}
+
+			uint16_t GetAckBlockEndAt(uint16_t idx) const
+			{
+				return Utils::Byte::Get2Bytes(GetAckBlocksPointer(), (idx * 4) + 2);
+			}
+
+			uint16_t GetNumberOfDuplicateTsns() const
+			{
+				return Utils::Byte::Get2Bytes(GetBuffer(), 14);
+			}
+
+			uint32_t GetDuplicateTsnAt(uint16_t idx) const
+			{
+				return Utils::Byte::Get4Bytes(GetDuplicateTsnsPointer(), (idx * 4));
+			}
+
+			bool ValidateGapAckBlocks() const;
 		};
+
+		/**
+		 * For logging purposes in Catch2 tests.
+		 */
+		inline std::ostream& operator<<(std::ostream& os, const SackChunk::GapAckBlock& s)
+		{
+			return os << "{start:" << s.start << ", end:" << s.end << "}";
+		}
 	} // namespace SCTP
 } // namespace RTC
 

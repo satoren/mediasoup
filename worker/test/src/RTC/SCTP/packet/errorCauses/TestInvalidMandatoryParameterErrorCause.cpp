@@ -1,102 +1,94 @@
 #include "common.hpp"
-#include "RTC/SCTP/common.hpp" // in worker/test/include/
 #include "RTC/SCTP/packet/ErrorCause.hpp"
 #include "RTC/SCTP/packet/errorCauses/InvalidMandatoryParameterErrorCause.hpp"
+#include "test/include/RTC/SCTP/sctpCommon.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
 
-SCENARIO("Invalid Mandatory Parameter Error Cause (7)", "[sctp][serializable]")
+SCENARIO("Invalid Mandatory Parameter Error Cause (7)", "[serializable][sctp][errorcause]")
 {
-	resetBuffers();
+	sctpCommon::ResetBuffers();
 
 	SECTION("InvalidMandatoryParameterErrorCause::Parse() succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
-			// Code:7 (INVALID_MANDATORY_PARAMETER), Length: 4
+			// Code:7 (INVALID-MANDATORY-PARAMETER), Length: 4
 			0x00, 0x07, 0x00, 0x04,
 			// Extra bytes that should be ignored
-			0xAA, 0xBB, 0xCC, 0xDD,
+			0xAA, 0xBB, 0xCC, 0xDD
 		};
 		// clang-format on
 
-		auto* errorCause = InvalidMandatoryParameterErrorCause::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::InvalidMandatoryParameterErrorCause> errorCause{
+			RTC::SCTP::InvalidMandatoryParameterErrorCause::Parse(buffer, sizeof(buffer))
+		};
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 4,
-		  /*frozen*/ true,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
 		  /*unknownCode*/ false);
 
 		/* Serialize it. */
 
-		errorCause->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		errorCause->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 4,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
 		  /*unknownCode*/ false);
 
 		/* Clone it. */
 
-		auto* clonedErrorCause = errorCause->Clone(CloneBuffer, sizeof(CloneBuffer));
+		errorCause.reset(errorCause->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete errorCause;
-
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ clonedErrorCause,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 4,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
 		  /*unknownCode*/ false);
-
-		delete clonedErrorCause;
 	}
 
 	SECTION("InvalidMandatoryParameterErrorCause::Factory() succeeds")
 	{
-		auto* errorCause =
-		  InvalidMandatoryParameterErrorCause::Factory(FactoryBuffer, sizeof(FactoryBuffer));
+		std::unique_ptr<RTC::SCTP::InvalidMandatoryParameterErrorCause> errorCause{
+			RTC::SCTP::InvalidMandatoryParameterErrorCause::Factory(
+			  sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer))
+		};
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 4,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
 		  /*unknownCode*/ false);
 
 		/* Parse itself and compare. */
 
-		auto* parsedErrorCause =
-		  InvalidMandatoryParameterErrorCause::Parse(errorCause->GetBuffer(), errorCause->GetLength());
+		errorCause.reset(
+		  RTC::SCTP::InvalidMandatoryParameterErrorCause::Parse(
+		    errorCause->GetBuffer(), errorCause->GetLength()));
 
-		delete errorCause;
-
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ parsedErrorCause,
-		  /*buffer*/ FactoryBuffer,
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
 		  /*bufferLength*/ 4,
 		  /*length*/ 4,
-		  /*frozen*/ true,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::INVALID_MANDATORY_PARAMETER,
 		  /*unknownCode*/ false);
-
-		delete parsedErrorCause;
 	}
 }

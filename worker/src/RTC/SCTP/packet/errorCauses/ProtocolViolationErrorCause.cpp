@@ -27,7 +27,7 @@ namespace RTC
 
 			if (causeCode != ErrorCause::ErrorCauseCode::PROTOCOL_VIOLATION)
 			{
-				MS_WARN_DEV("invalid Error Cause code");
+				MS_WARN_DEV("invalid error cause code");
 
 				return nullptr;
 			}
@@ -44,12 +44,12 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* errorCause = new ProtocolViolationErrorCause(buffer, bufferLength);
+			auto* const errorCause = new ProtocolViolationErrorCause(buffer, bufferLength);
 
 			errorCause->InitializeHeader(
 			  ErrorCause::ErrorCauseCode::PROTOCOL_VIOLATION, ErrorCause::ErrorCauseHeaderLength);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return errorCause;
 		}
@@ -59,14 +59,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* errorCause = new ProtocolViolationErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
+			auto* const errorCause =
+			  new ProtocolViolationErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			errorCause->SetLength(causeLength + padding);
-
-			// Mark the Error Cause as frozen since we are parsing.
-			errorCause->Freeze();
 
 			return errorCause;
 		}
@@ -105,7 +103,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedErrorCause = new ProtocolViolationErrorCause(buffer, bufferLength);
+			auto* const clonedErrorCause = new ProtocolViolationErrorCause(buffer, bufferLength);
 
 			CloneInto(clonedErrorCause);
 
@@ -116,21 +114,44 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			SetVariableLengthValue(info, infoLength);
+		}
+
+		void ProtocolViolationErrorCause::SetAdditionalInformation(const std::string& info)
+		{
+			MS_TRACE();
+
+			SetVariableLengthValue(reinterpret_cast<const uint8_t*>(info.c_str()), info.size());
 		}
 
 		ProtocolViolationErrorCause* ProtocolViolationErrorCause::SoftClone(const uint8_t* buffer) const
 		{
 			MS_TRACE();
 
-			auto* softClonedErrorCause =
+			auto* const softClonedErrorCause =
 			  new ProtocolViolationErrorCause(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedErrorCause);
 
 			return softClonedErrorCause;
+		}
+
+		std::string ProtocolViolationErrorCause::ContentToString() const
+		{
+			MS_TRACE();
+
+			if (HasAdditionalInformation())
+			{
+				return "info:\"" +
+				       std::string(
+				         reinterpret_cast<const char*>(GetAdditionalInformation()),
+				         GetAdditionalInformationLength()) +
+				       "\"";
+			}
+			else
+			{
+				return "";
+			}
 		}
 	} // namespace SCTP
 } // namespace RTC

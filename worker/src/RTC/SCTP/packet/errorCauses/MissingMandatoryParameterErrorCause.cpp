@@ -27,7 +27,7 @@ namespace RTC
 
 			if (causeCode != ErrorCause::ErrorCauseCode::MISSING_MANDATORY_PARAMETER)
 			{
-				MS_WARN_DEV("invalid Error Cause code");
+				MS_WARN_DEV("invalid error cause code");
 
 				return nullptr;
 			}
@@ -46,7 +46,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* errorCause = new MissingMandatoryParameterErrorCause(buffer, bufferLength);
+			auto* const errorCause = new MissingMandatoryParameterErrorCause(buffer, bufferLength);
 
 			errorCause->InitializeHeader(
 			  ErrorCause::ErrorCauseCode::MISSING_MANDATORY_PARAMETER,
@@ -55,7 +55,7 @@ namespace RTC
 			// Initialize extra fields.
 			errorCause->SetNumberOfMissingParameters(0);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return errorCause;
 		}
@@ -69,33 +69,35 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "MissingMandatoryParameterErrorCause Length field must be equal or greater than %zu",
+				  "MissingMandatoryParameterErrorCause length field must be equal or greater than %zu",
 				  MissingMandatoryParameterErrorCause::MissingMandatoryParameterErrorCauseHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* errorCause =
+			auto* const errorCause =
 			  new MissingMandatoryParameterErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// In this Chunk we must validate that some fields have correct values.
+			// In this error cause we must validate that some fields have correct
+			// values.
+			//
+			// NOTE: Must cast result to uint64_t to avoid integer overflow.
+			// See https://github.com/versatica/mediasoup/security/advisories/GHSA-p9cq-fqxc-987w
 			if (
-			  (errorCause->GetNumberOfMissingParameters() * 2) !=
+			  (static_cast<uint64_t>(errorCause->GetNumberOfMissingParameters()) * 2) !=
 			  causeLength -
 			    MissingMandatoryParameterErrorCause::MissingMandatoryParameterErrorCauseHeaderLength)
 			{
-				MS_WARN_TAG(sctp, "wrong values in Number of Missing Parameters field");
+				MS_WARN_TAG(sctp, "wrong values in Number of Missing parameters field");
 
 				delete errorCause;
+
 				return nullptr;
 			}
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			errorCause->SetLength(causeLength + padding);
-
-			// Mark the Error Cause as frozen since we are parsing.
-			errorCause->Freeze();
 
 			return errorCause;
 		}
@@ -126,11 +128,16 @@ namespace RTC
 			  indentation, "  number of missing parameters: %" PRIu32, GetNumberOfMissingParameters());
 			for (uint32_t idx{ 0 }; idx < GetNumberOfMissingParameters(); ++idx)
 			{
+				const auto parameterType           = GetMissingParameterTypeAt(idx);
+				const auto parameterTypeStringView = Parameter::ParameterTypeToString(parameterType);
+
 				MS_DUMP_CLEAN(
 				  indentation,
-				  "  - idx: %" PRIu32 ", parameter type: %" PRIu16,
+				  "  - idx: %" PRIu32 ", parameter type: %" PRIu16 " (%.*s)",
 				  idx,
-				  static_cast<uint16_t>(GetMissingParameterTypeAt(idx)));
+				  static_cast<uint16_t>(parameterType),
+				  static_cast<int>(parameterTypeStringView.size()),
+				  parameterTypeStringView.data());
 			}
 			MS_DUMP_CLEAN(indentation, "</SCTP::MissingMandatoryParameterErrorCause>");
 		}
@@ -140,7 +147,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedErrorCause = new MissingMandatoryParameterErrorCause(buffer, bufferLength);
+			auto* const clonedErrorCause = new MissingMandatoryParameterErrorCause(buffer, bufferLength);
 
 			CloneInto(clonedErrorCause);
 
@@ -151,8 +158,6 @@ namespace RTC
 		  Parameter::ParameterType parameterType)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			// NOTE: This may throw.
 			SetVariableLengthValueLength(GetVariableLengthValueLength() + 2);
@@ -172,7 +177,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedErrorCause =
+			auto* const softClonedErrorCause =
 			  new MissingMandatoryParameterErrorCause(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedErrorCause);
@@ -180,11 +185,35 @@ namespace RTC
 			return softClonedErrorCause;
 		}
 
-		void MissingMandatoryParameterErrorCause::SetNumberOfMissingParameters(uint32_t value)
+		std::string MissingMandatoryParameterErrorCause::ContentToString() const
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
+			std::string missingParameterTypesStr{ "types:[" };
+
+			for (uint32_t idx{ 0 }; idx < GetNumberOfMissingParameters(); ++idx)
+			{
+				const auto parameterType = GetMissingParameterTypeAt(idx);
+
+				if (idx > 0)
+				{
+					missingParameterTypesStr += ", ";
+				}
+
+				missingParameterTypesStr += RTC::SCTP::Parameter::ParameterTypeToString(parameterType);
+				missingParameterTypesStr += " (";
+				missingParameterTypesStr += std::to_string(static_cast<uint16_t>(parameterType));
+				missingParameterTypesStr += ')';
+			}
+
+			missingParameterTypesStr += ']';
+
+			return missingParameterTypesStr;
+		}
+
+		void MissingMandatoryParameterErrorCause::SetNumberOfMissingParameters(uint32_t value)
+		{
+			MS_TRACE();
 
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}

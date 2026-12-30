@@ -26,7 +26,7 @@ namespace RTC
 
 			if (chunkType != Chunk::ChunkType::RE_CONFIG)
 			{
-				MS_WARN_DEV("invalid Chunk type");
+				MS_WARN_DEV("invalid chunk type");
 
 				return nullptr;
 			}
@@ -43,14 +43,23 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* chunk = new ReConfigChunk(buffer, bufferLength);
+			auto* const chunk = new ReConfigChunk(buffer, bufferLength);
 
 			chunk->InitializeHeader(Chunk::ChunkType::RE_CONFIG, 0, Chunk::ChunkHeaderLength);
 
-			// No need to invoke SetLength() since constructor invoked it with
-			// minimum ReConfigChunk length.
+			// No need to invoke `SetLength()` since constructor invoked it with
+			// minimum `ReConfigChunk` length.
 
 			return chunk;
+		}
+
+		size_t ReConfigChunk::ComputeLengthFor(size_t parametersLength)
+		{
+			MS_TRACE();
+
+			// The parameters go right after the chunk header, and each one is already
+			// padded to 4 bytes.
+			return Chunk::ChunkHeaderLength + parametersLength;
 		}
 
 		ReConfigChunk* ReConfigChunk::ParseStrict(
@@ -58,23 +67,21 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* chunk = new ReConfigChunk(const_cast<uint8_t*>(buffer), bufferLength);
+			auto* const chunk = new ReConfigChunk(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Parse Parameters.
+			// Parse parameters.
 			if (!chunk->ParseParameters())
 			{
-				MS_WARN_DEV("failed to parse Parameters");
+				MS_WARN_DEV("failed to parse parameters");
 
 				delete chunk;
+
 				return nullptr;
 			}
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			chunk->SetLength(chunkLength + padding);
-
-			// Mark the Chunk as frozen since we are parsing.
-			chunk->Freeze();
 
 			return chunk;
 		}
@@ -107,7 +114,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedChunk = new ReConfigChunk(buffer, bufferLength);
+			auto* const clonedChunk = new ReConfigChunk(buffer, bufferLength);
 
 			CloneInto(clonedChunk);
 			SoftCloneInto(clonedChunk);
@@ -119,7 +126,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedChunk = new ReConfigChunk(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedChunk = new ReConfigChunk(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedChunk);
 

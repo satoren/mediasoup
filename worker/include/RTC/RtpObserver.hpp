@@ -2,9 +2,10 @@
 #define MS_RTC_RTP_OBSERVER_HPP
 
 #include "common.hpp"
+#include "channel/ChannelSocket.hpp"
 #include "RTC/Producer.hpp"
-#include "RTC/RtpPacket.hpp"
-#include "RTC/Shared.hpp"
+#include "RTC/RTP/Packet.hpp"
+#include "SharedInterface.hpp"
 #include <string>
 
 namespace RTC
@@ -20,48 +21,56 @@ namespace RTC
 		public:
 			virtual RTC::Producer* RtpObserverGetProducer(
 			  RTC::RtpObserver* rtpObserver, const std::string& id) = 0;
+
 			virtual void OnRtpObserverAddProducer(RTC::RtpObserver* rtpObserver, RTC::Producer* producer) = 0;
+
 			virtual void OnRtpObserverRemoveProducer(
 			  RTC::RtpObserver* rtpObserver, RTC::Producer* producer) = 0;
 		};
 
 	public:
-		RtpObserver(RTC::Shared* shared, const std::string& id, RTC::RtpObserver::Listener* listener);
+		RtpObserver(SharedInterface* shared, const std::string& id, RTC::RtpObserver::Listener* listener);
+
 		~RtpObserver() override;
 
 	public:
 		void Pause();
+
 		void Resume();
+
 		bool IsPaused() const
 		{
 			return this->paused;
 		}
-		virtual void AddProducer(RTC::Producer* producer)                              = 0;
-		virtual void RemoveProducer(RTC::Producer* producer)                           = 0;
-		virtual void ReceiveRtpPacket(RTC::Producer* producer, RTC::RtpPacket* packet) = 0;
-		virtual void ProducerPaused(RTC::Producer* producer)                           = 0;
-		virtual void ProducerResumed(RTC::Producer* producer)                          = 0;
 
-		/* Methods inherited from Channel::ChannelSocket::RequestHandler. */
+		virtual void AddProducer(RTC::Producer* producer) = 0;
+
+		virtual void RemoveProducer(RTC::Producer* producer) = 0;
+
+		virtual void ReceiveRtpPacket(RTC::Producer* producer, RTC::RTP::Packet* packet) = 0;
+
+		virtual void ProducerPaused(RTC::Producer* producer) = 0;
+
+		virtual void ProducerResumed(RTC::Producer* producer) = 0;
+
 	public:
+		// Methods inherited from Channel::ChannelSocket::RequestHandler.
+
 		void HandleRequest(Channel::ChannelRequest* request) override;
 
 	protected:
-		virtual void Paused()  = 0;
+		virtual void Paused() = 0;
+
 		virtual void Resumed() = 0;
 
 	public:
-		// Passed by argument.
 		const std::string id;
 
 	protected:
-		// Passed by argument.
-		RTC::Shared* shared{ nullptr };
+		SharedInterface* const shared;
 
 	private:
-		// Passed by argument.
-		RTC::RtpObserver::Listener* listener{ nullptr };
-		// Others.
+		RTC::RtpObserver::Listener* const listener;
 		bool paused{ false };
 	};
 } // namespace RTC

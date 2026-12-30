@@ -1,5 +1,5 @@
-#ifndef MS_RTC_SCTP_ABORT_ASSOCIATION_ERROR_CHUNK_HPP
-#define MS_RTC_SCTP_ABORT_ASSOCIATION_ERROR_CHUNK_HPP
+#ifndef MS_RTC_SCTP_ABORT_ASSOCIATION_CHUNK_HPP
+#define MS_RTC_SCTP_ABORT_ASSOCIATION_CHUNK_HPP
 
 #include "common.hpp"
 #include "RTC/SCTP/packet/Chunk.hpp"
@@ -23,63 +23,60 @@ namespace RTC
 		 * \                                                               \
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
-		 * - Chunk Type (8 bits): 6.
+		 * - Chunk type (8 bits): 6.
 		 * - T bit (1 bit): The T bit is set to 0 if the sender filled in the
 		 *   Verification Tag expected by the peer. If the Verification Tag is
 		 *   reflected, the T bit MUST be set to 1. Reflecting means that the sent
 		 *   Verification Tag is the same as the received one.
 		 * - Length (16 bits).
 		 *
-		 * Optional Variable-Length Error Causes (anyone).
+		 * Optional variable-length error causes (anyone).
 		 */
-
-		// Forward declaration.
-		class Packet;
 
 		class AbortAssociationChunk : public Chunk
 		{
-			// We need that Packet calls protected and private methods in this class.
+			// We need that `Packet` calls protected and private methods in this class.
 			friend class Packet;
 
 		public:
 			/**
-			 * Parse a AbortAssociationChunk.
+			 * Parse an `AbortAssociationChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Chunk.
+			 * - `bufferLength` may exceed the exact length of the chunk.
 			 */
 			static AbortAssociationChunk* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a AbortAssociationChunk.
+			 * Create an `AbortAssociationChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Chunk real length.
+			 * - `bufferLength` could be greater than the chunk real length.
 			 */
 			static AbortAssociationChunk* Factory(uint8_t* buffer, size_t bufferLength);
 
 		private:
 			/**
-			 * Parse a AbortAssociationChunk.
+			 * Parse an `AbortAssociationChunk`.
 			 *
 			 * @remarks
-			 * To be used only by `Packet::Parse()`.
+			 * - To be used only by `Packet::Parse()`.
 			 */
 			static AbortAssociationChunk* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			AbortAssociationChunk(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~AbortAssociationChunk() override;
+			~AbortAssociationChunk() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual AbortAssociationChunk* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			AbortAssociationChunk* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
 			bool GetT() const
 			{
@@ -88,13 +85,18 @@ namespace RTC
 
 			void SetT(bool flag);
 
-			virtual bool CanHaveErrorCauses() const final
+			bool CanHaveParameters() const final
+			{
+				return false;
+			}
+
+			bool CanHaveErrorCauses() const final
 			{
 				return true;
 			}
 
 		protected:
-			virtual AbortAssociationChunk* SoftClone(const uint8_t* buffer) const final override;
+			AbortAssociationChunk* SoftClone(const uint8_t* buffer) const final;
 		};
 	} // namespace SCTP
 } // namespace RTC

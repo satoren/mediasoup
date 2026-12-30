@@ -1,22 +1,20 @@
 #include "common.hpp"
-#include "RTC/SCTP/common.hpp" // in worker/test/include/
 #include "RTC/SCTP/packet/Parameter.hpp"
 #include "RTC/SCTP/packet/parameters/ForwardTsnSupportedParameter.hpp"
+#include "test/include/RTC/SCTP/sctpCommon.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
 
-using namespace RTC::SCTP;
-
-SCENARIO("Forward-TSN-Supported Parameter (32769)", "[sctp][serializable]")
+SCENARIO("Forward-TSN-Supported Parameter (49152)", "[serializable][sctp][parameter]")
 {
-	resetBuffers();
+	sctpCommon::ResetBuffers();
 
 	SECTION("ForwardTsnSupportedParameter::Parse() succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
-			// Type:49152 (FORWARD_TSN_SUPPORTED), Length: 4
+			// Type:49152 (FORWARD-TSN-SUPPORTED), Length: 4
 			0xC0, 0x00, 0x00, 0x04,
 			// Extra bytes that should be ignored
 			0xAA, 0xBB, 0xCC, 0xDD,
@@ -24,86 +22,78 @@ SCENARIO("Forward-TSN-Supported Parameter (32769)", "[sctp][serializable]")
 		};
 		// clang-format on
 
-		auto* parameter = ForwardTsnSupportedParameter::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::ForwardTsnSupportedParameter> parameter{
+			RTC::SCTP::ForwardTsnSupportedParameter::Parse(buffer, sizeof(buffer))
+		};
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 4,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
 
 		/* Serialize it. */
 
-		parameter->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		parameter->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 4,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
 
 		/* Clone it. */
 
-		auto* clonedParameter = parameter->Clone(CloneBuffer, sizeof(CloneBuffer));
+		parameter.reset(parameter->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete parameter;
-
-		CHECK_PARAMETER(
-		  /*parameter*/ clonedParameter,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 4,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
-
-		delete clonedParameter;
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
 	}
 
 	SECTION("ForwardTsnSupportedParameter::Factory() succeeds")
 	{
-		auto* parameter = ForwardTsnSupportedParameter::Factory(FactoryBuffer, sizeof(FactoryBuffer));
+		std::unique_ptr<RTC::SCTP::ForwardTsnSupportedParameter> parameter{
+			RTC::SCTP::ForwardTsnSupportedParameter::Factory(
+			  sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer))
+		};
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 4,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
 
 		/* Parse itself and compare. */
 
-		auto* parsedParameter =
-		  ForwardTsnSupportedParameter::Parse(parameter->GetBuffer(), parameter->GetLength());
+		parameter.reset(
+		  RTC::SCTP::ForwardTsnSupportedParameter::Parse(parameter->GetBuffer(), parameter->GetLength()));
 
-		delete parameter;
-
-		CHECK_PARAMETER(
-		  /*parameter*/ parsedParameter,
-		  /*buffer*/ FactoryBuffer,
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
 		  /*bufferLength*/ 4,
 		  /*length*/ 4,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::FORWARD_TSN_SUPPORTED,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
-
-		delete parsedParameter;
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP_AND_REPORT);
 	}
 }

@@ -4,6 +4,7 @@
 #include "RTC/SCTP/packet/chunks/CookieEchoChunk.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
+#include "Utils.hpp"
 
 namespace RTC
 {
@@ -26,7 +27,7 @@ namespace RTC
 
 			if (chunkType != Chunk::ChunkType::COOKIE_ECHO)
 			{
-				MS_WARN_DEV("invalid Chunk type");
+				MS_WARN_DEV("invalid chunk type");
 
 				return nullptr;
 			}
@@ -43,14 +44,23 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* chunk = new CookieEchoChunk(buffer, bufferLength);
+			auto* const chunk = new CookieEchoChunk(buffer, bufferLength);
 
 			chunk->InitializeHeader(Chunk::ChunkType::COOKIE_ECHO, 0, Chunk::ChunkHeaderLength);
 
-			// No need to invoke SetLength() since constructor invoked it with
-			// minimum CookieEchoChunk length.
+			// No need to invoke `SetLength()` since constructor invoked it with
+			// minimum `CookieEchoChunk` length.
 
 			return chunk;
+		}
+
+		size_t CookieEchoChunk::ComputeLengthFor(size_t cookieLength)
+		{
+			MS_TRACE();
+
+			// The cookie goes right after the chunk header, and the chunk is padded to
+			// 4 bytes.
+			return Utils::Byte::PadTo4Bytes(Chunk::ChunkHeaderLength + cookieLength);
 		}
 
 		CookieEchoChunk* CookieEchoChunk::ParseStrict(
@@ -58,14 +68,11 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* chunk = new CookieEchoChunk(const_cast<uint8_t*>(buffer), bufferLength);
+			auto* const chunk = new CookieEchoChunk(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			chunk->SetLength(chunkLength + padding);
-
-			// Mark the Chunk as frozen since we are parsing.
-			chunk->Freeze();
 
 			return chunk;
 		}
@@ -103,7 +110,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedChunk = new CookieEchoChunk(buffer, bufferLength);
+			auto* const clonedChunk = new CookieEchoChunk(buffer, bufferLength);
 
 			CloneInto(clonedChunk);
 			SoftCloneInto(clonedChunk);
@@ -111,11 +118,9 @@ namespace RTC
 			return clonedChunk;
 		}
 
-		void CookieEchoChunk::SetCookie(const uint8_t* cookie, uint16_t cookieLength)
+		void CookieEchoChunk::SetCookie(const uint8_t* cookie, size_t cookieLength)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			SetVariableLengthValue(cookie, cookieLength);
 		}
@@ -124,7 +129,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedChunk = new CookieEchoChunk(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedChunk = new CookieEchoChunk(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedChunk);
 

@@ -9,21 +9,6 @@ namespace RTC
 {
 	namespace SCTP
 	{
-		/* Class variables. */
-
-		// clang-format off
-		std::unordered_map<ReconfigurationResponseParameter::Result, std::string> ReconfigurationResponseParameter::result2String =
-		{
-			{ ReconfigurationResponseParameter::Result::SUCCESS_NOTHING_TO_DO,             "SUCCESS_NOTHING_TO_DO"             },
-			{ ReconfigurationResponseParameter::Result::SUCCESS_PERFORMED,                 "SUCCESS_PERFORMED"                 },
-			{ ReconfigurationResponseParameter::Result::DENIED,                            "DENIED"                            },
-			{ ReconfigurationResponseParameter::Result::ERROR_WRONG_SSN,                   "ERROR_WRONG_SSN"                   },
-			{ ReconfigurationResponseParameter::Result::ERROR_REQUEST_ALREADY_IN_PROGRESS, "ERROR_REQUEST_ALREADY_IN_PROGRESS" },
-			{ ReconfigurationResponseParameter::Result::ERROR_BAD_SEQUENCE_NUMBER,         "ERROR_BAD_SEQUENCE_NUMBER"         },
-			{ ReconfigurationResponseParameter::Result::IN_PROGRESS,                       "IN_PROGRESS"                       },
-		};
-		// clang-format on
-
 		/* Class methods. */
 
 		ReconfigurationResponseParameter* ReconfigurationResponseParameter::Parse(
@@ -42,7 +27,7 @@ namespace RTC
 
 			if (parameterType != Parameter::ParameterType::RECONFIGURATION_RESPONSE)
 			{
-				MS_WARN_DEV("invalid Parameter type");
+				MS_WARN_DEV("invalid parameter type");
 
 				return nullptr;
 			}
@@ -61,7 +46,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* parameter = new ReconfigurationResponseParameter(buffer, bufferLength);
+			auto* const parameter = new ReconfigurationResponseParameter(buffer, bufferLength);
 
 			parameter->InitializeHeader(
 			  Parameter::ParameterType::RECONFIGURATION_RESPONSE,
@@ -71,26 +56,9 @@ namespace RTC
 			parameter->SetReconfigurationResponseSequenceNumber(0);
 			parameter->SetResult(static_cast<Result>(0));
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return parameter;
-		}
-
-		const std::string& ReconfigurationResponseParameter::Result2String(
-		  ReconfigurationResponseParameter::Result result)
-		{
-			MS_TRACE();
-
-			static const std::string Unknown("UNKNOWN");
-
-			auto it = ReconfigurationResponseParameter::result2String.find(result);
-
-			if (it == ReconfigurationResponseParameter::result2String.end())
-			{
-				return Unknown;
-			}
-
-			return it->second;
 		}
 
 		ReconfigurationResponseParameter* ReconfigurationResponseParameter::ParseStrict(
@@ -106,22 +74,19 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "ReconfigurationResponseParameter Length field must be %zu or %zu",
+				  "ReconfigurationResponseParameter length field must be %zu or %zu",
 				  ReconfigurationResponseParameter::ReconfigurationResponseParameterHeaderLength,
 				  ReconfigurationResponseParameter::ReconfigurationResponseParameterHeaderLengthWithOptionalFields);
 
 				return nullptr;
 			}
 
-			auto* parameter =
+			auto* const parameter =
 			  new ReconfigurationResponseParameter(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			parameter->SetLength(parameterLength + padding);
-
-			// Mark the Parameter as frozen since we are parsing.
-			parameter->Freeze();
 
 			return parameter;
 		}
@@ -145,6 +110,8 @@ namespace RTC
 		{
 			MS_TRACE();
 
+			const auto resultStringView = ReconfigurationResponseParameter::ResultToString(GetResult());
+
 			MS_DUMP_CLEAN(indentation, "<SCTP::ReconfigurationResponseParameter>");
 			DumpCommon(indentation);
 			MS_DUMP_CLEAN(
@@ -153,9 +120,10 @@ namespace RTC
 			  GetReconfigurationResponseSequenceNumber());
 			MS_DUMP_CLEAN(
 			  indentation,
-			  "  result: %" PRIu32 " (%s)",
+			  "  result: %" PRIu32 " (%.*s)",
 			  static_cast<uint32_t>(GetResult()),
-			  ReconfigurationResponseParameter::Result2String(GetResult()).c_str());
+			  static_cast<int>(resultStringView.size()),
+			  resultStringView.data());
 			MS_DUMP_CLEAN(indentation, "  has next tsns: %s", HasNextTsns() ? "yes" : "no");
 			if (HasNextTsns())
 			{
@@ -170,7 +138,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedParameter = new ReconfigurationResponseParameter(buffer, bufferLength);
+			auto* const clonedParameter = new ReconfigurationResponseParameter(buffer, bufferLength);
 
 			CloneInto(clonedParameter);
 
@@ -181,8 +149,6 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}
 
@@ -190,16 +156,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 8, static_cast<uint32_t>(result));
 		}
 
 		void ReconfigurationResponseParameter::SetNextTsns(uint32_t senderNextTsn, uint32_t receiverNextTsn)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			if (!HasNextTsns())
 			{
@@ -218,7 +180,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedParameter =
+			auto* const softClonedParameter =
 			  new ReconfigurationResponseParameter(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedParameter);

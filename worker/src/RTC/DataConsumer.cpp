@@ -2,70 +2,55 @@
 // #define MS_LOG_DEV_LEVEL 3
 
 #include "RTC/DataConsumer.hpp"
-#include "DepLibUV.hpp"
+#include "FbsConversions.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
-#include "RTC/SctpAssociation.hpp"
+#include "RTC/SubchannelsCodec.hpp"
+#include <flatbuffers/flatbuffers.h>
 
 namespace RTC
 {
+	/* Static. */
+
+	static const std::vector<uint16_t> EmptySubchannels;
+
 	/* Instance methods. */
 
 	DataConsumer::DataConsumer(
-	  RTC::Shared* shared,
+	  SharedInterface* shared,
 	  const std::string& id,
 	  const std::string& dataProducerId,
-	  RTC::SctpAssociation* sctpAssociation,
 	  RTC::DataConsumer::Listener* listener,
-	  const FBS::Transport::ConsumeDataRequest* data,
-	  size_t maxMessageSize)
-	  : id(id), dataProducerId(dataProducerId), shared(shared), sctpAssociation(sctpAssociation),
-	    listener(listener), maxMessageSize(maxMessageSize)
+	  const FBS::RTC::TransportConsumeDataRequest* data,
+	  size_t maxMessageSize,
+	  bool pipe)
+	  : id(id),
+	    dataProducerId(dataProducerId),
+	    shared(shared),
+	    listener(listener),
+	    maxMessageSize(maxMessageSize),
+	    pipe(pipe),
+	    // This may throw.
+	    type(FbsConversions::DataConsumerTypeFromFbs(data->type())),
+	    label(flatbuffers::GetString(data->label())),
+	    protocol(flatbuffers::GetString(data->protocol())),
+	    paused(data->paused())
 	{
 		MS_TRACE();
 
-		switch (data->type())
-		{
-			case FBS::DataProducer::Type::SCTP:
-			{
-				this->type = DataConsumer::Type::SCTP;
-
-				break;
-			}
-			case FBS::DataProducer::Type::DIRECT:
-			{
-				this->type = DataConsumer::Type::DIRECT;
-
-				break;
-			}
-		}
-
-		if (this->type == DataConsumer::Type::SCTP)
+		if (this->type == RTC::DataConsumerTypes::Type::SCTP)
 		{
 			if (!flatbuffers::IsFieldPresent(
-			      data, FBS::Transport::ConsumeDataRequest::VT_SCTPSTREAMPARAMETERS))
+			      data, FBS::RTC::TransportConsumeDataRequest::VT_SCTPSTREAMPARAMETERS))
 			{
 				MS_THROW_TYPE_ERROR("missing sctpStreamParameters");
 			}
 
 			// This may throw.
-			this->sctpStreamParameters = RTC::SctpStreamParameters(data->sctpStreamParameters());
+			this->sctpStreamParameters.emplace(data->sctpStreamParameters());
 		}
 
-		if (flatbuffers::IsFieldPresent(data, FBS::Transport::ConsumeDataRequest::VT_LABEL))
-		{
-			this->label = data->label()->str();
-		}
-
-		if (flatbuffers::IsFieldPresent(data, FBS::Transport::ConsumeDataRequest::VT_PROTOCOL))
-		{
-			this->protocol = data->protocol()->str();
-		}
-
-		// paused is set to false by default.
-		this->paused = data->paused();
-
-		if (flatbuffers::IsFieldPresent(data, FBS::Transport::ConsumeDataRequest::VT_SUBCHANNELS))
+		if (flatbuffers::IsFieldPresent(data, FBS::RTC::TransportConsumeDataRequest::VT_SUBCHANNELS))
 		{
 			for (const auto subchannel : *data->subchannels())
 			{
@@ -74,7 +59,7 @@ namespace RTC
 		}
 
 		// NOTE: This may throw.
-		this->shared->channelMessageRegistrator->RegisterHandler(
+		this->shared->GetChannelMessageRegistrator()->RegisterHandler(
 		  this->id,
 		  /*channelRequestHandler*/ this,
 		  /*channelNotificationHandler*/ nullptr);
@@ -84,65 +69,111 @@ namespace RTC
 	{
 		MS_TRACE();
 
-		this->shared->channelMessageRegistrator->UnregisterHandler(this->id);
+		this->shared->GetChannelMessageRegistrator()->UnregisterHandler(this->id);
 	}
 
-	flatbuffers::Offset<FBS::DataConsumer::DumpResponse> DataConsumer::FillBuffer(
+	flatbuffers::Offset<FBS::RTC::DataConsumerDump> DataConsumer::FillBuffer(
 	  flatbuffers::FlatBufferBuilder& builder) const
 	{
 		MS_TRACE();
 
-		flatbuffers::Offset<FBS::SctpParameters::SctpStreamParameters> sctpStreamParameters;
+		flatbuffers::Offset<FBS::RTC::SCTP::Types::SctpStreamParameters> sctpStreamParameters;
 
 		// Add sctpStreamParameters.
-		if (this->type == DataConsumer::Type::SCTP)
+		if (this->type == RTC::DataConsumerTypes::Type::SCTP)
 		{
-			sctpStreamParameters = this->sctpStreamParameters.FillBuffer(builder);
+			// NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+			sctpStreamParameters = this->sctpStreamParameters.value().FillBuffer(builder);
 		}
 
 		std::vector<uint16_t> subchannels;
 
 		subchannels.reserve(this->subchannels.size());
 
-		for (auto subchannel : this->subchannels)
+		for (const auto subchannel : this->subchannels)
 		{
 			subchannels.emplace_back(subchannel);
 		}
 
-		return FBS::DataConsumer::CreateDumpResponseDirect(
+		uint32_t bufferedAmount{ 0 };
+
+		this->listener->OnDataConsumerNeedBufferedAmount(this, bufferedAmount);
+
+		uint32_t bufferedAmountLowThreshold{ 0 };
+
+		if (this->type == RTC::DataConsumerTypes::Type::SCTP)
+		{
+			this->listener->OnDataConsumerNeedBufferedAmountLowThreshold(this, bufferedAmountLowThreshold);
+		}
+
+		return FBS::RTC::CreateDataConsumerDumpDirect(
 		  builder,
 		  this->id.c_str(),
 		  this->dataProducerId.c_str(),
-		  this->type == DataConsumer::Type::SCTP ? FBS::DataProducer::Type::SCTP
-		                                         : FBS::DataProducer::Type::DIRECT,
+		  FbsConversions::DataConsumerTypeToFbs(this->type),
 		  sctpStreamParameters,
 		  this->label.c_str(),
 		  this->protocol.c_str(),
-		  this->bufferedAmountLowThreshold,
+		  bufferedAmount,
+		  bufferedAmountLowThreshold,
 		  this->paused,
 		  this->dataProducerPaused,
 		  std::addressof(subchannels));
 	}
 
-	flatbuffers::Offset<FBS::DataConsumer::GetStatsResponse> DataConsumer::FillBufferStats(
-	  flatbuffers::FlatBufferBuilder& builder) const
+	void DataConsumer::FillBufferStats(
+	  flatbuffers::FlatBufferBuilder& builder, RTC::StatsCollector& statsCollector) const
 	{
 		MS_TRACE();
 
-		return FBS::DataConsumer::CreateGetStatsResponseDirect(
+		const std::string statsId = "data-consumer-" + this->id;
+
+		flatbuffers::Optional<uint16_t> sctpStreamId{ flatbuffers::nullopt };
+		flatbuffers::Optional<FBS::RTC::SCTP::Types::SctpState> sctpState{ flatbuffers::nullopt };
+		uint32_t bufferedAmount{ 0 };
+
+		if (this->type == RTC::DataConsumerTypes::Type::SCTP)
+		{
+			// NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+			sctpStreamId = this->sctpStreamParameters.value().streamId;
+			sctpState = FbsConversions::SctpStateToFbs(this->listener->OnDataConsumerNeedSctpState(this));
+		}
+
+		this->listener->OnDataConsumerNeedBufferedAmount(this, bufferedAmount);
+
+		const auto statsOffset = FBS::RTC::CreateDataConsumerStatsDirect(
 		  builder,
-		  // timestamp.
-		  DepLibUV::GetTimeMs(),
-		  // label.
+		  /*id*/
+		  statsId.c_str(),
+		  /*timestamp*/
+		  this->shared->GetTimeEpochMs(),
+		  /*label*/
 		  this->label.c_str(),
-		  // protocol.
+		  /*protocol*/
 		  this->protocol.c_str(),
-		  // messagesSent.
+		  /*sctpStreamId*/
+		  sctpStreamId,
+		  /*sctpState*/
+		  sctpState,
+		  /*messagesSent*/
 		  this->messagesSent,
-		  // bytesSent.
+		  /*bytesSent*/
 		  this->bytesSent,
-		  // bufferedAmount.
-		  this->bufferedAmount);
+		  /*bufferedAmount*/
+		  bufferedAmount);
+
+		statsCollector.Add(
+		  builder, FBS::RTC::StatsCollectorStatsData::DataConsumerStats, statsOffset.Union());
+	}
+
+	const RTC::SCTP::Types::SctpStreamParameters& DataConsumer::GetSctpStreamParameters() const
+	{
+		MS_TRACE();
+
+		MS_ASSERT(this->type == RTC::DataConsumerTypes::Type::SCTP, "DataConsumer type is not SCTP");
+
+		// NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+		return this->sctpStreamParameters.value();
 	}
 
 	void DataConsumer::HandleRequest(Channel::ChannelRequest* request)
@@ -151,25 +182,29 @@ namespace RTC
 
 		switch (request->method)
 		{
-			case Channel::ChannelRequest::Method::DATACONSUMER_DUMP:
+			case Channel::ChannelRequest::Method::DataConsumerDump:
 			{
-				auto dumpOffset = FillBuffer(request->GetBufferBuilder());
+				const auto dumpOffset = FillBuffer(request->GetBufferBuilder());
 
-				request->Accept(FBS::Response::Body::DataConsumer_DumpResponse, dumpOffset);
+				request->Accept(dumpOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::DATACONSUMER_GET_STATS:
+			case Channel::ChannelRequest::Method::DataConsumerGetStats:
 			{
-				auto responseOffset = FillBufferStats(request->GetBufferBuilder());
+				RTC::StatsCollector statsCollector;
 
-				request->Accept(FBS::Response::Body::DataConsumer_GetStatsResponse, responseOffset);
+				FillBufferStats(request->GetBufferBuilder(), statsCollector);
+
+				const auto responseOffset = statsCollector.Finish(request->GetBufferBuilder());
+
+				request->Accept(responseOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::DATACONSUMER_PAUSE:
+			case Channel::ChannelRequest::Method::DataConsumerPause:
 			{
 				if (this->paused)
 				{
@@ -187,7 +222,7 @@ namespace RTC
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::DATACONSUMER_RESUME:
+			case Channel::ChannelRequest::Method::DataConsumerResume:
 			{
 				if (!this->paused)
 				{
@@ -205,80 +240,53 @@ namespace RTC
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::DATACONSUMER_GET_BUFFERED_AMOUNT:
+			case Channel::ChannelRequest::Method::DataConsumerGetBufferedAmount:
 			{
-				if (this->GetType() != RTC::DataConsumer::Type::SCTP)
+				if (GetType() != RTC::DataConsumerTypes::Type::SCTP)
 				{
 					MS_THROW_TYPE_ERROR("invalid DataConsumer type");
 				}
 
-				if (!this->sctpAssociation)
-				{
-					MS_THROW_ERROR("no SCTP association present");
-				}
+				uint32_t bufferedAmount{ 0 };
 
-				// Create status response.
-				auto responseOffset = FBS::DataConsumer::CreateGetBufferedAmountResponse(
-				  request->GetBufferBuilder(), this->sctpAssociation->GetSctpBufferedAmount());
+				this->listener->OnDataConsumerNeedBufferedAmount(this, bufferedAmount);
 
-				request->Accept(FBS::Response::Body::DataConsumer_GetBufferedAmountResponse, responseOffset);
+				const auto responseOffset = FBS::RTC::CreateDataConsumerGetBufferedAmountResponse(
+				  request->GetBufferBuilder(), bufferedAmount);
+
+				request->Accept(responseOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::DATACONSUMER_SET_BUFFERED_AMOUNT_LOW_THRESHOLD:
+			case Channel::ChannelRequest::Method::DataConsumerSetBufferedAmountLowThreshold:
 			{
-				if (this->GetType() != DataConsumer::Type::SCTP)
+				if (GetType() != RTC::DataConsumerTypes::Type::SCTP)
 				{
 					MS_THROW_TYPE_ERROR("invalid DataConsumer type");
 				}
 
-				const auto* body =
-				  request->data->body_as<FBS::DataConsumer::SetBufferedAmountLowThresholdRequest>();
+				const auto* const body =
+				  request->data->body_as<FBS::RTC::DataConsumerSetBufferedAmountLowThresholdRequest>();
+				const uint32_t bufferedAmountLowThreshold = body->threshold();
 
-				this->bufferedAmountLowThreshold = body->threshold();
+				this->listener->OnDataConsumerSetBufferedAmountLowThreshold(this, bufferedAmountLowThreshold);
 
 				request->Accept();
 
-				// There is less or same buffered data than the given threshold.
-				// Trigger 'bufferedamountlow' now.
-				if (this->bufferedAmount <= this->bufferedAmountLowThreshold)
-				{
-					// Notify the Node DataConsumer.
-					auto bufferedAmountLowOffset = FBS::DataConsumer::CreateBufferedAmountLowNotification(
-					  this->shared->channelNotifier->GetBufferBuilder(), this->bufferedAmount);
-
-					this->shared->channelNotifier->Emit(
-					  this->id,
-					  FBS::Notification::Event::DATACONSUMER_BUFFERED_AMOUNT_LOW,
-					  FBS::Notification::Body::DataConsumer_BufferedAmountLowNotification,
-					  bufferedAmountLowOffset);
-				}
-				// Force the trigger of 'bufferedamountlow' once there is less or same
-				// buffered data than the given threshold.
-				else
-				{
-					this->forceTriggerBufferedAmountLow = true;
-				}
-
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::DATACONSUMER_SEND:
+			case Channel::ChannelRequest::Method::DataConsumerSend:
 			{
-				if (this->GetType() != RTC::DataConsumer::Type::SCTP)
+				if (GetType() != RTC::DataConsumerTypes::Type::SCTP)
 				{
 					MS_THROW_TYPE_ERROR("invalid DataConsumer type");
 				}
 
-				if (!this->sctpAssociation)
-				{
-					MS_THROW_ERROR("no SCTP association present");
-				}
-
-				const auto* body    = request->data->body_as<FBS::DataConsumer::SendRequest>();
-				const uint8_t* data = body->data()->Data();
-				const size_t len    = body->data()->size();
+				const auto* const body    = request->data->body_as<FBS::RTC::DataConsumerSendRequest>();
+				const uint8_t* const data = body->data()->Data();
+				const size_t len          = body->data()->size();
 
 				if (len > this->maxMessageSize)
 				{
@@ -288,29 +296,47 @@ namespace RTC
 					  len);
 				}
 
-				const auto* cb = new onQueuedCallback(
-				  [&request](bool queued, bool sctpSendBufferFull)
+				// NOTE: Capturing `this` and `request` (by reference) is safe here because the
+				// callback is always invoked synchronously within this same call stack (never
+				// deferred).
+				onMessageQueuedCallback cb(
+				  [this, &request](bool queued, bool isSendBufferFull) -> void
 				  {
 					  if (queued)
 					  {
-						  request->Accept();
+						  uint32_t bufferedAmount{ 0 };
+
+						  this->listener->OnDataConsumerNeedBufferedAmount(this, bufferedAmount);
+
+						  const auto responseOffset = FBS::RTC::CreateDataConsumerSendResponse(
+						    request->GetBufferBuilder(), bufferedAmount);
+
+						  request->Accept(responseOffset);
 					  }
 					  else
 					  {
-						  request->Error(sctpSendBufferFull ? "sctpsendbufferfull" : "message send failed");
+						  request->Error(isSendBufferFull ? "sctpsendbufferfull" : "message send failed");
 					  }
 				  });
 
-				static std::vector<uint16_t> emptySubchannels;
+				const uint16_t streamId = this->type == RTC::DataConsumerTypes::Type::SCTP
+				                            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+				                            ? this->sctpStreamParameters.value().streamId
+				                            : 0;
 
-				SendMessage(data, len, body->ppid(), emptySubchannels, std::nullopt, cb);
+				// NOTE: We are creating a copy of the data here, otherwise we cannot
+				// move the message and pass its ownership to the SCTP stack.
+				RTC::SCTP::Message message(streamId, body->ppid(), std::vector<uint8_t>(data, data + len));
+
+				SendMessage(std::move(message), EmptySubchannels, std::nullopt, std::nullopt, std::move(cb));
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::DATACONSUMER_SET_SUBCHANNELS:
+			case Channel::ChannelRequest::Method::DataConsumerSetSubchannels:
 			{
-				const auto* body = request->data->body_as<FBS::DataConsumer::SetSubchannelsRequest>();
+				const auto* const body =
+				  request->data->body_as<FBS::RTC::DataConsumerSetSubchannelsRequest>();
 
 				this->subchannels.clear();
 
@@ -323,23 +349,23 @@ namespace RTC
 
 				subchannels.reserve(this->subchannels.size());
 
-				for (auto subchannel : this->subchannels)
+				for (const auto subchannel : this->subchannels)
 				{
 					subchannels.emplace_back(subchannel);
 				}
 
 				// Create response.
-				auto responseOffset = FBS::DataConsumer::CreateSetSubchannelsResponseDirect(
+				const auto responseOffset = FBS::RTC::CreateDataConsumerSetSubchannelsResponseDirect(
 				  request->GetBufferBuilder(), std::addressof(subchannels));
 
-				request->Accept(FBS::Response::Body::DataConsumer_SetSubchannelsResponse, responseOffset);
+				request->Accept(responseOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::DATACONSUMER_ADD_SUBCHANNEL:
+			case Channel::ChannelRequest::Method::DataConsumerAddSubchannel:
 			{
-				const auto* body = request->data->body_as<FBS::DataConsumer::AddSubchannelRequest>();
+				const auto* const body = request->data->body_as<FBS::RTC::DataConsumerAddSubchannelRequest>();
 
 				this->subchannels.insert(body->subchannel());
 
@@ -347,23 +373,24 @@ namespace RTC
 
 				subchannels.reserve(this->subchannels.size());
 
-				for (auto subchannel : this->subchannels)
+				for (const auto subchannel : this->subchannels)
 				{
 					subchannels.emplace_back(subchannel);
 				}
 
 				// Create response.
-				auto responseOffset = FBS::DataConsumer::CreateAddSubchannelResponseDirect(
+				const auto responseOffset = FBS::RTC::CreateDataConsumerAddSubchannelResponseDirect(
 				  request->GetBufferBuilder(), std::addressof(subchannels));
 
-				request->Accept(FBS::Response::Body::DataConsumer_AddSubchannelResponse, responseOffset);
+				request->Accept(responseOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::DATACONSUMER_REMOVE_SUBCHANNEL:
+			case Channel::ChannelRequest::Method::DataConsumerRemoveSubchannel:
 			{
-				const auto* body = request->data->body_as<FBS::DataConsumer::RemoveSubchannelRequest>();
+				const auto* const body =
+				  request->data->body_as<FBS::RTC::DataConsumerRemoveSubchannelRequest>();
 
 				this->subchannels.erase(body->subchannel());
 
@@ -371,43 +398,28 @@ namespace RTC
 
 				subchannels.reserve(this->subchannels.size());
 
-				for (auto subchannel : this->subchannels)
+				for (const auto subchannel : this->subchannels)
 				{
 					subchannels.emplace_back(subchannel);
 				}
 
 				// Create response.
-				auto responseOffset = FBS::DataConsumer::CreateRemoveSubchannelResponseDirect(
+				const auto responseOffset = FBS::RTC::CreateDataConsumerRemoveSubchannelResponseDirect(
 				  request->GetBufferBuilder(), std::addressof(subchannels));
 
-				request->Accept(FBS::Response::Body::DataConsumer_RemoveSubchannelResponse, responseOffset);
+				request->Accept(responseOffset);
 
 				break;
 			}
 
 			default:
 			{
-				MS_THROW_ERROR("unknown method '%s'", request->methodCStr);
+				MS_THROW_ERROR(
+				  "unknown method '%.*s'",
+				  static_cast<int>(request->methodStr.size()),
+				  request->methodStr.data());
 			}
 		}
-	}
-
-	void DataConsumer::TransportConnected()
-	{
-		MS_TRACE();
-
-		this->transportConnected = true;
-
-		MS_DEBUG_DEV("Transport connected [dataConsumerId:%s]", this->id.c_str());
-	}
-
-	void DataConsumer::TransportDisconnected()
-	{
-		MS_TRACE();
-
-		this->transportConnected = false;
-
-		MS_DEBUG_DEV("Transport disconnected [dataConsumerId:%s]", this->id.c_str());
 	}
 
 	void DataConsumer::DataProducerPaused()
@@ -421,10 +433,12 @@ namespace RTC
 
 		this->dataProducerPaused = true;
 
-		MS_DEBUG_DEV("DataProducer paused [dataConsumerId:%s]", this->id.c_str());
+		MS_DEBUG_DEV("DataConsumer paused [dataConsumerId:%s]", this->id.c_str());
 
-		this->shared->channelNotifier->Emit(
-		  this->id, FBS::Notification::Event::DATACONSUMER_DATAPRODUCER_PAUSE);
+		this->shared->GetChannelNotifier()->Emit(
+		  this->id,
+		  FBS::RTC::CreateDataConsumerDataProducerPauseNotification(
+		    this->shared->GetChannelNotifier()->GetBufferBuilder()));
 	}
 
 	void DataConsumer::DataProducerResumed()
@@ -438,65 +452,43 @@ namespace RTC
 
 		this->dataProducerPaused = false;
 
-		MS_DEBUG_DEV("DataProducer resumed [dataConsumerId:%s]", this->id.c_str());
+		MS_DEBUG_DEV("DataConsumer resumed [dataConsumerId:%s]", this->id.c_str());
 
-		this->shared->channelNotifier->Emit(
-		  this->id, FBS::Notification::Event::DATACONSUMER_DATAPRODUCER_RESUME);
-	}
-
-	void DataConsumer::SctpAssociationConnected()
-	{
-		MS_TRACE();
-
-		this->sctpAssociationConnected = true;
-
-		MS_DEBUG_DEV("SctpAssociation connected [dataConsumerId:%s]", this->id.c_str());
+		this->shared->GetChannelNotifier()->Emit(
+		  this->id,
+		  FBS::RTC::CreateDataConsumerDataProducerResumeNotification(
+		    this->shared->GetChannelNotifier()->GetBufferBuilder()));
 	}
 
 	void DataConsumer::SctpAssociationClosed()
 	{
 		MS_TRACE();
 
-		this->sctpAssociationConnected = false;
-
-		MS_DEBUG_DEV("SctpAssociation closed [dataConsumerId:%s]", this->id.c_str());
+		this->sctpAssociationClosed = true;
 	}
 
-	void DataConsumer::SctpAssociationBufferedAmount(uint32_t bufferedAmount)
+	void DataConsumer::SctpBufferedAmountLow(uint32_t bufferedAmount)
 	{
 		MS_TRACE();
 
-		auto previousBufferedAmount = this->bufferedAmount;
+		this->waitingForSctpBufferedAmountLow = false;
 
-		this->bufferedAmount = bufferedAmount;
+		const auto bufferedAmountLowOffset = FBS::RTC::CreateDataConsumerBufferedAmountLowNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(), bufferedAmount);
 
-		// clang-format off
-		if (
-				(this->forceTriggerBufferedAmountLow || previousBufferedAmount > this->bufferedAmountLowThreshold) &&
-				this->bufferedAmount <= this->bufferedAmountLowThreshold
-		)
-		// clang-format on
-		{
-			this->forceTriggerBufferedAmountLow = false;
-
-			// Notify the Node DataConsumer.
-			auto bufferedAmountLowOffset = FBS::DataConsumer::CreateBufferedAmountLowNotification(
-			  this->shared->channelNotifier->GetBufferBuilder(), this->bufferedAmount);
-
-			this->shared->channelNotifier->Emit(
-			  this->id,
-			  FBS::Notification::Event::DATACONSUMER_BUFFERED_AMOUNT_LOW,
-			  FBS::Notification::Body::DataConsumer_BufferedAmountLowNotification,
-			  bufferedAmountLowOffset);
-		}
+		this->shared->GetChannelNotifier()->Emit(this->id, bufferedAmountLowOffset);
 	}
 
-	void DataConsumer::SctpAssociationSendBufferFull()
+	void DataConsumer::SctpSendBufferFull()
 	{
 		MS_TRACE();
 
-		this->shared->channelNotifier->Emit(
-		  this->id, FBS::Notification::Event::DATACONSUMER_SCTP_SENDBUFFER_FULL);
+		this->waitingForSctpBufferedAmountLow = true;
+
+		this->shared->GetChannelNotifier()->Emit(
+		  this->id,
+		  FBS::RTC::CreateDataConsumerSctpSendBufferFullNotification(
+		    this->shared->GetChannelNotifier()->GetBufferBuilder()));
 	}
 
 	// The caller (Router) is supposed to proceed with the deletion of this DataConsumer
@@ -507,48 +499,47 @@ namespace RTC
 
 		this->dataProducerClosed = true;
 
-		MS_DEBUG_DEV("DataProducer closed [dataConsumerId:%s]", this->id.c_str());
+		MS_DEBUG_DEV("DataConsumer closed [dataConsumerId:%s]", this->id.c_str());
 
-		this->shared->channelNotifier->Emit(
-		  this->id, FBS::Notification::Event::DATACONSUMER_DATAPRODUCER_CLOSE);
+		this->shared->GetChannelNotifier()->Emit(
+		  this->id,
+		  FBS::RTC::CreateDataConsumerDataProducerCloseNotification(
+		    this->shared->GetChannelNotifier()->GetBufferBuilder()));
 
 		this->listener->OnDataConsumerDataProducerClosed(this);
 	}
 
-	void DataConsumer::SendMessage(
-	  const uint8_t* msg,
-	  size_t len,
-	  uint32_t ppid,
-	  std::vector<uint16_t>& subchannels,
+	bool DataConsumer::VerifySubchannels(
+	  const std::vector<uint16_t>& subchannels,
 	  std::optional<uint16_t> requiredSubchannel,
-	  onQueuedCallback* cb)
+	  std::optional<uint16_t> ignoredSubchannel) const
 	{
 		MS_TRACE();
 
-		if (!IsActive())
-		{
-			if (cb)
-			{
-				(*cb)(false, false);
-				delete cb;
-			}
+		// Only verify subchannels if this is not a piped DataConsumer or if this
+		// is a piped DataConsumer and it's subscribed to at least one subchannel.
+		const bool verifySubchannels = !this->pipe || !this->subchannels.empty();
 
-			return;
+		if (!verifySubchannels)
+		{
+			return true;
 		}
 
 		// If a required subchannel is given, verify that this data consumer is
 		// subscribed to it.
-		if (
-		  requiredSubchannel.has_value() &&
-		  this->subchannels.find(requiredSubchannel.value()) == this->subchannels.end())
+		if (requiredSubchannel.has_value() && !this->subchannels.contains(requiredSubchannel.value()))
 		{
-			if (cb)
-			{
-				(*cb)(false, false);
-				delete cb;
-			}
+			return false;
+		}
 
-			return;
+		// If an ignored subchannel is given, verify that this data consumer is
+		// not subscribed to it, otherwise don't send this message to it.
+		// NOTE: We don't check this in piped DataConsumers on purpose. Otherwise
+		// a message generated by peer X and forwarded to all peers in another
+		// host wouldn't pass this filter in the local PipeTransport.
+		if (!this->pipe && ignoredSubchannel.has_value() && this->subchannels.contains(ignoredSubchannel.value()))
+		{
+			return false;
 		}
 
 		// If subchannels are given, verify that this data consumer is subscribed
@@ -559,7 +550,7 @@ namespace RTC
 
 			for (const auto subchannel : subchannels)
 			{
-				if (this->subchannels.find(subchannel) != this->subchannels.end())
+				if (this->subchannels.contains(subchannel))
 				{
 					subchannelMatched = true;
 
@@ -569,36 +560,90 @@ namespace RTC
 
 			if (!subchannelMatched)
 			{
-				if (cb)
-				{
-					(*cb)(false, false);
-					delete cb;
-				}
-
-				return;
+				return false;
 			}
 		}
 
-		if (len > this->maxMessageSize)
+		return true;
+	}
+
+	bool DataConsumer::SendMessage(
+	  RTC::SCTP::Message message,
+	  const std::vector<uint16_t>& subchannels,
+	  std::optional<uint16_t> requiredSubchannel,
+	  std::optional<uint16_t> ignoredSubchannel,
+	  onMessageQueuedCallback cb)
+	{
+		MS_TRACE();
+
+		if (!IsActive())
+		{
+			if (cb)
+			{
+				cb(false, /*isSendBufferFull*/ false);
+			}
+
+			return false;
+		}
+
+		// NOTE: Check the message size before encoding subchannels into the payload.
+		// The encoded header is internal framing added for piped DataConsumers, so
+		// it must not count against `maxMessageSize`.
+		const size_t messageSize = message.GetPayloadLength();
+
+		if (messageSize > this->maxMessageSize)
 		{
 			MS_WARN_TAG(
 			  message,
-			  "given message exceeds maxMessageSize value [maxMessageSize:%zu, len:%zu]",
-			  len,
-			  this->maxMessageSize);
+			  "message exceeds maxMessageSize value [maxMessageSize:%zu, len:%zu]",
+			  this->maxMessageSize,
+			  messageSize);
 
 			if (cb)
 			{
-				(*cb)(false, false);
-				delete cb;
+				cb(false, /*isSendBufferFull*/ false);
 			}
 
-			return;
+			return false;
+		}
+
+		// If this is a piped DataConsumer, encode given subchannels at the beginning
+		// of the message payload so the receiving PipeTransport can decode them and
+		// apply them to its own DataConsumers.
+		if (this->pipe)
+		{
+			// Encode just those subchannels this DataConsumer is subscribed to.
+			// Otherwise the receiving Router would deliver the message to
+			// DataConsumers subscribed to subchannels that this pipe does not carry.
+			const bool reduceSubchannels = !this->subchannels.empty();
+
+			std::vector<uint16_t> reducedSubchannels;
+
+			if (reduceSubchannels)
+			{
+				reducedSubchannels.reserve(subchannels.size());
+
+				for (const auto subchannel : subchannels)
+				{
+					if (this->subchannels.contains(subchannel))
+					{
+						reducedSubchannels.push_back(subchannel);
+					}
+				}
+			}
+
+			RTC::SubchannelsCodec::EncodeSubchannels(
+			  message,
+			  reduceSubchannels ? reducedSubchannels : subchannels,
+			  requiredSubchannel,
+			  ignoredSubchannel);
 		}
 
 		this->messagesSent++;
-		this->bytesSent += len;
+		this->bytesSent += messageSize;
 
-		this->listener->OnDataConsumerSendMessage(this, msg, len, ppid, cb);
+		this->listener->OnDataConsumerSendMessage(this, std::move(message), std::move(cb));
+
+		return true;
 	}
 } // namespace RTC

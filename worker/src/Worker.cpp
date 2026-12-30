@@ -2,35 +2,27 @@
 // #define MS_LOG_DEV_LEVEL 3
 
 #include "Worker.hpp"
-#include "ChannelMessageRegistrator.hpp"
-#ifdef MS_LIBURING_SUPPORTED
-#include "DepLibUring.hpp"
-#endif
 #include "DepLibUV.hpp"
-#include "DepUsrSCTP.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
 #include "Settings.hpp"
-#include "Channel/ChannelNotifier.hpp"
-#include "FBS/response.h"
-#include "FBS/worker.h"
+#include <flatbuffers/string.h>
+#include <uv.h>
+#include <csignal> // SIGINT, SIGTERM
+#include <vector>
 
 /* Instance methods. */
 
-Worker::Worker(::Channel::ChannelSocket* channel) : channel(channel)
+Worker::Worker(Channel::ChannelSocket* channel, SharedInterface* shared)
+  : channel(channel), shared(shared), signalHandle(std::make_unique<SignalHandle>(this))
 {
 	MS_TRACE();
 
 	// Set us as Channel's listener.
 	this->channel->SetListener(this);
 
-	// Set the SignalHandle.
-	this->signalHandle = new SignalHandle(this);
-
-	// Set up the RTC::Shared singleton.
-	this->shared = new RTC::Shared(
-	  /*channelMessageRegistrator*/ new ChannelMessageRegistrator(),
-	  /*channelNotifier*/ new Channel::ChannelNotifier(this->channel));
+	// Give the Channel the Shared instance.
+	this->channel->SetShared(this->shared);
 
 #ifdef MS_EXECUTABLE
 	{
@@ -40,20 +32,10 @@ Worker::Worker(::Channel::ChannelSocket* channel) : channel(channel)
 	}
 #endif
 
-	// Create the Checker instance in DepUsrSCTP.
-	DepUsrSCTP::CreateChecker();
-
-#ifdef MS_LIBURING_SUPPORTED
-	if (DepLibUring::IsEnabled())
-	{
-		// Start polling CQEs, which will create a uv_pool_t handle.
-		DepLibUring::StartPollingCQEs();
-	}
-#endif
-
 	// Tell the Node process that we are running.
-	this->shared->channelNotifier->Emit(
-	  std::to_string(Logger::Pid), FBS::Notification::Event::WORKER_RUNNING);
+	this->shared->GetChannelNotifier()->Emit(
+	  std::to_string(Logger::Pid),
+	  FBS::CreateWorkerRunningNotification(this->shared->GetChannelNotifier()->GetBufferBuilder()));
 
 	MS_DEBUG_DEV("starting libuv loop");
 	DepLibUV::RunLoop();
@@ -82,195 +64,166 @@ void Worker::Close()
 	this->closed = true;
 
 	// Delete the SignalHandle.
-	delete this->signalHandle;
+	this->signalHandle.reset();
 
 	// Delete all Routers.
-	for (auto& kv : this->mapRouters)
-	{
-		auto* router = kv.second;
-
-		delete router;
-	}
+	// NOTE: Must be done here, before deleting the WebRtcServers (which the
+	// Routers may use) and before closing the Channel (since their destruction may
+	// emit notifications).
 	this->mapRouters.clear();
 
 	// Delete all WebRtcServers.
-	for (auto& kv : this->mapWebRtcServers)
-	{
-		auto* webRtcServer = kv.second;
-
-		delete webRtcServer;
-	}
+	// NOTE: Must be done here, before closing the Channel.
 	this->mapWebRtcServers.clear();
-
-	// Delete the RTC::Shared singleton.
-	delete this->shared;
-
-	// Close the Checker instance in DepUsrSCTP.
-	DepUsrSCTP::CloseChecker();
-
-#ifdef MS_LIBURING_SUPPORTED
-	if (DepLibUring::IsEnabled())
-	{
-		// Stop polling CQEs, which will close the uv_pool_t handle.
-		DepLibUring::StopPollingCQEs();
-	}
-#endif
 
 	// Close the Channel.
 	this->channel->Close();
 }
 
-flatbuffers::Offset<FBS::Worker::DumpResponse> Worker::FillBuffer(
-  flatbuffers::FlatBufferBuilder& builder) const
+flatbuffers::Offset<FBS::WorkerDump> Worker::FillBuffer(flatbuffers::FlatBufferBuilder& builder) const
 {
-	// Add webRtcServerIds.
-	std::vector<flatbuffers::Offset<flatbuffers::String>> webRtcServerIds;
-	webRtcServerIds.reserve(this->mapWebRtcServers.size());
-
-	for (const auto& kv : this->mapWebRtcServers)
-	{
-		const auto& webRtcServerId = kv.first;
-
-		webRtcServerIds.push_back(builder.CreateString(webRtcServerId));
-	}
+	MS_TRACE();
 
 	// Add routerIds.
 	std::vector<flatbuffers::Offset<flatbuffers::String>> routerIds;
+
 	routerIds.reserve(this->mapRouters.size());
 
-	for (const auto& kv : this->mapRouters)
+	for (const auto& [routerId, router] : this->mapRouters)
 	{
-		const auto& routerId = kv.first;
-
 		routerIds.push_back(builder.CreateString(routerId));
 	}
 
-	// Add channelMessageHandlers.
-	auto channelMessageHandlers = this->shared->channelMessageRegistrator->FillBuffer(builder);
+	// Add webRtcServerIds.
+	std::vector<flatbuffers::Offset<flatbuffers::String>> webRtcServerIds;
 
-#ifdef MS_LIBURING_SUPPORTED
-	if (DepLibUring::IsEnabled())
+	webRtcServerIds.reserve(this->mapWebRtcServers.size());
+
+	for (const auto& [webRtcServerId, webRtcServer] : this->mapWebRtcServers)
 	{
-		return FBS::Worker::CreateDumpResponseDirect(
-		  builder,
-		  Logger::Pid,
-		  &webRtcServerIds,
-		  &routerIds,
-		  channelMessageHandlers,
-		  DepLibUring::FillBuffer(builder));
+		webRtcServerIds.push_back(builder.CreateString(webRtcServerId));
 	}
-	else
-	{
-		return FBS::Worker::CreateDumpResponseDirect(
-		  builder, Logger::Pid, &webRtcServerIds, &routerIds, channelMessageHandlers);
-	}
-#else
-	return FBS::Worker::CreateDumpResponseDirect(
-	  builder, Logger::Pid, &webRtcServerIds, &routerIds, channelMessageHandlers);
-#endif
+
+	// Add channelMessageHandlers.
+	const flatbuffers::Offset<FBS::Channel::ChannelMessageRegistratorDump> channelMessageHandlers =
+	  this->shared->GetChannelMessageRegistrator()->FillBuffer(builder);
+
+	return FBS::CreateWorkerDumpDirect(
+	  builder,
+	  Logger::Pid,
+	  std::addressof(routerIds),
+	  std::addressof(webRtcServerIds),
+	  channelMessageHandlers);
 }
 
-flatbuffers::Offset<FBS::Worker::ResourceUsageResponse> Worker::FillBufferResourceUsage(
+flatbuffers::Offset<FBS::WorkerGetResourceUsageResponse> Worker::FillBufferResourceUsage(
   flatbuffers::FlatBufferBuilder& builder) const
 {
 	MS_TRACE();
 
-	int err;
-	uv_rusage_t uvRusage; // NOLINT(cppcoreguidelines-pro-type-member-init)
+	uv_rusage_t uvRusage{};
 
-	err = uv_getrusage(std::addressof(uvRusage));
+	const int err = uv_getrusage(std::addressof(uvRusage));
 
 	if (err != 0)
 	{
-		MS_THROW_ERROR("uv_getrusagerequest() failed: %s", uv_strerror(err));
+		MS_THROW_ERROR("uv_getrusage() failed: %s", uv_strerror(err));
 	}
 
-	return FBS::Worker::CreateResourceUsageResponse(
+	return FBS::CreateWorkerGetResourceUsageResponse(
 	  builder,
-	  // Add ru_utime (uv_timeval_t, user CPU time used, converted to ms).
+	  // Add `ru_utime` (`uv_timeval_t`, user CPU time used, converted to ms).
 	  (uvRusage.ru_utime.tv_sec * static_cast<uint64_t>(1000)) + (uvRusage.ru_utime.tv_usec / 1000),
-	  // Add ru_stime (uv_timeval_t, system CPU time used, converted to ms).
+	  // Add `ru_stime` (`uv_timeval_t`, system CPU time used, converted to ms).
 	  (uvRusage.ru_stime.tv_sec * static_cast<uint64_t>(1000)) + (uvRusage.ru_stime.tv_usec / 1000),
-	  // Add ru_maxrss (uint64_t, maximum resident set size).
+	  // Add `ru_maxrss` (`uint64_t`, maximum resident set size).
 	  uvRusage.ru_maxrss,
-
-	  // Add ru_ixrss (uint64_t, integral shared memory size).
+	  // Add `ru_ixrss` (`uint64_t`, integral shared memory size).
 	  uvRusage.ru_ixrss,
-
-	  // Add ru_idrss (uint64_t, integral unshared data size).
+	  // Add `ru_idrss` (`uint64_t`, integral unshared data size).
 	  uvRusage.ru_idrss,
-
-	  // Add ru_isrss (uint64_t, integral unshared stack size).
+	  // Add `ru_isrss` (`uint64_t`, integral unshared stack size).
 	  uvRusage.ru_isrss,
-
-	  // Add ru_minflt (uint64_t, page reclaims, soft page faults).
+	  // Add `ru_minflt` (`uint64_t`, page reclaims, soft page faults).
 	  uvRusage.ru_minflt,
-
-	  // Add ru_majflt (uint64_t, page faults, hard page faults).
+	  // Add `ru_majflt` (`uint64_t`, page faults, hard page faults).
 	  uvRusage.ru_majflt,
-
-	  // Add ru_nswap (uint64_t, swaps).
+	  // Add `ru_nswap` (`uint64_t`, swaps).
 	  uvRusage.ru_nswap,
-
-	  // Add ru_inblock (uint64_t, block input operations).
+	  // Add `ru_inblock` (`uint64_t`, block input operations).
 	  uvRusage.ru_inblock,
-
-	  // Add ru_oublock (uint64_t, block output operations).
+	  // Add `ru_oublock` (`uint64_t`, block output operations).
 	  uvRusage.ru_oublock,
-
-	  // Add ru_msgsnd (uint64_t, IPC messages sent).
+	  // Add `ru_msgsnd` (`uint64_t`, IPC messages sent).
 	  uvRusage.ru_msgsnd,
-
-	  // Add ru_msgrcv (uint64_t, IPC messages received).
+	  // Add `ru_msgrcv` (`uint64_t`, IPC messages received).
 	  uvRusage.ru_msgrcv,
-
-	  // Add ru_nsignals (uint64_t, signals received).
+	  // Add `ru_nsignals` (`uint64_t`, signals received).
 	  uvRusage.ru_nsignals,
-	  // Add ru_nvcsw (uint64_t, voluntary context switches).
+	  // Add `ru_nvcsw` (`uint64_t`, voluntary context switches).
 	  uvRusage.ru_nvcsw,
-	  // Add ru_nivcsw (uint64_t, involuntary context switches).
+	  // Add `ru_nivcsw` (`uint64_t`, involuntary context switches).
 	  uvRusage.ru_nivcsw);
 }
 
-RTC::WebRtcServer* Worker::GetWebRtcServer(const std::string& webRtcServerId) const
-{
-	auto it = this->mapWebRtcServers.find(webRtcServerId);
-
-	if (it == this->mapWebRtcServers.end())
-	{
-		MS_THROW_ERROR("WebRtcServer not found");
-	}
-
-	return it->second;
-}
-
-RTC::Router* Worker::GetRouter(const std::string& routerId) const
+RTC::Router* Worker::AssertAndGetRouterById(const std::string& routerId, std::string_view method) const
 {
 	MS_TRACE();
 
-	auto it = this->mapRouters.find(routerId);
+	const auto it = this->mapRouters.find(routerId);
 
 	if (it == this->mapRouters.end())
 	{
-		MS_THROW_ERROR("Router not found");
+		MS_THROW_NOT_FOUND_ERROR(
+		  "Router not found [method:%.*s]", static_cast<int>(method.size()), method.data());
 	}
 
-	return it->second;
+	const auto& router = it->second;
+
+	return router.get();
 }
 
-void Worker::CheckNoWebRtcServer(const std::string& webRtcServerId) const
+RTC::WebRtcServer* Worker::AssertAndGetWebRtcServerById(
+  const std::string& webRtcServerId, std::string_view method) const
 {
-	if (this->mapWebRtcServers.find(webRtcServerId) != this->mapWebRtcServers.end())
+	MS_TRACE();
+
+	const auto it = this->mapWebRtcServers.find(webRtcServerId);
+
+	if (it == this->mapWebRtcServers.end())
 	{
-		MS_THROW_ERROR("a WebRtcServer with same webRtcServerId already exists");
+		MS_THROW_NOT_FOUND_ERROR(
+		  "WebRtcServer not found [method:%.*s]", static_cast<int>(method.size()), method.data());
+	}
+
+	const auto& webRtcServer = it->second;
+
+	return webRtcServer.get();
+}
+
+void Worker::CheckNoRouter(const std::string& routerId, std::string_view method) const
+{
+	MS_TRACE();
+
+	if (this->mapRouters.contains(routerId))
+	{
+		MS_THROW_ERROR(
+		  "a Router with same routerId already exists [method:%.*s]",
+		  static_cast<int>(method.size()),
+		  method.data());
 	}
 }
 
-void Worker::CheckNoRouter(const std::string& routerId) const
+void Worker::CheckNoWebRtcServer(const std::string& webRtcServerId, std::string_view method) const
 {
-	if (this->mapRouters.find(routerId) != this->mapRouters.end())
+	MS_TRACE();
+
+	if (this->mapWebRtcServers.contains(webRtcServerId))
 	{
-		MS_THROW_ERROR("a Router with same routerId already exists");
+		MS_THROW_ERROR(
+		  "a WebRtcServer with same webRtcServerId already exists [method:%.*s]",
+		  static_cast<int>(method.size()),
+		  method.data());
 	}
 }
 
@@ -279,128 +232,46 @@ void Worker::HandleRequest(Channel::ChannelRequest* request)
 	MS_TRACE();
 
 	MS_DEBUG_DEV(
-	  "Channel request received [method:%s, id:%" PRIu32 "]", request->methodCStr, request->id);
+	  "Channel request received [method:%.*s, id:%" PRIu32 "]",
+	  static_cast<int>(request->methodStr.size()),
+	  request->methodStr.data(),
+	  request->id);
 
 	switch (request->method)
 	{
-		case Channel::ChannelRequest::Method::WORKER_CLOSE:
+		case Channel::ChannelRequest::Method::WorkerDump:
 		{
-			if (this->closed)
-			{
-				return;
-			}
+			const auto dumpOffset = FillBuffer(request->GetBufferBuilder());
 
-			MS_DEBUG_DEV("closing Worker");
-
-			request->Accept();
-
-			Close();
+			request->Accept(dumpOffset);
 
 			break;
 		}
 
-		case Channel::ChannelRequest::Method::WORKER_DUMP:
+		case Channel::ChannelRequest::Method::WorkerGetResourceUsage:
 		{
-			auto dumpOffset = FillBuffer(request->GetBufferBuilder());
+			const auto resourceUsageOffset = FillBufferResourceUsage(request->GetBufferBuilder());
 
-			request->Accept(FBS::Response::Body::Worker_DumpResponse, dumpOffset);
+			request->Accept(resourceUsageOffset);
 
 			break;
 		}
 
-		case Channel::ChannelRequest::Method::WORKER_GET_RESOURCE_USAGE:
-		{
-			auto resourceUsageOffset = FillBufferResourceUsage(request->GetBufferBuilder());
-
-			request->Accept(FBS::Response::Body::Worker_ResourceUsageResponse, resourceUsageOffset);
-
-			break;
-		}
-
-		case Channel::ChannelRequest::Method::WORKER_UPDATE_SETTINGS:
+		case Channel::ChannelRequest::Method::WorkerUpdateSettings:
 		{
 			Settings::HandleRequest(request);
 
 			break;
 		}
 
-		case Channel::ChannelRequest::Method::WORKER_CREATE_WEBRTCSERVER:
+		case Channel::ChannelRequest::Method::WorkerCreateRouter:
 		{
-			try
-			{
-				const auto* const body = request->data->body_as<FBS::Worker::CreateWebRtcServerRequest>();
+			const auto* const body = request->data->body_as<FBS::WorkerCreateRouterRequest>();
+			const auto routerId    = body->routerId()->str();
 
-				const std::string webRtcServerId = body->webRtcServerId()->str();
+			CheckNoRouter(routerId, request->methodStr);
 
-				CheckNoWebRtcServer(webRtcServerId);
-
-				auto* webRtcServer = new RTC::WebRtcServer(this->shared, webRtcServerId, body->listenInfos());
-
-				this->mapWebRtcServers[webRtcServerId] = webRtcServer;
-
-				MS_DEBUG_DEV("WebRtcServer created [webRtcServerId:%s]", webRtcServerId.c_str());
-
-				request->Accept();
-			}
-			catch (const MediaSoupTypeError& error)
-			{
-				MS_THROW_TYPE_ERROR("%s [method:%s]", error.what(), request->methodCStr);
-			}
-			catch (const MediaSoupError& error)
-			{
-				MS_THROW_ERROR("%s [method:%s]", error.what(), request->methodCStr);
-			}
-
-			break;
-		}
-
-		case Channel::ChannelRequest::Method::WORKER_WEBRTCSERVER_CLOSE:
-		{
-			RTC::WebRtcServer* webRtcServer{ nullptr };
-
-			const auto* body = request->data->body_as<FBS::Worker::CloseWebRtcServerRequest>();
-
-			auto webRtcServerId = body->webRtcServerId()->str();
-
-			try
-			{
-				webRtcServer = GetWebRtcServer(webRtcServerId);
-			}
-			catch (const MediaSoupError& error)
-			{
-				MS_THROW_ERROR("%s [method:%s]", error.what(), request->methodCStr);
-			}
-
-			// Remove it from the map and delete it.
-			this->mapWebRtcServers.erase(webRtcServer->id);
-
-			delete webRtcServer;
-
-			MS_DEBUG_DEV("WebRtcServer closed [id:%s]", webRtcServer->id.c_str());
-
-			request->Accept();
-
-			break;
-		}
-
-		case Channel::ChannelRequest::Method::WORKER_CREATE_ROUTER:
-		{
-			const auto* body = request->data->body_as<FBS::Worker::CreateRouterRequest>();
-
-			auto routerId = body->routerId()->str();
-
-			try
-			{
-				CheckNoRouter(routerId);
-			}
-			catch (const MediaSoupError& error)
-			{
-				MS_THROW_ERROR("%s [method:%s]", error.what(), request->methodCStr);
-			}
-
-			auto* router = new RTC::Router(this->shared, routerId, this);
-
-			this->mapRouters[routerId] = router;
+			this->mapRouters[routerId] = std::make_unique<RTC::Router>(this->shared, routerId, this);
 
 			MS_DEBUG_DEV("Router created [routerId:%s]", routerId.c_str());
 
@@ -409,29 +280,53 @@ void Worker::HandleRequest(Channel::ChannelRequest* request)
 			break;
 		}
 
-		case Channel::ChannelRequest::Method::WORKER_CLOSE_ROUTER:
+		case Channel::ChannelRequest::Method::WorkerCloseRouter:
 		{
-			RTC::Router* router{ nullptr };
+			const auto* const body   = request->data->body_as<FBS::WorkerCloseRouterRequest>();
+			const auto routerId      = body->routerId()->str();
+			const auto* const router = AssertAndGetRouterById(routerId, request->methodStr);
 
-			const auto* body = request->data->body_as<FBS::Worker::CloseRouterRequest>();
-
-			auto routerId = body->routerId()->str();
-
-			try
-			{
-				router = GetRouter(routerId);
-			}
-			catch (const MediaSoupError& error)
-			{
-				MS_THROW_ERROR("%s [method:%s]", error.what(), request->methodCStr);
-			}
-
-			// Remove it from the map and delete it.
-			this->mapRouters.erase(router->id);
-
-			delete router;
+			// Remove it from the map. The extracted entry also keeps the Router alive,
+			// so `router` remains valid below, and deletes it when leaving this block.
+			const auto extractedRouter = this->mapRouters.extract(router->id);
 
 			MS_DEBUG_DEV("Router closed [id:%s]", router->id.c_str());
+
+			request->Accept();
+
+			break;
+		}
+
+		case Channel::ChannelRequest::Method::WorkerCreateWebRtcServer:
+		{
+			const auto* const body    = request->data->body_as<FBS::WorkerCreateWebRtcServerRequest>();
+			const auto webRtcServerId = body->webRtcServerId()->str();
+
+			CheckNoWebRtcServer(webRtcServerId, request->methodStr);
+
+			this->mapWebRtcServers[webRtcServerId] =
+			  std::make_unique<RTC::WebRtcServer>(this->shared, webRtcServerId, body->listenInfos());
+
+			MS_DEBUG_DEV("WebRtcServer created [webRtcServerId:%s]", webRtcServerId.c_str());
+
+			request->Accept();
+
+			break;
+		}
+
+		case Channel::ChannelRequest::Method::WorkerCloseWebRtcServer:
+		{
+			const auto* const body    = request->data->body_as<FBS::WorkerCloseWebRtcServerRequest>();
+			const auto webRtcServerId = body->webRtcServerId()->str();
+			const auto* const webRtcServer =
+			  AssertAndGetWebRtcServerById(webRtcServerId, request->methodStr);
+
+			// Remove it from the map. The extracted entry also keeps the WebRtcServer
+			// alive, so `webRtcServer` remains valid below, and deletes it when leaving
+			// this block.
+			const auto extractedWebRtcServer = this->mapWebRtcServers.extract(webRtcServer->id);
+
+			MS_DEBUG_DEV("WebRtcServer closed [id:%s]", webRtcServer->id.c_str());
 
 			request->Accept();
 
@@ -441,26 +336,19 @@ void Worker::HandleRequest(Channel::ChannelRequest* request)
 		// Any other request must be delivered to the corresponding Router.
 		default:
 		{
-			try
-			{
-				auto* handler =
-				  this->shared->channelMessageRegistrator->GetChannelRequestHandler(request->handlerId);
+			auto* const handler =
+			  this->shared->GetChannelMessageRegistrator()->GetChannelRequestHandler(request->handlerId);
 
-				if (handler == nullptr)
-				{
-					MS_THROW_ERROR("Channel request handler with ID %s not found", request->handlerId.c_str());
-				}
+			if (!handler)
+			{
+				MS_THROW_NOT_FOUND_ERROR(
+				  "Channel request handler with ID %s not found [method:%.*s]",
+				  request->handlerId.c_str(),
+				  static_cast<int>(request->methodStr.size()),
+				  request->methodStr.data());
+			}
 
-				handler->HandleRequest(request);
-			}
-			catch (const MediaSoupTypeError& error)
-			{
-				MS_THROW_TYPE_ERROR("%s [method:%s]", error.what(), request->methodCStr);
-			}
-			catch (const MediaSoupError& error)
-			{
-				MS_THROW_ERROR("%s [method:%s]", error.what(), request->methodCStr);
-			}
+			handler->HandleRequest(request);
 
 			break;
 		}
@@ -471,28 +359,43 @@ void Worker::HandleNotification(Channel::ChannelNotification* notification)
 {
 	MS_TRACE();
 
-	MS_DEBUG_DEV("Channel notification received [event:%s]", notification->eventCStr);
+	MS_DEBUG_DEV(
+	  "Channel notification received [event:%.*s]",
+	  static_cast<int>(notification->eventStr.size()),
+	  notification->eventStr.data());
 
-	try
+	// NOTE: We want a switch here, as in every other notification handler.
+	// NOLINTNEXTLINE(readability-trivial-switch)
+	switch (notification->data->body_type())
 	{
-		auto* handler =
-		  this->shared->channelMessageRegistrator->GetChannelNotificationHandler(notification->handlerId);
-
-		if (handler == nullptr)
+		case Channel::ChannelNotification::Event::WorkerClose:
 		{
-			MS_THROW_ERROR(
-			  "Channel notification handler with ID %s not found", notification->handlerId.c_str());
+			if (this->closed)
+			{
+				return;
+			}
+
+			MS_DEBUG_DEV("closing Worker");
+
+			Close();
+
+			break;
 		}
 
-		handler->HandleNotification(notification);
-	}
-	catch (const MediaSoupTypeError& error)
-	{
-		MS_THROW_TYPE_ERROR("%s [event:%s]", error.what(), notification->eventCStr);
-	}
-	catch (const MediaSoupError& error)
-	{
-		MS_THROW_ERROR("%s [method:%s]", error.what(), notification->eventCStr);
+		default:
+		{
+			auto* const handler =
+			  this->shared->GetChannelMessageRegistrator()->GetChannelNotificationHandler(
+			    notification->handlerId);
+
+			if (handler == nullptr)
+			{
+				MS_THROW_NOT_FOUND_ERROR(
+				  "Channel notification handler with ID %s not found", notification->handlerId.c_str());
+			}
+
+			handler->HandleNotification(notification);
+		}
 	}
 }
 
@@ -500,7 +403,8 @@ void Worker::OnChannelClosed(Channel::ChannelSocket* /*socket*/)
 {
 	MS_TRACE_STD();
 
-	// Only needed for executable, library user can close channel earlier and it is fine.
+	// Only needed for executable, library user can close channel earlier and it
+	// is fine.
 #ifdef MS_EXECUTABLE
 	// If the pipe is remotely closed it may mean that mediasoup Node process
 	// abruptly died (SIGKILL?) so we must die.
@@ -524,11 +428,6 @@ void Worker::OnSignal(SignalHandle* /*signalHandle*/, int signum)
 		case SIGINT:
 		case SIGTERM:
 		{
-			if (this->closed)
-			{
-				return;
-			}
-
 			MS_DEBUG_DEV("%s signal received, closing myself", signum == SIGINT ? "INT" : "TERM");
 
 			Close();
@@ -538,23 +437,24 @@ void Worker::OnSignal(SignalHandle* /*signalHandle*/, int signum)
 
 		default:
 		{
-			MS_WARN_DEV("received a non handled signal [signum:%d]", signum);
+			MS_WARN_DEV("ignoring received non handled signal [signum:%d]", signum);
 		}
 	}
 }
 
-RTC::WebRtcServer* Worker::OnRouterNeedWebRtcServer(RTC::Router* /*router*/, std::string& webRtcServerId)
+RTC::WebRtcServer* Worker::OnRouterNeedWebRtcServer(
+  RTC::Router* /*router*/, const std::string& webRtcServerId)
 {
 	MS_TRACE();
 
-	RTC::WebRtcServer* webRtcServer{ nullptr };
+	const auto it = this->mapWebRtcServers.find(webRtcServerId);
 
-	auto it = this->mapWebRtcServers.find(webRtcServerId);
-
-	if (it != this->mapWebRtcServers.end())
+	if (it == this->mapWebRtcServers.end())
 	{
-		webRtcServer = it->second;
+		return nullptr;
 	}
 
-	return webRtcServer;
+	const auto& webRtcServer = it->second;
+
+	return webRtcServer.get();
 }

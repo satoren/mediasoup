@@ -3,11 +3,16 @@
 	"version": "0.0.1",
 	"description": "mediasoup worker dev tools",
 	"scripts": {
-		"lint": "node clang-format.mjs lint",
-		"format": "node clang-format.mjs format"
+		"lint": "node clang-scripts.mjs lint",
+		"format": "node clang-scripts.mjs format",
+		"tidy": "node clang-scripts.mjs tidy",
+		"tidy:fix": "node clang-scripts.mjs tidy:fix",
+		"tidy-changes": "node clang-scripts.mjs tidy-changes",
+		"tidy-changes:fix": "node clang-scripts.mjs tidy-changes:fix",
+		"normalize-compile-commands": "node clang-scripts.mjs normalize-compile-commands",
+		"tidy-review-include": "node clang-scripts.mjs tidy-review-include"
 	},
 	"dependencies": {
-		"clang-format": "^1.8.0",
-		"glob": "^10.3.12"
+		"glob": "^15.0.10"
 	}
 }

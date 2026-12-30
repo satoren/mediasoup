@@ -1,6 +1,6 @@
-import type { RtpCapabilities } from './rtpParametersTypes';
+import type { RouterRtpCapabilities } from './rtpTypes';
 
-const supportedRtpCapabilities: RtpCapabilities = {
+const supportedRtpCapabilities: RouterRtpCapabilities = {
 	codecs: [
 		{
 			kind: 'audio',
@@ -191,36 +191,6 @@ const supportedRtpCapabilities: RtpCapabilities = {
 		},
 		{
 			kind: 'video',
-			mimeType: 'video/H264-SVC',
-			clockRate: 90000,
-			parameters: {
-				'level-asymmetry-allowed': 1,
-			},
-			rtcpFeedback: [
-				{ type: 'nack' },
-				{ type: 'nack', parameter: 'pli' },
-				{ type: 'ccm', parameter: 'fir' },
-				{ type: 'goog-remb' },
-				{ type: 'transport-cc' },
-			],
-		},
-		{
-			kind: 'video',
-			mimeType: 'video/H265',
-			clockRate: 90000,
-			parameters: {
-				'level-asymmetry-allowed': 1,
-			},
-			rtcpFeedback: [
-				{ type: 'nack' },
-				{ type: 'nack', parameter: 'pli' },
-				{ type: 'ccm', parameter: 'fir' },
-				{ type: 'goog-remb' },
-				{ type: 'transport-cc' },
-			],
-		},
-		{
-			kind: 'video',
 			mimeType: 'video/AV1',
 			clockRate: 90000,
 			parameters: {},
@@ -263,26 +233,18 @@ const supportedRtpCapabilities: RtpCapabilities = {
 			direction: 'recvonly',
 		},
 		{
-			kind: 'audio',
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
-			preferredId: 4,
-			preferredEncrypt: false,
-			direction: 'sendrecv',
-		},
-		{
 			kind: 'video',
 			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
 			preferredId: 4,
 			preferredEncrypt: false,
 			direction: 'sendrecv',
 		},
-		// NOTE: For audio we just enable transport-wide-cc-01 when receiving media.
 		{
 			kind: 'audio',
 			uri: 'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01',
 			preferredId: 5,
 			preferredEncrypt: false,
-			direction: 'recvonly',
+			direction: 'sendrecv',
 		},
 		{
 			kind: 'video',
@@ -291,74 +253,66 @@ const supportedRtpCapabilities: RtpCapabilities = {
 			preferredEncrypt: false,
 			direction: 'sendrecv',
 		},
-		// NOTE: Remove this once framemarking draft becomes RFC.
 		{
-			kind: 'video',
-			uri: 'http://tools.ietf.org/html/draft-ietf-avtext-framemarking-07',
+			kind: 'audio',
+			uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
 			preferredId: 6,
 			preferredEncrypt: false,
 			direction: 'sendrecv',
 		},
 		{
 			kind: 'video',
-			uri: 'urn:ietf:params:rtp-hdrext:framemarking',
+			uri: 'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension',
 			preferredId: 7,
 			preferredEncrypt: false,
 			direction: 'sendrecv',
 		},
 		{
 			kind: 'video',
-			uri: 'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension',
+			uri: 'urn:3gpp:video-orientation',
 			preferredId: 8,
 			preferredEncrypt: false,
-			direction: 'recvonly',
+			direction: 'sendrecv',
 		},
 		{
 			kind: 'audio',
-			uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
+			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
+			preferredId: 9,
+			preferredEncrypt: false,
+			direction: 'sendrecv',
+		},
+		{
+			kind: 'video',
+			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
+			preferredId: 9,
+			preferredEncrypt: false,
+			direction: 'sendrecv',
+		},
+		{
+			kind: 'audio',
+			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
 			preferredId: 10,
 			preferredEncrypt: false,
 			direction: 'sendrecv',
 		},
 		{
 			kind: 'video',
-			uri: 'urn:3gpp:video-orientation',
+			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
+			preferredId: 10,
+			preferredEncrypt: false,
+			direction: 'sendrecv',
+		},
+		{
+			kind: 'audio',
+			uri: 'urn:mediasoup:params:rtp-hdrext:packet-id',
 			preferredId: 11,
 			preferredEncrypt: false,
 			direction: 'sendrecv',
 		},
 		{
 			kind: 'video',
-			uri: 'urn:ietf:params:rtp-hdrext:toffset',
-			preferredId: 12,
-			preferredEncrypt: false,
-			direction: 'sendrecv',
-		},
-		{
-			kind: 'audio',
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
-			preferredId: 13,
-			preferredEncrypt: false,
-			direction: 'sendrecv',
-		},
-		{
-			kind: 'video',
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
-			preferredId: 13,
-			preferredEncrypt: false,
-			direction: 'sendrecv',
-		},
-		{
-			kind: 'audio',
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
-			preferredId: 14,
-			preferredEncrypt: false,
-			direction: 'sendrecv',
-		},
-		{
-			kind: 'video',
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
-			preferredId: 14,
+			uri: 'urn:mediasoup:params:rtp-hdrext:packet-id',
+			preferredId: 11,
 			preferredEncrypt: false,
 			direction: 'sendrecv',
 		},

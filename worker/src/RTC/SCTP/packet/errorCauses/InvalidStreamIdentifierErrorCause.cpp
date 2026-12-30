@@ -27,7 +27,7 @@ namespace RTC
 
 			if (causeCode != ErrorCause::ErrorCauseCode::INVALID_STREAM_IDENTIFIER)
 			{
-				MS_WARN_DEV("invalid Error Cause code");
+				MS_WARN_DEV("invalid error cause code");
 
 				return nullptr;
 			}
@@ -46,7 +46,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* errorCause = new InvalidStreamIdentifierErrorCause(buffer, bufferLength);
+			auto* const errorCause = new InvalidStreamIdentifierErrorCause(buffer, bufferLength);
 
 			errorCause->InitializeHeader(
 			  ErrorCause::ErrorCauseCode::INVALID_STREAM_IDENTIFIER,
@@ -56,13 +56,13 @@ namespace RTC
 			errorCause->SetStreamIdentifier(0);
 			errorCause->SetReserved();
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return errorCause;
 		}
 
 		InvalidStreamIdentifierErrorCause* InvalidStreamIdentifierErrorCause::ParseStrict(
-		  const uint8_t* buffer, size_t bufferLength, uint16_t causeLength, uint8_t padding)
+		  const uint8_t* buffer, size_t bufferLength, uint16_t causeLength, uint8_t /*padding*/)
 		{
 			MS_TRACE();
 
@@ -70,17 +70,14 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "InvalidStreamIdentifierErrorCause Length field must be %zu",
+				  "InvalidStreamIdentifierErrorCause length field must be %zu",
 				  InvalidStreamIdentifierErrorCause::InvalidStreamIdentifierErrorCauseHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* errorCause =
+			auto* const errorCause =
 			  new InvalidStreamIdentifierErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
-
-			// Mark the Error Cause as frozen since we are parsing.
-			errorCause->Freeze();
 
 			return errorCause;
 		}
@@ -116,7 +113,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedErrorCause = new InvalidStreamIdentifierErrorCause(buffer, bufferLength);
+			auto* const clonedErrorCause = new InvalidStreamIdentifierErrorCause(buffer, bufferLength);
 
 			CloneInto(clonedErrorCause);
 
@@ -127,8 +124,6 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set2Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}
 
@@ -137,12 +132,19 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedErrorCause =
+			auto* const softClonedErrorCause =
 			  new InvalidStreamIdentifierErrorCause(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedErrorCause);
 
 			return softClonedErrorCause;
+		}
+
+		std::string InvalidStreamIdentifierErrorCause::ContentToString() const
+		{
+			MS_TRACE();
+
+			return "stream:" + std::to_string(GetStreamIdentifier());
 		}
 
 		void InvalidStreamIdentifierErrorCause::SetReserved()

@@ -27,7 +27,7 @@ namespace RTC
 
 			if (parameterType != Parameter::ParameterType::FORWARD_TSN_SUPPORTED)
 			{
-				MS_WARN_DEV("invalid Parameter type");
+				MS_WARN_DEV("invalid parameter type");
 
 				return nullptr;
 			}
@@ -45,18 +45,18 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* parameter = new ForwardTsnSupportedParameter(buffer, bufferLength);
+			auto* const parameter = new ForwardTsnSupportedParameter(buffer, bufferLength);
 
 			parameter->InitializeHeader(
 			  Parameter::ParameterType::FORWARD_TSN_SUPPORTED, Parameter::ParameterHeaderLength);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return parameter;
 		}
 
 		ForwardTsnSupportedParameter* ForwardTsnSupportedParameter::ParseStrict(
-		  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t padding)
+		  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t /*padding*/)
 		{
 			MS_TRACE();
 
@@ -64,16 +64,14 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "ForwardTsnSupportedParameter Length field must be %zu",
+				  "ForwardTsnSupportedParameter length field must be %zu",
 				  Parameter::ParameterHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* parameter = new ForwardTsnSupportedParameter(const_cast<uint8_t*>(buffer), bufferLength);
-
-			// Mark the Parameter as frozen since we are parsing.
-			parameter->Freeze();
+			auto* const parameter =
+			  new ForwardTsnSupportedParameter(const_cast<uint8_t*>(buffer), bufferLength);
 
 			return parameter;
 		}
@@ -107,7 +105,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedParameter = new ForwardTsnSupportedParameter(buffer, bufferLength);
+			auto* const clonedParameter = new ForwardTsnSupportedParameter(buffer, bufferLength);
 
 			CloneInto(clonedParameter);
 
@@ -118,7 +116,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedParameter =
+			auto* const softClonedParameter =
 			  new ForwardTsnSupportedParameter(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedParameter);

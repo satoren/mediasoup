@@ -2,14 +2,12 @@
 #define MS_TCP_CONNECTION_HANDLE_HPP
 
 #include "common.hpp"
+#include "handles/SendCallbacks.hpp"
 #include <uv.h>
 #include <string>
 
 class TcpConnectionHandle
 {
-protected:
-	using onSendCallback = const std::function<void(bool sent)>;
-
 public:
 	class Listener
 	{
@@ -21,89 +19,109 @@ public:
 	};
 
 public:
-	/* Struct for the data field of uv_req_t when writing into the connection. */
+	/**
+	 * Struct for the data field of uv_req_t when writing into the connection.
+	 */
 	struct UvWriteData
 	{
-		explicit UvWriteData(size_t storeSize) : store(new uint8_t[storeSize])
+		explicit UvWriteData(size_t storeSize) : store(new uint8_t[storeSize]), storeSize(storeSize)
 		{
 		}
 
-		// Disable copy constructor because of the dynamically allocated data (store).
+		/**
+		 * Disable copy constructor because of the dynamically allocated data
+		 * (`store`).
+		 */
 		UvWriteData(const UvWriteData&) = delete;
 
 		~UvWriteData()
 		{
 			delete[] this->store;
-			delete this->cb;
 		}
 
 		uv_write_t req{};
-		uint8_t* store{ nullptr };
-		TcpConnectionHandle::onSendCallback* cb{ nullptr };
+		uint8_t* const store;
+		const size_t storeSize;
+		onSendCallback cb;
 	};
 
 public:
 	explicit TcpConnectionHandle(size_t bufferSize);
+
 	TcpConnectionHandle& operator=(const TcpConnectionHandle&) = delete;
-	TcpConnectionHandle(const TcpConnectionHandle&)            = delete;
+
+	TcpConnectionHandle(const TcpConnectionHandle&) = delete;
+
 	virtual ~TcpConnectionHandle();
 
 public:
+	/**
+	 * Closes the connection and notifies the listener. The socket is closed once
+	 * pending data is sent, or after a few seconds if the peer does not accept it.
+	 */
 	void TriggerClose();
+
 	bool IsClosed() const
 	{
 		return this->closed;
 	}
-	void Dump() const;
+
+	void Dump(int indentation = 0) const;
+
 	void Setup(
-	  Listener* listener,
-	  struct sockaddr_storage* localAddr,
-	  const std::string& localIp,
-	  uint16_t localPort);
+	  Listener* listener, sockaddr_storage* localAddr, const std::string& localIp, uint16_t localPort);
+
 	uv_tcp_t* GetUvHandle() const
 	{
 		return this->uvHandle;
 	}
-	void Start();
-	void Write(
-	  const uint8_t* data1,
-	  size_t len1,
-	  const uint8_t* data2,
-	  size_t len2,
-	  TcpConnectionHandle::onSendCallback* cb);
+
+	bool Start() noexcept;
+
+	void Write(const uint8_t* data1, size_t len1, const uint8_t* data2, size_t len2, onSendCallback cb);
+
 	void ErrorReceiving();
-	const struct sockaddr* GetLocalAddress() const
+
+	const sockaddr* GetLocalAddress() const
 	{
-		return reinterpret_cast<const struct sockaddr*>(this->localAddr);
+		return reinterpret_cast<const sockaddr*>(this->localAddr);
 	}
+
 	int GetLocalFamily() const
 	{
-		return reinterpret_cast<const struct sockaddr*>(this->localAddr)->sa_family;
+		return reinterpret_cast<const sockaddr*>(this->localAddr)->sa_family;
 	}
+
 	const std::string& GetLocalIp() const
 	{
 		return this->localIp;
 	}
+
 	uint16_t GetLocalPort() const
 	{
 		return this->localPort;
 	}
-	const struct sockaddr* GetPeerAddress() const
+
+	const sockaddr* GetPeerAddress() const
 	{
-		return reinterpret_cast<const struct sockaddr*>(&this->peerAddr);
+		return reinterpret_cast<const sockaddr*>(std::addressof(this->peerAddr));
 	}
+
 	const std::string& GetPeerIp() const
 	{
 		return this->peerIp;
 	}
+
 	uint16_t GetPeerPort() const
 	{
 		return this->peerPort;
 	}
+
 	size_t GetRecvBytes() const
 	{
 		return this->recvBytes;
 	}
+
 	size_t GetSentBytes() const
 	{
 		return this->sentBytes;
@@ -111,47 +129,40 @@ public:
 
 private:
 	void InternalClose();
+
 	bool SetPeerAddress();
 
-	/* Callbacks fired by UV events. */
 public:
-	void OnUvReadAlloc(size_t suggestedSize, uv_buf_t* buf);
-	void OnUvRead(ssize_t nread, const uv_buf_t* buf);
-	void OnUvWrite(int status, onSendCallback* cb);
+	// Callbacks fired by UV events.
 
-	/* Pure virtual methods that must be implemented by the subclass. */
-protected:
+	void OnUvReadAlloc(size_t suggestedSize, uv_buf_t* buf);
+
+	void OnUvRead(ssize_t nread, const uv_buf_t* buf);
+
+	void OnUvWrite(int status, size_t len, const onSendCallback& cb);
+
+public:
+	// Pure virtual methods that must be implemented by the subclass.
+
 	virtual void UserOnTcpConnectionRead() = 0;
 
 protected:
-	// Passed by argument.
-	size_t bufferSize{ 0u };
-	// Allocated by this.
+	const size_t bufferSize;
 	uint8_t* buffer{ nullptr };
-	// Others.
-	size_t bufferDataLen{ 0u };
+	size_t bufferDataLen{ 0 };
 	std::string localIp;
-	uint16_t localPort{ 0u };
-	struct sockaddr_storage peerAddr
-	{
-	};
+	uint16_t localPort{ 0 };
+	sockaddr_storage peerAddr{};
 	std::string peerIp;
-	uint16_t peerPort{ 0u };
+	uint16_t peerPort{ 0 };
 
 private:
-	// Passed by argument.
 	Listener* listener{ nullptr };
-	// Allocated by this.
-	uv_tcp_t* uvHandle{ nullptr };
-	// Others.
-	struct sockaddr_storage* localAddr{ nullptr };
-#ifdef MS_LIBURING_SUPPORTED
-	// Local file descriptor for io_uring.
-	uv_os_fd_t fd{ 0u };
-#endif
+	uv_tcp_t* uvHandle;
+	sockaddr_storage* localAddr{ nullptr };
 	bool closed{ false };
-	size_t recvBytes{ 0u };
-	size_t sentBytes{ 0u };
+	size_t recvBytes{ 0 };
+	size_t sentBytes{ 0 };
 	bool isClosedByPeer{ false };
 	bool hasError{ false };
 };

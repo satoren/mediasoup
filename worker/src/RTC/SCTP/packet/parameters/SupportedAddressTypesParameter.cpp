@@ -27,7 +27,7 @@ namespace RTC
 
 			if (parameterType != Parameter::ParameterType::SUPPORTED_ADDRESS_TYPES)
 			{
-				MS_WARN_DEV("invalid Parameter type");
+				MS_WARN_DEV("invalid parameter type");
 
 				return nullptr;
 			}
@@ -46,12 +46,12 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* parameter = new SupportedAddressTypesParameter(buffer, bufferLength);
+			auto* const parameter = new SupportedAddressTypesParameter(buffer, bufferLength);
 
 			parameter->InitializeHeader(
 			  Parameter::ParameterType::SUPPORTED_ADDRESS_TYPES, Parameter::ParameterHeaderLength);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return parameter;
 		}
@@ -61,24 +61,22 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* parameter =
+			auto* const parameter =
 			  new SupportedAddressTypesParameter(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Here we must validate that Length field is even.
+			// Here we must validate that length field is even.
 			if (parameter->GetLengthField() % 2 != 0)
 			{
-				MS_WARN_TAG(sctp, "wrong Length value (not even)");
+				MS_WARN_TAG(sctp, "wrong length value (not even)");
 
 				delete parameter;
+
 				return nullptr;
 			}
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			parameter->SetLength(parameterLength + padding);
-
-			// Mark the Parameter as frozen since we are parsing.
-			parameter->Freeze();
 
 			return parameter;
 		}
@@ -108,7 +106,7 @@ namespace RTC
 			for (uint32_t idx{ 0 }; idx < GetNumberOfAddressTypes(); ++idx)
 			{
 				MS_DUMP_CLEAN(
-				  indentation, "  - idx: %" PRIu16 ", address type: %" PRIu16, idx, GetAddressTypeAt(idx));
+				  indentation, "  - idx: %" PRIu32 ", address type: %" PRIu16, idx, GetAddressTypeAt(idx));
 			}
 			MS_DUMP_CLEAN(indentation, "</SCTP::SupportedAddressTypesParameter>");
 		}
@@ -118,7 +116,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedParameter = new SupportedAddressTypesParameter(buffer, bufferLength);
+			auto* const clonedParameter = new SupportedAddressTypesParameter(buffer, bufferLength);
 
 			CloneInto(clonedParameter);
 
@@ -129,16 +127,14 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
-			// We must save previous count since SetVariableLengthValueLength() will
-			// make GetNumberOfAddressTypes() return a different value.
-			auto previousNumberOfAddressTypes = GetNumberOfAddressTypes();
+			// We must save previous count since `SetVariableLengthValueLength()` will
+			// make `GetNumberOfAddressTypes()` return a different value.
+			const auto previousNumberOfAddressTypes = GetNumberOfAddressTypes();
 
 			// NOTE: This may throw.
 			SetVariableLengthValueLength(GetVariableLengthValueLength() + 2);
 
-			// Add the new missing mandatory parameter type.
+			// Add the new address type.
 			Utils::Byte::Set2Bytes(
 			  GetVariableLengthValuePointer(), previousNumberOfAddressTypes * 2, addressType);
 		}
@@ -147,7 +143,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedParameter =
+			auto* const softClonedParameter =
 			  new SupportedAddressTypesParameter(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedParameter);

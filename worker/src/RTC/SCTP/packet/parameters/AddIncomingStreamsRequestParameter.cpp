@@ -27,7 +27,7 @@ namespace RTC
 
 			if (parameterType != Parameter::ParameterType::ADD_INCOMING_STREAMS_REQUEST)
 			{
-				MS_WARN_DEV("invalid Parameter type");
+				MS_WARN_DEV("invalid parameter type");
 
 				return nullptr;
 			}
@@ -46,7 +46,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* parameter = new AddIncomingStreamsRequestParameter(buffer, bufferLength);
+			auto* const parameter = new AddIncomingStreamsRequestParameter(buffer, bufferLength);
 
 			parameter->InitializeHeader(
 			  Parameter::ParameterType::ADD_INCOMING_STREAMS_REQUEST,
@@ -57,13 +57,13 @@ namespace RTC
 			parameter->SetNumberOfNewStreams(0);
 			parameter->SetReserved();
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return parameter;
 		}
 
 		AddIncomingStreamsRequestParameter* AddIncomingStreamsRequestParameter::ParseStrict(
-		  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t padding)
+		  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t /*padding*/)
 		{
 			MS_TRACE();
 
@@ -71,17 +71,14 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "AddIncomingStreamsRequestParameter Length field must be %zu",
+				  "AddIncomingStreamsRequestParameter length field must be %zu",
 				  AddIncomingStreamsRequestParameter::AddIncomingStreamsRequestParameterHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* parameter =
+			auto* const parameter =
 			  new AddIncomingStreamsRequestParameter(const_cast<uint8_t*>(buffer), bufferLength);
-
-			// Mark the Parameter as frozen since we are parsing.
-			parameter->Freeze();
 
 			return parameter;
 		}
@@ -121,7 +118,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedParameter = new AddIncomingStreamsRequestParameter(buffer, bufferLength);
+			auto* const clonedParameter = new AddIncomingStreamsRequestParameter(buffer, bufferLength);
 
 			CloneInto(clonedParameter);
 
@@ -132,16 +129,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}
 
 		void AddIncomingStreamsRequestParameter::SetNumberOfNewStreams(uint16_t value)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			Utils::Byte::Set2Bytes(const_cast<uint8_t*>(GetBuffer()), 8, value);
 		}
@@ -151,7 +144,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedParameter =
+			auto* const softClonedParameter =
 			  new AddIncomingStreamsRequestParameter(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedParameter);

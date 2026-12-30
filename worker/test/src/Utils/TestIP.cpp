@@ -3,138 +3,164 @@
 #include "Utils.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
-#ifdef _WIN32
-#include <winsock2.h>
-#else
-#include <arpa/inet.h>  // htonl(), htons(), ntohl(), ntohs()
-#include <netinet/in.h> // sockaddr_in, sockaddr_in6
-#include <sys/socket.h> // struct sockaddr, struct sockaddr_storage, AF_INET, AF_INET6
-#endif
+#include <string>
 
-using namespace Utils;
-
-SCENARIO("Utils::IP::GetFamily()", "[utils][ip]")
+SCENARIO("Utils::IP", "[utils][ip]")
 {
-	std::string ip;
+	SECTION("IP::GetFamily()")
+	{
+		std::string ip;
 
-	ip = "1.2.3.4";
-	REQUIRE(IP::GetFamily(ip) == AF_INET);
+		ip = "1.2.3.4";
 
-	ip = "127.0.0.1";
-	REQUIRE(IP::GetFamily(ip) == AF_INET);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_INET);
 
-	ip = "255.255.255.255";
-	REQUIRE(IP::GetFamily(ip) == AF_INET);
+		ip = "127.0.0.1";
 
-	ip = "1::1";
-	REQUIRE(IP::GetFamily(ip) == AF_INET6);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_INET);
 
-	ip = "a:b:c:D::0";
-	REQUIRE(IP::GetFamily(ip) == AF_INET6);
+		ip = "255.255.255.255";
 
-	ip = "0000:0000:0000:0000:0000:ffff:192.168.100.228";
-	REQUIRE(IP::GetFamily(ip) == AF_INET6);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_INET);
 
-	ip = "::0:";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		ip = "1::1";
 
-	ip = "3::3:1:";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_INET6);
 
-	ip = "chicken";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		ip = "a:b:c:D::0";
 
-	ip = "1.2.3.256";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_INET6);
 
-	ip = "1.2.3.1111";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		ip = "0000:0000:0000:0000:0000:ffff:192.168.100.228";
 
-	ip = "1.2.3.01";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_INET6);
 
-	ip = "1::abcde";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		ip = "::0:";
 
-	ip = "1:::";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	ip = "1.2.3.4 ";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		ip = "3::3:1:";
 
-	ip = " ::1";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	ip = "";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
+		ip = "chicken";
 
-	ip = "0000:0000:0000:0000:0000:ffff:192.168.100.228.4567";
-	REQUIRE(IP::GetFamily(ip) == AF_UNSPEC);
-}
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-SCENARIO("Utils::IP::NormalizeIp()", "[utils][ip]")
-{
-	std::string ip;
+		ip = "1.2.3.256";
 
-	ip = "1.2.3.4";
-	IP::NormalizeIp(ip);
-	REQUIRE(ip == "1.2.3.4");
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	ip = "255.255.255.255";
-	IP::NormalizeIp(ip);
-	REQUIRE(ip == "255.255.255.255");
+		ip = "1.2.3.1111";
 
-	ip = "aA::8";
-	IP::NormalizeIp(ip);
-	REQUIRE(ip == "aa::8");
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	ip = "aA::0:0008";
-	IP::NormalizeIp(ip);
-	REQUIRE(ip == "aa::8");
+		ip = "1.2.3.01";
 
-	ip = "001.2.3.4";
-	REQUIRE_THROWS_AS(IP::NormalizeIp(ip), MediaSoupTypeError);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	ip = "0255.255.255.255";
-	REQUIRE_THROWS_AS(IP::NormalizeIp(ip), MediaSoupTypeError);
+		ip = "1::abcde";
 
-	ip = "1::2::3";
-	REQUIRE_THROWS_AS(IP::NormalizeIp(ip), MediaSoupTypeError);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	ip = "::1 ";
-	REQUIRE_THROWS_AS(IP::NormalizeIp(ip), MediaSoupTypeError);
+		ip = "1:::";
 
-	ip = "0.0.0.";
-	REQUIRE_THROWS_AS(IP::NormalizeIp(ip), MediaSoupTypeError);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	ip = "::0:";
-	REQUIRE_THROWS_AS(IP::NormalizeIp(ip), MediaSoupTypeError);
+		ip = "1.2.3.4 ";
 
-	ip = "3::3:1:";
-	REQUIRE_THROWS_AS(IP::NormalizeIp(ip), MediaSoupTypeError);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	ip = "";
-	REQUIRE_THROWS_AS(IP::NormalizeIp(ip), MediaSoupTypeError);
-}
+		ip = " ::1";
 
-SCENARIO("Utils::IP::GetAddressInfo()", "[utils][ip]")
-{
-	struct sockaddr_in sin;
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	std::memset(&sin, 0, sizeof(sin));
+		ip = "";
 
-	sin.sin_family      = AF_INET;
-	sin.sin_port        = htons(10251);
-	sin.sin_addr.s_addr = inet_addr("82.99.219.114");
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
 
-	const auto* addr = reinterpret_cast<const struct sockaddr*>(&sin);
-	int family;
-	std::string ip;
-	uint16_t port;
+		ip = "0000:0000:0000:0000:0000:ffff:192.168.100.228.4567";
 
-	IP::GetAddressInfo(addr, family, ip, port);
+		REQUIRE(Utils::IP::GetFamily(ip) == AF_UNSPEC);
+	}
 
-	REQUIRE(family == AF_INET);
-	REQUIRE(ip == "82.99.219.114");
-	REQUIRE(port == 10251);
+	SECTION("IP::NormalizeIp()")
+	{
+		std::string ip;
+
+		ip = "1.2.3.4";
+		Utils::IP::NormalizeIp(ip);
+
+		REQUIRE(ip == "1.2.3.4");
+
+		ip = "255.255.255.255";
+		Utils::IP::NormalizeIp(ip);
+
+		REQUIRE(ip == "255.255.255.255");
+
+		ip = "aA::8";
+		Utils::IP::NormalizeIp(ip);
+
+		REQUIRE(ip == "aa::8");
+
+		ip = "aA::0:0008";
+		Utils::IP::NormalizeIp(ip);
+
+		REQUIRE(ip == "aa::8");
+
+		ip = "001.2.3.4";
+
+		REQUIRE_THROWS_AS(Utils::IP::NormalizeIp(ip), MediaSoupTypeError);
+
+		ip = "0255.255.255.255";
+
+		REQUIRE_THROWS_AS(Utils::IP::NormalizeIp(ip), MediaSoupTypeError);
+
+		ip = "1::2::3";
+
+		REQUIRE_THROWS_AS(Utils::IP::NormalizeIp(ip), MediaSoupTypeError);
+
+		ip = "::1 ";
+
+		REQUIRE_THROWS_AS(Utils::IP::NormalizeIp(ip), MediaSoupTypeError);
+
+		ip = "0.0.0.";
+
+		REQUIRE_THROWS_AS(Utils::IP::NormalizeIp(ip), MediaSoupTypeError);
+
+		ip = "::0:";
+
+		REQUIRE_THROWS_AS(Utils::IP::NormalizeIp(ip), MediaSoupTypeError);
+
+		ip = "3::3:1:";
+
+		REQUIRE_THROWS_AS(Utils::IP::NormalizeIp(ip), MediaSoupTypeError);
+
+		ip = "";
+
+		REQUIRE_THROWS_AS(Utils::IP::NormalizeIp(ip), MediaSoupTypeError);
+	}
+
+	SECTION("IP::GetAddressInfo()")
+	{
+		sockaddr_in sin{};
+
+		std::memset(std::addressof(sin), 0, sizeof(sin));
+
+		sin.sin_family      = AF_INET;
+		sin.sin_port        = htons(10251);
+		sin.sin_addr.s_addr = inet_addr("82.99.219.114");
+
+		const auto* addr = reinterpret_cast<const sockaddr*>(std::addressof(sin));
+
+		int family;
+		std::string ip;
+		uint16_t port;
+
+		Utils::IP::GetAddressInfo(addr, family, ip, port);
+
+		REQUIRE(family == AF_INET);
+		REQUIRE(ip == "82.99.219.114");
+		REQUIRE(port == 10251);
+	}
 }

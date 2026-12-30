@@ -1,6 +1,6 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
-import type { WebRtcServer, WebRtcServerOptions } from './WebRtcServerTypes';
-import type { Router, RouterOptions } from './RouterTypes';
+import type { RouterOptions, Router } from './RouterTypes';
+import type { WebRtcServerOptions, WebRtcServer } from './WebRtcServerTypes';
 import type { AppData } from './types';
 
 export type WorkerLogLevel = 'debug' | 'warn' | 'error' | 'none';
@@ -17,6 +17,7 @@ export type WorkerLogTag =
 	| 'score'
 	| 'simulcast'
 	| 'svc'
+	| 'codec'
 	| 'sctp'
 	| 'message';
 
@@ -36,42 +37,36 @@ export type WorkerSettings<WorkerAppData extends AppData = AppData> = {
 
 	/**
 	 * Minimun RTC port for ICE, DTLS, RTP, etc. Default 10000.
+	 *
 	 * @deprecated Use |portRange| in TransportListenInfo object instead.
 	 */
 	rtcMinPort?: number;
 
 	/**
 	 * Maximum RTC port for ICE, DTLS, RTP, etc. Default 59999.
+	 *
 	 * @deprecated Use |portRange| in TransportListenInfo object instead.
 	 */
 	rtcMaxPort?: number;
 
 	/**
-	 * Path to the DTLS public certificate file in PEM format. If unset, a
-	 * certificate is dynamically created.
+	 * Absolute path to the DTLS public certificate file in PEM format. If unset,
+	 * a certificate is dynamically created.
 	 */
 	dtlsCertificateFile?: string;
 
 	/**
-	 * Path to the DTLS certificate private key file in PEM format. If unset, a
-	 * certificate is dynamically created.
+	 * Absolute path to the DTLS certificate private key file in PEM format. If
+	 * unset, a certificate is dynamically created.
 	 */
 	dtlsPrivateKeyFile?: string;
 
 	/**
-	 * Field trials for libwebrtc.
-	 * @private
-	 *
-	 * NOTE: For advanced users only. An invalid value will make the worker crash.
-	 * Default value is
-	 * "WebRTC-Bwe-AlrLimitedBackoff/Enabled/".
+	 * Absolute path to the mediasoup-worker binary. If given it overrides the
+	 * default location of the binary and the MEDIASOUP_WORKER_BIN environment
+	 * variable.
 	 */
-	libwebrtcFieldTrials?: string;
-
-	/**
-	 * Disable liburing (io_uring) despite it's supported in current host.
-	 */
-	disableLiburing?: boolean;
+	workerBin?: string;
 
 	/**
 	 * Custom application data.
@@ -174,16 +169,11 @@ export type WorkerResourceUsage = {
 
 export type WorkerDump = {
 	pid: number;
-	webRtcServerIds: string[];
 	routerIds: string[];
+	webRtcServerIds: string[];
 	channelMessageHandlers: {
 		channelRequestHandlers: string[];
 		channelNotificationHandlers: string[];
-	};
-	liburing?: {
-		sqeProcessCount: number;
-		sqeMissCount: number;
-		userDataMissCount: number;
 	};
 };
 
@@ -199,12 +189,13 @@ export type WorkerObserver = EnhancedEventEmitter<WorkerObserverEvents>;
 
 export type WorkerObserverEvents = {
 	close: [];
-	newwebrtcserver: [WebRtcServer];
 	newrouter: [Router];
+	newwebrtcserver: [WebRtcServer];
 };
 
-export interface Worker<WorkerAppData extends AppData = AppData>
-	extends EnhancedEventEmitter<WorkerEvents> {
+export interface Worker<
+	WorkerAppData extends AppData = AppData,
+> extends EnhancedEventEmitter<WorkerEvents> {
 	/**
 	 * Worker process identifier (PID).
 	 */
@@ -263,16 +254,16 @@ export interface Worker<WorkerAppData extends AppData = AppData>
 	): Promise<void>;
 
 	/**
-	 * Create a WebRtcServer.
-	 */
-	createWebRtcServer<WebRtcServerAppData extends AppData = AppData>(
-		options: WebRtcServerOptions<WebRtcServerAppData>
-	): Promise<WebRtcServer<WebRtcServerAppData>>;
-
-	/**
 	 * Create a Router.
 	 */
 	createRouter<RouterAppData extends AppData = AppData>(
 		options?: RouterOptions<RouterAppData>
 	): Promise<Router<RouterAppData>>;
+
+	/**
+	 * Create a WebRtcServer.
+	 */
+	createWebRtcServer<WebRtcServerAppData extends AppData = AppData>(
+		options: WebRtcServerOptions<WebRtcServerAppData>
+	): Promise<WebRtcServer<WebRtcServerAppData>>;
 }

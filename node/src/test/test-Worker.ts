@@ -3,8 +3,8 @@ import * as process from 'node:process';
 import * as path from 'node:path';
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
+import { WorkerClosedError } from '../errors';
 import type { WorkerEvents } from '../types';
-import { InvalidStateError } from '../errors';
 
 test('mediasoup.workerBin matches mediasoup-worker absolute path', () => {
 	const workerBin = process.env['MEDIASOUP_WORKER_BIN']
@@ -60,12 +60,10 @@ test('mediasoup.createWorker() succeeds', async () => {
 	const worker2 = await mediasoup.createWorker<{ foo: number; bar?: string }>({
 		logLevel: 'debug',
 		logTags: ['info'],
-		rtcMinPort: 0,
+		rtcMinPort: 1,
 		rtcMaxPort: 9999,
 		dtlsCertificateFile: path.join(__dirname, 'data', 'dtls-cert.pem'),
 		dtlsPrivateKeyFile: path.join(__dirname, 'data', 'dtls-key.pem'),
-		libwebrtcFieldTrials: 'WebRTC-Bwe-AlrLimitedBackoff/Disabled/',
-		disableLiburing: true,
 		appData: { foo: 456 },
 	});
 
@@ -111,7 +109,13 @@ test('mediasoup.createWorker() with wrong settings rejects with TypeError', asyn
 	await expect(
 		// @ts-expect-error --- Testing purposes.
 		mediasoup.createWorker({ appData: 'NOT-AN-OBJECT' })
-	).rejects.toThrow(TypeError);
+	).rejects.toBeInstanceOf(TypeError);
+}, 2000);
+
+test('mediasoup.createWorker() with wrong `workerBin` rejects with Error', async () => {
+	await expect(
+		mediasoup.createWorker({ workerBin: '/tmp/foo/mediasoup-worker' })
+	).rejects.toBeInstanceOf(Error);
 }, 2000);
 
 test('worker.updateSettings() succeeds', async () => {
@@ -139,7 +143,7 @@ test('worker.updateSettings() with wrong settings rejects with TypeError', async
 	await enhancedOnce<WorkerEvents>(worker, 'subprocessclose');
 }, 2000);
 
-test('worker.updateSettings() rejects with InvalidStateError if closed', async () => {
+test('worker.updateSettings() rejects with WorkerClosedError if closed', async () => {
 	const worker = await mediasoup.createWorker();
 
 	worker.close();
@@ -147,17 +151,21 @@ test('worker.updateSettings() rejects with InvalidStateError if closed', async (
 	await enhancedOnce<WorkerEvents>(worker, 'subprocessclose');
 
 	await expect(worker.updateSettings({ logLevel: 'error' })).rejects.toThrow(
-		InvalidStateError
+		WorkerClosedError
 	);
 }, 2000);
 
 test('worker.dump() succeeds', async () => {
-	const worker = await mediasoup.createWorker();
+	const worker = await mediasoup.createWorker({
+		// Just for testing purposes. This does nothing since by default
+		// `mediasoup.workerBin` is used.
+		workerBin: mediasoup.workerBin,
+	});
 
 	await expect(worker.dump()).resolves.toMatchObject({
 		pid: worker.pid,
-		webRtcServerIds: [],
 		routerIds: [],
+		webRtcServerIds: [],
 		channelMessageHandlers: {
 			channelRequestHandlers: [],
 			channelNotificationHandlers: [],
@@ -167,14 +175,14 @@ test('worker.dump() succeeds', async () => {
 	worker.close();
 }, 2000);
 
-test('worker.dump() rejects with InvalidStateError if closed', async () => {
+test('worker.dump() rejects with WorkerClosedError if closed', async () => {
 	const worker = await mediasoup.createWorker();
 
 	worker.close();
 
 	await enhancedOnce<WorkerEvents>(worker, 'subprocessclose');
 
-	await expect(worker.dump()).rejects.toThrow(InvalidStateError);
+	await expect(worker.dump()).rejects.toThrow(WorkerClosedError);
 }, 2000);
 
 test('worker.getResourceUsage() succeeds', async () => {

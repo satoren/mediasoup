@@ -27,7 +27,7 @@ namespace RTC
 
 			if (parameterType != Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST)
 			{
-				MS_WARN_DEV("invalid Parameter type");
+				MS_WARN_DEV("invalid parameter type");
 
 				return nullptr;
 			}
@@ -46,7 +46,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* parameter = new OutgoingSsnResetRequestParameter(buffer, bufferLength);
+			auto* const parameter = new OutgoingSsnResetRequestParameter(buffer, bufferLength);
 
 			parameter->InitializeHeader(
 			  Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
@@ -57,9 +57,20 @@ namespace RTC
 			parameter->SetReconfigurationResponseSequenceNumber(0);
 			parameter->SetSenderLastAssignedTsn(0);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return parameter;
+		}
+
+		size_t OutgoingSsnResetRequestParameter::ComputeLengthFor(size_t numStreamIds)
+		{
+			MS_TRACE();
+
+			// Each stream identifier takes 2 bytes, and the parameter is padded to 4
+			// bytes.
+			return Utils::Byte::PadTo4Bytes(
+			  OutgoingSsnResetRequestParameter::OutgoingSsnResetRequestParameterHeaderLength +
+			  (numStreamIds * 2));
 		}
 
 		OutgoingSsnResetRequestParameter* OutgoingSsnResetRequestParameter::ParseStrict(
@@ -71,21 +82,26 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "OutgoingSsnResetRequestParameter Length field must be equal or greater than %zu",
+				  "OutgoingSsnResetRequestParameter length field must be equal or greater than %zu",
 				  OutgoingSsnResetRequestParameter::OutgoingSsnResetRequestParameterHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* parameter =
+			// Each stream identifier takes 2 bytes, so length field must be even.
+			if (parameterLength % 2 != 0)
+			{
+				MS_WARN_TAG(sctp, "wrong length value (not even)");
+
+				return nullptr;
+			}
+
+			auto* const parameter =
 			  new OutgoingSsnResetRequestParameter(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			parameter->SetLength(parameterLength + padding);
-
-			// Mark the Parameter as frozen since we are parsing.
-			parameter->Freeze();
 
 			return parameter;
 		}
@@ -120,10 +136,10 @@ namespace RTC
 			  "  re-configuration response sequence number: %" PRIu32,
 			  GetReconfigurationResponseSequenceNumber());
 			MS_DUMP_CLEAN(indentation, "  sender last assigned tsn: %" PRIu32, GetSenderLastAssignedTsn());
-			MS_DUMP_CLEAN(indentation, "  number of streams: %" PRIu16, GetNumberOfStreams());
-			for (uint32_t idx{ 0 }; idx < GetNumberOfStreams(); ++idx)
+			MS_DUMP_CLEAN(indentation, "  stream ids:");
+			for (const uint16_t streamId : GetStreamIds())
 			{
-				MS_DUMP_CLEAN(indentation, "  - idx: %" PRIu16 ", stream: %" PRIu16, idx, GetStreamAt(idx));
+				MS_DUMP_CLEAN(indentation, "  - stream id: %" PRIu16, streamId);
 			}
 			MS_DUMP_CLEAN(indentation, "</SCTP::OutgoingSsnResetRequestParameter>");
 		}
@@ -133,7 +149,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedParameter = new OutgoingSsnResetRequestParameter(buffer, bufferLength);
+			auto* const clonedParameter = new OutgoingSsnResetRequestParameter(buffer, bufferLength);
 
 			CloneInto(clonedParameter);
 
@@ -144,16 +160,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}
 
 		void OutgoingSsnResetRequestParameter::SetReconfigurationResponseSequenceNumber(uint32_t value)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 8, value);
 		}
@@ -162,25 +174,39 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 12, value);
 		}
 
-		void OutgoingSsnResetRequestParameter::AddStream(uint16_t stream)
+		std::vector<uint16_t> OutgoingSsnResetRequestParameter::GetStreamIds() const
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
+			const uint16_t numberOfStreams = GetNumberOfStreams();
 
-			auto previousVariableLengthValueLength = GetVariableLengthValueLength();
+			std::vector<uint16_t> streamIds;
+
+			streamIds.reserve(numberOfStreams);
+
+			for (uint16_t idx{ 0 }; idx < numberOfStreams; ++idx)
+			{
+				streamIds.emplace_back(GetStreamAt(idx));
+			}
+
+			return streamIds;
+		}
+
+		void OutgoingSsnResetRequestParameter::AddStreamId(uint16_t streamId)
+		{
+			MS_TRACE();
+
+			const auto previousVariableLengthValueLength = GetVariableLengthValueLength();
 
 			// NOTE: This may throw.
 			SetVariableLengthValueLength(previousVariableLengthValueLength + 2);
 
 			// Add the new stream.
 			Utils::Byte::Set2Bytes(
-			  GetVariableLengthValuePointer(), previousVariableLengthValueLength, stream);
+			  GetVariableLengthValuePointer(), previousVariableLengthValueLength, streamId);
 		}
 
 		OutgoingSsnResetRequestParameter* OutgoingSsnResetRequestParameter::SoftClone(
@@ -188,7 +214,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedParameter =
+			auto* const softClonedParameter =
 			  new OutgoingSsnResetRequestParameter(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedParameter);

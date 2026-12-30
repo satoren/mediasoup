@@ -1,23 +1,21 @@
 #include "common.hpp"
-#include "MediaSoupErrors.hpp"
-#include "RTC/SCTP/common.hpp" // in worker/test/include/
 #include "RTC/SCTP/packet/Parameter.hpp"
 #include "RTC/SCTP/packet/parameters/OutgoingSsnResetRequestParameter.hpp"
+#include "test/include/RTC/SCTP/sctpCommon.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
+#include <vector>
 
-using namespace RTC::SCTP;
-
-SCENARIO("Outgoing SSN Reset Request Parameter (13)", "[sctp][serializable]")
+SCENARIO("Outgoing SSN Reset Request Parameter (13)", "[serializable][sctp][parameter]")
 {
-	resetBuffers();
+	sctpCommon::ResetBuffers();
 
 	SECTION("OutgoingSsnResetRequestParameter::Parse() succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
-			// Type:13 (OUTGOING_SSN_RESET_REQUEST), Length: 22
+			// Type:13 (OUTGOING-SSN-RESET-REQUEST), Length: 22
 			0x00, 0x0D, 0x00, 0x16,
 			// Re-configuration Request Sequence Number: 0x11223344
 			0x11, 0x22, 0x33, 0x44,
@@ -25,7 +23,7 @@ SCENARIO("Outgoing SSN Reset Request Parameter (13)", "[sctp][serializable]")
 			0x55, 0x66, 0x77, 0x88,
 			// Sender's Last Assigned TSN: 0xAABBCCDD
 			0xAA, 0xBB, 0xCC, 0xDD,
-			// Stream 1: 0x5001, Stream 2: 0x5002
+			// Stream 1: 0x5001, stream 2: 0x5002
 			0x50, 0x01, 0x50, 0x02,
 			// Stream 3: 0x5003, 2 bytes of padding
 			0x50, 0x03, 0x00, 0x00,
@@ -34,163 +32,185 @@ SCENARIO("Outgoing SSN Reset Request Parameter (13)", "[sctp][serializable]")
 		};
 		// clang-format on
 
-		auto* parameter = OutgoingSsnResetRequestParameter::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::OutgoingSsnResetRequestParameter> parameter{
+			RTC::SCTP::OutgoingSsnResetRequestParameter::Parse(buffer, sizeof(buffer))
+		};
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 24,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(parameter->GetReconfigurationRequestSequenceNumber() == 0x11223344);
 		REQUIRE(parameter->GetReconfigurationResponseSequenceNumber() == 0x55667788);
 		REQUIRE(parameter->GetSenderLastAssignedTsn() == 0xAABBCCDD);
-		REQUIRE(parameter->GetNumberOfStreams() == 3);
-		REQUIRE(parameter->GetStreamAt(0) == 0x5001);
-		REQUIRE(parameter->GetStreamAt(1) == 0x5002);
-		REQUIRE(parameter->GetStreamAt(2) == 0x5003);
 
-		/* Should throw if modifications are attempted when it's frozen. */
+		const std::vector<uint16_t> expectedStreamIds{
+			{ 0x5001, 0x5002, 0x5003 }
+		};
 
-		REQUIRE_THROWS_AS(parameter->SetReconfigurationRequestSequenceNumber(111), MediaSoupError);
-		REQUIRE_THROWS_AS(parameter->SetReconfigurationResponseSequenceNumber(222), MediaSoupError);
-		REQUIRE_THROWS_AS(parameter->SetSenderLastAssignedTsn(333), MediaSoupError);
-		REQUIRE_THROWS_AS(parameter->AddStream(444), MediaSoupError);
+		REQUIRE(parameter->GetStreamIds() == expectedStreamIds);
 
 		/* Serialize it. */
 
-		parameter->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		parameter->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 24,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(parameter->GetReconfigurationRequestSequenceNumber() == 0x11223344);
 		REQUIRE(parameter->GetReconfigurationResponseSequenceNumber() == 0x55667788);
 		REQUIRE(parameter->GetSenderLastAssignedTsn() == 0xAABBCCDD);
-		REQUIRE(parameter->GetNumberOfStreams() == 3);
-		REQUIRE(parameter->GetStreamAt(0) == 0x5001);
-		REQUIRE(parameter->GetStreamAt(1) == 0x5002);
-		REQUIRE(parameter->GetStreamAt(2) == 0x5003);
+		REQUIRE(parameter->GetStreamIds() == expectedStreamIds);
 
 		/* Clone it. */
 
-		auto* clonedParameter = parameter->Clone(CloneBuffer, sizeof(CloneBuffer));
+		parameter.reset(parameter->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete parameter;
-
-		CHECK_PARAMETER(
-		  /*parameter*/ clonedParameter,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 24,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
-		REQUIRE(clonedParameter->GetReconfigurationRequestSequenceNumber() == 0x11223344);
-		REQUIRE(clonedParameter->GetReconfigurationResponseSequenceNumber() == 0x55667788);
-		REQUIRE(clonedParameter->GetSenderLastAssignedTsn() == 0xAABBCCDD);
-		REQUIRE(clonedParameter->GetNumberOfStreams() == 3);
-		REQUIRE(clonedParameter->GetStreamAt(0) == 0x5001);
-		REQUIRE(clonedParameter->GetStreamAt(1) == 0x5002);
-		REQUIRE(clonedParameter->GetStreamAt(2) == 0x5003);
+		REQUIRE(parameter->GetReconfigurationRequestSequenceNumber() == 0x11223344);
+		REQUIRE(parameter->GetReconfigurationResponseSequenceNumber() == 0x55667788);
+		REQUIRE(parameter->GetSenderLastAssignedTsn() == 0xAABBCCDD);
+		REQUIRE(parameter->GetStreamIds() == expectedStreamIds);
+	}
 
-		delete clonedParameter;
+	SECTION("OutgoingSsnResetRequestParameter::Parse() fails")
+	{
+		// Wrong length field (not even).
+		// clang-format off
+		alignas(4) const uint8_t buffer1[] =
+		{
+			// Type:13 (OUTGOING-SSN-RESET-REQUEST), Length: 21
+			0x00, 0x0D, 0x00, 0x15,
+			// Re-configuration Request Sequence Number: 0x11223344
+			0x11, 0x22, 0x33, 0x44,
+			// Re-configuration Response Sequence Number: 0x55667788
+			0x55, 0x66, 0x77, 0x88,
+			// Sender's Last Assigned TSN: 0xAABBCCDD
+			0xAA, 0xBB, 0xCC, 0xDD,
+			// Stream 1: 0x5001, stream 2: 0x5002
+			0x50, 0x01, 0x50, 0x02,
+			// 1 extra byte, 3 bytes of padding
+			0x50, 0x00, 0x00, 0x00
+		};
+		// clang-format on
+
+		REQUIRE(!RTC::SCTP::OutgoingSsnResetRequestParameter::Parse(buffer1, sizeof(buffer1)));
 	}
 
 	SECTION("OutgoingSsnResetRequestParameter::Factory() succeeds")
 	{
-		auto* parameter = OutgoingSsnResetRequestParameter::Factory(FactoryBuffer, sizeof(FactoryBuffer));
+		std::unique_ptr<RTC::SCTP::OutgoingSsnResetRequestParameter> parameter{
+			RTC::SCTP::OutgoingSsnResetRequestParameter::Factory(
+			  sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer))
+		};
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 16,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(parameter->GetReconfigurationRequestSequenceNumber() == 0);
 		REQUIRE(parameter->GetReconfigurationResponseSequenceNumber() == 0);
 		REQUIRE(parameter->GetSenderLastAssignedTsn() == 0);
-		REQUIRE(parameter->GetNumberOfStreams() == 0);
+
+		std::vector<uint16_t> expectedStreamIds{};
+
+		REQUIRE(parameter->GetStreamIds() == expectedStreamIds);
 
 		/* Modify it. */
 
 		parameter->SetReconfigurationRequestSequenceNumber(111000);
 		parameter->SetReconfigurationResponseSequenceNumber(222000);
 		parameter->SetSenderLastAssignedTsn(333000);
-		parameter->AddStream(4444);
-		parameter->AddStream(4445);
-		parameter->AddStream(4446);
-		parameter->AddStream(4447);
-		parameter->AddStream(4448);
+		parameter->AddStreamId(4444);
+		parameter->AddStreamId(4445);
+		parameter->AddStreamId(4446);
+		parameter->AddStreamId(4447);
+		parameter->AddStreamId(4448);
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 28,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(parameter->GetReconfigurationRequestSequenceNumber() == 111000);
 		REQUIRE(parameter->GetReconfigurationResponseSequenceNumber() == 222000);
 		REQUIRE(parameter->GetSenderLastAssignedTsn() == 333000);
-		REQUIRE(parameter->GetNumberOfStreams() == 5);
-		REQUIRE(parameter->GetStreamAt(0) == 4444);
-		REQUIRE(parameter->GetStreamAt(1) == 4445);
-		REQUIRE(parameter->GetStreamAt(2) == 4446);
-		REQUIRE(parameter->GetStreamAt(3) == 4447);
-		REQUIRE(parameter->GetStreamAt(4) == 4448);
+
+		expectedStreamIds = {
+			{ 4444, 4445, 4446, 4447, 4448 }
+		};
+
+		REQUIRE(parameter->GetStreamIds() == expectedStreamIds);
 
 		/* Parse itself and compare. */
 
-		auto* parsedParameter =
-		  OutgoingSsnResetRequestParameter::Parse(parameter->GetBuffer(), parameter->GetLength());
+		parameter.reset(
+		  RTC::SCTP::OutgoingSsnResetRequestParameter::Parse(
+		    parameter->GetBuffer(), parameter->GetLength()));
 
-		delete parameter;
-
-		CHECK_PARAMETER(
-		  /*parameter*/ parsedParameter,
-		  /*buffer*/ FactoryBuffer,
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
 		  /*bufferLength*/ 28,
 		  /*length*/ 28,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::OUTGOING_SSN_RESET_REQUEST,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
-		REQUIRE(parsedParameter->GetReconfigurationRequestSequenceNumber() == 111000);
-		REQUIRE(parsedParameter->GetReconfigurationResponseSequenceNumber() == 222000);
-		REQUIRE(parsedParameter->GetSenderLastAssignedTsn() == 333000);
-		REQUIRE(parsedParameter->GetNumberOfStreams() == 5);
-		REQUIRE(parsedParameter->GetStreamAt(0) == 4444);
-		REQUIRE(parsedParameter->GetStreamAt(1) == 4445);
-		REQUIRE(parsedParameter->GetStreamAt(2) == 4446);
-		REQUIRE(parsedParameter->GetStreamAt(3) == 4447);
-		REQUIRE(parsedParameter->GetStreamAt(4) == 4448);
+		REQUIRE(parameter->GetReconfigurationRequestSequenceNumber() == 111000);
+		REQUIRE(parameter->GetReconfigurationResponseSequenceNumber() == 222000);
+		REQUIRE(parameter->GetSenderLastAssignedTsn() == 333000);
+		REQUIRE(parameter->GetStreamIds() == expectedStreamIds);
+	}
 
-		delete parsedParameter;
+	SECTION("OutgoingSsnResetRequestParameter::ComputeLengthFor() succeeds")
+	{
+		REQUIRE(RTC::SCTP::OutgoingSsnResetRequestParameter::ComputeLengthFor(0) == 16);
+
+		const std::unique_ptr<RTC::SCTP::OutgoingSsnResetRequestParameter> parameter{
+			RTC::SCTP::OutgoingSsnResetRequestParameter::Factory(
+			  sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer))
+		};
+
+		// An odd number of stream identifiers, so the parameter needs padding.
+		parameter->AddStreamId(4444);
+		parameter->AddStreamId(4445);
+		parameter->AddStreamId(4446);
+
+		REQUIRE(RTC::SCTP::OutgoingSsnResetRequestParameter::ComputeLengthFor(3) == 24);
+		REQUIRE(
+		  parameter->GetLength() == RTC::SCTP::OutgoingSsnResetRequestParameter::ComputeLengthFor(3));
 	}
 }

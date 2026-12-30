@@ -3,22 +3,37 @@
 
 #include "RTC/TcpServer.hpp"
 #include "Logger.hpp"
-#include "RTC/PortManager.hpp"
-#include <string>
+#include "RTC/Consts.hpp"
+#include <limits> // std::numeric_limits
 
 namespace RTC
 {
+	/* Static. */
+
+	// Room for the largest RFC 4571 frame, made of the 2-byte LENGTH field plus
+	// the largest packet it can announce.
+	static constexpr size_t TcpConnectionBufferSize{ RTC::Consts::TcpFramingSize +
+	                                                 std::numeric_limits<uint16_t>::max() };
+
 	/* Instance methods. */
 
 	TcpServer::TcpServer(
 	  Listener* listener,
 	  RTC::TcpConnection::Listener* connListener,
+	  SharedInterface* shared,
 	  std::string& ip,
+	  const std::string& announcedAddress,
 	  uint16_t port,
-	  RTC::Transport::SocketFlags& flags)
+	  const RTC::TransportTypes::SocketFlags& flags,
+	  int64_t validationTimeoutMs)
 	  : // This may throw.
-	    ::TcpServerHandle::TcpServerHandle(RTC::PortManager::BindTcp(ip, port, flags)),
-	    listener(listener), connListener(connListener), fixedPort(true)
+	    TcpServerHandle::TcpServerHandle(RTC::PortManager::BindTcp(ip, port, flags)),
+	    listener(listener),
+	    connListener(connListener),
+	    shared(shared),
+	    announcedAddress(announcedAddress),
+	    validationTimeoutMs(validationTimeoutMs),
+	    fixedPort(true)
 	{
 		MS_TRACE();
 	}
@@ -26,19 +41,26 @@ namespace RTC
 	TcpServer::TcpServer(
 	  Listener* listener,
 	  RTC::TcpConnection::Listener* connListener,
+	  SharedInterface* shared,
 	  std::string& ip,
+	  const std::string& announcedAddress,
 	  uint16_t minPort,
 	  uint16_t maxPort,
-	  RTC::Transport::SocketFlags& flags,
-	  uint64_t& portRangeHash)
+	  const RTC::TransportTypes::SocketFlags& flags,
+	  int64_t validationTimeoutMs,
+	  RTC::PortManager::PortRangeKey& portRangeKey)
 	  : // This may throw.
-	    ::TcpServerHandle::TcpServerHandle(
-	      RTC::PortManager::BindTcp(ip, minPort, maxPort, flags, portRangeHash)),
-	    listener(listener), connListener(connListener), fixedPort(false)
+	    TcpServerHandle::TcpServerHandle(
+	      RTC::PortManager::BindTcp(ip, minPort, maxPort, flags, portRangeKey)),
+	    listener(listener),
+	    connListener(connListener),
+	    shared(shared),
+	    announcedAddress(announcedAddress),
+	    validationTimeoutMs(validationTimeoutMs),
+	    fixedPort(false),
+	    portRangeKey(portRangeKey)
 	{
 		MS_TRACE();
-
-		this->portRangeHash = portRangeHash;
 	}
 
 	TcpServer::~TcpServer()
@@ -47,7 +69,7 @@ namespace RTC
 
 		if (!this->fixedPort)
 		{
-			RTC::PortManager::Unbind(this->portRangeHash, this->localPort);
+			RTC::PortManager::Unbind(this->portRangeKey, this->localPort);
 		}
 	}
 
@@ -55,14 +77,18 @@ namespace RTC
 	{
 		MS_TRACE();
 
-		// Allocate a new RTC::TcpConnection for the TcpServer to handle it.
-		auto* connection = new RTC::TcpConnection(this->connListener, 65536);
-
-		// Accept it.
-		AcceptTcpConnection(connection);
+		// Allocate a new RTC::TcpConnection for the TcpServer to handle it, and
+		// accept it.
+		AcceptTcpConnection(
+		  std::make_unique<RTC::TcpConnection>(
+		    this->connListener,
+		    this->shared,
+		    this->announcedAddress,
+		    TcpConnectionBufferSize,
+		    this->validationTimeoutMs));
 	}
 
-	void TcpServer::UserOnTcpConnectionClosed(::TcpConnectionHandle* connection)
+	void TcpServer::UserOnTcpConnectionClosed(TcpConnectionHandle* connection)
 	{
 		MS_TRACE();
 

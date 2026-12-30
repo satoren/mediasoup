@@ -4,6 +4,7 @@
 #include "RTC/SCTP/packet/chunks/IForwardTsnChunk.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
+#include "RTC/SCTP/packet/Chunk.hpp"
 
 namespace RTC
 {
@@ -26,7 +27,7 @@ namespace RTC
 
 			if (chunkType != Chunk::ChunkType::I_FORWARD_TSN)
 			{
-				MS_WARN_DEV("invalid Chunk type");
+				MS_WARN_DEV("invalid chunk type");
 
 				return nullptr;
 			}
@@ -43,7 +44,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* chunk = new IForwardTsnChunk(buffer, bufferLength);
+			auto* const chunk = new IForwardTsnChunk(buffer, bufferLength);
 
 			chunk->InitializeHeader(
 			  Chunk::ChunkType::I_FORWARD_TSN, 0, IForwardTsnChunk::IForwardTsnChunkHeaderLength);
@@ -51,10 +52,20 @@ namespace RTC
 			// Must also initialize extra fields in the header.
 			chunk->SetNewCumulativeTsn(0);
 
-			// No need to invoke SetLength() since constructor invoked it with
-			// minimum IForwardTsnChunk length.
+			// No need to invoke `SetLength()` since constructor invoked it with
+			// minimum `IForwardTsnChunk` length.
 
 			return chunk;
+		}
+
+		size_t IForwardTsnChunk::ComputeLengthFor(size_t numSkippedStreams)
+		{
+			MS_TRACE();
+
+			// Each skipped stream (stream identifier and reserved and U bit fields, 16
+			// bits each, and message identifier, 32 bits) takes 8 bytes, so the chunk
+			// never needs padding.
+			return IForwardTsnChunk::IForwardTsnChunkHeaderLength + (numSkippedStreams * 8);
 		}
 
 		IForwardTsnChunk* IForwardTsnChunk::ParseStrict(
@@ -66,7 +77,7 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "IForwardTsnChunk Length field must be equal or greater than %zu",
+				  "IForwardTsnChunk length field must be equal or greater than %zu",
 				  IForwardTsnChunk::IForwardTsnChunkHeaderLength);
 
 				return nullptr;
@@ -75,19 +86,16 @@ namespace RTC
 			// Here we must validate that length is multiple of 8.
 			if (chunkLength % 8 != 0)
 			{
-				MS_WARN_TAG(sctp, "wrong length (not multiple of 4)");
+				MS_WARN_TAG(sctp, "wrong length (not multiple of 8)");
 
 				return nullptr;
 			}
 
-			auto* chunk = new IForwardTsnChunk(const_cast<uint8_t*>(buffer), bufferLength);
+			auto* const chunk = new IForwardTsnChunk(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			chunk->SetLength(chunkLength + padding);
-
-			// Mark the Chunk as frozen since we are parsing.
-			chunk->Freeze();
 
 			return chunk;
 		}
@@ -95,7 +103,7 @@ namespace RTC
 		/* Instance methods. */
 
 		IForwardTsnChunk::IForwardTsnChunk(uint8_t* buffer, size_t bufferLength)
-		  : Chunk(buffer, bufferLength)
+		  : AnyForwardTsnChunk(buffer, bufferLength)
 		{
 			MS_TRACE();
 
@@ -114,16 +122,16 @@ namespace RTC
 			MS_DUMP_CLEAN(indentation, "<SCTP::IForwardTsnChunk>");
 			DumpCommon(indentation);
 			MS_DUMP_CLEAN(indentation, "  new cumulative tsn: %" PRIu32, GetNewCumulativeTsn());
-			MS_DUMP_CLEAN(indentation, "  number of streams: %" PRIu16, GetNumberOfStreams());
-			for (uint16_t idx{ 0 }; idx < GetNumberOfStreams(); ++idx)
+			MS_DUMP_CLEAN(indentation, "  number of skipped streams: %" PRIu16, GetNumberOfSkippedStreams());
+			MS_DUMP_CLEAN(indentation, "  skipped streams:");
+			for (const auto& skippedStream : GetSkippedStreams())
 			{
 				MS_DUMP_CLEAN(
 				  indentation,
-				  "  - idx: %" PRIu16 ", stream: %" PRIu16 ", flag U:%" PRIu8 ", message identifier:%" PRIu32,
-				  idx,
-				  GetStreamAt(idx),
-				  GetUFlagAt(idx),
-				  GetMessageIdentifierAt(idx));
+				  "  - unordered:%s, stream id: %" PRIu16 ", mid:%" PRIu32,
+				  skippedStream.unordered ? "yes" : "no",
+				  skippedStream.streamId,
+				  skippedStream.mid);
 			}
 			MS_DUMP_CLEAN(indentation, "</SCTP::IForwardTsnChunk>");
 		}
@@ -132,7 +140,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedChunk = new IForwardTsnChunk(buffer, bufferLength);
+			auto* const clonedChunk = new IForwardTsnChunk(buffer, bufferLength);
 
 			CloneInto(clonedChunk);
 			SoftCloneInto(clonedChunk);
@@ -144,36 +152,53 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}
 
-		void IForwardTsnChunk::AddStream(uint16_t stream, bool uFlag, uint32_t messageIdentifier)
+		std::vector<AnyForwardTsnChunk::SkippedStream> IForwardTsnChunk::GetSkippedStreams() const
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
+			const uint16_t numSkippedStreams = GetNumberOfSkippedStreams();
 
-			auto previousVariableLengthValueLength = GetVariableLengthValueLength();
+			std::vector<AnyForwardTsnChunk::SkippedStream> skippedStreams;
+
+			skippedStreams.reserve(numSkippedStreams);
+
+			for (uint16_t idx{ 0 }; idx < numSkippedStreams; ++idx)
+			{
+				skippedStreams.emplace_back(
+				  GetUFlagAt(idx), GetSkippedStreamIdAt(idx), GetMessageIdentifierAt(idx));
+			}
+
+			return skippedStreams;
+		}
+
+		void IForwardTsnChunk::AddSkippedStream(const AnyForwardTsnChunk::SkippedStream& skippedStream)
+		{
+			MS_TRACE();
+
+			const auto previousVariableLengthValueLength = GetVariableLengthValueLength();
 
 			// NOTE: This may throw.
 			SetVariableLengthValueLength(previousVariableLengthValueLength + 8);
 
 			// Add the new stream, flag U and message identifier.
 			Utils::Byte::Set2Bytes(
-			  GetVariableLengthValuePointer(), previousVariableLengthValueLength, stream);
+			  GetVariableLengthValuePointer(), previousVariableLengthValueLength, skippedStream.streamId);
 			Utils::Byte::Set2Bytes(
-			  GetVariableLengthValuePointer(), previousVariableLengthValueLength + 2, uFlag);
+			  GetVariableLengthValuePointer(),
+			  previousVariableLengthValueLength + 2,
+			  skippedStream.unordered);
 			Utils::Byte::Set4Bytes(
-			  GetVariableLengthValuePointer(), previousVariableLengthValueLength + 4, messageIdentifier);
+			  GetVariableLengthValuePointer(), previousVariableLengthValueLength + 4, skippedStream.mid);
 		}
 
 		IForwardTsnChunk* IForwardTsnChunk::SoftClone(const uint8_t* buffer) const
 		{
 			MS_TRACE();
 
-			auto* softClonedChunk = new IForwardTsnChunk(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedChunk = new IForwardTsnChunk(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedChunk);
 

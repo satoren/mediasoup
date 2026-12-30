@@ -1,22 +1,20 @@
 #include "common.hpp"
-#include "RTC/SCTP/common.hpp" // in worker/test/include/
 #include "RTC/SCTP/packet/Chunk.hpp"
 #include "RTC/SCTP/packet/chunks/UnknownChunk.hpp"
+#include "test/include/RTC/SCTP/sctpCommon.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
 
-using namespace RTC::SCTP;
-
-SCENARIO("SCTP Unknown Chunk", "[sctp][serializable]")
+SCENARIO("SCTP Unknown Chunk", "[serializable][sctp][chunk]")
 {
-	resetBuffers();
+	sctpCommon::ResetBuffers();
 
 	SECTION("UnknownChunk::Parse() succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
-			// Type:0xEE (UNKNOWN), Flags: 0b1100, Length: 7
+			// Type:0xEE (UNKNOWN), Flags:0b10001100, Length: 7
 			0xEE, 0b10001100, 0x00, 0x07,
 			// Unknown value: 0xAABBCC, 1 byte of padding
 			0xAA, 0xBB, 0xCC, 0x00,
@@ -25,20 +23,21 @@ SCENARIO("SCTP Unknown Chunk", "[sctp][serializable]")
 		};
 		// clang-format on
 
-		auto* chunk = UnknownChunk::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::UnknownChunk> chunk{ RTC::SCTP::UnknownChunk::Parse(
+			buffer, sizeof(buffer)) };
 
-		// NOTE: Chunk Type is 0xEE (0b11101110) so first 2 bits are 11, meaning
-		// that the action to take if we receive this Chunk Type is SKIP_AND_REPORT.
+		// NOTE: Chunk type is 0xEE (0b11101110) so first 2 bits are 11, meaning
+		// that the action to take if we receive this chunk type is `SKIP_AND_REPORT`.
 
-		CHECK_CHUNK(
-		  /*chunk*/ chunk,
+		CHECK_SCTP_CHUNK(
+		  /*chunk*/ chunk.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*chunkType*/ static_cast<Chunk::ChunkType>(0xEE),
+		  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+		  /*chunkType*/ static_cast<RTC::SCTP::Chunk::ChunkType>(0xEE),
 		  /*unknownType*/ true,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b10001100,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -53,19 +52,19 @@ SCENARIO("SCTP Unknown Chunk", "[sctp][serializable]")
 
 		/* Serialize it. */
 
-		chunk->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		chunk->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_CHUNK(
-		  /*chunk*/ chunk,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_CHUNK(
+		  /*chunk*/ chunk.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*chunkType*/ static_cast<Chunk::ChunkType>(0xEE),
+		  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+		  /*chunkType*/ static_cast<RTC::SCTP::Chunk::ChunkType>(0xEE),
 		  /*unknownType*/ true,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b10001100,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -80,33 +79,29 @@ SCENARIO("SCTP Unknown Chunk", "[sctp][serializable]")
 
 		/* Clone it. */
 
-		auto* clonedChunk = chunk->Clone(CloneBuffer, sizeof(CloneBuffer));
+		chunk.reset(chunk->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete chunk;
-
-		CHECK_CHUNK(
-		  /*chunk*/ clonedChunk,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_CHUNK(
+		  /*chunk*/ chunk.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*chunkType*/ static_cast<Chunk::ChunkType>(0xEE),
+		  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+		  /*chunkType*/ static_cast<RTC::SCTP::Chunk::ChunkType>(0xEE),
 		  /*unknownType*/ true,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b10001100,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
 		  /*canHaveErrorCauses*/ false,
 		  /*errorCausesCount*/ 0);
 
-		REQUIRE(clonedChunk->HasUnknownValue() == true);
-		REQUIRE(clonedChunk->GetUnknownValueLength() == 3);
-		REQUIRE(clonedChunk->GetUnknownValue()[0] == 0xAA);
-		REQUIRE(clonedChunk->GetUnknownValue()[1] == 0xBB);
-		REQUIRE(clonedChunk->GetUnknownValue()[2] == 0xCC);
-
-		delete clonedChunk;
+		REQUIRE(chunk->HasUnknownValue() == true);
+		REQUIRE(chunk->GetUnknownValueLength() == 3);
+		REQUIRE(chunk->GetUnknownValue()[0] == 0xAA);
+		REQUIRE(chunk->GetUnknownValue()[1] == 0xBB);
+		REQUIRE(chunk->GetUnknownValue()[2] == 0xCC);
 	}
 }

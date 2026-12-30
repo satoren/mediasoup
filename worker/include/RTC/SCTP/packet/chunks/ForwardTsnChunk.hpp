@@ -2,15 +2,16 @@
 #define MS_RTC_SCTP_FORWARD_TSN_CHUNK_HPP
 
 #include "common.hpp"
+#include "RTC/SCTP/packet/chunks/AnyForwardTsnChunk.hpp"
 #include "Utils.hpp"
-#include "RTC/SCTP/packet/Chunk.hpp"
+#include <vector>
 
 namespace RTC
 {
 	namespace SCTP
 	{
 		/**
-		 * SCTP Forward Cumulative TSN Chunk (FORWARD_TSN) (192)
+		 * SCTP Forward Cumulative TSN Chunk (FORWARD-TSN) (192)
 		 *
 		 * @see RFC 3758.
 		 *
@@ -29,7 +30,7 @@ namespace RTC
 		 * |         Stream-N              |       Stream Sequence-N       |
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
-		 * - Chunk Type (8 bits): 192.
+		 * - Chunk type (8 bits): 192.
 		 * - Flags: All set to 0.
 		 * - Length (16 bits).
 		 * - New Cumulative TSN (32 bits): This indicates the new cumulative TSN to
@@ -39,70 +40,100 @@ namespace RTC
 		 *   that was skipped.
 		 */
 
-		// Forward declaration.
-		class Packet;
-
-		class ForwardTsnChunk : public Chunk
+		class ForwardTsnChunk : public AnyForwardTsnChunk
 		{
-			// We need that Packet calls protected and private methods in this class.
+			// We need that `Packet` calls protected and private methods in this class.
 			friend class Packet;
 
 		public:
-			static const size_t ForwardTsnChunkHeaderLength{ 8 };
+			static constexpr size_t ForwardTsnChunkHeaderLength{ 8 };
 
 		public:
 			/**
-			 * Parse a ForwardTsnChunk.
+			 * Parse a `ForwardTsnChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Chunk.
+			 * - `bufferLength` may exceed the exact length of the chunk.
 			 */
 			static ForwardTsnChunk* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a ForwardTsnChunk.
+			 * Create a `ForwardTsnChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Chunk real length.
+			 * - `bufferLength` could be greater than the chunk real length.
 			 */
 			static ForwardTsnChunk* Factory(uint8_t* buffer, size_t bufferLength);
 
+			/**
+			 * Length (in bytes) of a `ForwardTsnChunk` with the given number of
+			 * skipped streams.
+			 */
+			static size_t ComputeLengthFor(size_t numSkippedStreams);
+
 		private:
 			/**
-			 * Parse a ForwardTsnChunk.
+			 * Parse a `ForwardTsnChunk`.
 			 *
 			 * @remarks
-			 * To be used only by `Packet::Parse()`.
+			 * - To be used only by `Packet::Parse()`.
 			 */
 			static ForwardTsnChunk* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			ForwardTsnChunk(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~ForwardTsnChunk() override;
+			~ForwardTsnChunk() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual ForwardTsnChunk* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			ForwardTsnChunk* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			uint32_t GetNewCumulativeTsn() const
+			bool CanHaveParameters() const final
+			{
+				return false;
+			}
+
+			bool CanHaveErrorCauses() const final
+			{
+				return false;
+			}
+
+			uint32_t GetNewCumulativeTsn() const final
 			{
 				return Utils::Byte::Get4Bytes(GetBuffer(), 4);
 			}
 
 			void SetNewCumulativeTsn(uint32_t value);
 
-			uint16_t GetNumberOfStreams() const
+			uint16_t GetNumberOfSkippedStreams() const final
 			{
 				return GetVariableLengthValueLength() / 4;
 			}
 
-			uint16_t GetStreamAt(uint16_t idx) const
+			std::vector<AnyForwardTsnChunk::SkippedStream> GetSkippedStreams() const final;
+
+			void AddSkippedStream(const AnyForwardTsnChunk::SkippedStream& skippedStream);
+
+		protected:
+			ForwardTsnChunk* SoftClone(const uint8_t* buffer) const final;
+
+			/**
+			 * We need to override this method since this chunk has a variable-length
+			 * value and the fixed header doesn't have default length.
+			 */
+			size_t GetHeaderLength() const final
+			{
+				return ForwardTsnChunk::ForwardTsnChunkHeaderLength;
+			}
+
+		private:
+			uint16_t GetSkippedStreamIdAt(uint16_t idx) const
 			{
 				return Utils::Byte::Get2Bytes(GetVariableLengthValuePointer(), (idx * 4));
 			}
@@ -110,20 +141,6 @@ namespace RTC
 			uint16_t GetStreamSequenceAt(uint16_t idx) const
 			{
 				return Utils::Byte::Get2Bytes(GetVariableLengthValuePointer(), (idx * 4) + 2);
-			}
-
-			void AddStream(uint16_t stream, uint16_t streamSequence);
-
-		protected:
-			virtual ForwardTsnChunk* SoftClone(const uint8_t* buffer) const final override;
-
-			/**
-			 * We need to override this method since this Chunk has a variable-length
-			 * value and the fixed header doesn't have default length.
-			 */
-			virtual size_t GetHeaderLength() const override final
-			{
-				return ForwardTsnChunk::ForwardTsnChunkHeaderLength;
 			}
 		};
 	} // namespace SCTP

@@ -27,7 +27,7 @@ namespace RTC
 
 			if (causeCode != ErrorCause::ErrorCauseCode::USER_INITIATED_ABORT)
 			{
-				MS_WARN_DEV("invalid Error Cause code");
+				MS_WARN_DEV("invalid error cause code");
 
 				return nullptr;
 			}
@@ -45,12 +45,12 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* errorCause = new UserInitiatedAbortErrorCause(buffer, bufferLength);
+			auto* const errorCause = new UserInitiatedAbortErrorCause(buffer, bufferLength);
 
 			errorCause->InitializeHeader(
 			  ErrorCause::ErrorCauseCode::USER_INITIATED_ABORT, ErrorCause::ErrorCauseHeaderLength);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return errorCause;
 		}
@@ -60,14 +60,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* errorCause = new UserInitiatedAbortErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
+			auto* const errorCause =
+			  new UserInitiatedAbortErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			errorCause->SetLength(causeLength + padding);
-
-			// Mark the Error Cause as frozen since we are parsing.
-			errorCause->Freeze();
 
 			return errorCause;
 		}
@@ -93,11 +91,21 @@ namespace RTC
 
 			MS_DUMP_CLEAN(indentation, "<SCTP::UserInitiatedAbortErrorCause>");
 			DumpCommon(indentation);
-			MS_DUMP_CLEAN(
-			  indentation,
-			  "  upper layer abort reason length: %" PRIu16 " (has upper layer abort reason: %s)",
-			  GetUpperLayerAbortReasonLength(),
-			  HasUpperLayerAbortReason() ? "yes" : "no");
+			if (HasUpperLayerAbortReason())
+			{
+				const auto reason = GetUpperLayerAbortReason();
+
+				MS_DUMP_CLEAN(indentation, "  has upper layer abort reason: yes");
+				MS_DUMP_CLEAN(
+				  indentation,
+				  "  upper layer abort reason: \"%.*s\"",
+				  static_cast<int>(reason.size()),
+				  reason.data());
+			}
+			else
+			{
+				MS_DUMP_CLEAN(indentation, "  has upper layer abort reason: no");
+			}
 			MS_DUMP_CLEAN(indentation, "</SCTP::UserInitiatedAbortErrorCause>");
 		}
 
@@ -106,33 +114,44 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedErrorCause = new UserInitiatedAbortErrorCause(buffer, bufferLength);
+			auto* const clonedErrorCause = new UserInitiatedAbortErrorCause(buffer, bufferLength);
 
 			CloneInto(clonedErrorCause);
 
 			return clonedErrorCause;
 		}
 
-		void UserInitiatedAbortErrorCause::SetUpperLayerAbortReason(
-		  const uint8_t* reason, uint16_t reasonLength)
+		void UserInitiatedAbortErrorCause::SetUpperLayerAbortReason(const std::string_view& reason)
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
-			SetVariableLengthValue(reason, reasonLength);
+			SetVariableLengthValue(reinterpret_cast<const uint8_t*>(reason.data()), reason.size());
 		}
 
 		UserInitiatedAbortErrorCause* UserInitiatedAbortErrorCause::SoftClone(const uint8_t* buffer) const
 		{
 			MS_TRACE();
 
-			auto* softClonedErrorCause =
+			auto* const softClonedErrorCause =
 			  new UserInitiatedAbortErrorCause(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedErrorCause);
 
 			return softClonedErrorCause;
+		}
+
+		std::string UserInitiatedAbortErrorCause::ContentToString() const
+		{
+			MS_TRACE();
+
+			if (HasUpperLayerAbortReason())
+			{
+				return "reason:\"" + std::string(GetUpperLayerAbortReason()) + "\"";
+			}
+			else
+			{
+				return "";
+			}
 		}
 	} // namespace SCTP
 } // namespace RTC

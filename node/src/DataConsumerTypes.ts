@@ -1,5 +1,6 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
-import type { SctpStreamParameters } from './sctpParametersTypes';
+import type { SctpStreamParameters } from './sctpTypes';
+import type { DataConsumerStats } from './statsTypes';
 import type { AppData } from './types';
 
 export type DataConsumerOptions<DataConsumerAppData extends AppData = AppData> =
@@ -40,8 +41,6 @@ export type DataConsumerOptions<DataConsumerAppData extends AppData = AppData> =
 
 		/**
 		 * Subchannels this data consumer initially subscribes to.
-		 * Only used in case this data consumer receives messages from a local data
-		 * producer that specifies subchannel(s) when calling send().
 		 */
 		subchannels?: number[];
 
@@ -66,17 +65,8 @@ export type DataConsumerDump = {
 	sctpStreamParameters?: SctpStreamParameters;
 	label: string;
 	protocol: string;
-	bufferedAmountLowThreshold: number;
-};
-
-export type DataConsumerStat = {
-	type: string;
-	timestamp: number;
-	label: string;
-	protocol: string;
-	messagesSent: number;
-	bytesSent: number;
 	bufferedAmount: number;
+	bufferedAmountLowThreshold: number;
 };
 
 export type DataConsumerEvents = {
@@ -101,8 +91,9 @@ export type DataConsumerObserverEvents = {
 	resume: [];
 };
 
-export interface DataConsumer<DataConsumerAppData extends AppData = AppData>
-	extends EnhancedEventEmitter<DataConsumerEvents> {
+export interface DataConsumer<
+	DataConsumerAppData extends AppData = AppData,
+> extends EnhancedEventEmitter<DataConsumerEvents> {
 	/**
 	 * DataConsumer id.
 	 */
@@ -188,7 +179,7 @@ export interface DataConsumer<DataConsumerAppData extends AppData = AppData>
 	/**
 	 * Get DataConsumer stats.
 	 */
-	getStats(): Promise<DataConsumerStat[]>;
+	getStats(): Promise<DataConsumerStats[]>;
 
 	/**
 	 * Pause the DataConsumer.
@@ -201,19 +192,20 @@ export interface DataConsumer<DataConsumerAppData extends AppData = AppData>
 	resume(): Promise<void>;
 
 	/**
-	 * Set buffered amount low threshold.
+	 * Set buffered amount low threshold (in bytes).
 	 */
 	setBufferedAmountLowThreshold(threshold: number): Promise<void>;
 
 	/**
-	 * Get buffered amount size.
+	 * Get buffered amount size (in bytes).
 	 */
 	getBufferedAmount(): Promise<number>;
 
 	/**
-	 * Send a message.
+	 * Send a message. Only for SCTP data consumers. It returns current buffered
+	 * amount size (in bytes) after sending/queing the message.
 	 */
-	send(message: string | Buffer, ppid?: number): Promise<void>;
+	send(message: string | Buffer, ppid?: number): Promise<number>;
 
 	/**
 	 * Set subchannels.

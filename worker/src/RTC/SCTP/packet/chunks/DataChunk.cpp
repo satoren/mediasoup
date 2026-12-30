@@ -4,6 +4,7 @@
 #include "RTC/SCTP/packet/chunks/DataChunk.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
+#include "RTC/SCTP/packet/Chunk.hpp"
 
 namespace RTC
 {
@@ -26,7 +27,7 @@ namespace RTC
 
 			if (chunkType != Chunk::ChunkType::DATA)
 			{
-				MS_WARN_DEV("invalid Chunk type");
+				MS_WARN_DEV("invalid chunk type");
 
 				return nullptr;
 			}
@@ -43,20 +44,29 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* chunk = new DataChunk(buffer, bufferLength);
+			auto* const chunk = new DataChunk(buffer, bufferLength);
 
 			chunk->InitializeHeader(Chunk::ChunkType::DATA, 0, DataChunk::DataChunkHeaderLength);
 
 			// Must also initialize extra fields in the header.
 			chunk->SetTsn(0);
-			chunk->SetStreamIdentifierS(0);
-			chunk->SetStreamSequenceNumberN(0);
-			chunk->SetPayloadProtocolIdentifier(0);
+			chunk->SetStreamId(0);
+			chunk->SetStreamSequenceNumber(0);
+			chunk->SetPayloadProtocolId(0);
 
-			// No need to invoke SetLength() since constructor invoked it with
-			// minimum DataChunk length.
+			// No need to invoke `SetLength()` since constructor invoked it with
+			// minimum `DataChunk` length.
 
 			return chunk;
+		}
+
+		size_t DataChunk::ComputeLengthFor(size_t userDataPayloadLength)
+		{
+			MS_TRACE();
+
+			// The user data payload goes right after the chunk header, and the chunk
+			// is padded to 4 bytes.
+			return Utils::Byte::PadTo4Bytes(DataChunk::DataChunkHeaderLength + userDataPayloadLength);
 		}
 
 		DataChunk* DataChunk::ParseStrict(
@@ -68,27 +78,24 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "DataChunk Length field must be equal or greater than %zu",
+				  "DataChunk length field must be equal or greater than %zu",
 				  DataChunk::DataChunkHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* chunk = new DataChunk(const_cast<uint8_t*>(buffer), bufferLength);
+			auto* const chunk = new DataChunk(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			chunk->SetLength(chunkLength + padding);
-
-			// Mark the Chunk as frozen since we are parsing.
-			chunk->Freeze();
 
 			return chunk;
 		}
 
 		/* Instance methods. */
 
-		DataChunk::DataChunk(uint8_t* buffer, size_t bufferLength) : Chunk(buffer, bufferLength)
+		DataChunk::DataChunk(uint8_t* buffer, size_t bufferLength) : AnyDataChunk(buffer, bufferLength)
 		{
 			MS_TRACE();
 
@@ -111,15 +118,14 @@ namespace RTC
 			MS_DUMP_CLEAN(indentation, "  flag B: %" PRIu8, GetB());
 			MS_DUMP_CLEAN(indentation, "  flag E: %" PRIu8, GetE());
 			MS_DUMP_CLEAN(indentation, "  tsn: %" PRIu32, GetTsn());
-			MS_DUMP_CLEAN(indentation, "  stream identifier S: %" PRIu16, GetStreamIdentifierS());
-			MS_DUMP_CLEAN(indentation, "  stream sequence number n: %" PRIu16, GetStreamSequenceNumberN());
-			MS_DUMP_CLEAN(
-			  indentation, "  payload protocol identifier: %" PRIu32, GetPayloadProtocolIdentifier());
+			MS_DUMP_CLEAN(indentation, "  stream id: %" PRIu16, GetStreamId());
+			MS_DUMP_CLEAN(indentation, "  stream sequence number: %" PRIu16, GetStreamSequenceNumber());
+			MS_DUMP_CLEAN(indentation, "  payload protocol id (PPID): %" PRIu32, GetPayloadProtocolId());
 			MS_DUMP_CLEAN(
 			  indentation,
 			  "  user data length: %" PRIu16 " (has user data: %s)",
-			  GetUserDataLength(),
-			  HasUserData() ? "yes" : "no");
+			  GetUserDataPayloadLength(),
+			  HasUserDataPayload() ? "yes" : "no");
 			MS_DUMP_CLEAN(indentation, "</SCTP::DataChunk>");
 		}
 
@@ -127,7 +133,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedChunk = new DataChunk(buffer, bufferLength);
+			auto* const clonedChunk = new DataChunk(buffer, bufferLength);
 
 			CloneInto(clonedChunk);
 			SoftCloneInto(clonedChunk);
@@ -139,16 +145,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			SetBit3(flag);
 		}
 
 		void DataChunk::SetU(bool flag)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			SetBit2(flag);
 		}
@@ -157,16 +159,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			SetBit1(flag);
 		}
 
 		void DataChunk::SetE(bool flag)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			SetBit0(flag);
 		}
@@ -175,52 +173,59 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}
 
-		void DataChunk::SetStreamIdentifierS(uint16_t value)
+		void DataChunk::SetStreamId(uint16_t value)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			Utils::Byte::Set2Bytes(const_cast<uint8_t*>(GetBuffer()), 8, value);
 		}
 
-		void DataChunk::SetStreamSequenceNumberN(uint16_t value)
+		void DataChunk::SetStreamSequenceNumber(uint16_t value)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			Utils::Byte::Set2Bytes(const_cast<uint8_t*>(GetBuffer()), 10, value);
 		}
 
-		void DataChunk::SetPayloadProtocolIdentifier(uint32_t value)
+		void DataChunk::SetPayloadProtocolId(uint32_t value)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 12, value);
 		}
 
-		void DataChunk::SetUserData(const uint8_t* userData, uint16_t userDataLength)
+		void DataChunk::SetUserDataPayload(const uint8_t* userDataPayload, size_t userDataPayloadLength)
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
+			SetVariableLengthValue(userDataPayload, userDataPayloadLength);
+		}
 
-			SetVariableLengthValue(userData, userDataLength);
+		void DataChunk::SetUserData(UserData userData)
+		{
+			MS_TRACE();
+
+			SetStreamId(userData.GetStreamId());
+			SetStreamSequenceNumber(userData.GetStreamSequenceNumber());
+			SetPayloadProtocolId(userData.GetPayloadProtocolId());
+
+			SetB(userData.IsBeginning());
+			SetE(userData.IsEnd());
+			SetU(userData.IsUnordered());
+
+			const auto payload = std::move(userData).ReleasePayload();
+
+			SetUserDataPayload(payload.data(), payload.size());
 		}
 
 		DataChunk* DataChunk::SoftClone(const uint8_t* buffer) const
 		{
 			MS_TRACE();
 
-			auto* softClonedChunk = new DataChunk(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedChunk = new DataChunk(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedChunk);
 

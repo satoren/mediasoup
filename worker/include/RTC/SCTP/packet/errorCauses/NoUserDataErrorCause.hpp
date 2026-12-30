@@ -2,15 +2,16 @@
 #define MS_RTC_SCTP_NO_USER_DATA_ERROR_CAUSE_HPP
 
 #include "common.hpp"
-#include "Utils.hpp"
 #include "RTC/SCTP/packet/ErrorCause.hpp"
+#include "Utils.hpp"
+#include <string>
 
 namespace RTC
 {
 	namespace SCTP
 	{
 		/**
-		 * SCTP No User Data Error Cause (NO_USER_DATA) (9)
+		 * SCTP No User Data Error Cause (NO-USER-DATA) (9)
 		 *
 		 * @see RFC 9260.
 		 *
@@ -23,56 +24,53 @@ namespace RTC
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 */
 
-		// Forward declaration.
-		class Chunk;
-
 		class NoUserDataErrorCause : public ErrorCause
 		{
-			// We need that Chunk calls protected and private methods in this class.
+			// We need that `Chunk` calls protected and private methods in this class.
 			friend class Chunk;
 
 		public:
-			static const size_t NoUserDataErrorCauseHeaderLength{ 8 };
+			static constexpr size_t NoUserDataErrorCauseHeaderLength{ 8 };
 
 		public:
 			/**
-			 * Parse a NoUserDataErrorCause.
+			 * Parse a `NoUserDataErrorCause`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Error Cause.
+			 * - `bufferLength` may exceed the exact length of the error cause.
 			 */
 			static NoUserDataErrorCause* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a NoUserDataErrorCause.
+			 * Create a `NoUserDataErrorCause`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Error Cause real length.
+			 * - `bufferLength` could be greater than the error cause real length.
 			 */
 			static NoUserDataErrorCause* Factory(uint8_t* buffer, size_t bufferLength);
 
 		private:
 			/**
-			 * Parse a NoUserDataErrorCause.
+			 * Parse a `NoUserDataErrorCause`.
 			 *
 			 * @remarks
-			 * To be used only by `Chunk::ParseErrorCauses()`.
+			 * - To be used only by `Chunk::ParseErrorCauses()`.
 			 */
 			static NoUserDataErrorCause* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t causeLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			NoUserDataErrorCause(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~NoUserDataErrorCause() override;
+			~NoUserDataErrorCause() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual NoUserDataErrorCause* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			NoUserDataErrorCause* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
 			uint32_t GetTsn() const
 			{
@@ -82,17 +80,20 @@ namespace RTC
 			void SetTsn(uint32_t value);
 
 		protected:
-			virtual NoUserDataErrorCause* SoftClone(const uint8_t* buffer) const final override;
+			NoUserDataErrorCause* SoftClone(const uint8_t* buffer) const final;
 
 			/**
-			 * We don't really need to override this method since this Error Cause
+			 * We don't really need to override this method since this error cause
 			 * doesn't have variable-length value (despite the fixed header doesn't
 			 * have default length).
 			 */
-			virtual size_t GetHeaderLength() const override final
+			size_t GetHeaderLength() const final
 			{
 				return NoUserDataErrorCause::NoUserDataErrorCauseHeaderLength;
 			}
+
+		private:
+			std::string ContentToString() const final;
 		};
 	} // namespace SCTP
 } // namespace RTC

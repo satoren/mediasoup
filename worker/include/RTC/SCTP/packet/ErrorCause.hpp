@@ -4,7 +4,7 @@
 #include "common.hpp"
 #include "RTC/SCTP/packet/TLV.hpp"
 #include <string>
-#include <unordered_map>
+#include <string_view>
 
 namespace RTC
 {
@@ -25,12 +25,12 @@ namespace RTC
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
 		 * - Cause Code (16 bits).
-		 * - Cause Length (16 bits): Set to the size of the Error Cause in bytes,
-		 *   including the Cause Code, Cause Length, and Cause-Specific Information
+		 * - Cause length (16 bits): Set to the size of the error cause in bytes,
+		 *   including the Cause Code, Cause length, and Cause-Specific Information
 		 *   fields (padding excluded).
 		 * - Cause-Specific Information (variable length): This field carries the
 		 *   details of the error condition.
-		 * - Padding: Bytes of padding to make the Error Cause total length be
+		 * - Padding: Bytes of padding to make the error cause total length be
 		 *   multiple of 4 bytes.
 		 */
 
@@ -43,9 +43,16 @@ namespace RTC
 			friend class Chunk;
 
 		public:
+			static constexpr size_t ErrorCauseHeaderLength{ 4 };
+
+		public:
 			/**
 			 * Error Cause Code.
+			 *
+			 * @remarks
+			 * - This field MUST be 2 bytes long.
 			 */
+			// NOLINTNEXTLINE(performance-enum-size)
 			enum class ErrorCauseCode : uint16_t
 			{
 				INVALID_STREAM_IDENTIFIER                    = 0x0001,
@@ -60,40 +67,117 @@ namespace RTC
 				COOKIE_RECEIVED_WHILE_SHUTTING_DOWN          = 0x000A,
 				RESTART_OF_AN_ASSOCIATION_WITH_NEW_ADDRESSES = 0x000B,
 				USER_INITIATED_ABORT                         = 0x000C,
-				PROTOCOL_VIOLATION                           = 0x000D,
+				PROTOCOL_VIOLATION                           = 0x000D
 			};
 
 			/**
-			 * Struct of a SCTP Error Cause Header.
+			 * Struct of an SCTP Error Cause Header.
+			 *
+			 * @remarks
+			 * - This struct is guaranteed to be aligned to 2 bytes.
 			 */
 			struct ErrorCauseHeader
 			{
 				ErrorCauseCode code;
 				/**
-				 * The value of the Error Cause Length field, which represents the
-				 * total length of the Error Cause in bytes, including the Cause Code,
-				 * Cause Length and Cause-Specific Information fields. So if the
-				 * Cause-Specific Information field is zero-length, the Length field
-				 * must be 4. The Cause Length field does not count any padding.
+				 * The value of the error cause length field, which represents the
+				 * total length of the error cause in bytes, including the Cause Code,
+				 * Cause length and Cause-Specific Information fields. So if the
+				 * Cause-Specific Information field is zero-length, the length field
+				 * must be 4. The Cause length field does not count any padding.
 				 */
 				uint16_t length;
 			};
 
 		public:
-			static const size_t ErrorCauseHeaderLength{ 4 };
+			static constexpr std::string_view ErrorCauseCodeToString(ErrorCauseCode causeCode)
+			{
+				switch (causeCode)
+				{
+					case ErrorCauseCode::INVALID_STREAM_IDENTIFIER:
+					{
+						return "INVALID-STREAM-IDENTIFIER";
+					}
 
-		public:
+					case ErrorCauseCode::MISSING_MANDATORY_PARAMETER:
+					{
+						return "MISSING-MANDATORY-PARAMETER";
+					}
+
+					case ErrorCauseCode::STALE_COOKIE:
+					{
+						return "STALE-COOKIE";
+					}
+
+					case ErrorCauseCode::OUT_OF_RESOURCE:
+					{
+						return "OUT-OF-RESOURCE";
+					}
+
+					case ErrorCauseCode::UNRESOLVABLE_ADDRESS:
+					{
+						return "UNRESOLVABLE-ADDRESS";
+					}
+
+					case ErrorCauseCode::UNRECOGNIZED_CHUNK_TYPE:
+					{
+						return "UNRECOGNIZED-CHUNK-TYPE";
+					}
+
+					case ErrorCauseCode::INVALID_MANDATORY_PARAMETER:
+					{
+						return "INVALID-MANDATORY-PARAMETER";
+					}
+
+					case ErrorCauseCode::UNRECOGNIZED_PARAMETERS:
+					{
+						return "UNRECOGNIZED-PARAMETERS";
+					}
+
+					case ErrorCauseCode::NO_USER_DATA:
+					{
+						return "NO-USER-DATA";
+					}
+
+					case ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN:
+					{
+						return "COOKIE-RECEIVED-WHILE-SHUTTING-DOWN";
+					}
+
+					case ErrorCauseCode::RESTART_OF_AN_ASSOCIATION_WITH_NEW_ADDRESSES:
+					{
+						return "RESTART-OF-AN-ASSOCIATION-WITH-NEW-ADDRESSES";
+					}
+
+					case ErrorCauseCode::USER_INITIATED_ABORT:
+					{
+						return "USER-INITIATED-ABORT";
+					}
+
+					case ErrorCauseCode::PROTOCOL_VIOLATION:
+					{
+						return "PROTOCOL-VIOLATION";
+					}
+
+					default:
+					{
+						return "UNKNOWN";
+					}
+				}
+			}
+
+		protected:
 			/**
-			 * Whether given buffer could be a a valid Error Cause.
+			 * Whether given buffer could be a valid error cause.
 			 *
 			 * @param buffer
-			 * @param bufferLength - Can be greater than real Error Cause length.
-			 * @param causeCode - If given buffer is a valid Error Cause then
-			 *   `causeCode` is rewritten to parsed ErrorCauseCode.
-			 * @param causeLength - If given buffer is a valid Error Cause then
-			 *   `causeLength` is rewritten to the value of the Cause Length field.
-			 * @param padding - If given buffer is a valid Error Cause then `padding`
-			 *   is rewritten to the number of padding bytes in the Error Cause (only
+			 * @param bufferLength - Can be greater than real error cause length.
+			 * @param causeCode - If given buffer is a valid error cause then
+			 *   `causeCode` is rewritten to parsed `ErrorCauseCode`.
+			 * @param causeLength - If given buffer is a valid error cause then
+			 *   `causeLength` is rewritten to the value of the Cause length field.
+			 * @param padding - If given buffer is a valid error cause then `padding`
+			 *   is rewritten to the number of padding bytes in the error cause (only
 			 *   the necessary ones to make total length multiple of 4).
 			 */
 			static bool IsErrorCause(
@@ -103,33 +187,34 @@ namespace RTC
 			  uint16_t& causeLength,
 			  uint8_t& padding);
 
-			static const std::string& ErrorCauseCode2String(ErrorCauseCode causeCode);
-
-		private:
-			static std::unordered_map<ErrorCauseCode, std::string> errorCauseCode2String;
-
 		protected:
 			/**
-			 * Constructor is protected because we only want to create ErrorCause
-			 * instances via Parse() and Factory() in subclasses.
+			 * Constructor is protected because we only want to create `ErrorCause`
+			 * instances via `Parse()` and `Factory()` in subclasses.
 			 */
 			ErrorCause(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~ErrorCause() override;
+			~ErrorCause() override;
 
-			virtual void Dump(int indentation = 0) const override = 0;
+			/**
+			 * Must be overridden by each subclass.
+			 */
+			void Dump(int indentation = 0) const override = 0;
 
-			virtual ErrorCause* Clone(uint8_t* buffer, size_t bufferLength) const override = 0;
+			/**
+			 * Must be overridden by each subclass.
+			 */
+			ErrorCause* Clone(uint8_t* buffer, size_t bufferLength) const override = 0;
 
 			virtual ErrorCauseCode GetCode() const final
 			{
-				return static_cast<ErrorCauseCode>(
-				  uint16_t{ ntohs(static_cast<uint16_t>(GetHeaderPointer()->code)) });
+				// NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+				return static_cast<ErrorCauseCode>(ntohs(static_cast<uint16_t>(GetHeaderPointer()->code)));
 			}
 
 			/**
-			 * False by default. UnknownErrorCause class overrides this method to
+			 * False by default. `UnknownErrorCause` class overrides this method to
 			 * return true instead.
 			 */
 			virtual bool HasUnknownCode() const
@@ -137,11 +222,28 @@ namespace RTC
 				return false;
 			}
 
+			virtual std::string ToString() const final
+			{
+				// Get the custom content from the subclass.
+				const auto contentToString = ContentToString();
+
+				if (!contentToString.empty())
+				{
+					return std::string(ErrorCause::ErrorCauseCodeToString(GetCode())) + " (" +
+					       std::to_string(static_cast<uint16_t>(GetCode())) + ") " + contentToString;
+				}
+				else
+				{
+					return std::string(ErrorCause::ErrorCauseCodeToString(GetCode())) + " (" +
+					       std::to_string(static_cast<uint16_t>(GetCode())) + ")";
+				}
+			}
+
 		protected:
 			/**
-			 * Subclasses must invoke this method within their Dump() method.
+			 * Subclasses must invoke this method within their `Dump()` method.
 			 */
-			virtual void DumpCommon(int indentation) const override final;
+			void DumpCommon(int indentation) const final;
 
 			virtual void SoftSerialize(const uint8_t* buffer) final;
 
@@ -149,22 +251,23 @@ namespace RTC
 
 			virtual void SoftCloneInto(ErrorCause* errorCause) const final;
 
-			virtual void InitializeHeader(ErrorCauseCode errorCauseCode, uint16_t lengthFieldValue) final;
+			virtual void InitializeHeader(ErrorCauseCode causeCode, uint16_t length) final;
 
 			/**
 			 * Error Cause subclasses with header bigger than default one (4 bytes)
 			 * must override this method and return their header length (excluding
 			 * variable-length field considered "value").
 			 */
-			virtual size_t GetHeaderLength() const override
+			size_t GetHeaderLength() const override
 			{
 				return ErrorCause::ErrorCauseHeaderLength;
 			}
 
 		private:
 			/**
-			 * NOTE: Return ErrorCauseHeader* instead of const ErrorCauseHeader*
-			 * since we may want to modify its fields.
+			 * @remarks
+			 * - Return ErrorCauseHeader* instead of const ErrorCauseHeader* since
+			 *   we may want to modify its fields.
 			 */
 			virtual ErrorCauseHeader* GetHeaderPointer() const final
 			{
@@ -174,7 +277,15 @@ namespace RTC
 			virtual void SetCode(ErrorCauseCode causeCode) final
 			{
 				GetHeaderPointer()->code =
-				  static_cast<ErrorCauseCode>(uint16_t{ htons(static_cast<uint16_t>(causeCode)) });
+				  static_cast<ErrorCauseCode>(htons(static_cast<uint16_t>(causeCode)));
+			}
+
+			/**
+			 * Subclasses can override this method.
+			 */
+			virtual std::string ContentToString() const
+			{
+				return "";
 			}
 		};
 	} // namespace SCTP

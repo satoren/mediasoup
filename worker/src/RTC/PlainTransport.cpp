@@ -2,16 +2,20 @@
 // #define MS_LOG_DEV_LEVEL 3
 
 #include "RTC/PlainTransport.hpp"
+#include "FbsConversions.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
+#include "RTC/Consts.hpp"
+#include "RTC/PortManager.hpp"
+#include "RTC/SCTP/packet/Packet.hpp"
 #include "Settings.hpp"
 #include "Utils.hpp"
+#include <flatbuffers/flatbuffers.h>
 
 namespace RTC
 {
 	/* Static. */
 
-	// clang-format off
 	// AES-HMAC: http://tools.ietf.org/html/rfc3711
 	static constexpr size_t SrtpMasterKeyLength{ 16 };
 	static constexpr size_t SrtpMasterSaltLength{ 14 };
@@ -19,117 +23,85 @@ namespace RTC
 	// AES-GCM: http://tools.ietf.org/html/rfc7714
 	static constexpr size_t SrtpAesGcm256MasterKeyLength{ 32 };
 	static constexpr size_t SrtpAesGcm256MasterSaltLength{ 12 };
-	static constexpr size_t SrtpAesGcm256MasterLength{ SrtpAesGcm256MasterKeyLength + SrtpAesGcm256MasterSaltLength };
+	static constexpr size_t SrtpAesGcm256MasterLength{ SrtpAesGcm256MasterKeyLength +
+	                                                   SrtpAesGcm256MasterSaltLength };
 	static constexpr size_t SrtpAesGcm128MasterKeyLength{ 16 };
 	static constexpr size_t SrtpAesGcm128MasterSaltLength{ 12 };
-	static constexpr size_t SrtpAesGcm128MasterLength{ SrtpAesGcm128MasterKeyLength + SrtpAesGcm128MasterSaltLength };
-	// clang-format on
-
-	/* Class variables. */
+	static constexpr size_t SrtpAesGcm128MasterLength{ SrtpAesGcm128MasterKeyLength +
+	                                                   SrtpAesGcm128MasterSaltLength };
 
 	/* Instance methods. */
 
 	PlainTransport::PlainTransport(
-	  RTC::Shared* shared,
+	  SharedInterface* shared,
 	  const std::string& id,
 	  RTC::Transport::Listener* listener,
-	  const FBS::PlainTransport::PlainTransportOptions* options)
-	  : RTC::Transport::Transport(shared, id, listener, options->base())
+	  const FBS::RTC::PlainTransportOptions* options)
+	  // SCTP over PlainTransport is not protected by DTLS, so received State
+	  // Cookies must be authenticated to prevent forgery (RFC 9260 section 5.1.3).
+	  : RTC::Transport::Transport(
+	      shared,
+	      id,
+	      listener,
+	      options->base(),
+	      /*requireSctpStateCookieAuthentication*/ true,
+	      /*maxSubchannelsHeaderLen*/ 0),
+	    // This may throw.
+	    listenInfo(FbsConversions::TransportListenInfoFromFbs(options->listenInfo())),
+	    comedia(options->comedia())
 	{
 		MS_TRACE();
 
-		if (options->listenInfo()->protocol() != FBS::Transport::Protocol::UDP)
+		// RTCP goes in its own socket if and only if `rtcpListenInfo` is given.
+		const bool rtcpMux =
+		  !flatbuffers::IsFieldPresent(options, FBS::RTC::PlainTransportOptions::VT_RTCPLISTENINFO);
+
+		if (this->listenInfo.protocol != RTC::TransportTypes::Protocol::UDP)
 		{
 			MS_THROW_TYPE_ERROR("unsupported listen protocol");
 		}
 
-		this->listenInfo.ip.assign(options->listenInfo()->ip()->str());
-
-		// This may throw.
-		Utils::IP::NormalizeIp(this->listenInfo.ip);
-
-		if (flatbuffers::IsFieldPresent(
-		      options->listenInfo(), FBS::Transport::ListenInfo::VT_ANNOUNCEDADDRESS))
+		if (!rtcpMux)
 		{
-			this->listenInfo.announcedAddress.assign(options->listenInfo()->announcedAddress()->str());
-		}
+			// This may throw.
+			this->rtcpListenInfo = FbsConversions::TransportListenInfoFromFbs(options->rtcpListenInfo());
 
-		this->listenInfo.port               = options->listenInfo()->port();
-		this->listenInfo.portRange.min      = options->listenInfo()->portRange()->min();
-		this->listenInfo.portRange.max      = options->listenInfo()->portRange()->max();
-		this->listenInfo.sendBufferSize     = options->listenInfo()->sendBufferSize();
-		this->listenInfo.recvBufferSize     = options->listenInfo()->recvBufferSize();
-		this->listenInfo.flags.ipv6Only     = options->listenInfo()->flags()->ipv6Only();
-		this->listenInfo.flags.udpReusePort = options->listenInfo()->flags()->udpReusePort();
-
-		this->rtcpMux = options->rtcpMux();
-		this->comedia = options->comedia();
-
-		if (!this->rtcpMux)
-		{
-			if (flatbuffers::IsFieldPresent(
-			      options, FBS::PlainTransport::PlainTransportOptions::VT_RTCPLISTENINFO))
+			if (this->rtcpListenInfo.protocol != RTC::TransportTypes::Protocol::UDP)
 			{
-				if (options->rtcpListenInfo()->protocol() != FBS::Transport::Protocol::UDP)
-				{
-					MS_THROW_TYPE_ERROR("unsupported RTCP listen protocol");
-				}
-
-				this->rtcpListenInfo.ip.assign(options->rtcpListenInfo()->ip()->str());
-
-				// This may throw.
-				Utils::IP::NormalizeIp(this->rtcpListenInfo.ip);
-
-				if (flatbuffers::IsFieldPresent(
-				      options->rtcpListenInfo(), FBS::Transport::ListenInfo::VT_ANNOUNCEDADDRESS))
-				{
-					this->rtcpListenInfo.announcedAddress.assign(
-					  options->rtcpListenInfo()->announcedAddress()->str());
-				}
-
-				this->rtcpListenInfo.port           = options->rtcpListenInfo()->port();
-				this->rtcpListenInfo.portRange.min  = options->rtcpListenInfo()->portRange()->min();
-				this->rtcpListenInfo.portRange.max  = options->rtcpListenInfo()->portRange()->max();
-				this->rtcpListenInfo.sendBufferSize = options->rtcpListenInfo()->sendBufferSize();
-				this->rtcpListenInfo.recvBufferSize = options->rtcpListenInfo()->recvBufferSize();
-				this->rtcpListenInfo.flags.ipv6Only = options->rtcpListenInfo()->flags()->ipv6Only();
-				this->rtcpListenInfo.flags.udpReusePort = options->rtcpListenInfo()->flags()->udpReusePort();
-			}
-			// If rtcpListenInfo is not given, just clone listenInfo.
-			else
-			{
-				this->rtcpListenInfo = this->listenInfo;
+				MS_THROW_TYPE_ERROR("unsupported RTCP listen protocol");
 			}
 		}
 
 		if (options->enableSrtp())
 		{
-			if (!options->srtpCryptoSuite().has_value())
+			const auto srtpCryptoSuite = options->srtpCryptoSuite();
+
+			if (!srtpCryptoSuite.has_value())
 			{
 				MS_THROW_TYPE_ERROR("missing srtpCryptoSuite");
 			}
 
 			// NOTE: The SRTP crypto suite may change later on connect().
-			this->srtpCryptoSuite = SrtpSession::CryptoSuiteFromFbs(options->srtpCryptoSuite().value());
+			this->srtpCryptoSuite = FbsConversions::SrtpCryptoSuiteFromFbs(srtpCryptoSuite.value());
 
 			switch (this->srtpCryptoSuite)
 			{
-				case RTC::SrtpSession::CryptoSuite::AEAD_AES_256_GCM:
+				case RTC::SRTP::Types::SrtpCryptoSuite::AEAD_AES_256_GCM:
 				{
 					this->srtpMasterLength = SrtpAesGcm256MasterLength;
 
 					break;
 				}
 
-				case RTC::SrtpSession::CryptoSuite::AEAD_AES_128_GCM:
+				case RTC::SRTP::Types::SrtpCryptoSuite::AEAD_AES_128_GCM:
 				{
 					this->srtpMasterLength = SrtpAesGcm128MasterLength;
 
 					break;
 				}
 
-				case RTC::SrtpSession::CryptoSuite::AES_CM_128_HMAC_SHA1_80:
-				case RTC::SrtpSession::CryptoSuite::AES_CM_128_HMAC_SHA1_32:
+				case RTC::SRTP::Types::SrtpCryptoSuite::AES_CM_128_HMAC_SHA1_80:
+				case RTC::SRTP::Types::SrtpCryptoSuite::AES_CM_128_HMAC_SHA1_32:
 				{
 					this->srtpMasterLength = SrtpMasterLength;
 
@@ -146,117 +118,122 @@ namespace RTC
 			this->srtpKeyBase64 = Utils::String::Base64Encode(this->srtpKey);
 		}
 
-		try
+		if (this->listenInfo.portRange.min != 0 && this->listenInfo.portRange.max != 0)
 		{
-			if (this->listenInfo.portRange.min != 0 && this->listenInfo.portRange.max != 0)
-			{
-				uint64_t portRangeHash{ 0u };
+			RTC::PortManager::PortRangeKey portRangeKey;
 
-				this->udpSocket = new RTC::UdpSocket(
-				  this,
-				  this->listenInfo.ip,
-				  this->listenInfo.portRange.min,
-				  this->listenInfo.portRange.max,
-				  this->listenInfo.flags,
-				  portRangeHash);
-			}
-			else if (this->listenInfo.port != 0)
+			this->udpSocket = std::make_unique<RTC::UdpSocket>(
+			  this,
+			  this->shared,
+			  this->listenInfo.ip,
+			  this->listenInfo.announcedAddress,
+			  this->listenInfo.portRange.min,
+			  this->listenInfo.portRange.max,
+			  this->listenInfo.flags,
+			  portRangeKey);
+		}
+		else if (this->listenInfo.port != 0)
+		{
+			this->udpSocket = std::make_unique<RTC::UdpSocket>(
+			  this,
+			  this->shared,
+			  this->listenInfo.ip,
+			  this->listenInfo.announcedAddress,
+			  this->listenInfo.port,
+			  this->listenInfo.flags);
+		}
+		// NOTE: This is temporal to allow deprecated usage of worker port range.
+		// In the future this should throw since `port` or `portRange` will be
+		// required.
+		else
+		{
+			RTC::PortManager::PortRangeKey portRangeKey;
+
+			this->udpSocket = std::make_unique<RTC::UdpSocket>(
+			  this,
+			  this->shared,
+			  this->listenInfo.ip,
+			  this->listenInfo.announcedAddress,
+			  Settings::configuration.rtcMinPort,
+			  Settings::configuration.rtcMaxPort,
+			  this->listenInfo.flags,
+			  portRangeKey);
+		}
+
+		if (this->listenInfo.sendBufferSize != 0)
+		{
+			// NOTE: This may throw.
+			this->udpSocket->SetSendBufferSize(this->listenInfo.sendBufferSize);
+		}
+
+		if (this->listenInfo.recvBufferSize != 0)
+		{
+			// NOTE: This may throw.
+			this->udpSocket->SetRecvBufferSize(this->listenInfo.recvBufferSize);
+		}
+
+		if (!rtcpMux)
+		{
+			if (this->rtcpListenInfo.portRange.min != 0 && this->rtcpListenInfo.portRange.max != 0)
 			{
-				this->udpSocket = new RTC::UdpSocket(
-				  this, this->listenInfo.ip, this->listenInfo.port, this->listenInfo.flags);
+				RTC::PortManager::PortRangeKey portRangeKey;
+
+				this->rtcpUdpSocket = std::make_unique<RTC::UdpSocket>(
+				  this,
+				  this->shared,
+				  this->rtcpListenInfo.ip,
+				  this->rtcpListenInfo.announcedAddress,
+				  this->rtcpListenInfo.portRange.min,
+				  this->rtcpListenInfo.portRange.max,
+				  this->rtcpListenInfo.flags,
+				  portRangeKey);
+			}
+			else if (this->rtcpListenInfo.port != 0)
+			{
+				this->rtcpUdpSocket = std::make_unique<RTC::UdpSocket>(
+				  this,
+				  this->shared,
+				  this->rtcpListenInfo.ip,
+				  this->rtcpListenInfo.announcedAddress,
+				  this->rtcpListenInfo.port,
+				  this->rtcpListenInfo.flags);
 			}
 			// NOTE: This is temporal to allow deprecated usage of worker port range.
-			// In the future this should throw since |port| or |portRange| will be
+			// In the future this should throw since `port` or `portRange` will be
 			// required.
 			else
 			{
-				uint64_t portRangeHash{ 0u };
+				RTC::PortManager::PortRangeKey portRangeKey;
 
-				this->udpSocket = new RTC::UdpSocket(
+				this->rtcpUdpSocket = std::make_unique<RTC::UdpSocket>(
 				  this,
-				  this->listenInfo.ip,
+				  this->shared,
+				  this->rtcpListenInfo.ip,
+				  this->rtcpListenInfo.announcedAddress,
 				  Settings::configuration.rtcMinPort,
 				  Settings::configuration.rtcMaxPort,
-				  this->listenInfo.flags,
-				  portRangeHash);
+				  this->rtcpListenInfo.flags,
+				  portRangeKey);
 			}
 
-			if (this->listenInfo.sendBufferSize != 0)
+			if (this->rtcpListenInfo.sendBufferSize != 0)
 			{
 				// NOTE: This may throw.
-				this->udpSocket->SetSendBufferSize(this->listenInfo.sendBufferSize);
+				this->rtcpUdpSocket->SetSendBufferSize(this->rtcpListenInfo.sendBufferSize);
 			}
 
-			if (this->listenInfo.recvBufferSize != 0)
+			if (this->rtcpListenInfo.recvBufferSize != 0)
 			{
 				// NOTE: This may throw.
-				this->udpSocket->SetRecvBufferSize(this->listenInfo.recvBufferSize);
+				this->rtcpUdpSocket->SetRecvBufferSize(this->rtcpListenInfo.recvBufferSize);
 			}
-
-			if (!this->rtcpMux)
-			{
-				if (this->rtcpListenInfo.portRange.min != 0 && this->rtcpListenInfo.portRange.max != 0)
-				{
-					uint64_t portRangeHash{ 0u };
-
-					this->rtcpUdpSocket = new RTC::UdpSocket(
-					  this,
-					  this->rtcpListenInfo.ip,
-					  this->rtcpListenInfo.portRange.min,
-					  this->rtcpListenInfo.portRange.max,
-					  this->rtcpListenInfo.flags,
-					  portRangeHash);
-				}
-				else if (this->rtcpListenInfo.port != 0)
-				{
-					this->rtcpUdpSocket = new RTC::UdpSocket(
-					  this, this->rtcpListenInfo.ip, this->rtcpListenInfo.port, this->rtcpListenInfo.flags);
-				}
-				// NOTE: This is temporal to allow deprecated usage of worker port range.
-				// In the future this should throw since |port| or |portRange| will be
-				// required.
-				else
-				{
-					uint64_t portRangeHash{ 0u };
-
-					this->rtcpUdpSocket = new RTC::UdpSocket(
-					  this,
-					  this->rtcpListenInfo.ip,
-					  Settings::configuration.rtcMinPort,
-					  Settings::configuration.rtcMaxPort,
-					  this->rtcpListenInfo.flags,
-					  portRangeHash);
-				}
-
-				if (this->rtcpListenInfo.sendBufferSize != 0)
-				{
-					// NOTE: This may throw.
-					this->rtcpUdpSocket->SetSendBufferSize(this->rtcpListenInfo.sendBufferSize);
-				}
-
-				if (this->rtcpListenInfo.recvBufferSize != 0)
-				{
-					// NOTE: This may throw.
-					this->rtcpUdpSocket->SetRecvBufferSize(this->rtcpListenInfo.recvBufferSize);
-				}
-			}
-
-			// NOTE: This may throw.
-			this->shared->channelMessageRegistrator->RegisterHandler(
-			  this->id,
-			  /*channelRequestHandler*/ this,
-			  /*channelNotificationHandler*/ this);
 		}
-		catch (const MediaSoupError& error)
-		{
-			delete this->udpSocket;
-			this->udpSocket = nullptr;
 
-			delete this->rtcpUdpSocket;
-			this->rtcpUdpSocket = nullptr;
-
-			throw;
-		}
+		// NOTE: This may throw.
+		this->shared->GetChannelMessageRegistrator()->RegisterHandler(
+		  this->id,
+		  /*channelRequestHandler*/ this,
+		  /*channelNotificationHandler*/ this);
 	}
 
 	PlainTransport::~PlainTransport()
@@ -265,36 +242,18 @@ namespace RTC
 
 		// Tell the Transport parent class that we are about to destroy
 		// the class instance.
-		Destroying();
+		SetDestroying();
 
-		this->shared->channelMessageRegistrator->UnregisterHandler(this->id);
-
-		delete this->udpSocket;
-		this->udpSocket = nullptr;
-
-		delete this->rtcpUdpSocket;
-		this->rtcpUdpSocket = nullptr;
-
-		delete this->tuple;
-		this->tuple = nullptr;
-
-		delete this->rtcpTuple;
-		this->rtcpTuple = nullptr;
-
-		delete this->srtpSendSession;
-		this->srtpSendSession = nullptr;
-
-		delete this->srtpRecvSession;
-		this->srtpRecvSession = nullptr;
+		this->shared->GetChannelMessageRegistrator()->UnregisterHandler(this->id);
 	}
 
-	flatbuffers::Offset<FBS::PlainTransport::DumpResponse> PlainTransport::FillBuffer(
+	flatbuffers::Offset<FBS::RTC::PlainTransportDump> PlainTransport::FillBuffer(
 	  flatbuffers::FlatBufferBuilder& builder) const
 	{
 		MS_TRACE();
 
 		// Add tuple.
-		flatbuffers::Offset<FBS::Transport::Tuple> tuple;
+		flatbuffers::Offset<FBS::RTC::TransportTuple> tuple;
 
 		if (this->tuple)
 		{
@@ -302,30 +261,23 @@ namespace RTC
 		}
 		else
 		{
-			std::string localIp;
+			const std::string& localIp = this->listenInfo.announcedAddress.empty()
+			                               ? this->udpSocket->GetLocalIp()
+			                               : this->listenInfo.announcedAddress;
 
-			if (this->listenInfo.announcedAddress.empty())
-			{
-				localIp = this->udpSocket->GetLocalIp();
-			}
-			else
-			{
-				localIp = this->listenInfo.announcedAddress;
-			}
-
-			tuple = FBS::Transport::CreateTupleDirect(
+			tuple = FBS::RTC::CreateTransportTupleDirect(
 			  builder,
 			  localIp.c_str(),
 			  this->udpSocket->GetLocalPort(),
-			  nullptr,
-			  0,
-			  FBS::Transport::Protocol::UDP);
+			  /*remoteIp*/ nullptr,
+			  /*remotePort*/ flatbuffers::nullopt,
+			  FBS::RTC::TransportTypes::Protocol::UDP);
 		}
 
 		// Add rtcpTuple.
-		flatbuffers::Offset<FBS::Transport::Tuple> rtcpTuple;
+		flatbuffers::Offset<FBS::RTC::TransportTuple> rtcpTuple;
 
-		if (!this->rtcpMux)
+		if (this->rtcpUdpSocket)
 		{
 			if (this->rtcpTuple)
 			{
@@ -333,95 +285,42 @@ namespace RTC
 			}
 			else
 			{
-				std::string localIp;
+				const std::string& localIp = this->rtcpListenInfo.announcedAddress.empty()
+				                               ? this->rtcpUdpSocket->GetLocalIp()
+				                               : this->rtcpListenInfo.announcedAddress;
 
-				if (this->rtcpListenInfo.announcedAddress.empty())
-				{
-					localIp = this->rtcpUdpSocket->GetLocalIp();
-				}
-				else
-				{
-					localIp = this->rtcpListenInfo.announcedAddress;
-				}
-
-				rtcpTuple = FBS::Transport::CreateTupleDirect(
+				rtcpTuple = FBS::RTC::CreateTransportTupleDirect(
 				  builder,
 				  localIp.c_str(),
 				  this->rtcpUdpSocket->GetLocalPort(),
-				  nullptr,
-				  0,
-				  FBS::Transport::Protocol::UDP);
+				  /*remoteIp*/ nullptr,
+				  /*remotePort*/ flatbuffers::nullopt,
+				  FBS::RTC::TransportTypes::Protocol::UDP);
 			}
 		}
 
 		// Add srtpParameters.
-		flatbuffers::Offset<FBS::SrtpParameters::SrtpParameters> srtpParameters;
+		flatbuffers::Offset<FBS::RTC::SRTP::Types::SrtpParameters> srtpParameters;
 
 		if (HasSrtp())
 		{
-			srtpParameters = FBS::SrtpParameters::CreateSrtpParametersDirect(
-			  builder, SrtpSession::CryptoSuiteToFbs(this->srtpCryptoSuite), this->srtpKeyBase64.c_str());
+			srtpParameters = FBS::RTC::SRTP::Types::CreateSrtpParametersDirect(
+			  builder,
+			  FbsConversions::SrtpCryptoSuiteToFbs(this->srtpCryptoSuite),
+			  this->srtpKeyBase64.c_str());
 		}
 
 		// Add base transport dump.
-		auto base = Transport::FillBuffer(builder);
+		const auto base = Transport::FillBufferBase(builder);
 
-		return FBS::PlainTransport::CreateDumpResponse(
-		  builder, base, this->rtcpMux, this->comedia, tuple, rtcpTuple, srtpParameters);
-	}
-
-	flatbuffers::Offset<FBS::PlainTransport::GetStatsResponse> PlainTransport::FillBufferStats(
-	  flatbuffers::FlatBufferBuilder& builder)
-	{
-		MS_TRACE();
-
-		// Add tuple.
-		flatbuffers::Offset<FBS::Transport::Tuple> tuple;
-
-		if (this->tuple)
-		{
-			tuple = this->tuple->FillBuffer(builder);
-		}
-		else
-		{
-			std::string localIp;
-
-			if (this->listenInfo.announcedAddress.empty())
-			{
-				localIp = this->udpSocket->GetLocalIp();
-			}
-			else
-			{
-				localIp = this->listenInfo.announcedAddress;
-			}
-
-			tuple = FBS::Transport::CreateTupleDirect(
-			  builder,
-			  // localIp.
-			  localIp.c_str(),
-			  // localPort,
-			  this->udpSocket->GetLocalPort(),
-			  // remoteIp.
-			  nullptr,
-			  // remotePort.
-			  0,
-			  // protocol.
-			  FBS::Transport::Protocol::UDP);
-		}
-
-		// Add rtcpTuple.
-		flatbuffers::Offset<FBS::Transport::Tuple> rtcpTuple;
-
-		if (!this->rtcpMux && this->rtcpTuple)
-		{
-			rtcpTuple = this->rtcpTuple->FillBuffer(builder);
-		}
-
-		// Base Transport stats.
-		auto base = Transport::FillBufferStats(builder);
-
-		return FBS::PlainTransport::CreateGetStatsResponse(
-		  builder, base, this->rtcpMux, this->comedia, tuple, rtcpTuple);
+		return FBS::RTC::CreatePlainTransportDump(
+		  builder,
+		  base,
+		  /*rtcpMux*/ !this->rtcpUdpSocket,
+		  this->comedia,
+		  tuple,
+		  rtcpTuple,
+		  srtpParameters);
 	}
 
 	void PlainTransport::HandleRequest(Channel::ChannelRequest* request)
@@ -430,25 +329,16 @@ namespace RTC
 
 		switch (request->method)
 		{
-			case Channel::ChannelRequest::Method::TRANSPORT_DUMP:
+			case Channel::ChannelRequest::Method::TransportDump:
 			{
-				auto dumpOffset = FillBuffer(request->GetBufferBuilder());
+				const auto dumpOffset = FillBuffer(request->GetBufferBuilder());
 
-				request->Accept(FBS::Response::Body::PlainTransport_DumpResponse, dumpOffset);
+				request->Accept(dumpOffset);
 
 				break;
 			}
 
-			case Channel::ChannelRequest::Method::TRANSPORT_GET_STATS:
-			{
-				auto responseOffset = FillBufferStats(request->GetBufferBuilder());
-
-				request->Accept(FBS::Response::Body::PlainTransport_GetStatsResponse, responseOffset);
-
-				break;
-			}
-
-			case Channel::ChannelRequest::Method::PLAINTRANSPORT_CONNECT:
+			case Channel::ChannelRequest::Method::PlainTransportConnect:
 			{
 				// Ensure this method is not called twice.
 				if (this->connectCalled)
@@ -456,17 +346,22 @@ namespace RTC
 					MS_THROW_ERROR("connect() already called");
 				}
 
+				// In comedia mode a received packet may have already set the tuple and
+				// connected the transport.
+				const auto wasConnected = IsConnected();
+
+				// Keep the current SRTP parameters to restore them if connect() fails.
+				const auto previousSrtpCryptoSuite  = this->srtpCryptoSuite;
+				const auto previousSrtpMasterLength = this->srtpMasterLength;
+				const auto previousSrtpKey          = this->srtpKey;
+				const auto previousSrtpKeyBase64    = this->srtpKeyBase64;
+
 				try
 				{
-					std::string ip;
-					uint16_t port{ 0u };
-					uint16_t rtcpPort{ 0u };
-					std::string srtpKeyBase64;
+					const auto* const body = request->data->body_as<FBS::RTC::PlainTransportConnectRequest>();
 
-					const auto* body = request->data->body_as<FBS::PlainTransport::ConnectRequest>();
-
-					auto srtpParametersPresent = flatbuffers::IsFieldPresent(
-					  body, FBS::PlainTransport::ConnectRequest::VT_SRTPPARAMETERS);
+					const bool srtpParametersPresent = flatbuffers::IsFieldPresent(
+					  body, FBS::RTC::PlainTransportConnectRequest::VT_SRTPPARAMETERS);
 
 					if (!HasSrtp() && srtpParametersPresent)
 					{
@@ -481,28 +376,28 @@ namespace RTC
 
 						const auto* const srtpParameters = body->srtpParameters();
 
-						// Update out SRTP crypto suite with the one used by the remote.
-						auto previousSrtpCryptoSuite = this->srtpCryptoSuite;
-						this->srtpCryptoSuite = SrtpSession::CryptoSuiteFromFbs(srtpParameters->cryptoSuite());
+						// Update our SRTP crypto suite with the one used by the remote.
+						this->srtpCryptoSuite =
+						  FbsConversions::SrtpCryptoSuiteFromFbs(srtpParameters->cryptoSuite());
 
 						switch (this->srtpCryptoSuite)
 						{
-							case RTC::SrtpSession::CryptoSuite::AEAD_AES_256_GCM:
+							case RTC::SRTP::Types::SrtpCryptoSuite::AEAD_AES_256_GCM:
 							{
 								this->srtpMasterLength = SrtpAesGcm256MasterLength;
 
 								break;
 							}
 
-							case RTC::SrtpSession::CryptoSuite::AEAD_AES_128_GCM:
+							case RTC::SRTP::Types::SrtpCryptoSuite::AEAD_AES_128_GCM:
 							{
 								this->srtpMasterLength = SrtpAesGcm128MasterLength;
 
 								break;
 							}
 
-							case RTC::SrtpSession::CryptoSuite::AES_CM_128_HMAC_SHA1_80:
-							case RTC::SrtpSession::CryptoSuite::AES_CM_128_HMAC_SHA1_32:
+							case RTC::SRTP::Types::SrtpCryptoSuite::AES_CM_128_HMAC_SHA1_80:
+							case RTC::SRTP::Types::SrtpCryptoSuite::AES_CM_128_HMAC_SHA1_32:
 							{
 								this->srtpMasterLength = SrtpMasterLength;
 
@@ -522,67 +417,53 @@ namespace RTC
 							this->srtpKeyBase64 = Utils::String::Base64Encode(this->srtpKey);
 						}
 
-						srtpKeyBase64 = srtpParameters->keyBase64()->str();
+						const std::string srtpKeyBase64 = srtpParameters->keyBase64()->str();
 
 						size_t outLen;
+
 						// This may throw.
-						auto* srtpKey = Utils::String::Base64Decode(srtpKeyBase64, outLen);
+						const uint8_t* const srtpKey = Utils::String::Base64Decode(srtpKeyBase64, outLen);
 
 						if (outLen != this->srtpMasterLength)
 						{
 							MS_THROW_TYPE_ERROR("invalid decoded SRTP key length");
 						}
 
-						auto* srtpLocalKey  = new uint8_t[this->srtpMasterLength];
-						auto* srtpRemoteKey = new uint8_t[this->srtpMasterLength];
-
-						std::memcpy(srtpLocalKey, this->srtpKey.c_str(), this->srtpMasterLength);
-						std::memcpy(srtpRemoteKey, srtpKey, this->srtpMasterLength);
-
 						try
 						{
-							this->srtpSendSession = new RTC::SrtpSession(
-							  RTC::SrtpSession::Type::OUTBOUND,
+							this->srtpSendSession = std::make_unique<RTC::SRTP::SrtpSession>(
+							  RTC::SRTP::SrtpSession::Type::OUTBOUND,
 							  this->srtpCryptoSuite,
-							  srtpLocalKey,
+							  reinterpret_cast<const uint8_t*>(this->srtpKey.c_str()),
 							  this->srtpMasterLength);
 						}
 						catch (const MediaSoupError& error)
 						{
-							delete[] srtpLocalKey;
-							delete[] srtpRemoteKey;
-
 							MS_THROW_ERROR("error creating SRTP sending session: %s", error.what());
 						}
 
 						try
 						{
-							this->srtpRecvSession = new RTC::SrtpSession(
-							  RTC::SrtpSession::Type::INBOUND,
+							this->srtpRecvSession = std::make_unique<RTC::SRTP::SrtpSession>(
+							  RTC::SRTP::SrtpSession::Type::INBOUND,
 							  this->srtpCryptoSuite,
-							  srtpRemoteKey,
+							  srtpKey,
 							  this->srtpMasterLength);
 						}
 						catch (const MediaSoupError& error)
 						{
-							delete[] srtpLocalKey;
-							delete[] srtpRemoteKey;
-
 							MS_THROW_ERROR("error creating SRTP receiving session: %s", error.what());
 						}
-
-						delete[] srtpLocalKey;
-						delete[] srtpRemoteKey;
 					}
 
 					if (!this->comedia)
 					{
-						if (!flatbuffers::IsFieldPresent(body, FBS::PlainTransport::ConnectRequest::VT_IP))
+						if (!flatbuffers::IsFieldPresent(body, FBS::RTC::PlainTransportConnectRequest::VT_IP))
 						{
 							MS_THROW_TYPE_ERROR("missing ip");
 						}
 
-						ip = body->ip()->str();
+						std::string ip = body->ip()->str();
 
 						// This may throw.
 						Utils::IP::NormalizeIp(ip);
@@ -592,35 +473,37 @@ namespace RTC
 							MS_THROW_TYPE_ERROR("missing port");
 						}
 
-						port = body->port().value();
+						// NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+						const uint16_t port = body->port().value();
+
+						uint16_t rtcpPort{ 0 };
 
 						if (body->rtcpPort().has_value())
 						{
-							if (this->rtcpMux)
+							if (!this->rtcpUdpSocket)
 							{
-								MS_THROW_TYPE_ERROR("cannot set rtcpPort with rtcpMux enabled");
+								MS_THROW_TYPE_ERROR("cannot set rtcpPort if rtcpListenInfo was not given");
 							}
 
+							// NOLINTNEXTLINE(bugprone-unchecked-optional-access)
 							rtcpPort = body->rtcpPort().value();
 						}
 						else
 						{
-							if (!this->rtcpMux)
+							if (this->rtcpUdpSocket)
 							{
-								MS_THROW_TYPE_ERROR("missing rtcpPort (required with rtcpMux disabled)");
+								MS_THROW_TYPE_ERROR("missing rtcpPort (required if rtcpListenInfo was given)");
 							}
 						}
-
-						int err;
 
 						switch (Utils::IP::GetFamily(ip))
 						{
 							case AF_INET:
 							{
-								err = uv_ip4_addr(
+								const int err = uv_ip4_addr(
 								  ip.c_str(),
 								  static_cast<int>(port),
-								  reinterpret_cast<struct sockaddr_in*>(&this->remoteAddrStorage));
+								  reinterpret_cast<sockaddr_in*>(std::addressof(this->remoteAddrStorage)));
 
 								if (err != 0)
 								{
@@ -632,10 +515,10 @@ namespace RTC
 
 							case AF_INET6:
 							{
-								err = uv_ip6_addr(
+								const int err = uv_ip6_addr(
 								  ip.c_str(),
 								  static_cast<int>(port),
-								  reinterpret_cast<struct sockaddr_in6*>(&this->remoteAddrStorage));
+								  reinterpret_cast<sockaddr_in6*>(std::addressof(this->remoteAddrStorage)));
 
 								if (err != 0)
 								{
@@ -652,24 +535,21 @@ namespace RTC
 						}
 
 						// Create the tuple.
-						this->tuple = new RTC::TransportTuple(
-						  this->udpSocket, reinterpret_cast<struct sockaddr*>(&this->remoteAddrStorage));
+						this->tuple = std::make_unique<RTC::TransportTuple>(
+						  this->udpSocket.get(),
+						  reinterpret_cast<sockaddr*>(std::addressof(this->remoteAddrStorage)),
+						  "tuple-rtp-" + Utils::Crypto::GetRandomString(8));
 
-						if (!this->listenInfo.announcedAddress.empty())
-						{
-							this->tuple->SetLocalAnnouncedAddress(this->listenInfo.announcedAddress);
-						}
-
-						if (!this->rtcpMux)
+						if (this->rtcpUdpSocket)
 						{
 							switch (Utils::IP::GetFamily(ip))
 							{
 								case AF_INET:
 								{
-									err = uv_ip4_addr(
+									const int err = uv_ip4_addr(
 									  ip.c_str(),
 									  static_cast<int>(rtcpPort),
-									  reinterpret_cast<struct sockaddr_in*>(&this->rtcpRemoteAddrStorage));
+									  reinterpret_cast<sockaddr_in*>(std::addressof(this->rtcpRemoteAddrStorage)));
 
 									if (err != 0)
 									{
@@ -681,10 +561,10 @@ namespace RTC
 
 								case AF_INET6:
 								{
-									err = uv_ip6_addr(
+									const int err = uv_ip6_addr(
 									  ip.c_str(),
 									  static_cast<int>(rtcpPort),
-									  reinterpret_cast<struct sockaddr_in6*>(&this->rtcpRemoteAddrStorage));
+									  reinterpret_cast<sockaddr_in6*>(std::addressof(this->rtcpRemoteAddrStorage)));
 
 									if (err != 0)
 									{
@@ -700,68 +580,78 @@ namespace RTC
 								}
 							}
 
-							// Create the tuple.
-							this->rtcpTuple = new RTC::TransportTuple(
-							  this->rtcpUdpSocket,
-							  reinterpret_cast<struct sockaddr*>(&this->rtcpRemoteAddrStorage));
-
-							if (!this->rtcpListenInfo.announcedAddress.empty())
-							{
-								this->rtcpTuple->SetLocalAnnouncedAddress(this->rtcpListenInfo.announcedAddress);
-							}
+							// Create the RTCP tuple.
+							this->rtcpTuple = std::make_unique<RTC::TransportTuple>(
+							  this->rtcpUdpSocket.get(),
+							  reinterpret_cast<sockaddr*>(std::addressof(this->rtcpRemoteAddrStorage)),
+							  "tuple-rtcp-" + Utils::Crypto::GetRandomString(8));
 						}
 					}
 				}
-				catch (const MediaSoupError& error)
+				catch (const MediaSoupError&)
 				{
-					delete this->tuple;
-					this->tuple = nullptr;
+					// In comedia mode the tuples are not created here but set by received
+					// packets, so keep them.
+					if (!this->comedia)
+					{
+						this->tuple.reset();
+						this->rtcpTuple.reset();
+					}
 
-					delete this->rtcpTuple;
-					this->rtcpTuple = nullptr;
+					this->srtpSendSession.reset();
+					this->srtpRecvSession.reset();
 
-					delete this->srtpSendSession;
-					this->srtpSendSession = nullptr;
-
-					delete this->srtpRecvSession;
-					this->srtpRecvSession = nullptr;
+					this->srtpCryptoSuite  = previousSrtpCryptoSuite;
+					this->srtpMasterLength = previousSrtpMasterLength;
+					this->srtpKey          = previousSrtpKey;
+					this->srtpKeyBase64    = previousSrtpKeyBase64;
 
 					throw;
 				}
 
 				this->connectCalled = true;
 
-				// Tell the caller about the selected local DTLS role.
-				flatbuffers::Offset<FBS::Transport::Tuple> tupleOffset;
-				flatbuffers::Offset<FBS::Transport::Tuple> rtcpTupleOffset;
-				flatbuffers::Offset<FBS::SrtpParameters::SrtpParameters> srtpParametersOffset;
+				flatbuffers::Offset<FBS::RTC::TransportTuple> tupleOffset;
+				flatbuffers::Offset<FBS::RTC::TransportTuple> rtcpTupleOffset;
+				flatbuffers::Offset<FBS::RTC::SRTP::Types::SrtpParameters> srtpParametersOffset;
 
 				if (this->tuple)
 				{
 					tupleOffset = this->tuple->FillBuffer(request->GetBufferBuilder());
 				}
 
-				if (!this->rtcpMux && this->rtcpTuple)
+				if (this->rtcpUdpSocket && this->rtcpTuple)
 				{
 					rtcpTupleOffset = this->rtcpTuple->FillBuffer(request->GetBufferBuilder());
 				}
 
 				if (HasSrtp())
 				{
-					srtpParametersOffset = FBS::SrtpParameters::CreateSrtpParametersDirect(
+					srtpParametersOffset = FBS::RTC::SRTP::Types::CreateSrtpParametersDirect(
 					  request->GetBufferBuilder(),
-					  SrtpSession::CryptoSuiteToFbs(this->srtpCryptoSuite),
+					  FbsConversions::SrtpCryptoSuiteToFbs(this->srtpCryptoSuite),
 					  this->srtpKeyBase64.c_str());
 				}
 
-				auto responseOffset = FBS::PlainTransport::CreateConnectResponse(
+				const auto responseOffset = FBS::RTC::CreatePlainTransportConnectResponse(
 				  request->GetBufferBuilder(), tupleOffset, rtcpTupleOffset, srtpParametersOffset);
 
-				request->Accept(FBS::Response::Body::PlainTransport_ConnectResponse, responseOffset);
+				request->Accept(responseOffset);
 
-				// Assume we are connected (there is no much more we can do to know it)
-				// and tell the parent class.
-				RTC::Transport::Connected();
+				// Assume we are connected (there is not much more we can do to know it)
+				// and tell the parent class. In comedia mode the tuple is set later by a
+				// received packet, which tells the parent class then.
+				if (!wasConnected && IsConnected())
+				{
+					RTC::Transport::Connected();
+				}
+				// In comedia mode a received packet may have connected it already, so
+				// the SRTP sending session just created changes the overhead of a path
+				// already in use.
+				else if (wasConnected && this->srtpSendSession)
+				{
+					RTC::Transport::PacketOverheadChanged();
+				}
 
 				break;
 			}
@@ -782,23 +672,108 @@ namespace RTC
 		RTC::Transport::HandleNotification(notification);
 	}
 
-	inline bool PlainTransport::IsConnected() const
+	void PlainTransport::FillBufferStats(
+	  flatbuffers::FlatBufferBuilder& builder, RTC::StatsCollector& statsCollector)
 	{
-		return this->tuple;
+		MS_TRACE();
+
+		// Call the parent method.
+		RTC::Transport::FillBufferStats(builder, statsCollector);
+
+		const int64_t nowMs = this->shared->GetTimeEpochMs();
+
+		if (this->tuple)
+		{
+			this->tuple->FillBufferStats(
+			  builder,
+			  statsCollector,
+			  nowMs,
+			  this->statsId,
+			  this->rtcpUdpSocket ? std::optional<bool>(false) : std::nullopt);
+		}
+
+		if (this->rtcpTuple)
+		{
+			this->rtcpTuple->FillBufferStats(builder, statsCollector, nowMs, this->statsId, true);
+		}
 	}
 
-	inline bool PlainTransport::HasSrtp() const
+	bool PlainTransport::IsConnected() const
 	{
+		MS_TRACE();
+
+		return this->tuple != nullptr;
+	}
+
+	size_t PlainTransport::GetPacketOverhead() const
+	{
+		MS_TRACE();
+
+		if (!this->tuple)
+		{
+			return 0;
+		}
+
+		size_t overhead = this->tuple->GetPacketOverhead();
+
+		if (this->srtpSendSession)
+		{
+			overhead += this->srtpSendSession->GetRtpProtectTrailerLength();
+		}
+
+		return overhead;
+	}
+
+	size_t PlainTransport::GetRecvRtpTrailerLength() const
+	{
+		MS_TRACE();
+
+		if (!this->srtpRecvSession)
+		{
+			return 0;
+		}
+
+		return this->srtpRecvSession->GetRtpProtectTrailerLength();
+	}
+
+	size_t PlainTransport::GetSendRtpTrailerLength() const
+	{
+		MS_TRACE();
+
+		if (!this->srtpSendSession)
+		{
+			return 0;
+		}
+
+		return this->srtpSendSession->GetRtpProtectTrailerLength();
+	}
+
+	void PlainTransport::FillPerTransportStats(PerTransportStats& perTransportStats) const
+	{
+		MS_TRACE();
+
+		if (this->srtpSendSession)
+		{
+			perTransportStats.srtpCipher = this->srtpSendSession->GetCryptoSuite();
+		}
+	}
+
+	bool PlainTransport::HasSrtp() const
+	{
+		MS_TRACE();
+
 		return !this->srtpKey.empty();
 	}
 
-	inline bool PlainTransport::IsSrtpReady() const
+	bool PlainTransport::IsSrtpReady() const
 	{
+		MS_TRACE();
+
 		return HasSrtp() && this->srtpSendSession && this->srtpRecvSession;
 	}
 
 	void PlainTransport::SendRtpPacket(
-	  RTC::Consumer* /*consumer*/, RTC::RtpPacket* packet, RTC::Transport::onSendCallback* cb)
+	  RTC::Consumer* /*consumer*/, RTC::RTP::Packet* packet, onSendCallback cb)
 	{
 		MS_TRACE();
 
@@ -806,34 +781,32 @@ namespace RTC
 		{
 			if (cb)
 			{
-				(*cb)(false);
-				delete cb;
+				cb(SendResult::TRANSPORT_NOT_CONNECTED);
 			}
 
 			return;
 		}
 
-		const uint8_t* data = packet->GetData();
-		auto len            = packet->GetSize();
+		const uint8_t* data = packet->GetBuffer();
+		size_t len          = packet->GetLength();
 
-		if (HasSrtp() && !this->srtpSendSession->EncryptRtp(&data, &len))
+		if (HasSrtp() && !this->srtpSendSession->EncryptRtp(std::addressof(data), std::addressof(len)))
 		{
 			if (cb)
 			{
-				(*cb)(false);
-				delete cb;
+				cb(SendResult::ENCRYPTION_FAILED);
 			}
 
 			return;
 		}
 
-		this->tuple->Send(data, len, cb);
+		this->tuple->Send(data, len, std::move(cb));
 
 		// Increase send transmission.
-		RTC::Transport::DataSent(len);
+		RTC::Transport::PacketSent(len);
 	}
 
-	void PlainTransport::SendRtcpPacket(RTC::RTCP::Packet* packet)
+	void PlainTransport::SendRtcpPacket(const RTC::RTCP::Packet* packet)
 	{
 		MS_TRACE();
 
@@ -842,28 +815,34 @@ namespace RTC
 			return;
 		}
 
-		const uint8_t* data = packet->GetData();
-		auto len            = packet->GetSize();
-
-		if (HasSrtp() && !this->srtpSendSession->EncryptRtcp(&data, &len))
+		// Without RTCP-mux there is nowhere to send RTCP until the RTCP tuple is set.
+		if (this->rtcpUdpSocket && !this->rtcpTuple)
 		{
 			return;
 		}
 
-		if (this->rtcpMux)
+		const uint8_t* data = packet->GetBuffer();
+		size_t len          = packet->GetLength();
+
+		if (HasSrtp() && !this->srtpSendSession->EncryptRtcp(std::addressof(data), std::addressof(len)))
+		{
+			return;
+		}
+
+		if (!this->rtcpUdpSocket)
 		{
 			this->tuple->Send(data, len);
 		}
-		else if (this->rtcpTuple)
+		else
 		{
 			this->rtcpTuple->Send(data, len);
 		}
 
 		// Increase send transmission.
-		RTC::Transport::DataSent(len);
+		RTC::Transport::PacketSent(len);
 	}
 
-	void PlainTransport::SendRtcpCompoundPacket(RTC::RTCP::CompoundPacket* packet)
+	void PlainTransport::SendRtcpCompoundPacket(const RTC::RTCP::CompoundPacket* compoundPacket)
 	{
 		MS_TRACE();
 
@@ -872,50 +851,58 @@ namespace RTC
 			return;
 		}
 
-		packet->Serialize(RTC::RTCP::Buffer);
-
-		const uint8_t* data = packet->GetData();
-		auto len            = packet->GetSize();
-
-		if (HasSrtp() && !this->srtpSendSession->EncryptRtcp(&data, &len))
+		// Without RTCP-mux there is nowhere to send RTCP until the RTCP tuple is set.
+		if (this->rtcpUdpSocket && !this->rtcpTuple)
 		{
 			return;
 		}
 
-		if (this->rtcpMux)
+		const uint8_t* data = compoundPacket->GetBuffer();
+		size_t len          = compoundPacket->GetLength();
+
+		if (HasSrtp() && !this->srtpSendSession->EncryptRtcp(std::addressof(data), std::addressof(len)))
+		{
+			return;
+		}
+
+		if (!this->rtcpUdpSocket)
 		{
 			this->tuple->Send(data, len);
 		}
-		else if (this->rtcpTuple)
+		else
 		{
 			this->rtcpTuple->Send(data, len);
 		}
 
 		// Increase send transmission.
-		RTC::Transport::DataSent(len);
+		RTC::Transport::PacketSent(len);
 	}
 
 	void PlainTransport::SendMessage(
-	  RTC::DataConsumer* dataConsumer, const uint8_t* msg, size_t len, uint32_t ppid, onQueuedCallback* cb)
+	  RTC::DataConsumer* dataConsumer, RTC::SCTP::Message message, onMessageQueuedCallback cb)
 	{
 		MS_TRACE();
 
-		this->sctpAssociation->SendSctpMessage(dataConsumer, msg, len, ppid, cb);
+		SendSctpMessage(dataConsumer, std::move(message), std::move(cb));
 	}
 
-	void PlainTransport::SendSctpData(const uint8_t* data, size_t len)
+	bool PlainTransport::SendData(const uint8_t* data, size_t len)
 	{
 		MS_TRACE();
 
 		if (!IsConnected())
 		{
-			return;
+			MS_WARN_TAG(sctp, "not connected, cannot send SCTP data");
+
+			return false;
 		}
 
 		this->tuple->Send(data, len);
 
 		// Increase send transmission.
-		RTC::Transport::DataSent(len);
+		RTC::Transport::PacketSent(len);
+
+		return true;
 	}
 
 	void PlainTransport::RecvStreamClosed(uint32_t ssrc)
@@ -938,27 +925,38 @@ namespace RTC
 		}
 	}
 
-	inline void PlainTransport::OnPacketReceived(RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
+	void PlainTransport::OnPacketReceived(
+	  const RTC::TransportTuple* tuple,
+	  const uint8_t* data,
+	  size_t len,
+	  size_t bufferLen,
+	  int64_t receivedAtUs)
 	{
 		MS_TRACE();
-
-		// Increase receive transmission.
-		RTC::Transport::DataReceived(len);
 
 		// Check if it's RTCP.
 		if (RTC::RTCP::Packet::IsRtcp(data, len))
 		{
-			OnRtcpDataReceived(tuple, data, len);
+			// Increase receive transmission.
+			RTC::Transport::PacketReceived(len);
+
+			OnRtcpDataReceived(tuple, data, len, receivedAtUs);
 		}
 		// Check if it's RTP.
-		else if (RTC::RtpPacket::IsRtp(data, len))
+		else if (RTC::RTP::Packet::IsRtp(data, len))
 		{
-			OnRtpDataReceived(tuple, data, len);
+			// Increase receive transmission.
+			RTC::Transport::PacketReceived(len);
+
+			OnRtpDataReceived(tuple, data, len, bufferLen, receivedAtUs);
 		}
 		// Check if it's SCTP.
-		else if (RTC::SctpAssociation::IsSctp(data, len))
+		else if (RTC::SCTP::Packet::IsSctp(data, len))
 		{
-			OnSctpDataReceived(tuple, data, len);
+			// Increase receive transmission.
+			RTC::Transport::PacketReceived(len);
+
+			OnSctpDataReceived(tuple, data, len, receivedAtUs);
 		}
 		else
 		{
@@ -966,20 +964,54 @@ namespace RTC
 		}
 	}
 
-	inline void PlainTransport::OnRtpDataReceived(
-	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
+	void PlainTransport::OnRtpDataReceived(
+	  const RTC::TransportTuple* tuple,
+	  const uint8_t* data,
+	  size_t len,
+	  size_t bufferLen,
+	  int64_t receivedAtUs)
 	{
 		MS_TRACE();
+
+		if (len > RTC::Consts::IncomingRtpPacketMaxSize)
+		{
+			MS_WARN_TAG(
+			  rtp,
+			  "ignoring RTP packet exceeding maximum size [len:%zu, max len:%zu]",
+			  len,
+			  RTC::Consts::IncomingRtpPacketMaxSize);
+
+			return;
+		}
 
 		if (HasSrtp() && !IsSrtpReady())
 		{
 			return;
 		}
 
-		// Decrypt the SRTP packet.
-		if (HasSrtp() && !this->srtpRecvSession->DecryptSrtp(const_cast<uint8_t*>(data), &len))
+		// Verify the origin of the packet before decrypting it, so that a packet
+		// coming from elsewhere never touches the SRTP state. A packet that may set
+		// the RTP tuple in comedia mode is the exception. It must be decrypted
+		// first, so that only an authenticated packet sets the tuple.
+		if (this->tuple && !this->tuple->Compare(tuple))
 		{
-			RTC::RtpPacket* packet = RTC::RtpPacket::Parse(data, len);
+			MS_DEBUG_TAG(rtp, "ignoring RTP packet from unknown IP:port");
+
+			return;
+		}
+
+		if (!this->tuple && !this->comedia)
+		{
+			MS_DEBUG_TAG(rtp, "ignoring RTP packet while not connected");
+
+			return;
+		}
+
+		// Decrypt the SRTP packet.
+		if (HasSrtp() && !this->srtpRecvSession->DecryptSrtp(const_cast<uint8_t*>(data), std::addressof(len)))
+		{
+			const std::unique_ptr<const RTC::RTP::Packet> packet{ RTC::RTP::Packet::Parse(
+				data, len, bufferLen) };
 
 			if (!packet)
 			{
@@ -994,13 +1026,13 @@ namespace RTC
 				  packet->GetPayloadType(),
 				  packet->GetSequenceNumber());
 
-				delete packet;
+				RTC::Transport::ReceiveRtpPacketFailedDecryption(packet.get());
 			}
 
 			return;
 		}
 
-		RTC::RtpPacket* packet = RTC::RtpPacket::Parse(data, len);
+		const std::unique_ptr<RTC::RTP::Packet> packet{ RTC::RTP::Packet::Parse(data, len, bufferLen) };
 
 		if (!packet)
 		{
@@ -1009,61 +1041,114 @@ namespace RTC
 			return;
 		}
 
-		// If we don't have a RTP tuple yet, check whether comedia mode is set.
-		if (!this->tuple)
+		// If not connected yet, comedia mode is set (checked above), so set the RTP
+		// tuple and connect. `IsConnected()` is true once `this->tuple` is set.
+		if (!IsConnected())
 		{
-			if (!this->comedia)
-			{
-				MS_DEBUG_TAG(rtp, "ignoring RTP packet while not connected");
-
-				// Remove this SSRC.
-				RecvStreamClosed(packet->GetSsrc());
-
-				delete packet;
-
-				return;
-			}
-
 			MS_DEBUG_TAG(rtp, "setting RTP tuple (comedia mode enabled)");
 
-			auto wasConnected = IsConnected();
+			this->tuple = std::make_unique<RTC::TransportTuple>(
+			  tuple, "tuple-rtp-" + Utils::Crypto::GetRandomString(8));
 
-			this->tuple = new RTC::TransportTuple(tuple);
+			EmitTuple();
 
-			if (!this->listenInfo.announcedAddress.empty())
-			{
-				this->tuple->SetLocalAnnouncedAddress(this->listenInfo.announcedAddress);
-			}
-
-			// If not yet connected do it now.
-			if (!wasConnected)
-			{
-				// Notify the Node PlainTransport.
-				EmitTuple();
-
-				RTC::Transport::Connected();
-			}
+			RTC::Transport::Connected();
 		}
-		// Otherwise, if RTP tuple is set, verify that it matches the origin
-		// of the packet.
-		else if (!this->tuple->Compare(tuple))
+
+		// Pass the packet to the parent transport.
+		RTC::Transport::ReceiveRtpPacket(packet.get(), receivedAtUs);
+	}
+
+	void PlainTransport::OnRtcpDataReceived(
+	  const RTC::TransportTuple* tuple, const uint8_t* data, size_t len, int64_t receivedAtUs)
+	{
+		MS_TRACE();
+
+		if (len > RTC::Consts::IncomingRtcpPacketMaxSize)
 		{
-			MS_DEBUG_TAG(rtp, "ignoring RTP packet from unknown IP:port");
-
-			// Remove this SSRC.
-			RecvStreamClosed(packet->GetSsrc());
-
-			delete packet;
+			MS_WARN_TAG(
+			  rtcp,
+			  "ignoring RTCP packet exceeding maximum size [len:%zu, max len:%zu]",
+			  len,
+			  RTC::Consts::IncomingRtcpPacketMaxSize);
 
 			return;
 		}
 
+		if (HasSrtp() && !IsSrtpReady())
+		{
+			return;
+		}
+
+		// RTCP comes from the RTP tuple with RTCP-mux and from the RTCP tuple
+		// otherwise.
+		const auto& rtcpOriginTuple = this->rtcpUdpSocket ? this->rtcpTuple : this->tuple;
+
+		// Verify the origin of the packet before decrypting it, as done for RTP. A
+		// packet that may set the tuple in comedia mode is the exception. It must be
+		// decrypted first, so that only an authenticated packet sets the tuple.
+		if (rtcpOriginTuple && !rtcpOriginTuple->Compare(tuple))
+		{
+			MS_DEBUG_TAG(rtcp, "ignoring RTCP packet from unknown IP:port");
+
+			return;
+		}
+
+		if (!rtcpOriginTuple && !this->comedia)
+		{
+			MS_DEBUG_TAG(rtcp, "ignoring RTCP packet while not connected");
+
+			return;
+		}
+
+		// Decrypt the SRTCP packet.
+		if (HasSrtp() && !this->srtpRecvSession->DecryptSrtcp(const_cast<uint8_t*>(data), std::addressof(len)))
+		{
+			return;
+		}
+
+		const std::unique_ptr<RTC::RTCP::CompoundPacket> compoundPacket{ RTC::RTCP::CompoundPacket::Parse(
+			data, len) };
+
+		if (!compoundPacket)
+		{
+			MS_WARN_TAG(rtcp, "received data is not a valid RTCP compound or single packet");
+
+			return;
+		}
+
+		// If RTCP-mux is set and not connected yet, comedia mode is set (checked
+		// above), so set the RTP tuple and connect. `IsConnected()` is true once
+		// `this->tuple` is set.
+		if (!this->rtcpUdpSocket && !IsConnected())
+		{
+			MS_DEBUG_TAG(rtp, "setting RTP tuple (comedia mode enabled)");
+
+			this->tuple = std::make_unique<RTC::TransportTuple>(
+			  tuple, "tuple-rtp-" + Utils::Crypto::GetRandomString(8));
+
+			EmitTuple();
+
+			RTC::Transport::Connected();
+		}
+		// Otherwise, if RTCP-mux is unset and we don't have a RTCP tuple yet,
+		// comedia mode is set (checked above), so set it.
+		else if (this->rtcpUdpSocket && !this->rtcpTuple)
+		{
+			MS_DEBUG_TAG(rtcp, "setting RTCP tuple (comedia mode enabled)");
+
+			this->rtcpTuple = std::make_unique<RTC::TransportTuple>(
+			  tuple, "tuple-rtcp-" + Utils::Crypto::GetRandomString(8));
+
+			EmitRtcpTuple();
+		}
+
 		// Pass the packet to the parent transport.
-		RTC::Transport::ReceiveRtpPacket(packet);
+		RTC::Transport::ReceiveRtcpCompoundPacket(compoundPacket.get(), receivedAtUs);
 	}
 
-	inline void PlainTransport::OnRtcpDataReceived(
-	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
+	void PlainTransport::OnSctpDataReceived(
+	  const RTC::TransportTuple* tuple, const uint8_t* data, size_t len, int64_t receivedAtUs)
 	{
 		MS_TRACE();
 
@@ -1072,101 +1157,10 @@ namespace RTC
 			return;
 		}
 
-		// Decrypt the SRTCP packet.
-		if (HasSrtp() && !this->srtpRecvSession->DecryptSrtcp(const_cast<uint8_t*>(data), &len))
-		{
-			return;
-		}
-
-		// If we don't have a RTP tuple yet, check whether RTCP-mux and comedia
-		// mode are set.
-		if (this->rtcpMux && !this->tuple)
-		{
-			if (!this->comedia)
-			{
-				MS_DEBUG_TAG(rtcp, "ignoring RTCP packet while not connected");
-
-				return;
-			}
-
-			MS_DEBUG_TAG(rtp, "setting RTP tuple (comedia mode enabled)");
-
-			auto wasConnected = IsConnected();
-
-			this->tuple = new RTC::TransportTuple(tuple);
-
-			if (!this->listenInfo.announcedAddress.empty())
-			{
-				this->tuple->SetLocalAnnouncedAddress(this->listenInfo.announcedAddress);
-			}
-
-			// If not yet connected do it now.
-			if (!wasConnected)
-			{
-				// Notify the Node PlainTransport.
-				EmitTuple();
-
-				RTC::Transport::Connected();
-			}
-		}
-		// Otherwise, if RTCP-mux is unset and RTCP tuple is unset, set it if we
-		// are in comedia mode.
-		else if (!this->rtcpMux && !this->rtcpTuple)
-		{
-			if (!this->comedia)
-			{
-				MS_DEBUG_TAG(rtcp, "ignoring RTCP packet while not connected");
-
-				return;
-			}
-
-			MS_DEBUG_TAG(rtcp, "setting RTCP tuple (comedia mode enabled)");
-
-			this->rtcpTuple = new RTC::TransportTuple(tuple);
-
-			if (!this->rtcpListenInfo.announcedAddress.empty())
-			{
-				this->rtcpTuple->SetLocalAnnouncedAddress(this->rtcpListenInfo.announcedAddress);
-			}
-
-			// Notify the Node PlainTransport.
-			EmitRtcpTuple();
-		}
-		// If RTCP-mux verify that the packet's tuple matches our RTP tuple.
-		else if (this->rtcpMux && !this->tuple->Compare(tuple))
-		{
-			MS_DEBUG_TAG(rtcp, "ignoring RTCP packet from unknown IP:port");
-
-			return;
-		}
-		// If no RTCP-mux verify that the packet's tuple matches our RTCP tuple.
-		else if (!this->rtcpMux && !this->rtcpTuple->Compare(tuple))
-		{
-			MS_DEBUG_TAG(rtcp, "ignoring RTCP packet from unknown IP:port");
-
-			return;
-		}
-
-		RTC::RTCP::Packet* packet = RTC::RTCP::Packet::Parse(data, len);
-
-		if (!packet)
-		{
-			MS_WARN_TAG(rtcp, "received data is not a valid RTCP compound or single packet");
-
-			return;
-		}
-
-		// Pass the packet to the parent transport.
-		RTC::Transport::ReceiveRtcpPacket(packet);
-	}
-
-	inline void PlainTransport::OnSctpDataReceived(
-	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
-	{
-		MS_TRACE();
-
-		// If we don't have a RTP tuple yet, check whether comedia mode is set.
-		if (!this->tuple)
+		// If not connected yet, check whether comedia mode is set, and if so set
+		// the RTP tuple and connect. `IsConnected()` is true once `this->tuple` is
+		// set.
+		if (!IsConnected())
 		{
 			if (!this->comedia)
 			{
@@ -1177,27 +1171,16 @@ namespace RTC
 
 			MS_DEBUG_TAG(sctp, "setting RTP/SCTP tuple (comedia mode enabled)");
 
-			auto wasConnected = IsConnected();
+			this->tuple = std::make_unique<RTC::TransportTuple>(
+			  tuple, "tuple-rtp-" + Utils::Crypto::GetRandomString(8));
 
-			this->tuple = new RTC::TransportTuple(tuple);
+			EmitTuple();
 
-			if (!this->listenInfo.announcedAddress.empty())
-			{
-				this->tuple->SetLocalAnnouncedAddress(this->listenInfo.announcedAddress);
-			}
-
-			// If not yet connected do it now.
-			if (!wasConnected)
-			{
-				// Notify the Node PlainTransport.
-				EmitTuple();
-
-				RTC::Transport::Connected();
-			}
+			RTC::Transport::Connected();
 		}
 		// Otherwise, if RTP tuple is set, verify that it matches the origin
 		// of the packet.
-		if (!this->tuple->Compare(tuple))
+		else if (!this->tuple->Compare(tuple))
 		{
 			MS_DEBUG_TAG(sctp, "ignoring SCTP packet from unknown IP:port");
 
@@ -1205,42 +1188,45 @@ namespace RTC
 		}
 
 		// Pass it to the parent transport.
-		RTC::Transport::ReceiveSctpData(data, len);
+		RTC::Transport::ReceiveSctpData(data, len, receivedAtUs);
 	}
 
-	inline void PlainTransport::EmitTuple() const
-	{
-		auto tuple        = this->tuple->FillBuffer(this->shared->channelNotifier->GetBufferBuilder());
-		auto notification = FBS::PlainTransport::CreateTupleNotification(
-		  this->shared->channelNotifier->GetBufferBuilder(), tuple);
-
-		this->shared->channelNotifier->Emit(
-		  this->id,
-		  FBS::Notification::Event::PLAINTRANSPORT_TUPLE,
-		  FBS::Notification::Body::PlainTransport_TupleNotification,
-		  notification);
-	}
-
-	inline void PlainTransport::EmitRtcpTuple() const
-	{
-		auto rtcpTuple = this->rtcpTuple->FillBuffer(this->shared->channelNotifier->GetBufferBuilder());
-		auto notification = FBS::PlainTransport::CreateRtcpTupleNotification(
-		  this->shared->channelNotifier->GetBufferBuilder(), rtcpTuple);
-
-		this->shared->channelNotifier->Emit(
-		  this->id,
-		  FBS::Notification::Event::PLAINTRANSPORT_RTCP_TUPLE,
-		  FBS::Notification::Body::PlainTransport_RtcpTupleNotification,
-		  notification);
-	}
-
-	inline void PlainTransport::OnUdpSocketPacketReceived(
-	  RTC::UdpSocket* socket, const uint8_t* data, size_t len, const struct sockaddr* remoteAddr)
+	void PlainTransport::EmitTuple() const
 	{
 		MS_TRACE();
 
-		RTC::TransportTuple tuple(socket, remoteAddr);
+		const auto tuple =
+		  this->tuple->FillBuffer(this->shared->GetChannelNotifier()->GetBufferBuilder());
+		const auto notification = FBS::RTC::CreatePlainTransportTupleNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(), tuple);
 
-		OnPacketReceived(&tuple, data, len);
+		this->shared->GetChannelNotifier()->Emit(this->id, notification);
+	}
+
+	void PlainTransport::EmitRtcpTuple() const
+	{
+		MS_TRACE();
+
+		const auto rtcpTuple =
+		  this->rtcpTuple->FillBuffer(this->shared->GetChannelNotifier()->GetBufferBuilder());
+		const auto notification = FBS::RTC::CreatePlainTransportRtcpTupleNotification(
+		  this->shared->GetChannelNotifier()->GetBufferBuilder(), rtcpTuple);
+
+		this->shared->GetChannelNotifier()->Emit(this->id, notification);
+	}
+
+	void PlainTransport::OnUdpSocketPacketReceived(
+	  RTC::UdpSocket* socket,
+	  const uint8_t* data,
+	  size_t len,
+	  size_t bufferLen,
+	  const sockaddr* remoteAddr,
+	  int64_t receivedAtUs)
+	{
+		MS_TRACE();
+
+		const RTC::TransportTuple tuple(socket, remoteAddr);
+
+		OnPacketReceived(std::addressof(tuple), data, len, bufferLen, receivedAtUs);
 	}
 } // namespace RTC

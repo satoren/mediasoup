@@ -1,3 +1,5 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
 import { EventEmitter, once } from 'node:events';
 
 type Events = Record<string, any[]>;
@@ -105,7 +107,13 @@ export class EnhancedEventEmitter<
 	override removeAllListeners<K extends keyof E2 & string>(
 		eventName?: K
 	): this {
-		super.removeAllListeners(eventName);
+		// NOTE: The parent only removes the listeners of all events if called
+		// without arguments, not if called with `undefined`.
+		if (eventName === undefined) {
+			super.removeAllListeners();
+		} else {
+			super.removeAllListeners(eventName);
+		}
 
 		return this;
 	}
@@ -114,13 +122,15 @@ export class EnhancedEventEmitter<
 		return super.listenerCount(eventName);
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
-	override listeners<K extends keyof E2 & string>(eventName: K): Function[] {
+	override listeners<K extends keyof E2 & string>(
+		eventName: K
+	): ((...args: any[]) => void)[] {
 		return super.listeners(eventName);
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
-	override rawListeners<K extends keyof E2 & string>(eventName: K): Function[] {
+	override rawListeners<K extends keyof E2 & string>(
+		eventName: K
+	): ((...args: any[]) => void)[] {
 		return super.rawListeners(eventName);
 	}
 }

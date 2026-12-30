@@ -2,15 +2,16 @@
 #define MS_RTC_TCP_SERVER_HPP
 
 #include "common.hpp"
-#include "RTC/TcpConnection.hpp"
-#include "RTC/Transport.hpp"
 #include "handles/TcpConnectionHandle.hpp"
 #include "handles/TcpServerHandle.hpp"
+#include "RTC/PortManager.hpp"
+#include "RTC/TcpConnection.hpp"
+#include "RTC/TransportTypes.hpp"
 #include <string>
 
 namespace RTC
 {
-	class TcpServer : public ::TcpServerHandle
+	class TcpServer : public TcpServerHandle
 	{
 	public:
 		class Listener
@@ -27,30 +28,51 @@ namespace RTC
 		TcpServer(
 		  Listener* listener,
 		  RTC::TcpConnection::Listener* connListener,
+		  SharedInterface* shared,
 		  std::string& ip,
+		  const std::string& announcedAddress,
 		  uint16_t port,
-		  RTC::Transport::SocketFlags& flags);
+		  const RTC::TransportTypes::SocketFlags& flags,
+		  int64_t validationTimeoutMs);
+
 		TcpServer(
 		  Listener* listener,
 		  RTC::TcpConnection::Listener* connListener,
+		  SharedInterface* shared,
 		  std::string& ip,
+		  const std::string& announcedAddress,
 		  uint16_t minPort,
 		  uint16_t maxPort,
-		  RTC::Transport::SocketFlags& flags,
-		  uint64_t& portRangeHash);
+		  const RTC::TransportTypes::SocketFlags& flags,
+		  int64_t validationTimeoutMs,
+		  RTC::PortManager::PortRangeKey& portRangeKey);
+
 		~TcpServer() override;
 
-		/* Pure virtual methods inherited from ::TcpServerHandle. */
+		const std::string& GetAnnouncedAddress() const
+		{
+			return this->announcedAddress;
+		}
+
 	public:
+		// Pure virtual methods inherited from TcpServerHandle.
+
 		void UserOnTcpConnectionAlloc() override;
-		void UserOnTcpConnectionClosed(::TcpConnectionHandle* connection) override;
+
+		void UserOnTcpConnectionClosed(TcpConnectionHandle* connection) override;
 
 	private:
-		// Passed by argument.
-		Listener* listener{ nullptr };
-		RTC::TcpConnection::Listener* connListener{ nullptr };
-		bool fixedPort{ false };
-		uint64_t portRangeHash{ 0u };
+		Listener* const listener;
+		RTC::TcpConnection::Listener* const connListener;
+		SharedInterface* const shared;
+		const std::string announcedAddress;
+		/**
+		 * Time given to each accepted connection to be validated before it is
+		 * closed. If 0, connections are never closed for not being validated.
+		 */
+		const int64_t validationTimeoutMs;
+		const bool fixedPort;
+		const RTC::PortManager::PortRangeKey portRangeKey;
 	};
 } // namespace RTC
 

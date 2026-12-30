@@ -2,8 +2,8 @@
 #define MS_RTC_SCTP_INIT_CHUNK_HPP
 
 #include "common.hpp"
+#include "RTC/SCTP/packet/chunks/AnyInitChunk.hpp"
 #include "Utils.hpp"
-#include "RTC/SCTP/packet/Chunk.hpp"
 
 namespace RTC
 {
@@ -32,7 +32,7 @@ namespace RTC
 		 * \                                                               \
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
-		 * - Chunk Type (8 bits): 1.
+		 * - Chunk type (8 bits): 1.
 		 * - Flags (8 bits): All set to 0.
 		 * - Initiate Tag (32 bits): The receiver of the INIT chunk (the responding
 		 *   end) records the value of the Initiate Tag parameter. This value MUST
@@ -51,7 +51,7 @@ namespace RTC
 		 * - Initial TSN (I-TSN) (32 bits): Defines the TSN that the sender of the
 		 *   INIT chunk will use initially.
 		 *
-		 * Variable-Length Parameters:
+		 * Variable-length Parameters:
 		 * - IPv4 Address (5), optional.
 		 * - IPv6 Address (6), optional.
 		 * - Cookie Preservative (9), optional.
@@ -62,91 +62,93 @@ namespace RTC
 		 * - Supported Address Types (12), optional.
 		 */
 
-		// Forward declaration.
-		class Packet;
-
-		class InitChunk : public Chunk
+		class InitChunk : public AnyInitChunk
 		{
-			// We need that Packet calls protected and private methods in this class.
+			// We need that `Packet` calls protected and private methods in this class.
 			friend class Packet;
 
 		public:
-			static const size_t InitChunkHeaderLength{ 20 };
+			static constexpr size_t InitChunkHeaderLength{ 20 };
 
 		public:
 			/**
-			 * Parse a InitChunk.
+			 * Parse an `InitChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Chunk.
+			 * - `bufferLength` may exceed the exact length of the chunk.
 			 */
 			static InitChunk* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a InitChunk.
+			 * Create an `InitChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Chunk real length.
+			 * - `bufferLength` could be greater than the chunk real length.
 			 */
 			static InitChunk* Factory(uint8_t* buffer, size_t bufferLength);
 
 		private:
 			/**
-			 * Parse a InitChunk.
+			 * Parse an `InitChunk`.
 			 *
 			 * @remarks
-			 * To be used only by `Packet::Parse()`.
+			 * - To be used only by `Packet::Parse()`.
 			 */
 			static InitChunk* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			InitChunk(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~InitChunk() override;
+			~InitChunk() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual InitChunk* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			InitChunk* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			virtual bool CanHaveParameters() const final
+			bool CanHaveParameters() const final
 			{
 				return true;
 			}
 
-			uint32_t GetInitiateTag() const
+			bool CanHaveErrorCauses() const final
+			{
+				return false;
+			}
+
+			uint32_t GetInitiateTag() const final
 			{
 				return Utils::Byte::Get4Bytes(GetBuffer(), 4);
 			}
 
 			void SetInitiateTag(uint32_t value);
 
-			uint32_t GetAdvertisedReceiverWindowCredit() const
+			uint32_t GetAdvertisedReceiverWindowCredit() const final
 			{
 				return Utils::Byte::Get4Bytes(GetBuffer(), 8);
 			}
 
 			void SetAdvertisedReceiverWindowCredit(uint32_t value);
 
-			uint16_t GetNumberOfOutboundStreams() const
+			uint16_t GetNumberOfOutboundStreams() const final
 			{
 				return Utils::Byte::Get2Bytes(GetBuffer(), 12);
 			}
 
 			void SetNumberOfOutboundStreams(uint16_t value);
 
-			uint16_t GetNumberOfInboundStreams() const
+			uint16_t GetNumberOfInboundStreams() const final
 			{
 				return Utils::Byte::Get2Bytes(GetBuffer(), 14);
 			}
 
 			void SetNumberOfInboundStreams(uint16_t value);
 
-			uint32_t GetInitialTsn() const
+			uint32_t GetInitialTsn() const final
 			{
 				return Utils::Byte::Get4Bytes(GetBuffer(), 16);
 			}
@@ -154,15 +156,15 @@ namespace RTC
 			void SetInitialTsn(uint32_t value);
 
 		protected:
-			virtual InitChunk* SoftClone(const uint8_t* buffer) const final override;
+			InitChunk* SoftClone(const uint8_t* buffer) const final;
 
 			/**
-			 * We don't really need to override this method since this Chunk doesn't
+			 * We don't really need to override this method since this chunk doesn't
 			 * have variable-length value (despite the fixed header doesn't have
-			 * default length). Optional/Variable-Length Parameters and/or Error
-			 * Causes don't account here.
+			 * default length). Optional/variable-length parameters and/or error
+			 * causes don't account here.
 			 */
-			virtual size_t GetHeaderLength() const override final
+			size_t GetHeaderLength() const final
 			{
 				return InitChunk::InitChunkHeaderLength;
 			}

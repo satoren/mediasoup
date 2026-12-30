@@ -1,16 +1,20 @@
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
+import type { Channel } from './Channel';
 import type {
 	RtpObserverEvents,
 	RtpObserverObserver,
 } from './RtpObserverTypes';
-import type { Channel } from './Channel';
 import type { RouterInternal } from './Router';
 import type { Producer } from './ProducerTypes';
+import { NotFoundError } from './errors';
 import type { AppData } from './types';
-import * as FbsRequest from './fbs/request';
-import * as FbsRouter from './fbs/router';
-import * as FbsRtpObserver from './fbs/rtp-observer';
+import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
+import { RouterCloseRtpObserverRequestT as FbsRouterCloseRtpObserverRequestT } from './fbs/rtc/router-close-rtp-observer-request';
+import { RtpObserverAddProducerRequestT as FbsRtpObserverAddProducerRequestT } from './fbs/rtc/rtp-observer-add-producer-request';
+import { RtpObserverPauseRequest as FbsRtpObserverPauseRequest } from './fbs/rtc/rtp-observer-pause-request';
+import { RtpObserverRemoveProducerRequestT as FbsRtpObserverRemoveProducerRequestT } from './fbs/rtc/rtp-observer-remove-producer-request';
+import { RtpObserverResumeRequest as FbsRtpObserverResumeRequest } from './fbs/rtc/rtp-observer-resume-request';
 
 export type RtpObserverConstructorOptions<RtpObserverAppData> = {
 	internal: RtpObserverObserverInternal;
@@ -110,14 +114,13 @@ export abstract class RtpObserverImpl<
 		this.channel.removeAllListeners(this.internal.rtpObserverId);
 
 		/* Build Request. */
-		const requestOffset = new FbsRouter.CloseRtpObserverRequestT(
+		const requestOffset = new FbsRouterCloseRtpObserverRequestT(
 			this.internal.rtpObserverId
 		).pack(this.channel.bufferBuilder);
 
 		this.channel
 			.request(
-				FbsRequest.Method.ROUTER_CLOSE_RTPOBSERVER,
-				FbsRequest.Body.Router_CloseRtpObserverRequest,
+				FbsChannelRequestBody.RouterCloseRtpObserver,
 				requestOffset,
 				this.internal.routerId
 			)
@@ -153,9 +156,10 @@ export abstract class RtpObserverImpl<
 		const wasPaused = this.#paused;
 
 		await this.channel.request(
-			FbsRequest.Method.RTPOBSERVER_PAUSE,
-			undefined,
-			undefined,
+			FbsChannelRequestBody.RtpObserverPause,
+			FbsRtpObserverPauseRequest.createRtpObserverPauseRequest(
+				this.channel.bufferBuilder
+			),
 			this.internal.rtpObserverId
 		);
 
@@ -173,9 +177,10 @@ export abstract class RtpObserverImpl<
 		const wasPaused = this.#paused;
 
 		await this.channel.request(
-			FbsRequest.Method.RTPOBSERVER_RESUME,
-			undefined,
-			undefined,
+			FbsChannelRequestBody.RtpObserverResume,
+			FbsRtpObserverResumeRequest.createRtpObserverResumeRequest(
+				this.channel.bufferBuilder
+			),
 			this.internal.rtpObserverId
 		);
 
@@ -193,16 +198,15 @@ export abstract class RtpObserverImpl<
 		const producer = this.getProducerById(producerId);
 
 		if (!producer) {
-			throw Error(`Producer with id "${producerId}" not found`);
+			throw new NotFoundError(`Producer with id "${producerId}" not found`);
 		}
 
-		const requestOffset = new FbsRtpObserver.AddProducerRequestT(
+		const requestOffset = new FbsRtpObserverAddProducerRequestT(
 			producerId
 		).pack(this.channel.bufferBuilder);
 
 		await this.channel.request(
-			FbsRequest.Method.RTPOBSERVER_ADD_PRODUCER,
-			FbsRequest.Body.RtpObserver_AddProducerRequest,
+			FbsChannelRequestBody.RtpObserverAddProducer,
 			requestOffset,
 			this.internal.rtpObserverId
 		);
@@ -217,16 +221,15 @@ export abstract class RtpObserverImpl<
 		const producer = this.getProducerById(producerId);
 
 		if (!producer) {
-			throw Error(`Producer with id "${producerId}" not found`);
+			throw new NotFoundError(`Producer with id "${producerId}" not found`);
 		}
 
-		const requestOffset = new FbsRtpObserver.RemoveProducerRequestT(
+		const requestOffset = new FbsRtpObserverRemoveProducerRequestT(
 			producerId
 		).pack(this.channel.bufferBuilder);
 
 		await this.channel.request(
-			FbsRequest.Method.RTPOBSERVER_REMOVE_PRODUCER,
-			FbsRequest.Body.RtpObserver_RemoveProducerRequest,
+			FbsChannelRequestBody.RtpObserverRemoveProducer,
 			requestOffset,
 			this.internal.rtpObserverId
 		);

@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
@@ -13,32 +14,21 @@ fn main() {
     let out_dir = env::var("OUT_DIR").unwrap();
 
     // Compile Rust flatbuffers
-    let flatbuffers_declarations = planus_translation::translate_files(
-        &fs::read_dir("fbs")
-            .expect("Failed to read `fbs` directory")
-            .filter_map(|maybe_entry| {
-                maybe_entry
-                    .map(|entry| {
-                        let path = entry.path();
-                        if path.extension() == Some("fbs".as_ref()) {
-                            Some(path)
-                        } else {
-                            None
-                        }
-                    })
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .expect("Failed to collect flatbuffers files"),
-    )
-    .expect("Failed to translate flatbuffers files");
+    let mut flatbuffers_files = Vec::new();
+
+    collect_flatbuffers_files(Path::new("fbs"), &mut flatbuffers_files);
+
+    let flatbuffers_declarations = planus_translation::translate_files(&flatbuffers_files)
+        .expect("Failed to translate flatbuffers files");
 
     fs::write(
         format!("{out_dir}/fbs.rs"),
-        planus_codegen::generate_rust(&flatbuffers_declarations)
+        // Do not format the generated code so that apps using mediasoup do not need `rustfmt`.
+        planus_codegen::generate_rust(&flatbuffers_declarations, false)
             .expect("Failed to generate Rust code from flatbuffers"),
     )
     .expect("Failed to write generated Rust flatbuffers into fbs.rs");
+
     if env::var("DOCS_RS").is_ok() {
         // Skip everything when building docs on docs.rs
         return;
@@ -64,6 +54,7 @@ fn main() {
         );
         println!("cargo:rustc-link-lib=static=stdc++");
     }
+
     #[cfg(any(
         target_os = "freebsd",
         target_os = "dragonfly",
@@ -85,6 +76,7 @@ fn main() {
         );
         println!("cargo:rustc-link-lib=static=c++");
     }
+
     #[cfg(target_os = "macos")]
     {
         let path = Command::new("xcrun")
@@ -144,7 +136,7 @@ fn main() {
         .env("MEDIASOUP_OUT_DIR", &mediasoup_out_dir)
         .env("MEDIASOUP_BUILDTYPE", build_type)
         // Force forward slashes on Windows too, otherwise Meson thinks path is not absolute 🤷
-        .env("MEDIASOUP_INSTALL_DIR", &out_dir.replace('\\', "/"))
+        .env("MEDIASOUP_INSTALL_DIR", out_dir.replace('\\', "/"))
         .spawn()
         .expect("Failed to start")
         .wait()
@@ -186,7 +178,42 @@ fn main() {
         println!("cargo:rustc-link-lib=user32");
     }
 
-    if env::var("KEEP_BUILD_ARTIFACTS") != Ok("1".to_string()) {
+    // Remove subprojects/.wraplock created by Meson's directory locking
+    // mechanism. It lives in the source tree and would cause `cargo package`
+    // verification to fail with "Source directory was modified by build.rs".
+    let wraplock = std::path::Path::new("subprojects/.wraplock");
+    if wraplock.exists() {
+        fs::remove_file(wraplock).expect("Failed to remove subprojects/.wraplock");
+    }
+
+    // Remove subprojects/packagecache folder created by Meson when downloading
+    // wrap dependencies. Same problem: it lives in the source tree and breaks
+    // `cargo publish` verification.
+    let packagecache = std::path::Path::new("subprojects/packagecache");
+    if packagecache.exists() {
+        fs::remove_dir_all(packagecache).expect("Failed to remove subprojects/packagecache");
+    }
+
+    // Detect whether this build is the verification step of `cargo publish` /
+    // `cargo package`. In that case Cargo unpacks the crate into
+    // `<workspace>/target/package/<name>-<version>/` and builds it there, so
+    // `CARGO_MANIFEST_DIR` points inside `target/package`. During that step the
+    // source tree must be left untouched, otherwise Cargo fails with "Source
+    // directory was modified by build.rs". Meson extracts the wrap subprojects
+    // into the source tree, so we must always clean them here regardless of
+    // `MEDIASOUP_LOCAL_DEV` (which a developer may have exported to speed up
+    // their regular local builds).
+    let is_publish_verification = env::var("CARGO_MANIFEST_DIR")
+        .map(|dir| dir.replace('\\', "/").contains("/target/package/"))
+        .unwrap_or(false);
+
+    // `MEDIASOUP_LOCAL_DEV` is considered enabled when set to any non-empty value
+    // (matching how npm-scripts.mjs treats it).
+    let is_local_dev = env::var("MEDIASOUP_LOCAL_DEV")
+        .map(|value| !value.is_empty())
+        .unwrap_or(false);
+
+    if is_publish_verification || !is_local_dev {
         // Clean
         if !Command::new(python)
             .arg("-m")
@@ -206,4 +233,19 @@ fn main() {
 
     println!("cargo:rustc-link-lib=static=mediasoup-worker");
     println!("cargo:rustc-link-search=native={out_dir}");
+}
+
+/// Collects the flatbuffers schemas in `dir` and its subdirectories.
+fn collect_flatbuffers_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("Failed to read flatbuffers directory") {
+        let path = entry
+            .expect("Failed to read flatbuffers directory entry")
+            .path();
+
+        if path.is_dir() {
+            collect_flatbuffers_files(&path, files);
+        } else if path.extension() == Some("fbs".as_ref()) {
+            files.push(path);
+        }
+    }
 }

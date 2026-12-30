@@ -3,40 +3,41 @@
 
 #include "RTC/SeqManager.hpp"
 #include "Logger.hpp"
-#include <iterator>
+#include "Utils.hpp"
+#include <iterator> // std::ranges::distance()
 
 namespace RTC
 {
 	template<typename T, uint8_t N>
 	bool SeqManager<T, N>::SeqLowerThan::operator()(T lhs, T rhs) const
 	{
-		return ((rhs > lhs) && (rhs - lhs <= MaxValue / 2)) ||
-		       ((lhs > rhs) && (lhs - rhs > MaxValue / 2));
+		MS_TRACE();
+
+		return Utils::Number::IsLowerThan<T, N>(lhs, rhs);
 	}
 
 	template<typename T, uint8_t N>
 	bool SeqManager<T, N>::SeqHigherThan::operator()(T lhs, T rhs) const
 	{
-		return ((lhs > rhs) && (lhs - rhs <= MaxValue / 2)) ||
-		       ((rhs > lhs) && (rhs - lhs > MaxValue / 2));
-	}
+		MS_TRACE();
 
-	template<typename T, uint8_t N>
-	const typename SeqManager<T, N>::SeqLowerThan SeqManager<T, N>::isSeqLowerThan{};
-
-	template<typename T, uint8_t N>
-	const typename SeqManager<T, N>::SeqHigherThan SeqManager<T, N>::isSeqHigherThan{};
-
-	template<typename T, uint8_t N>
-	bool SeqManager<T, N>::IsSeqLowerThan(T lhs, T rhs)
-	{
-		return isSeqLowerThan(lhs, rhs);
+		return Utils::Number::IsHigherThan<T, N>(lhs, rhs);
 	}
 
 	template<typename T, uint8_t N>
 	bool SeqManager<T, N>::IsSeqHigherThan(T lhs, T rhs)
 	{
-		return isSeqHigherThan(lhs, rhs);
+		MS_TRACE();
+
+		return Utils::Number::IsHigherThan<T, N>(lhs, rhs);
+	}
+
+	template<typename T, uint8_t N>
+	bool SeqManager<T, N>::IsSeqLowerThan(T lhs, T rhs)
+	{
+		MS_TRACE();
+
+		return Utils::Number::IsLowerThan<T, N>(lhs, rhs);
 	}
 
 	template<typename T, uint8_t N>
@@ -51,13 +52,15 @@ namespace RTC
 		MS_TRACE();
 
 		// Update base.
-		this->base = (this->maxOutput - input) & MaxValue;
+		this->base = SeqManager::Wrap(uint64_t{ this->maxOutput } - input);
 
-		// Update maxInput.
-		this->maxInput = input;
+		// Reset maxInput and maxForwarded to the new reference point.
+		this->maxInput     = input;
+		this->maxForwarded = input;
 
 		// Clear dropped set.
 		this->dropped.clear();
+		this->droppedStart = 0;
 	}
 
 	template<typename T, uint8_t N>
@@ -65,16 +68,28 @@ namespace RTC
 	{
 		MS_TRACE();
 
-		// Mark as dropped if 'input' is higher than anyone already processed.
+		// `input` is higher than any input seen, hence also higher than the highest
+		// forwarded one: make it the highest input and add it to `dropped`.
 		if (SeqManager<T, N>::IsSeqHigherThan(input, this->maxInput))
 		{
 			this->maxInput = input;
-			// Insert input in the last position.
-			// Explicitly indicate insert() to add the input at the end, which is
-			// more performant.
-			this->dropped.insert(this->dropped.end(), input);
 
+			// NOTE: Must clear before inserting, see `ClearDropped()`.
 			ClearDropped();
+			AddDropped(input);
+		}
+		// An out of order drop, account it only if it is higher than the highest
+		// forwarded input. Accounting a drop lower than an already forwarded input
+		// would move the output of the next inputs back, since every dropped input
+		// lowers the output of the inputs above it.
+		// NOTE: This check cannot replace the one above. `maxForwarded` may lag
+		// `maxInput` by more than half a cycle, and `IsSeqHigherThan()` would then
+		// not see `input` above it.
+		else if (SeqManager<T, N>::IsSeqHigherThan(input, this->maxForwarded))
+		{
+			// NOTE: Must clear before inserting, see `ClearDropped()`.
+			ClearDropped();
+			AddDropped(input);
 		}
 	}
 
@@ -86,17 +101,18 @@ namespace RTC
 		auto base = this->base;
 
 		// No dropped inputs to consider.
-		if (this->dropped.empty())
+		if (DroppedSize() == 0)
 		{
 			goto done;
 		}
 		// Dropped inputs present, cleanup and update base.
 		else
 		{
-			// Set 'maxInput' here if needed before calling ClearDropped().
-			if (this->started && IsSeqHigherThan(input, this->maxInput))
+			// Set `maxInput` and `maxForwarded` before clearing dropped inputs.
+			if (this->started && SeqManager<T, N>::IsSeqHigherThan(input, this->maxInput))
 			{
-				this->maxInput = input;
+				this->maxInput     = input;
+				this->maxForwarded = input;
 			}
 
 			ClearDropped();
@@ -105,54 +121,62 @@ namespace RTC
 		}
 
 		// No dropped inputs to consider after cleanup.
-		if (this->dropped.empty())
+		if (DroppedSize() == 0)
 		{
 			goto done;
 		}
-		// This input was dropped.
-		else if (this->dropped.find(input) != this->dropped.end())
-		{
-			MS_DEBUG_DEV("trying to send a dropped input");
-
-			return false;
-		}
-		// There are dropped inputs, calculate 'base' for this input.
 		else
 		{
-			auto droppedCount = this->dropped.size();
+			const SeqLowerThan seqLowerThan;
+			const auto droppedBegin = this->dropped.begin() + this->droppedStart;
+			const auto it =
+			  std::ranges::lower_bound(droppedBegin, this->dropped.end(), input, seqLowerThan);
 
-			// Get the first dropped input which is higher than or equal 'input'.
-			auto it = this->dropped.lower_bound(input);
+			if (it != this->dropped.end() && *it == input)
+			{
+				MS_DEBUG_DEV("trying to send a dropped input");
 
-			droppedCount -= std::distance(it, this->dropped.end());
-			base = (this->base - droppedCount) & MaxValue;
+				return false;
+			}
+
+			// There are dropped inputs, calculate `base` for this input.
+			const auto droppedCount = std::ranges::distance(droppedBegin, it);
+
+			base = SeqManager::Wrap(uint64_t{ this->base } - static_cast<uint64_t>(droppedCount));
 		}
 
 	done:
-		output = (input + base) & MaxValue;
+		output = SeqManager::Wrap(uint64_t{ input } + base);
 
 		if (!this->started)
 		{
-			this->started   = true;
-			this->maxInput  = input;
-			this->maxOutput = output;
+			this->started      = true;
+			this->maxInput     = input;
+			this->maxForwarded = input;
+			this->maxOutput    = output;
 		}
 		else
 		{
 			// New input is higher than the maximum seen.
-			if (IsSeqHigherThan(input, this->maxInput))
+			if (SeqManager<T, N>::IsSeqHigherThan(input, this->maxInput))
 			{
-				this->maxInput = input;
+				this->maxInput     = input;
+				this->maxForwarded = input;
+			}
+			// New input is the highest forwarded one.
+			else if (SeqManager<T, N>::IsSeqHigherThan(input, this->maxForwarded))
+			{
+				this->maxForwarded = input;
 			}
 
 			// New output is higher than the maximum seen.
-			if (IsSeqHigherThan(output, this->maxOutput))
+			if (SeqManager<T, N>::IsSeqHigherThan(output, this->maxOutput))
 			{
 				this->maxOutput = output;
 			}
 		}
 
-		output = (output + this->initialOutput) & MaxValue;
+		output = SeqManager::Wrap(uint64_t{ output } + this->initialOutput);
 
 		return true;
 	}
@@ -160,55 +184,80 @@ namespace RTC
 	template<typename T, uint8_t N>
 	T SeqManager<T, N>::GetMaxInput() const
 	{
+		MS_TRACE();
+
 		return this->maxInput;
 	}
 
 	template<typename T, uint8_t N>
 	T SeqManager<T, N>::GetMaxOutput() const
 	{
-		return this->maxOutput;
+		MS_TRACE();
+
+		// `maxOutput` is stored in the offset-less space (as `base` and comparisons
+		// use it), so apply `initialOutput` here, just like `Input()` does before
+		// returning the output to the caller.
+		return SeqManager::Wrap(uint64_t{ this->maxOutput } + this->initialOutput);
 	}
 
-	/*
-	 * Delete droped inputs greater than maxInput, which belong to a previous
-	 * cycle.
-	 */
+	template<typename T, uint8_t N>
+	void SeqManager<T, N>::AddDropped(T input)
+	{
+		MS_TRACE();
+
+		const SeqLowerThan seqLowerThan;
+		const auto it = std::ranges::lower_bound(
+		  this->dropped.begin() + this->droppedStart, this->dropped.end(), input, seqLowerThan);
+
+		if (it == this->dropped.end() || *it != input)
+		{
+			this->dropped.insert(it, input);
+		}
+	}
+
 	template<typename T, uint8_t N>
 	void SeqManager<T, N>::ClearDropped()
 	{
 		MS_TRACE();
 
-		// Cleanup dropped values.
-		if (this->dropped.empty())
+		size_t removed{ 0 };
+
+		// Consume entries belonging to a previous cycle.
+		while (this->droppedStart < this->dropped.size() &&
+		       // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
+		       SeqManager<T, N>::IsSeqHigherThan(this->dropped[this->droppedStart], this->maxInput))
 		{
-			return;
+			++this->droppedStart;
+			++removed;
 		}
 
-		const size_t previousDroppedSize = this->dropped.size();
-
-		for (auto it = this->dropped.begin(); it != this->dropped.end();)
+		if (removed != 0)
 		{
-			auto value = *it;
-
-			if (isSeqHigherThan(value, this->maxInput))
-			{
-				it = this->dropped.erase(it);
-			}
-			else
-			{
-				break;
-			}
+			// Adapt base.
+			this->base = SeqManager::Wrap(uint64_t{ this->base } - removed);
 		}
 
-		// Adapt base.
-		this->base = (this->base - (previousDroppedSize - this->dropped.size())) & MaxValue;
+		// Erase the consumed prefix once it is at least as large as the pending
+		// range, hence at most half a sequence cycle.
+		if (this->droppedStart != 0 && this->droppedStart >= DroppedSize())
+		{
+			this->dropped.erase(this->dropped.begin(), this->dropped.begin() + this->droppedStart);
+
+			this->droppedStart = 0;
+		}
+	}
+
+	template<typename T, uint8_t N>
+	size_t SeqManager<T, N>::DroppedSize() const
+	{
+		MS_TRACE();
+
+		return this->dropped.size() - this->droppedStart;
 	}
 
 	// Explicit instantiation to have all SeqManager definitions in this file.
-	template class SeqManager<uint8_t>;
-	template class SeqManager<uint8_t, 3>; // For testing.
-	template class SeqManager<uint16_t>;
+	template class SeqManager<uint8_t>;      // For codecs.
+	template class SeqManager<uint8_t, 3>;   // For testing.
+	template class SeqManager<uint16_t>;     // For RTP sequence numbers.
 	template class SeqManager<uint16_t, 15>; // For PictureID (15 bits).
-	template class SeqManager<uint32_t>;
-
 } // namespace RTC

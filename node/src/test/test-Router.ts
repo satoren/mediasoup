@@ -1,17 +1,18 @@
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { WorkerImpl } from '../Worker';
+import { UnsupportedError, WorkerClosedError, NotFoundError } from '../errors';
 import type { WorkerEvents, RouterEvents } from '../types';
-import { InvalidStateError } from '../errors';
 import * as utils from '../utils';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RtpCodecCapability[];
+	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
+	unsupportedMediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
 	worker?: mediasoup.types.Worker;
 };
 
 const ctx: TestContext = {
-	mediaCodecs: utils.deepFreeze<mediasoup.types.RtpCodecCapability[]>([
+	mediaCodecs: utils.deepFreeze<mediasoup.types.RouterRtpCodecCapability[]>([
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -37,6 +38,21 @@ const ctx: TestContext = {
 				'profile-level-id': '4d0032',
 			},
 			rtcpFeedback: [], // Will be ignored.
+		},
+	]),
+	unsupportedMediaCodecs: utils.deepFreeze<
+		mediasoup.types.RouterRtpCodecCapability[]
+	>([
+		{
+			kind: 'audio',
+			mimeType: 'audio/x-aiff',
+			clockRate: 8000,
+			channels: 1,
+		},
+		{
+			kind: 'video',
+			mimeType: 'video/3gpp',
+			clockRate: 90000,
 		},
 	]),
 };
@@ -69,6 +85,8 @@ test('worker.createRouter() succeeds', async () => {
 	expect(router.closed).toBe(false);
 	expect(typeof router.rtpCapabilities).toBe('object');
 	expect(Array.isArray(router.rtpCapabilities.codecs)).toBe(true);
+	// 3 codecs + 2 RTX codecs.
+	expect(router.rtpCapabilities.codecs?.length).toBe(5);
 	expect(Array.isArray(router.rtpCapabilities.headerExtensions)).toBe(true);
 	expect(router.appData).toEqual({ foo: 123 });
 
@@ -76,8 +94,8 @@ test('worker.createRouter() succeeds', async () => {
 
 	await expect(ctx.worker!.dump()).resolves.toMatchObject({
 		pid: ctx.worker!.pid,
-		webRtcServerIds: [],
 		routerIds: [router.id],
+		webRtcServerIds: [],
 		channelMessageHandlers: {
 			channelRequestHandlers: [router.id],
 			channelNotificationHandlers: [],
@@ -106,6 +124,12 @@ test('worker.createRouter() succeeds', async () => {
 	expect((ctx.worker! as WorkerImpl).routersForTesting.size).toBe(0);
 }, 2000);
 
+test('worker.createRouter() with invalid codecs rejects with UnsupportedError', async () => {
+	await expect(
+		ctx.worker!.createRouter({ mediaCodecs: ctx.unsupportedMediaCodecs })
+	).rejects.toThrow(UnsupportedError);
+}, 2000);
+
 test('worker.createRouter() with wrong arguments rejects with TypeError', async () => {
 	// @ts-expect-error --- Testing purposes.
 	await expect(ctx.worker!.createRouter({ mediaCodecs: {} })).rejects.toThrow(
@@ -118,12 +142,48 @@ test('worker.createRouter() with wrong arguments rejects with TypeError', async 
 	).rejects.toThrow(TypeError);
 }, 2000);
 
-test('worker.createRouter() rejects with InvalidStateError if Worker is closed', async () => {
+test('worker.createRouter() rejects with WorkerClosedError if Worker is closed', async () => {
 	ctx.worker!.close();
 
 	await expect(
 		ctx.worker!.createRouter({ mediaCodecs: ctx.mediaCodecs })
-	).rejects.toThrow(InvalidStateError);
+	).rejects.toThrow(WorkerClosedError);
+}, 2000);
+
+test('router.rtpCapabilities getter returns cloned RTP capabilities', async () => {
+	const router = await ctx.worker!.createRouter({
+		mediaCodecs: ctx.mediaCodecs,
+	});
+
+	const originalRouterRtpCapabilities = router.rtpCapabilities;
+	const clonedOriginalRouterRtpCapabilities = utils.deepFreeze(
+		originalRouterRtpCapabilities
+	);
+
+	// Application attempts to modify router RTP capabilities, but it's modifying
+	// a returned clone of them.
+	router.rtpCapabilities.headerExtensions = [];
+
+	expect(router.rtpCapabilities).toEqual(clonedOriginalRouterRtpCapabilities);
+}, 2000);
+
+test('router.updateMediaCodecs() succeeds', async () => {
+	const router = await ctx.worker!.createRouter({
+		mediaCodecs: ctx.mediaCodecs,
+	});
+
+	expect(typeof router.rtpCapabilities).toBe('object');
+	expect(Array.isArray(router.rtpCapabilities.codecs)).toBe(true);
+	// 3 codecs + 2 RTX codecs.
+	expect(router.rtpCapabilities.codecs?.length).toBe(5);
+	expect(Array.isArray(router.rtpCapabilities.headerExtensions)).toBe(true);
+
+	router.updateMediaCodecs([]);
+
+	expect(typeof router.rtpCapabilities).toBe('object');
+	expect(Array.isArray(router.rtpCapabilities.codecs)).toBe(true);
+	expect(router.rtpCapabilities.codecs?.length).toBe(0);
+	expect(Array.isArray(router.rtpCapabilities.headerExtensions)).toBe(true);
 }, 2000);
 
 test('router.close() succeeds', async () => {
@@ -138,6 +198,8 @@ test('router.close() succeeds', async () => {
 
 	expect(onObserverClose).toHaveBeenCalledTimes(1);
 	expect(router.closed).toBe(true);
+
+	await expect(router.dump()).rejects.toThrow(NotFoundError);
 }, 2000);
 
 test('Router emits "workerclose" if Worker is closed', async () => {
@@ -156,4 +218,32 @@ test('Router emits "workerclose" if Worker is closed', async () => {
 
 	expect(onObserverClose).toHaveBeenCalledTimes(1);
 	expect(router.closed).toBe(true);
+
+	await expect(router.dump()).rejects.toThrow(WorkerClosedError);
+}, 2000);
+
+test('Router emits "workerclose" after its Transports are closed', async () => {
+	const router = await ctx.worker!.createRouter({
+		mediaCodecs: ctx.mediaCodecs,
+	});
+	const directTransport = await router.createDirectTransport();
+	const events: string[] = [];
+	let transportClosedInWorkerClose: boolean | undefined;
+
+	directTransport.on('routerclose', () => {
+		events.push('transport routerclose');
+	});
+
+	router.on('workerclose', () => {
+		events.push('router workerclose');
+		transportClosedInWorkerClose = directTransport.closed;
+	});
+
+	const promise = enhancedOnce<RouterEvents>(router, 'workerclose');
+
+	ctx.worker!.close();
+	await promise;
+
+	expect(events).toEqual(['transport routerclose', 'router workerclose']);
+	expect(transportClosedInWorkerClose).toBe(true);
 }, 2000);

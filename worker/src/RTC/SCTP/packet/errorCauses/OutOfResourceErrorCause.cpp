@@ -26,7 +26,7 @@ namespace RTC
 
 			if (causeCode != ErrorCause::ErrorCauseCode::OUT_OF_RESOURCE)
 			{
-				MS_WARN_DEV("invalid Error Cause code");
+				MS_WARN_DEV("invalid error cause code");
 
 				return nullptr;
 			}
@@ -43,33 +43,31 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* errorCause = new OutOfResourceErrorCause(buffer, bufferLength);
+			auto* const errorCause = new OutOfResourceErrorCause(buffer, bufferLength);
 
 			errorCause->InitializeHeader(
 			  ErrorCause::ErrorCauseCode::OUT_OF_RESOURCE, ErrorCause::ErrorCauseHeaderLength);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return errorCause;
 		}
 
 		OutOfResourceErrorCause* OutOfResourceErrorCause::ParseStrict(
-		  const uint8_t* buffer, size_t bufferLength, uint16_t causeLength, uint8_t padding)
+		  const uint8_t* buffer, size_t bufferLength, uint16_t causeLength, uint8_t /*padding*/)
 		{
 			MS_TRACE();
 
 			if (causeLength != ErrorCause::ErrorCauseHeaderLength)
 			{
 				MS_WARN_TAG(
-				  sctp, "OutOfResourceErrorCause Length field must be %zu", ErrorCause::ErrorCauseHeaderLength);
+				  sctp, "OutOfResourceErrorCause length field must be %zu", ErrorCause::ErrorCauseHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* errorCause = new OutOfResourceErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
-
-			// Mark the Error Cause as frozen since we are parsing.
-			errorCause->Freeze();
+			auto* const errorCause =
+			  new OutOfResourceErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
 
 			return errorCause;
 		}
@@ -102,7 +100,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedErrorCause = new OutOfResourceErrorCause(buffer, bufferLength);
+			auto* const clonedErrorCause = new OutOfResourceErrorCause(buffer, bufferLength);
 
 			CloneInto(clonedErrorCause);
 
@@ -113,7 +111,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedErrorCause =
+			auto* const softClonedErrorCause =
 			  new OutOfResourceErrorCause(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedErrorCause);

@@ -26,7 +26,7 @@ namespace RTC
 
 			if (chunkType != Chunk::ChunkType::SHUTDOWN)
 			{
-				MS_WARN_DEV("invalid Chunk type");
+				MS_WARN_DEV("invalid chunk type");
 
 				return nullptr;
 			}
@@ -43,36 +43,33 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* chunk = new ShutdownChunk(buffer, bufferLength);
+			auto* const chunk = new ShutdownChunk(buffer, bufferLength);
 
 			chunk->InitializeHeader(Chunk::ChunkType::SHUTDOWN, 0, ShutdownChunk::ShutdownChunkHeaderLength);
 
 			// Must also initialize extra fields in the header.
 			chunk->SetCumulativeTsnAck(0);
 
-			// No need to invoke SetLength() since constructor invoked it with
-			// ShutdownChunk fixed length.
+			// No need to invoke `SetLength()` since constructor invoked it with
+			// `ShutdownChunk` fixed length.
 
 			return chunk;
 		}
 
 		ShutdownChunk* ShutdownChunk::ParseStrict(
-		  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding)
+		  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t /*padding*/)
 		{
 			MS_TRACE();
 
 			if (chunkLength != ShutdownChunk::ShutdownChunkHeaderLength)
 			{
 				MS_WARN_TAG(
-				  sctp, "ShutdownChunk Length field must be %zu", ShutdownChunk::ShutdownChunkHeaderLength);
+				  sctp, "ShutdownChunk length field must be %zu", ShutdownChunk::ShutdownChunkHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* chunk = new ShutdownChunk(const_cast<uint8_t*>(buffer), bufferLength);
-
-			// Mark the Chunk as frozen since we are parsing.
-			chunk->Freeze();
+			auto* const chunk = new ShutdownChunk(const_cast<uint8_t*>(buffer), bufferLength);
 
 			return chunk;
 		}
@@ -82,8 +79,6 @@ namespace RTC
 		ShutdownChunk::ShutdownChunk(uint8_t* buffer, size_t bufferLength) : Chunk(buffer, bufferLength)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			SetLength(ShutdownChunk::ShutdownChunkHeaderLength);
 		}
@@ -99,7 +94,7 @@ namespace RTC
 
 			MS_DUMP_CLEAN(indentation, "<SCTP::ShutdownChunk>");
 			DumpCommon(indentation);
-			MS_DUMP_CLEAN(indentation, "  cumulative tsn ack : %" PRIu32, GetCumulativeTsnAck());
+			MS_DUMP_CLEAN(indentation, "  cumulative tsn ack: %" PRIu32, GetCumulativeTsnAck());
 			MS_DUMP_CLEAN(indentation, "</SCTP::ShutdownChunk>");
 		}
 
@@ -107,7 +102,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedChunk = new ShutdownChunk(buffer, bufferLength);
+			auto* const clonedChunk = new ShutdownChunk(buffer, bufferLength);
 
 			CloneInto(clonedChunk);
 			SoftCloneInto(clonedChunk);
@@ -119,8 +114,6 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}
 
@@ -128,7 +121,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedChunk = new ShutdownChunk(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedChunk = new ShutdownChunk(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedChunk);
 

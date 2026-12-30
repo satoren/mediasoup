@@ -1,73 +1,77 @@
-#include "RTC/SCTP/association/FuzzerStateCookie.hpp"
-#include "Utils.hpp"
+#include "fuzzer/include/RTC/SCTP/FuzzerStateCookie.hpp"
 #include "RTC/SCTP/association/StateCookie.hpp"
-#include <cstdlib> // std::malloc(), std::free()
+#include "Utils.hpp"
 #include <cstring> // std::memcpy()
 
-thread_local static uint8_t StateCookieSerializeBuffer[65536];
-thread_local static uint8_t StateCookieCloneBuffer[65536];
-
-void Fuzzer::RTC::SCTP::StateCookie::Fuzz(const uint8_t* data, size_t len)
+void FuzzerRtcSctpStateCookie::Fuzz(const uint8_t* data, size_t len)
 {
-	auto* clonedData = static_cast<uint8_t*>(std::malloc(len));
+	alignas(4) static thread_local uint8_t dataBuffer[65536];
+	alignas(4) static thread_local uint8_t serializeBuffer[65536];
+	alignas(4) static thread_local uint8_t cloneBuffer[65536];
 
-	std::memcpy(clonedData, data, len);
-
-	// We need to force `data` to be a StateCookie since it's too hard that random
-	// data matches it.
-	if (len > ::RTC::SCTP::StateCookie::StateCookieLength)
+	if (len > sizeof(dataBuffer))
 	{
-		len = ::Utils::Crypto::GetRandomUInt(
-		  ::RTC::SCTP::StateCookie::StateCookieLength, ::RTC::SCTP::StateCookie::StateCookieLength + 10);
-
-		if (len < ::RTC::SCTP::StateCookie::StateCookieLength + 5)
-		{
-			::Utils::Byte::Set4Bytes(clonedData, 0, ::RTC::SCTP::StateCookie::MagicValue1);
-			::Utils::Byte::Set2Bytes(clonedData, 34, ::RTC::SCTP::StateCookie::MagicValue2);
-		}
-	}
-
-	::RTC::SCTP::StateCookie* stateCookie = ::RTC::SCTP::StateCookie::Parse(clonedData, len);
-
-	if (!stateCookie)
-	{
-		std::free(clonedData);
-
 		return;
 	}
 
-	stateCookie->GetMyVerificationTag();
-	stateCookie->GetPeerVerificationTag();
-	stateCookie->GetMyInitialTsn();
-	stateCookie->GetPeerInitialTsn();
-	stateCookie->GetMyAdvertisedReceiverWindowCredit();
+	// NOTE: We need to copy given data into another buffer because we are gonna
+	// write into it.
+	std::memcpy(dataBuffer, data, len);
+
+	// We need to force `data` to be a `StateCookie` since it's too hard that
+	// random data matches it.
+	if (len > RTC::SCTP::StateCookie::StateCookieLength)
+	{
+		// NOTE: Never beyond the given data, so a crash is reproducible with it.
+		len = Utils::Crypto::GetRandomUInt<size_t>(
+		  RTC::SCTP::StateCookie::StateCookieLength,
+		  std::min(len, RTC::SCTP::StateCookie::StateCookieLength + 10));
+
+		if (len < RTC::SCTP::StateCookie::StateCookieLength + 5)
+		{
+			Utils::Byte::Set8Bytes(dataBuffer, 0, RTC::SCTP::StateCookie::Magic1);
+			Utils::Byte::Set2Bytes(
+			  dataBuffer, RTC::SCTP::StateCookie::RemoteCapabilitiesOffset, RTC::SCTP::StateCookie::Magic2);
+		}
+	}
+
+	std::unique_ptr<RTC::SCTP::StateCookie> stateCookie{ RTC::SCTP::StateCookie::Parse(dataBuffer, len) };
+
+	if (!stateCookie)
+	{
+		return;
+	}
+
+	stateCookie->GetLocalVerificationTag();
+	stateCookie->GetRemoteVerificationTag();
+	stateCookie->GetLocalInitialTsn();
+	stateCookie->GetRemoteInitialTsn();
+	stateCookie->GetRemoteAdvertisedReceiverWindowCredit();
 	stateCookie->GetTieTag();
-	stateCookie->GetNegotiatedCapabilities();
+	stateCookie->GetRemoteCapabilities();
 
-	stateCookie->Serialize(StateCookieSerializeBuffer, len);
+	stateCookie->Serialize(serializeBuffer, len);
 
-	stateCookie->GetMyVerificationTag();
-	stateCookie->GetPeerVerificationTag();
-	stateCookie->GetMyInitialTsn();
-	stateCookie->GetPeerInitialTsn();
-	stateCookie->GetMyAdvertisedReceiverWindowCredit();
+	stateCookie->GetLocalVerificationTag();
+	stateCookie->GetRemoteVerificationTag();
+	stateCookie->GetLocalInitialTsn();
+	stateCookie->GetRemoteInitialTsn();
+	stateCookie->GetRemoteAdvertisedReceiverWindowCredit();
 	stateCookie->GetTieTag();
-	stateCookie->GetNegotiatedCapabilities();
+	stateCookie->GetRemoteCapabilities();
 
-	auto* clonedStateCookie = stateCookie->Clone(StateCookieCloneBuffer, len);
+	const std::unique_ptr<RTC::SCTP::StateCookie> clonedStateCookie{ stateCookie->Clone(
+		cloneBuffer, len) };
 
-	delete stateCookie;
+	stateCookie.reset();
 
-	clonedStateCookie->GetMyVerificationTag();
-	clonedStateCookie->GetPeerVerificationTag();
-	clonedStateCookie->GetMyInitialTsn();
-	clonedStateCookie->GetPeerInitialTsn();
-	clonedStateCookie->GetMyAdvertisedReceiverWindowCredit();
+	clonedStateCookie->GetLocalVerificationTag();
+	clonedStateCookie->GetRemoteVerificationTag();
+	clonedStateCookie->GetLocalInitialTsn();
+	clonedStateCookie->GetRemoteInitialTsn();
+	clonedStateCookie->GetRemoteAdvertisedReceiverWindowCredit();
 	clonedStateCookie->GetTieTag();
-	clonedStateCookie->GetNegotiatedCapabilities();
+	clonedStateCookie->GetRemoteCapabilities();
 
-	clonedStateCookie->Serialize(StateCookieSerializeBuffer, len);
-
-	std::free(clonedData);
-	delete clonedStateCookie;
+	clonedStateCookie->Serialize(serializeBuffer, len);
 }

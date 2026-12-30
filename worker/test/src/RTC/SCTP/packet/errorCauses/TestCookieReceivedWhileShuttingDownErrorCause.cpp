@@ -1,20 +1,20 @@
 #include "common.hpp"
-#include "RTC/SCTP/common.hpp" // in worker/test/include/
 #include "RTC/SCTP/packet/ErrorCause.hpp"
 #include "RTC/SCTP/packet/errorCauses/CookieReceivedWhileShuttingDownErrorCause.hpp"
+#include "test/include/RTC/SCTP/sctpCommon.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
 
-SCENARIO("Cookie Received While Shutting Down Error Cause (10)", "[sctp][serializable]")
+SCENARIO("Cookie Received While Shutting Down Error Cause (10)", "[serializable][sctp][errorcause]")
 {
-	resetBuffers();
+	sctpCommon::ResetBuffers();
 
 	SECTION("CookieReceivedWhileShuttingDownErrorCause::Parse() succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
-			// Code:10 (COOKIE_RECEIVED_WHILE_SHUTTING_DOWN), Length: 4
+			// Code:10 (COOKIE-RECEIVED-WHILE-SHUTTING-DOWN), Length: 4
 			0x00, 0x0A, 0x00, 0x04,
 			// Extra bytes that should be ignored
 			0xAA, 0xBB, 0xCC, 0xDD,
@@ -22,82 +22,74 @@ SCENARIO("Cookie Received While Shutting Down Error Cause (10)", "[sctp][seriali
 		};
 		// clang-format on
 
-		auto* errorCause = CookieReceivedWhileShuttingDownErrorCause::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::CookieReceivedWhileShuttingDownErrorCause> errorCause{
+			RTC::SCTP::CookieReceivedWhileShuttingDownErrorCause::Parse(buffer, sizeof(buffer))
+		};
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 4,
-		  /*frozen*/ true,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
 		  /*unknownCode*/ false);
 
 		/* Serialize it. */
 
-		errorCause->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		errorCause->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 4,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
 		  /*unknownCode*/ false);
 
 		/* Clone it. */
 
-		auto* clonedErrorCause = errorCause->Clone(CloneBuffer, sizeof(CloneBuffer));
+		errorCause.reset(errorCause->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete errorCause;
-
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ clonedErrorCause,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 4,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
 		  /*unknownCode*/ false);
-
-		delete clonedErrorCause;
 	}
 
 	SECTION("CookieReceivedWhileShuttingDownErrorCause::Factory() succeeds")
 	{
-		auto* errorCause =
-		  CookieReceivedWhileShuttingDownErrorCause::Factory(FactoryBuffer, sizeof(FactoryBuffer));
+		std::unique_ptr<RTC::SCTP::CookieReceivedWhileShuttingDownErrorCause> errorCause{
+			RTC::SCTP::CookieReceivedWhileShuttingDownErrorCause::Factory(
+			  sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer))
+		};
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 4,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
 		  /*unknownCode*/ false);
 
 		/* Parse itself and compare. */
 
-		auto* parsedErrorCause = CookieReceivedWhileShuttingDownErrorCause::Parse(
-		  errorCause->GetBuffer(), errorCause->GetLength());
+		errorCause.reset(
+		  RTC::SCTP::CookieReceivedWhileShuttingDownErrorCause::Parse(
+		    errorCause->GetBuffer(), errorCause->GetLength()));
 
-		delete errorCause;
-
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ parsedErrorCause,
-		  /*buffer*/ FactoryBuffer,
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
 		  /*bufferLength*/ 4,
 		  /*length*/ 4,
-		  /*frozen*/ true,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::COOKIE_RECEIVED_WHILE_SHUTTING_DOWN,
 		  /*unknownCode*/ false);
-
-		delete parsedErrorCause;
 	}
 }

@@ -9,16 +9,6 @@ namespace RTC
 {
 	namespace SCTP
 	{
-		/* Class variables. */
-
-		// clang-format off
-		std::unordered_map<ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod, std::string> ZeroChecksumAcceptableParameter::alternateErrorDetectionMethod2String =
-		{
-			{ ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::NONE,           "NONE"           },
-			{ ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS, "SCTP_OVER_DTLS" },
-		};
-		// clang-format on
-
 		/* Class methods. */
 
 		ZeroChecksumAcceptableParameter* ZeroChecksumAcceptableParameter::Parse(
@@ -37,7 +27,7 @@ namespace RTC
 
 			if (parameterType != Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE)
 			{
-				MS_WARN_DEV("invalid Parameter type");
+				MS_WARN_DEV("invalid parameter type");
 
 				return nullptr;
 			}
@@ -56,7 +46,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* parameter = new ZeroChecksumAcceptableParameter(buffer, bufferLength);
+			auto* const parameter = new ZeroChecksumAcceptableParameter(buffer, bufferLength);
 
 			parameter->InitializeHeader(
 			  Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
@@ -65,13 +55,13 @@ namespace RTC
 			// Initialize Alternate Error Detection Method (EDMID) to zero (none).
 			parameter->SetAlternateErrorDetectionMethod(AlternateErrorDetectionMethod::NONE);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return parameter;
 		}
 
 		ZeroChecksumAcceptableParameter* ZeroChecksumAcceptableParameter::ParseStrict(
-		  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t padding)
+		  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t /*padding*/)
 		{
 			MS_TRACE();
 
@@ -79,37 +69,16 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "ZeroChecksumAcceptableParameter Length field must be %zu",
+				  "ZeroChecksumAcceptableParameter length field must be %zu",
 				  ZeroChecksumAcceptableParameter::ZeroChecksumAcceptableParameterHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* parameter =
+			auto* const parameter =
 			  new ZeroChecksumAcceptableParameter(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Mark the Parameter as frozen since we are parsing.
-			parameter->Freeze();
-
 			return parameter;
-		}
-
-		const std::string& ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod2String(
-		  AlternateErrorDetectionMethod alternateErrorDetectionMethod)
-		{
-			MS_TRACE();
-
-			static const std::string Unknown("UNKNOWN");
-
-			auto it = ZeroChecksumAcceptableParameter::alternateErrorDetectionMethod2String.find(
-			  alternateErrorDetectionMethod);
-
-			if (it == ZeroChecksumAcceptableParameter::alternateErrorDetectionMethod2String.end())
-			{
-				return Unknown;
-			}
-
-			return it->second;
 		}
 
 		/* Instance methods. */
@@ -131,15 +100,18 @@ namespace RTC
 		{
 			MS_TRACE();
 
+			const auto alternateErrorDetectionMethodStringView =
+			  ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethodToString(
+			    GetAlternateErrorDetectionMethod());
+
 			MS_DUMP_CLEAN(indentation, "<SCTP::ZeroChecksumAcceptableParameter>");
 			DumpCommon(indentation);
 			MS_DUMP_CLEAN(
 			  indentation,
-			  "  alternate error detection method: %" PRIu32 " (%s)",
+			  "  alternate error detection method: 0x%08" PRIX32 " (%.*s)",
 			  static_cast<uint32_t>(GetAlternateErrorDetectionMethod()),
-			  ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod2String(
-			    GetAlternateErrorDetectionMethod())
-			    .c_str());
+			  static_cast<int>(alternateErrorDetectionMethodStringView.size()),
+			  alternateErrorDetectionMethodStringView.data());
 			MS_DUMP_CLEAN(indentation, "</SCTP::ZeroChecksumAcceptableParameter>");
 		}
 
@@ -148,7 +120,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedParameter = new ZeroChecksumAcceptableParameter(buffer, bufferLength);
+			auto* const clonedParameter = new ZeroChecksumAcceptableParameter(buffer, bufferLength);
 
 			CloneInto(clonedParameter);
 
@@ -160,8 +132,6 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(
 			  const_cast<uint8_t*>(GetBuffer()), 4, static_cast<uint32_t>(alternateErrorDetectionMethod));
 		}
@@ -170,7 +140,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedParameter =
+			auto* const softClonedParameter =
 			  new ZeroChecksumAcceptableParameter(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedParameter);

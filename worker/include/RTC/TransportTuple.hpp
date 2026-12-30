@@ -2,99 +2,181 @@
 #define MS_RTC_TRANSPORT_TUPLE_HPP
 
 #include "common.hpp"
-#include "Utils.hpp"
-#include "FBS/transport.h"
+#include "handles/SendCallbacks.hpp"
+#include "RTC/Consts.hpp"
+#include "RTC/StatsCollector.hpp"
 #include "RTC/TcpConnection.hpp"
+#include "RTC/TransportTypes.hpp"
 #include "RTC/UdpSocket.hpp"
+#include <FBS/RTC/TransportTuple.h>
 #include <flatbuffers/flatbuffers.h>
+#include <uv.h>
 #include <string>
+#include <string_view>
 
 namespace RTC
 {
 	class TransportTuple
 	{
-	protected:
-		using onSendCallback = const std::function<void(bool sent)>;
-
 	public:
-		enum class Protocol : uint8_t
+		class TupleKey
 		{
-			UDP = 1,
-			TCP
+		private:
+			friend class TransportTuple;
+
+		public:
+			TupleKey() = default;
+
+			TupleKey(
+			  RTC::TransportTypes::Protocol protocol,
+			  const void* udpSocketOrTcpConnection,
+			  const sockaddr* udpRemoteAddr);
+
+			bool operator==(const TupleKey& other) const noexcept;
+
+			bool operator!=(const TupleKey& other) const noexcept
+			{
+				return !(*this == other);
+			}
+
+		private:
+			RTC::TransportTypes::Protocol protocol{ RTC::TransportTypes::Protocol::UDP };
+			/**
+			 * The local endpoint is identified by object pointer identity: the
+			 * UdpSocket or the TcpConnection. For TCP the connection alone identifies
+			 * the whole tuple, so `udpRemoteAddr` is unused.
+			 */
+			const void* udpSocketOrTcpConnection{ nullptr };
+			const sockaddr* udpRemoteAddr{ nullptr };
 		};
 
-		static Protocol ProtocolFromFbs(FBS::Transport::Protocol protocol);
-		static FBS::Transport::Protocol ProtocolToFbs(Protocol protocol);
+	public:
+		struct TupleKeyHash
+		{
+			size_t operator()(const TupleKey& key) const noexcept;
+		};
 
 	public:
-		TransportTuple(RTC::UdpSocket* udpSocket, const struct sockaddr* udpRemoteAddr)
-		  : udpSocket(udpSocket), udpRemoteAddr((struct sockaddr*)udpRemoteAddr), protocol(Protocol::UDP)
-		{
-			SetHash();
-		}
+		/**
+		 * @param statsId - Id of the tuple stats object. Empty for a tuple that is
+		 *   not stored.
+		 */
+		TransportTuple(
+		  RTC::UdpSocket* udpSocket, const sockaddr* udpRemoteAddr, std::string_view statsId = "");
 
-		explicit TransportTuple(RTC::TcpConnection* tcpConnection)
-		  : tcpConnection(tcpConnection), protocol(Protocol::TCP)
-		{
-			SetHash();
-		}
+		/**
+		 * @param statsId - Id of the tuple stats object. Empty for a tuple that is
+		 *   not stored.
+		 */
+		explicit TransportTuple(RTC::TcpConnection* tcpConnection, std::string_view statsId = "");
 
-		explicit TransportTuple(const TransportTuple* tuple)
-		  : hash(tuple->hash), udpSocket(tuple->udpSocket), udpRemoteAddr(tuple->udpRemoteAddr),
-		    tcpConnection(tuple->tcpConnection), localAnnouncedAddress(tuple->localAnnouncedAddress),
-		    protocol(tuple->protocol)
-		{
-			if (protocol == TransportTuple::Protocol::UDP)
-			{
-				StoreUdpRemoteAddress();
-			}
-		}
+		/**
+		 * @param statsId - Id of the tuple stats object.
+		 */
+		TransportTuple(const TransportTuple* tuple, std::string_view statsId);
+
+		/**
+		 * A copy would keep pointing to the UDP remote address stored in the copied
+		 * tuple.
+		 */
+		TransportTuple(const TransportTuple&) = delete;
+
+		TransportTuple& operator=(const TransportTuple&) = delete;
 
 	public:
+		void Dump(int indentation = 0) const;
+
+		flatbuffers::Offset<FBS::RTC::TransportTuple> FillBuffer(
+		  flatbuffers::FlatBufferBuilder& builder) const;
+
+		/**
+		 * Adds the tuple stats object of this tuple.
+		 *
+		 * @param timestamp - Time of the stats, in milliseconds since the Unix
+		 *   epoch.
+		 * @param transportStatsId - Id of the transport stats object.
+		 * @param rtcp - Whether this is the RTCP tuple of a transport with RTCP not
+		 *   multiplexed. Empty if the transport has no such tuple.
+		 */
+		void FillBufferStats(
+		  flatbuffers::FlatBufferBuilder& builder,
+		  RTC::StatsCollector& statsCollector,
+		  int64_t timestamp,
+		  const std::string& transportStatsId,
+		  std::optional<bool> rtcp) const;
+
 		void CloseTcpConnection();
 
-		flatbuffers::Offset<FBS::Transport::Tuple> FillBuffer(flatbuffers::FlatBufferBuilder& builder) const;
+		void ValidateTcpConnection();
 
-		void Dump() const;
+		bool Compare(const TransportTuple* tuple) const;
 
-		void StoreUdpRemoteAddress()
-		{
-			// Clone the given address into our address storage and make the sockaddr
-			// pointer point to it.
-			this->udpRemoteAddrStorage = Utils::IP::CopyAddress(this->udpRemoteAddr);
-			this->udpRemoteAddr        = (struct sockaddr*)&this->udpRemoteAddrStorage;
-		}
+		void Send(const uint8_t* data, size_t len, onSendCallback cb = {}) const;
 
-		bool Compare(const TransportTuple* tuple) const
-		{
-			return this->hash == tuple->hash;
-		}
-
-		void SetLocalAnnouncedAddress(std::string& localAnnouncedAddress)
-		{
-			this->localAnnouncedAddress = localAnnouncedAddress;
-		}
-
-		void Send(const uint8_t* data, size_t len, RTC::TransportTuple::onSendCallback* cb = nullptr)
-		{
-			if (this->protocol == Protocol::UDP)
-			{
-				this->udpSocket->Send(data, len, this->udpRemoteAddr, cb);
-			}
-			else
-			{
-				this->tcpConnection->Send(data, len, cb);
-			}
-		}
-
-		Protocol GetProtocol() const
+		RTC::TransportTypes::Protocol GetProtocol() const
 		{
 			return this->protocol;
 		}
 
-		const struct sockaddr* GetLocalAddress() const
+		/**
+		 * Bytes that every packet sent through this tuple carries on top of its own
+		 * length, which is what the network sees but nothing in here counts.
+		 *
+		 * @remarks
+		 * - It only contemplates IPv4 and IPv6 for the network layer and UDP and
+		 *   TCP for the transport one, both without options, plus the length field
+		 *   that frames a packet sent over TCP. Anything below that, such as the
+		 *   Ethernet frame or a tunnel, is not counted.
+		 */
+		size_t GetPacketOverhead() const
 		{
-			if (this->protocol == Protocol::UDP)
+			size_t overhead{ 0 };
+
+			switch (GetLocalAddress()->sa_family)
+			{
+				case AF_INET:
+				{
+					overhead += RTC::Consts::Ipv4HeaderSize;
+
+					break;
+				}
+
+				case AF_INET6:
+				{
+					overhead += RTC::Consts::Ipv6HeaderSize;
+
+					break;
+				}
+
+				default:
+				{
+					break;
+				}
+			}
+
+			switch (this->protocol)
+			{
+				case RTC::TransportTypes::Protocol::UDP:
+				{
+					overhead += RTC::Consts::UdpHeaderSize;
+
+					break;
+				}
+
+				case RTC::TransportTypes::Protocol::TCP:
+				{
+					overhead += RTC::Consts::TcpHeaderSize + RTC::Consts::TcpFramingSize;
+
+					break;
+				}
+			}
+
+			return overhead;
+		}
+
+		const sockaddr* GetLocalAddress() const
+		{
+			if (this->protocol == RTC::TransportTypes::Protocol::UDP)
 			{
 				return this->udpSocket->GetLocalAddress();
 			}
@@ -104,11 +186,23 @@ namespace RTC
 			}
 		}
 
-		const struct sockaddr* GetRemoteAddress() const
+		const std::string& GetLocalAnnouncedAddress() const
 		{
-			if (this->protocol == Protocol::UDP)
+			if (this->protocol == RTC::TransportTypes::Protocol::UDP)
 			{
-				return static_cast<const struct sockaddr*>(this->udpRemoteAddr);
+				return this->udpSocket->GetAnnouncedAddress();
+			}
+			else
+			{
+				return this->tcpConnection->GetAnnouncedAddress();
+			}
+		}
+
+		const sockaddr* GetRemoteAddress() const
+		{
+			if (this->protocol == RTC::TransportTypes::Protocol::UDP)
+			{
+				return this->udpRemoteAddr;
 			}
 			else
 			{
@@ -118,7 +212,7 @@ namespace RTC
 
 		size_t GetRecvBytes() const
 		{
-			if (this->protocol == Protocol::UDP)
+			if (this->protocol == RTC::TransportTypes::Protocol::UDP)
 			{
 				return this->udpSocket->GetRecvBytes();
 			}
@@ -130,7 +224,7 @@ namespace RTC
 
 		size_t GetSentBytes() const
 		{
-			if (this->protocol == Protocol::UDP)
+			if (this->protocol == RTC::TransportTypes::Protocol::UDP)
 			{
 				return this->udpSocket->GetSentBytes();
 			}
@@ -140,23 +234,30 @@ namespace RTC
 			}
 		}
 
-	private:
-		void SetHash();
-
-	public:
-		uint64_t hash{ 0u };
-
-	private:
-		// Passed by argument.
-		RTC::UdpSocket* udpSocket{ nullptr };
-		struct sockaddr* udpRemoteAddr{ nullptr };
-		RTC::TcpConnection* tcpConnection{ nullptr };
-		std::string localAnnouncedAddress;
-		// Others.
-		struct sockaddr_storage udpRemoteAddrStorage
+		const TupleKey& GetTupleKey() const
 		{
-		};
-		Protocol protocol;
+			return this->tupleKey;
+		}
+
+		const std::string& GetStatsId() const
+		{
+			return this->statsId;
+		}
+
+	private:
+		void StoreUdpRemoteAddress();
+
+	private:
+		/**
+		 * Id of the tuple stats object. Empty for a tuple that is not stored.
+		 */
+		const std::string statsId;
+		RTC::UdpSocket* udpSocket{ nullptr };
+		sockaddr* udpRemoteAddr{ nullptr };
+		RTC::TcpConnection* tcpConnection{ nullptr };
+		sockaddr_storage udpRemoteAddrStorage{};
+		RTC::TransportTypes::Protocol protocol;
+		TupleKey tupleKey;
 	};
 } // namespace RTC
 

@@ -28,7 +28,7 @@ namespace RTC
 
 			if (parameterType != Parameter::ParameterType::IPV6_ADDRESS)
 			{
-				MS_WARN_DEV("invalid Parameter type");
+				MS_WARN_DEV("invalid parameter type");
 
 				return nullptr;
 			}
@@ -45,7 +45,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* parameter = new IPv6AddressParameter(buffer, bufferLength);
+			auto* const parameter = new IPv6AddressParameter(buffer, bufferLength);
 
 			parameter->InitializeHeader(
 			  Parameter::ParameterType::IPV6_ADDRESS,
@@ -54,13 +54,13 @@ namespace RTC
 			// Must also initialize the IPv6 field to zero.
 			parameter->ResetIPv6Address();
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return parameter;
 		}
 
 		IPv6AddressParameter* IPv6AddressParameter::ParseStrict(
-		  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t padding)
+		  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t /*padding*/)
 		{
 			MS_TRACE();
 
@@ -68,16 +68,13 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "IPv6AddressParameter Length field must be %zu",
+				  "IPv6AddressParameter length field must be %zu",
 				  IPv6AddressParameter::IPv6AddressParameterHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* parameter = new IPv6AddressParameter(const_cast<uint8_t*>(buffer), bufferLength);
-
-			// Mark the Parameter as frozen since we are parsing.
-			parameter->Freeze();
+			auto* const parameter = new IPv6AddressParameter(const_cast<uint8_t*>(buffer), bufferLength);
 
 			return parameter;
 		}
@@ -115,7 +112,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedParameter = new IPv6AddressParameter(buffer, bufferLength);
+			auto* const clonedParameter = new IPv6AddressParameter(buffer, bufferLength);
 
 			CloneInto(clonedParameter);
 
@@ -126,8 +123,6 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			std::memmove(const_cast<uint8_t*>(GetBuffer()) + 4, ip, 16);
 		}
 
@@ -135,7 +130,8 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedParameter = new IPv6AddressParameter(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedParameter =
+			  new IPv6AddressParameter(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedParameter);
 
@@ -145,8 +141,6 @@ namespace RTC
 		void IPv6AddressParameter::ResetIPv6Address()
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			std::memset(const_cast<uint8_t*>(GetBuffer()) + 4, 0x00, 16);
 		}

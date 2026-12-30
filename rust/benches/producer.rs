@@ -8,9 +8,9 @@ fn create_ssrc() -> u32 {
     fastrand::u32(100_000_000..999_999_999)
 }
 
-fn media_codecs() -> Vec<RtpCodecCapability> {
+fn media_codecs() -> Vec<RouterRtpCodecCapability> {
     vec![
-        RtpCodecCapability::Audio {
+        RouterRtpCodecCapability::Audio {
             mime_type: MimeTypeAudio::Opus,
             preferred_payload_type: None,
             clock_rate: NonZeroU32::new(48000).unwrap(),
@@ -18,14 +18,14 @@ fn media_codecs() -> Vec<RtpCodecCapability> {
             parameters: RtpCodecParametersParameters::from([("foo", "111".into())]),
             rtcp_feedback: vec![],
         },
-        RtpCodecCapability::Video {
+        RouterRtpCodecCapability::Video {
             mime_type: MimeTypeVideo::Vp8,
             preferred_payload_type: None,
             clock_rate: NonZeroU32::new(90000).unwrap(),
             parameters: RtpCodecParametersParameters::default(),
             rtcp_feedback: vec![],
         },
-        RtpCodecCapability::Video {
+        RouterRtpCodecCapability::Video {
             mime_type: MimeTypeVideo::H264,
             preferred_payload_type: None,
             clock_rate: NonZeroU32::new(90000).unwrap(),
@@ -62,15 +62,17 @@ async fn init() -> (Worker, Router, WebRtcTransport, WebRtcTransport) {
         .expect("Failed to create router");
 
     let transport_options =
-        WebRtcTransportOptions::new(WebRtcTransportListenInfos::new(ListenInfo {
-            protocol: Protocol::Udp,
+        WebRtcTransportOptions::new(WebRtcTransportListenInfos::new(TransportListenInfo {
+            protocol: TransportProtocol::Udp,
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
             announced_address: None,
+            expose_internal_ip: None,
             port: None,
             port_range: None,
             flags: None,
             send_buffer_size: None,
             recv_buffer_size: None,
+            tcp_validation_timeout_ms: None,
         }));
 
     let transport_1 = router
@@ -108,12 +110,14 @@ fn audio_producer_options() -> ProducerOptions {
                 RtpHeaderExtensionParameters {
                     uri: RtpHeaderExtensionUri::Mid,
                     id: 10,
-                    encrypt: false,
+                    encrypt: Some(false),
+                    parameters: RtpCodecParametersParameters::default(),
                 },
                 RtpHeaderExtensionParameters {
-                    uri: RtpHeaderExtensionUri::AudioLevel,
+                    uri: RtpHeaderExtensionUri::SsrcAudioLevel,
                     id: 12,
-                    encrypt: false,
+                    encrypt: Some(false),
+                    parameters: RtpCodecParametersParameters::default(),
                 },
             ],
             // Missing encodings on purpose.
@@ -122,6 +126,7 @@ fn audio_producer_options() -> ProducerOptions {
                 cname: Some("audio-1".to_string()),
                 ..RtcpParameters::default()
             },
+            msid: None,
         },
     )
 }
@@ -158,12 +163,14 @@ fn video_producer_options() -> ProducerOptions {
                 RtpHeaderExtensionParameters {
                     uri: RtpHeaderExtensionUri::Mid,
                     id: 10,
-                    encrypt: false,
+                    encrypt: Some(false),
+                    parameters: RtpCodecParametersParameters::default(),
                 },
                 RtpHeaderExtensionParameters {
                     uri: RtpHeaderExtensionUri::VideoOrientation,
                     id: 13,
-                    encrypt: false,
+                    encrypt: Some(false),
+                    parameters: RtpCodecParametersParameters::default(),
                 },
             ],
             encodings: vec![
@@ -172,7 +179,7 @@ fn video_producer_options() -> ProducerOptions {
                     rtx: Some(RtpEncodingParametersRtx {
                         ssrc: create_ssrc(),
                     }),
-                    scalability_mode: "L1T3".parse().unwrap(),
+                    scalability_mode: Some("L1T3".to_string()),
                     ..RtpEncodingParameters::default()
                 },
                 RtpEncodingParameters {
@@ -201,6 +208,7 @@ fn video_producer_options() -> ProducerOptions {
                 cname: Some("video-1".to_string()),
                 ..RtcpParameters::default()
             },
+            msid: None,
         },
     )
 }

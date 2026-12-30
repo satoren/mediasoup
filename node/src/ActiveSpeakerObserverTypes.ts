@@ -1,10 +1,10 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
+import type { Producer } from './ProducerTypes';
 import type {
-	RtpObserver,
 	RtpObserverEvents,
 	RtpObserverObserverEvents,
+	RtpObserver,
 } from './RtpObserverTypes';
-import type { Producer } from './ProducerTypes';
 import type { AppData } from './types';
 
 export type ActiveSpeakerObserverOptions<
@@ -39,10 +39,10 @@ export type ActiveSpeakerObserverObserverEvents = RtpObserverObserverEvents & {
 export interface ActiveSpeakerObserver<
 	ActiveSpeakerObserverAppData extends AppData = AppData,
 > extends RtpObserver<
-		ActiveSpeakerObserverAppData,
-		ActiveSpeakerObserverEvents,
-		ActiveSpeakerObserverObserver
-	> {
+	ActiveSpeakerObserverAppData,
+	ActiveSpeakerObserverEvents,
+	ActiveSpeakerObserverObserver
+> {
 	/**
 	 * RtpObserver type.
 	 *

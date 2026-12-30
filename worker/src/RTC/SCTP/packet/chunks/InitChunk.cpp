@@ -4,6 +4,7 @@
 #include "RTC/SCTP/packet/chunks/InitChunk.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
+#include "RTC/SCTP/packet/Chunk.hpp"
 
 namespace RTC
 {
@@ -26,7 +27,7 @@ namespace RTC
 
 			if (chunkType != Chunk::ChunkType::INIT)
 			{
-				MS_WARN_DEV("invalid Chunk type");
+				MS_WARN_DEV("invalid chunk type");
 
 				return nullptr;
 			}
@@ -43,7 +44,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* chunk = new InitChunk(buffer, bufferLength);
+			auto* const chunk = new InitChunk(buffer, bufferLength);
 
 			chunk->InitializeHeader(Chunk::ChunkType::INIT, 0, InitChunk::InitChunkHeaderLength);
 
@@ -54,8 +55,8 @@ namespace RTC
 			chunk->SetNumberOfInboundStreams(0);
 			chunk->SetInitialTsn(0);
 
-			// No need to invoke SetLength() since constructor invoked it with
-			// minimum InitChunk length.
+			// No need to invoke `SetLength()` since constructor invoked it with
+			// minimum `InitChunk` length.
 
 			return chunk;
 		}
@@ -69,36 +70,34 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "InitChunk Length field must be equal or greater than %zu",
+				  "InitChunk length field must be equal or greater than %zu",
 				  InitChunk::InitChunkHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* chunk = new InitChunk(const_cast<uint8_t*>(buffer), bufferLength);
+			auto* const chunk = new InitChunk(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Parse Parameters.
+			// Parse parameters.
 			if (!chunk->ParseParameters())
 			{
-				MS_WARN_DEV("failed to parse Parameters");
+				MS_WARN_DEV("failed to parse parameters");
 
 				delete chunk;
+
 				return nullptr;
 			}
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			chunk->SetLength(chunkLength + padding);
-
-			// Mark the Chunk as frozen since we are parsing.
-			chunk->Freeze();
 
 			return chunk;
 		}
 
 		/* Instance methods. */
 
-		InitChunk::InitChunk(uint8_t* buffer, size_t bufferLength) : Chunk(buffer, bufferLength)
+		InitChunk::InitChunk(uint8_t* buffer, size_t bufferLength) : AnyInitChunk(buffer, bufferLength)
 		{
 			MS_TRACE();
 
@@ -133,7 +132,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedChunk = new InitChunk(buffer, bufferLength);
+			auto* const clonedChunk = new InitChunk(buffer, bufferLength);
 
 			CloneInto(clonedChunk);
 			SoftCloneInto(clonedChunk);
@@ -145,16 +144,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}
 
 		void InitChunk::SetAdvertisedReceiverWindowCredit(uint32_t value)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 8, value);
 		}
@@ -163,16 +158,12 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set2Bytes(const_cast<uint8_t*>(GetBuffer()), 12, value);
 		}
 
 		void InitChunk::SetNumberOfInboundStreams(uint16_t value)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			Utils::Byte::Set2Bytes(const_cast<uint8_t*>(GetBuffer()), 14, value);
 		}
@@ -181,8 +172,6 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 16, value);
 		}
 
@@ -190,7 +179,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedChunk = new InitChunk(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedChunk = new InitChunk(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedChunk);
 

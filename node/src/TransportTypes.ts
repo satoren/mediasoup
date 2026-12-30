@@ -1,9 +1,20 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
-import type { Producer, ProducerOptions } from './ProducerTypes';
-import type { Consumer, ConsumerOptions } from './ConsumerTypes';
-import type { DataProducer, DataProducerOptions } from './DataProducerTypes';
-import type { DataConsumer, DataConsumerOptions } from './DataConsumerTypes';
-import type { SctpParameters } from './sctpParametersTypes';
+import type { ProducerOptions, Producer } from './ProducerTypes';
+import type { ConsumerOptions, Consumer } from './ConsumerTypes';
+import type { DataProducerOptions, DataProducer } from './DataProducerTypes';
+import type { DataConsumerOptions, DataConsumer } from './DataConsumerTypes';
+import type { RtpExtensionMapping } from './rtpTypes';
+import type {
+	SctpState,
+	SctpParameters,
+	SctpNegotiatedCapabilities,
+} from './sctpTypes';
+import type {
+	TransportStats,
+	TupleStats,
+	CertificateStats,
+	SctpTransportStats,
+} from './statsTypes';
 import type { AppData } from './types';
 
 /**
@@ -23,18 +34,17 @@ export type TransportListenInfo = {
 	ip: string;
 
 	/**
-	 * @deprecated Use |announcedAddress| instead.
-	 *
-	 * Announced IPv4, IPv6 or hostname (useful when running mediasoup behind NAT
-	 * with private IP).
-	 */
-	announcedIp?: string;
-
-	/**
 	 * Announced IPv4, IPv6 or hostname (useful when running mediasoup behind NAT
 	 * with private IP).
 	 */
 	announcedAddress?: string;
+
+	/**
+	 * In transports with ICE candidates, this field determines whether to also
+	 * expose an ICE candidate with the IP of the |ip| field when |announcedAddress|
+	 * is given.
+	 */
+	exposeInternalIp?: boolean;
 
 	/**
 	 * Listening port.
@@ -60,23 +70,13 @@ export type TransportListenInfo = {
 	 * Recv buffer size (bytes).
 	 */
 	recvBufferSize?: number;
-};
-
-/**
- * Use TransportListenInfo instead.
- * @deprecated
- */
-export type TransportListenIp = {
-	/**
-	 * Listening IPv4 or IPv6.
-	 */
-	ip: string;
 
 	/**
-	 * Announced IPv4, IPv6 or hostname (useful when running mediasoup behind NAT
-	 * with private IP).
+	 * Time (in milliseconds) given to an accepted TCP connection to become an
+	 * ICE tuple before it is closed. If 0, it is never closed for that reason.
+	 * Ignored if `protocol` is 'udp'. Default 10000.
 	 */
-	announcedIp?: string;
+	tcpValidationTimeoutMs?: number;
 };
 
 /**
@@ -114,8 +114,6 @@ export type TransportSocketFlags = {
 };
 
 export type TransportTuple = {
-	// @deprecated Use localAddress instead.
-	localIp: string;
 	localAddress: string;
 	localPort: number;
 	remoteIp?: string;
@@ -123,73 +121,33 @@ export type TransportTuple = {
 	protocol: TransportProtocol;
 };
 
-export type SctpState =
-	| 'new'
-	| 'connecting'
-	| 'connected'
-	| 'failed'
-	| 'closed';
-
 export type RtpListenerDump = {
 	ssrcTable: { key: number; value: string }[];
-	midTable: { key: number; value: string }[];
-	ridTable: { key: number; value: string }[];
+	midTable: { key: string; value: string }[];
+	ridTable: { key: string; value: string }[];
 };
 
 export type SctpListenerDump = {
 	streamIdTable: { key: number; value: string }[];
 };
 
-export type RecvRtpHeaderExtensions = {
-	mid?: number;
-	rid?: number;
-	rrid?: number;
-	absSendTime?: number;
-	transportWideCc01?: number;
-};
-
-export type BaseTransportDump = {
+export type TransportBaseDump = {
 	id: string;
 	producerIds: string[];
 	consumerIds: string[];
 	mapSsrcConsumerId: { key: number; value: string }[];
 	mapRtxSsrcConsumerId: { key: number; value: string }[];
-	recvRtpHeaderExtensions: RecvRtpHeaderExtensions;
+	recvRtpExtensionMapping: RtpExtensionMapping;
 	rtpListener: RtpListenerDump;
-	maxMessageSize: number;
+	maxSendMessageSize: number;
+	maxReceiveMessageSize: number;
 	dataProducerIds: string[];
 	dataConsumerIds: string[];
 	sctpParameters?: SctpParameters;
 	sctpState?: SctpState;
+	sctpNegotiatedCapabilities?: SctpNegotiatedCapabilities;
 	sctpListener?: SctpListenerDump;
 	traceEventTypes?: string[];
-};
-
-export type BaseTransportStats = {
-	transportId: string;
-	timestamp: number;
-	sctpState?: SctpState;
-	bytesReceived: number;
-	recvBitrate: number;
-	bytesSent: number;
-	sendBitrate: number;
-	rtpBytesReceived: number;
-	rtpRecvBitrate: number;
-	rtpBytesSent: number;
-	rtpSendBitrate: number;
-	rtxBytesReceived: number;
-	rtxRecvBitrate: number;
-	rtxBytesSent: number;
-	rtxSendBitrate: number;
-	probationBytesSent: number;
-	probationSendBitrate: number;
-	availableOutgoingBitrate?: number;
-	availableIncomingBitrate?: number;
-	maxIncomingBitrate?: number;
-	maxOutgoingBitrate?: number;
-	minOutgoingBitrate?: number;
-	rtpPacketLossReceived?: number;
-	rtpPacketLossSent?: number;
 };
 
 /**
@@ -207,7 +165,7 @@ export type TransportTraceEventData = {
 	type: TransportTraceEventType;
 
 	/**
-	 * Event timestamp.
+	 * Event timestamp (ms since the Unix epoch).
 	 */
 	timestamp: number;
 
@@ -320,10 +278,10 @@ export interface Transport<
 
 	/**
 	 * Get Transport stats.
-	 *
-	 * @abstract
 	 */
-	getStats(): Promise<unknown[]>;
+	getStats(): Promise<
+		(TransportStats | TupleStats | CertificateStats | SctpTransportStats)[]
+	>;
 
 	/**
 	 * Provide the Transport remote parameters.

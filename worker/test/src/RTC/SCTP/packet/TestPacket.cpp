@@ -1,6 +1,5 @@
 #include "common.hpp"
 #include "MediaSoupErrors.hpp"
-#include "RTC/SCTP/common.hpp" // in worker/test/include/
 #include "RTC/SCTP/packet/Chunk.hpp"
 #include "RTC/SCTP/packet/Packet.hpp"
 #include "RTC/SCTP/packet/Parameter.hpp"
@@ -11,21 +10,28 @@
 #include "RTC/SCTP/packet/chunks/ShutdownCompleteChunk.hpp"
 #include "RTC/SCTP/packet/chunks/UnknownChunk.hpp"
 #include "RTC/SCTP/packet/parameters/CookiePreservativeParameter.hpp"
+#include "RTC/SCTP/packet/parameters/ForwardTsnSupportedParameter.hpp"
 #include "RTC/SCTP/packet/parameters/HeartbeatInfoParameter.hpp"
 #include "RTC/SCTP/packet/parameters/IPv4AddressParameter.hpp"
+#include "test/include/RTC/SCTP/sctpCommon.hpp"
+#include "test/include/testHelpers.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
+#include <vector>
 
-using namespace RTC::SCTP;
-
-SCENARIO("SCTP Packet", "[sctp][serializable]")
+SCENARIO("SCTP Packet", "[serializable][sctp][packet]")
 {
-	resetBuffers();
+	sctpCommon::ResetBuffers();
 
-	SECTION("Packet::Parse() without Chunks succeeds")
+	SECTION("alignof() SCTP structs")
+	{
+		REQUIRE(alignof(RTC::SCTP::Packet::CommonHeader) == 4);
+	}
+
+	SECTION("Packet::Parse() without chunks succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
 			// Source Port: 10000, Destination Port: 15999
 			0x27, 0x10, 0x3E, 0x7F,
@@ -36,16 +42,15 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		};
 		// clang-format on
 
-		auto* packet = Packet::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Parse(buffer, sizeof(buffer)) };
 
 		// NOTE: Obviously the Checksum CRC32C validation fails since Checksum is
 		// totally random.
-		CHECK_PACKET(
-		  /*packet*/ packet,
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 12,
-		  /*frozen*/ true,
 		  /*sourcePort*/ 10000,
 		  /*destinationPort*/ 15999,
 		  /*verificationTag*/ 4294967285,
@@ -53,29 +58,19 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ false,
 		  /*chunksCount*/ 0);
 
-		REQUIRE(packet->GetFirstChunkOfType<DataChunk>() == nullptr);
-
-		/* Should throw if modifications are attempted when it's frozen. */
-
-		REQUIRE_THROWS_AS(packet->BuildChunkInPlace<DataChunk>(), MediaSoupError);
-		REQUIRE_THROWS_AS(packet->SetSourcePort(10), MediaSoupError);
-		REQUIRE_THROWS_AS(packet->SetDestinationPort(9999), MediaSoupError);
-		REQUIRE_THROWS_AS(packet->SetVerificationTag(12345), MediaSoupError);
-		REQUIRE_THROWS_AS(packet->SetChecksum(6666), MediaSoupError);
-		REQUIRE_THROWS_AS(packet->SetCRC32cChecksum(), MediaSoupError);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::DataChunk>() == nullptr);
 
 		/* Serialize it. */
 
-		packet->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		packet->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 12,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 10000,
 		  /*destinationPort*/ 15999,
 		  /*verificationTag*/ 4294967285,
@@ -83,53 +78,49 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ false,
 		  /*chunksCount*/ 0);
 
-		REQUIRE(packet->GetFirstChunkOfType<DataChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::DataChunk>() == nullptr);
 
 		/* Insert CRC32C checksum. */
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		packet->WriteCRC32cChecksum();
+
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 12,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 10000,
 		  /*destinationPort*/ 15999,
 		  /*verificationTag*/ 4294967285,
-		  /*checksum*/ 5,
-		  /*hasValidCrc32cChecksum*/ false,
+		  /*checksum*/ 3098504256,
+		  /*hasValidCrc32cChecksum*/ true,
 		  /*chunksCount*/ 0);
 
 		/* Clone it. */
 
-		auto* clonedPacket = packet->Clone(CloneBuffer, sizeof(CloneBuffer));
+		packet.reset(packet->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete packet;
-
-		CHECK_PACKET(
-		  /*packet*/ clonedPacket,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 12,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 10000,
 		  /*destinationPort*/ 15999,
 		  /*verificationTag*/ 4294967285,
-		  /*checksum*/ 5,
-		  /*hasValidCrc32cChecksum*/ false,
+		  /*checksum*/ 3098504256,
+		  /*hasValidCrc32cChecksum*/ true,
 		  /*chunksCount*/ 0);
 
-		REQUIRE(clonedPacket->GetFirstChunkOfType<DataChunk>() == nullptr);
-
-		delete clonedPacket;
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::DataChunk>() == nullptr);
 	}
 
-	SECTION("Packet::Parse() with Chunks succeeds")
+	SECTION("Packet::Parse() with chunks succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
 			// Source Port: 10000, Destination Port: 15999
 			0x27, 0x10, 0x3E, 0x7F,
@@ -139,7 +130,7 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 			0x00, 0x00, 0x00, 0x05,
 			// Chunk 1: Type:0 (DATA), I:1, U:0, B:1, E:1, Length: 18
 			0x00, 0b00001011, 0x00, 0x12,
-			// TSN: 0x11223344,
+			// TSN: 0x11223344
 			0x11, 0x22, 0x33, 0x44,
 			// Stream Identifier S: 0xFF00, Stream Sequence Number n: 0x6677
 			0xFF, 0x00, 0x66, 0x77,
@@ -147,28 +138,27 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 			0x12, 0x34, 0x12, 0x34,
 			// User Data (2 bytes): 0xABCD, 2 bytes of padding
 			0xAB, 0xCD, 0x00, 0x00,
-			// Chunk 2: Type:0xEE (UNKNOWN), Flags: 0b00001100, Length: 7
+			// Chunk 2: Type:0xEE (UNKNOWN), Flags:0b00001100, Length: 7
 			0xEE, 0b00001100, 0x00, 0x07,
 			// Unknown data: 0xAABBCC, 1 byte of padding
 			0xAA, 0xBB, 0xCC, 0x00,
-			// Chunk 3: Type:5 (HEARTBEAT_ACK), Flags:0b00000000, Length: 10
-			// NOTE: Chunk Length field must exclude padding of the last Parameter.
+			// Chunk 3: Type:5 (HEARTBEAT-ACK), Flags:0b00000000, Length: 10
+			// NOTE: Chunk length field must exclude padding of the last parameter.
 			0x05, 0b00000000, 0x00, 0x0A,
-			// Parameter 1: Type:1 (HEARBEAT_INFO), Length: 6
+			// Parameter 1: Type:1 (HEARTBEAT-INFO), Length: 6
 			0x00, 0x01, 0x00, 0x06,
 			// Heartbeat Information (2 bytes): 0x1122, 2 bytes of padding
-			0x11, 0x22, 0x00, 0x00,
+			0x11, 0x22, 0x00, 0x00
 		};
 		// clang-format on
 
-		auto* packet = Packet::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Parse(buffer, sizeof(buffer)) };
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 52,
-		  /*frozen*/ true,
 		  /*sourcePort*/ 10000,
 		  /*destinationPort*/ 15999,
 		  /*verificationTag*/ 4294967285,
@@ -176,26 +166,25 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ false,
 		  /*chunksCount*/ 3);
 
-		REQUIRE(packet->GetFirstChunkOfType<DataChunk>() != nullptr);
-		REQUIRE(packet->GetFirstChunkOfType<UnknownChunk>() != nullptr);
-		REQUIRE(packet->GetFirstChunkOfType<HeartbeatAckChunk>() != nullptr);
-		REQUIRE(packet->GetFirstChunkOfType<InitChunk>() == nullptr);
-		REQUIRE(packet->GetFirstChunkOfType<HeartbeatRequestChunk>() == nullptr);
-		REQUIRE(packet->GetFirstChunkOfType<ShutdownCompleteChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::DataChunk>() != nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::UnknownChunk>() != nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatAckChunk>() != nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::InitChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatRequestChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::ShutdownCompleteChunk>() == nullptr);
 
-		auto* chunk1 = reinterpret_cast<const DataChunk*>(packet->GetChunkAt(0));
+		const auto* chunk1 = static_cast<const RTC::SCTP::DataChunk*>(packet->GetChunkAt(0));
 
-		REQUIRE(packet->GetFirstChunkOfType<DataChunk>() == chunk1);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::DataChunk>() == chunk1);
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ chunk1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 20,
 		  /*length*/ 20,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::DATA,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::DATA,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::STOP,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::STOP,
 		  /*flags*/ 0b00001011,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -207,27 +196,27 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		REQUIRE(chunk1->GetB() == true);
 		REQUIRE(chunk1->GetE() == true);
 		REQUIRE(chunk1->GetTsn() == 0x11223344);
-		REQUIRE(chunk1->GetStreamIdentifierS() == 0xFF00);
-		REQUIRE(chunk1->GetStreamSequenceNumberN() == 0x6677);
-		REQUIRE(chunk1->GetPayloadProtocolIdentifier() == 0x12341234);
-		REQUIRE(chunk1->HasUserData() == true);
-		REQUIRE(chunk1->GetUserDataLength() == 2);
-		REQUIRE(chunk1->GetUserData()[0] == 0xAB);
-		REQUIRE(chunk1->GetUserData()[1] == 0xCD);
+		REQUIRE(chunk1->GetStreamId() == 0xFF00);
+		REQUIRE(chunk1->GetStreamSequenceNumber() == 0x6677);
+		REQUIRE(chunk1->GetPayloadProtocolId() == 0x12341234);
+		REQUIRE(chunk1->HasUserDataPayload() == true);
+		REQUIRE(chunk1->GetUserDataPayloadLength() == 2);
+		REQUIRE(chunk1->GetUserDataPayload()[0] == 0xAB);
+		REQUIRE(chunk1->GetUserDataPayload()[1] == 0xCD);
 
-		auto* chunk2 = reinterpret_cast<const UnknownChunk*>(packet->GetChunkAt(1));
+		const auto* chunk2 = static_cast<const RTC::SCTP::UnknownChunk*>(packet->GetChunkAt(1));
 
-		REQUIRE(packet->GetFirstChunkOfType<UnknownChunk>() == chunk2);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::UnknownChunk>() == chunk2);
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ chunk2,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*chunkType*/ static_cast<Chunk::ChunkType>(0xEE),
+		  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+		  /*chunkType*/ static_cast<RTC::SCTP::Chunk::ChunkType>(0xEE),
 		  /*unknownType*/ true,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b00001100,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -242,36 +231,36 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		// Padding.
 		REQUIRE(chunk2->GetUnknownValue()[3] == 0x00);
 
-		auto* chunk3 = reinterpret_cast<const HeartbeatAckChunk*>(packet->GetChunkAt(2));
+		const auto* chunk3 = static_cast<const RTC::SCTP::HeartbeatAckChunk*>(packet->GetChunkAt(2));
 
-		REQUIRE(packet->GetFirstChunkOfType<HeartbeatAckChunk>() == chunk3);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatAckChunk>() == chunk3);
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ chunk3,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 12,
 		  /*length*/ 12,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::HEARTBEAT_ACK,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::HEARTBEAT_ACK,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::STOP,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::STOP,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ true,
 		  /*parametersCount*/ 1,
 		  /*canHaveErrorCauses*/ false,
 		  /*errorCausesCount*/ 0);
 
-		auto* parameter3_1 = reinterpret_cast<const HeartbeatInfoParameter*>(chunk3->GetParameterAt(0));
+		// NOLINTNEXTLINE(readability-identifier-naming)
+		const auto* parameter3_1 =
+		  static_cast<const RTC::SCTP::HeartbeatInfoParameter*>(chunk3->GetParameterAt(0));
 
-		CHECK_PARAMETER(
+		CHECK_SCTP_PARAMETER(
 		  /*parameter*/ parameter3_1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::HEARTBEAT_INFO,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::HEARTBEAT_INFO,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(parameter3_1->HasInfo() == true);
 		REQUIRE(parameter3_1->GetInfoLength() == 2);
@@ -281,31 +270,17 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		REQUIRE(parameter3_1->GetInfo()[2] == 0x00);
 		REQUIRE(parameter3_1->GetInfo()[3] == 0x00);
 
-		/* Should throw if modifications are attempted when it's frozen. */
-
-		REQUIRE_THROWS_AS(packet->BuildChunkInPlace<DataChunk>(), MediaSoupError);
-		REQUIRE_THROWS_AS(const_cast<DataChunk*>(chunk1)->SetI(false), MediaSoupError);
-		REQUIRE_THROWS_AS(const_cast<DataChunk*>(chunk1)->SetU(false), MediaSoupError);
-		REQUIRE_THROWS_AS(const_cast<DataChunk*>(chunk1)->SetB(false), MediaSoupError);
-		REQUIRE_THROWS_AS(const_cast<DataChunk*>(chunk1)->SetE(false), MediaSoupError);
-		REQUIRE_THROWS_AS(const_cast<DataChunk*>(chunk1)->SetTsn(1234), MediaSoupError);
-		REQUIRE_THROWS_AS(const_cast<DataChunk*>(chunk1)->SetStreamIdentifierS(1234), MediaSoupError);
-		REQUIRE_THROWS_AS(const_cast<DataChunk*>(chunk1)->SetStreamSequenceNumberN(1234), MediaSoupError);
-		REQUIRE_THROWS_AS(
-		  const_cast<DataChunk*>(chunk1)->SetPayloadProtocolIdentifier(1234), MediaSoupError);
-
 		/* Serialize it. */
 
-		packet->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		packet->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 52,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 10000,
 		  /*destinationPort*/ 15999,
 		  /*verificationTag*/ 4294967285,
@@ -313,24 +288,23 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ false,
 		  /*chunksCount*/ 3);
 
-		REQUIRE(packet->GetFirstChunkOfType<DataChunk>() == chunk1);
-		REQUIRE(packet->GetFirstChunkOfType<UnknownChunk>() == chunk2);
-		REQUIRE(packet->GetFirstChunkOfType<HeartbeatAckChunk>() == chunk3);
-		REQUIRE(packet->GetFirstChunkOfType<InitChunk>() == nullptr);
-		REQUIRE(packet->GetFirstChunkOfType<HeartbeatRequestChunk>() == nullptr);
-		REQUIRE(packet->GetFirstChunkOfType<ShutdownCompleteChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::DataChunk>() == chunk1);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::UnknownChunk>() == chunk2);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatAckChunk>() == chunk3);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::InitChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatRequestChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::ShutdownCompleteChunk>() == nullptr);
 
-		chunk1 = reinterpret_cast<const DataChunk*>(packet->GetChunkAt(0));
+		chunk1 = static_cast<const RTC::SCTP::DataChunk*>(packet->GetChunkAt(0));
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ chunk1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 20,
 		  /*length*/ 20,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::DATA,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::DATA,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::STOP,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::STOP,
 		  /*flags*/ 0b00001011,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -342,25 +316,25 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		REQUIRE(chunk1->GetB() == true);
 		REQUIRE(chunk1->GetE() == true);
 		REQUIRE(chunk1->GetTsn() == 0x11223344);
-		REQUIRE(chunk1->GetStreamIdentifierS() == 0xFF00);
-		REQUIRE(chunk1->GetStreamSequenceNumberN() == 0x6677);
-		REQUIRE(chunk1->GetPayloadProtocolIdentifier() == 0x12341234);
-		REQUIRE(chunk1->HasUserData() == true);
-		REQUIRE(chunk1->GetUserDataLength() == 2);
-		REQUIRE(chunk1->GetUserData()[0] == 0xAB);
-		REQUIRE(chunk1->GetUserData()[1] == 0xCD);
+		REQUIRE(chunk1->GetStreamId() == 0xFF00);
+		REQUIRE(chunk1->GetStreamSequenceNumber() == 0x6677);
+		REQUIRE(chunk1->GetPayloadProtocolId() == 0x12341234);
+		REQUIRE(chunk1->HasUserDataPayload() == true);
+		REQUIRE(chunk1->GetUserDataPayloadLength() == 2);
+		REQUIRE(chunk1->GetUserDataPayload()[0] == 0xAB);
+		REQUIRE(chunk1->GetUserDataPayload()[1] == 0xCD);
 
-		chunk2 = reinterpret_cast<const UnknownChunk*>(packet->GetChunkAt(1));
+		chunk2 = static_cast<const RTC::SCTP::UnknownChunk*>(packet->GetChunkAt(1));
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ chunk2,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*chunkType*/ static_cast<Chunk::ChunkType>(0xEE),
+		  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+		  /*chunkType*/ static_cast<RTC::SCTP::Chunk::ChunkType>(0xEE),
 		  /*unknownType*/ true,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b00001100,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -375,34 +349,32 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		// Padding.
 		REQUIRE(chunk2->GetUnknownValue()[3] == 0x00);
 
-		chunk3 = reinterpret_cast<const HeartbeatAckChunk*>(packet->GetChunkAt(2));
+		chunk3 = static_cast<const RTC::SCTP::HeartbeatAckChunk*>(packet->GetChunkAt(2));
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ chunk3,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 12,
 		  /*length*/ 12,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::HEARTBEAT_ACK,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::HEARTBEAT_ACK,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::STOP,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::STOP,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ true,
 		  /*parametersCount*/ 1,
 		  /*canHaveErrorCauses*/ false,
 		  /*errorCausesCount*/ 0);
 
-		parameter3_1 = reinterpret_cast<const HeartbeatInfoParameter*>(chunk3->GetParameterAt(0));
+		parameter3_1 = static_cast<const RTC::SCTP::HeartbeatInfoParameter*>(chunk3->GetParameterAt(0));
 
-		CHECK_PARAMETER(
+		CHECK_SCTP_PARAMETER(
 		  /*parameter*/ parameter3_1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::HEARTBEAT_INFO,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::HEARTBEAT_INFO,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(parameter3_1->HasInfo() == true);
 		REQUIRE(parameter3_1->GetInfoLength() == 2);
@@ -414,18 +386,15 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 
 		/* Clone it. */
 
-		auto* clonedPacket = packet->Clone(CloneBuffer, sizeof(CloneBuffer));
+		packet.reset(packet->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete packet;
-
-		CHECK_PACKET(
-		  /*packet*/ clonedPacket,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 52,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 10000,
 		  /*destinationPort*/ 15999,
 		  /*verificationTag*/ 4294967285,
@@ -433,26 +402,25 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ false,
 		  /*chunksCount*/ 3);
 
-		REQUIRE(clonedPacket->GetFirstChunkOfType<DataChunk>() != nullptr);
-		REQUIRE(clonedPacket->GetFirstChunkOfType<UnknownChunk>() != nullptr);
-		REQUIRE(clonedPacket->GetFirstChunkOfType<HeartbeatAckChunk>() != nullptr);
-		REQUIRE(clonedPacket->GetFirstChunkOfType<InitChunk>() == nullptr);
-		REQUIRE(clonedPacket->GetFirstChunkOfType<HeartbeatRequestChunk>() == nullptr);
-		REQUIRE(clonedPacket->GetFirstChunkOfType<ShutdownCompleteChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::DataChunk>() != nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::UnknownChunk>() != nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatAckChunk>() != nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::InitChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatRequestChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::ShutdownCompleteChunk>() == nullptr);
 
-		chunk1 = reinterpret_cast<const DataChunk*>(clonedPacket->GetChunkAt(0));
+		chunk1 = static_cast<const RTC::SCTP::DataChunk*>(packet->GetChunkAt(0));
 
-		REQUIRE(clonedPacket->GetFirstChunkOfType<DataChunk>() == chunk1);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::DataChunk>() == chunk1);
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ chunk1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 20,
 		  /*length*/ 20,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::DATA,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::DATA,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::STOP,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::STOP,
 		  /*flags*/ 0b00001011,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -464,27 +432,27 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		REQUIRE(chunk1->GetB() == true);
 		REQUIRE(chunk1->GetE() == true);
 		REQUIRE(chunk1->GetTsn() == 0x11223344);
-		REQUIRE(chunk1->GetStreamIdentifierS() == 0xFF00);
-		REQUIRE(chunk1->GetStreamSequenceNumberN() == 0x6677);
-		REQUIRE(chunk1->GetPayloadProtocolIdentifier() == 0x12341234);
-		REQUIRE(chunk1->HasUserData() == true);
-		REQUIRE(chunk1->GetUserDataLength() == 2);
-		REQUIRE(chunk1->GetUserData()[0] == 0xAB);
-		REQUIRE(chunk1->GetUserData()[1] == 0xCD);
+		REQUIRE(chunk1->GetStreamId() == 0xFF00);
+		REQUIRE(chunk1->GetStreamSequenceNumber() == 0x6677);
+		REQUIRE(chunk1->GetPayloadProtocolId() == 0x12341234);
+		REQUIRE(chunk1->HasUserDataPayload() == true);
+		REQUIRE(chunk1->GetUserDataPayloadLength() == 2);
+		REQUIRE(chunk1->GetUserDataPayload()[0] == 0xAB);
+		REQUIRE(chunk1->GetUserDataPayload()[1] == 0xCD);
 
-		chunk2 = reinterpret_cast<const UnknownChunk*>(clonedPacket->GetChunkAt(1));
+		chunk2 = static_cast<const RTC::SCTP::UnknownChunk*>(packet->GetChunkAt(1));
 
-		REQUIRE(clonedPacket->GetFirstChunkOfType<UnknownChunk>() == chunk2);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::UnknownChunk>() == chunk2);
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ chunk2,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*chunkType*/ static_cast<Chunk::ChunkType>(0xEE),
+		  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+		  /*chunkType*/ static_cast<RTC::SCTP::Chunk::ChunkType>(0xEE),
 		  /*unknownType*/ true,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::SKIP_AND_REPORT,
 		  /*flags*/ 0b00001100,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -499,36 +467,34 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		// Padding.
 		REQUIRE(chunk2->GetUnknownValue()[3] == 0x00);
 
-		chunk3 = reinterpret_cast<const HeartbeatAckChunk*>(clonedPacket->GetChunkAt(2));
+		chunk3 = static_cast<const RTC::SCTP::HeartbeatAckChunk*>(packet->GetChunkAt(2));
 
-		REQUIRE(clonedPacket->GetFirstChunkOfType<HeartbeatAckChunk>() == chunk3);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatAckChunk>() == chunk3);
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ chunk3,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 12,
 		  /*length*/ 12,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::HEARTBEAT_ACK,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::HEARTBEAT_ACK,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::STOP,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::STOP,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ true,
 		  /*parametersCount*/ 1,
 		  /*canHaveErrorCauses*/ false,
 		  /*errorCausesCount*/ 0);
 
-		parameter3_1 = reinterpret_cast<const HeartbeatInfoParameter*>(chunk3->GetParameterAt(0));
+		parameter3_1 = static_cast<const RTC::SCTP::HeartbeatInfoParameter*>(chunk3->GetParameterAt(0));
 
-		CHECK_PARAMETER(
+		CHECK_SCTP_PARAMETER(
 		  /*parameter*/ parameter3_1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::HEARTBEAT_INFO,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::HEARTBEAT_INFO,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(parameter3_1->HasInfo() == true);
 		REQUIRE(parameter3_1->GetInfoLength() == 2);
@@ -537,20 +503,18 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		// These should be padding.
 		REQUIRE(parameter3_1->GetInfo()[2] == 0x00);
 		REQUIRE(parameter3_1->GetInfo()[3] == 0x00);
-
-		delete clonedPacket;
 	}
 
-	SECTION("Packet::Factory() with Chunks succeeds")
+	SECTION("Packet::Factory() with chunks succeeds")
 	{
-		auto* packet = Packet::Factory(FactoryBuffer, sizeof(FactoryBuffer));
+		std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Factory(
+			sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer)) };
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 12,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 0,
 		  /*destinationPort*/ 0,
 		  /*verificationTag*/ 0,
@@ -558,9 +522,9 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ false,
 		  /*chunksCount*/ 0);
 
-		REQUIRE(packet->GetFirstChunkOfType<InitChunk>() == nullptr);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::InitChunk>() == nullptr);
 
-		/* Modify the Packet and add Chunks. */
+		/* Modify the packet and add chunks. */
 
 		packet->SetSourcePort(1000);
 		packet->SetDestinationPort(6000);
@@ -568,7 +532,7 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		packet->SetChecksum(0);
 
 		// Chunk 1: INIT, length: 20 bytes.
-		auto* chunk1 = packet->BuildChunkInPlace<InitChunk>();
+		auto* const chunk1 = packet->BuildChunkInPlace<RTC::SCTP::InitChunk>();
 
 		chunk1->SetInitiateTag(87654321);
 		chunk1->SetAdvertisedReceiverWindowCredit(12345678);
@@ -576,58 +540,62 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		chunk1->SetNumberOfInboundStreams(22200);
 		chunk1->SetInitialTsn(14141414);
 
-		// Parameter 1.1: IPV4_ADDRESS, length: 8 bytes.
-		auto* parameter1_1 = chunk1->BuildParameterInPlace<IPv4AddressParameter>();
+		// Parameter 1.1: IPV4-ADDRESS, length: 8 bytes.
+		// NOLINTNEXTLINE(readability-identifier-naming)
+		auto* const parameter1_1 = chunk1->BuildParameterInPlace<RTC::SCTP::IPv4AddressParameter>();
 
 		// 192.168.0.3 IPv4 in network order.
-		uint8_t ipBuffer[] = { 0xC0, 0xA8, 0x00, 0x03 };
+		const uint8_t ipBuffer[] = { 0xC0, 0xA8, 0x00, 0x03 };
 
 		parameter1_1->SetIPv4Address(ipBuffer);
 		parameter1_1->Consolidate();
 
-		REQUIRE(chunk1->GetFirstParameterOfType<IPv4AddressParameter>() == parameter1_1);
+		REQUIRE(chunk1->GetFirstParameterOfType<RTC::SCTP::IPv4AddressParameter>() == parameter1_1);
 
-		// Parameter 1.2: COOKIE_PRESERVATIVE, length: 8 bytes.
-		auto* parameter1_2 = chunk1->BuildParameterInPlace<CookiePreservativeParameter>();
+		// Parameter 1.2: COOKIE-PRESERVATIVE, length: 8 bytes.
+		// NOLINTNEXTLINE(readability-identifier-naming)
+		auto* const parameter1_2 =
+		  chunk1->BuildParameterInPlace<RTC::SCTP::CookiePreservativeParameter>();
 
 		parameter1_2->SetLifeSpanIncrement(987654321);
 		parameter1_2->Consolidate();
 
-		REQUIRE(chunk1->GetFirstParameterOfType<CookiePreservativeParameter>() == parameter1_2);
+		REQUIRE(chunk1->GetFirstParameterOfType<RTC::SCTP::CookiePreservativeParameter>() == parameter1_2);
 
-		// Consolidate Chunk 1 after consolidating its Parameters 1.1 and 1.2.
+		// Consolidate chunk 1 after consolidating its parameters 1.1 and 1.2.
 		chunk1->Consolidate();
 
-		REQUIRE(chunk1->GetFirstParameterOfType<IPv4AddressParameter>() == parameter1_1);
-		REQUIRE(chunk1->GetFirstParameterOfType<CookiePreservativeParameter>() == parameter1_2);
+		REQUIRE(chunk1->GetFirstParameterOfType<RTC::SCTP::IPv4AddressParameter>() == parameter1_1);
+		REQUIRE(chunk1->GetFirstParameterOfType<RTC::SCTP::CookiePreservativeParameter>() == parameter1_2);
 
-		REQUIRE(packet->GetFirstChunkOfType<InitChunk>() == chunk1);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::InitChunk>() == chunk1);
 
-		// Chunk 2: HEARTBEAT_REQUEST, length: 4 bytes.
-		auto* chunk2 = packet->BuildChunkInPlace<HeartbeatRequestChunk>();
+		// Chunk 2: HEARTBEAT-REQUEST, length: 4 bytes.
+		auto* const chunk2 = packet->BuildChunkInPlace<RTC::SCTP::HeartbeatRequestChunk>();
 
-		// Parameter 2.1: HEARTBEAT_INFO, length: 4 bytes.
-		auto* parameter2_1 = chunk2->BuildParameterInPlace<HeartbeatInfoParameter>();
+		// Parameter 2.1: HEARTBEAT-INFO, length: 4 bytes.
+		// NOLINTNEXTLINE(readability-identifier-naming)
+		auto* const parameter2_1 = chunk2->BuildParameterInPlace<RTC::SCTP::HeartbeatInfoParameter>();
 
 		// Parameter 2.1: Add 3 bytes of info + 1 byte of padding.
-		parameter2_1->SetInfo(DataBuffer, 3);
+		parameter2_1->SetInfo(sctpCommon::DataBuffer, 3);
 		parameter2_1->Consolidate();
 
-		REQUIRE(chunk2->GetFirstParameterOfType<HeartbeatInfoParameter>() == parameter2_1);
+		REQUIRE(chunk2->GetFirstParameterOfType<RTC::SCTP::HeartbeatInfoParameter>() == parameter2_1);
 
-		std::memset(DataBuffer, 0xFF, 3);
+		std::memset(sctpCommon::DataBuffer, 0xFF, 3);
 
-		// Consolidate the Chunk after consolidating its Parameters.
+		// Consolidate the chunk after consolidating its parameters.
 		chunk2->Consolidate();
 
-		REQUIRE(chunk2->GetFirstParameterOfType<HeartbeatInfoParameter>() == parameter2_1);
+		REQUIRE(chunk2->GetFirstParameterOfType<RTC::SCTP::HeartbeatInfoParameter>() == parameter2_1);
 
-		REQUIRE(packet->GetFirstChunkOfType<HeartbeatRequestChunk>() == chunk2);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatRequestChunk>() == chunk2);
 
 		// Insert CRC32C checksum.
-		packet->SetCRC32cChecksum();
+		packet->WriteCRC32cChecksum();
 
-		auto crc32cChecksum = packet->GetChecksum();
+		const auto crc32cChecksum = packet->GetChecksum();
 
 		// Packet length must be:
 		// - Packet header: 12
@@ -638,12 +606,11 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		// - Parameter 2.1: 4 + 3 + 1 = 8
 		// - Total: 60
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 60,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 1000,
 		  /*destinationPort*/ 6000,
 		  /*verificationTag*/ 12345678,
@@ -651,18 +618,17 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ true,
 		  /*chunksCount*/ 2);
 
-		/* Serialize the Packet. */
+		/* Serialize the packet. */
 
-		packet->Serialize(SerializeBuffer, packet->GetLength());
+		packet->Serialize(sctpCommon::SerializeBuffer, packet->GetLength());
 
-		std::memset(FactoryBuffer, 0xAA, sizeof(FactoryBuffer));
+		std::memset(sctpCommon::FactoryBuffer, 0xAA, sizeof(sctpCommon::FactoryBuffer));
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
-		  /*buffer*/ SerializeBuffer,
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
 		  /*bufferLength*/ 60,
 		  /*length*/ 60,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 1000,
 		  /*destinationPort*/ 6000,
 		  /*verificationTag*/ 12345678,
@@ -670,37 +636,38 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ true,
 		  /*chunksCount*/ 2);
 
-		REQUIRE(packet->GetFirstChunkOfType<InitChunk>() == chunk1);
-		REQUIRE(packet->GetFirstChunkOfType<HeartbeatRequestChunk>() == chunk2);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::InitChunk>() == chunk1);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatRequestChunk>() == chunk2);
 
-		/* Clone the Packet. */
+		/* Clone the packet. */
 
-		auto* clonedPacket = packet->Clone(CloneBuffer, packet->GetLength());
+		packet.reset(packet->Clone(sctpCommon::CloneBuffer, packet->GetLength()));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete packet;
+		const auto* const obtainedChunk1 =
+		  static_cast<const RTC::SCTP::InitChunk*>(packet->GetChunkAt(0));
 
-		auto* obtainedChunk1 = reinterpret_cast<const InitChunk*>(clonedPacket->GetChunkAt(0));
+		// NOLINTNEXTLINE(readability-identifier-naming)
+		const auto* const obtainedParameter1_1 =
+		  static_cast<const RTC::SCTP::IPv4AddressParameter*>(obtainedChunk1->GetParameterAt(0));
 
-		auto* obtainedParameter1_1 =
-		  reinterpret_cast<const IPv4AddressParameter*>(obtainedChunk1->GetParameterAt(0));
+		// NOLINTNEXTLINE(readability-identifier-naming)
+		const auto* const obtainedParameter1_2 =
+		  static_cast<const RTC::SCTP::CookiePreservativeParameter*>(obtainedChunk1->GetParameterAt(1));
 
-		auto* obtainedParameter1_2 =
-		  reinterpret_cast<const CookiePreservativeParameter*>(obtainedChunk1->GetParameterAt(1));
+		const auto* const obtainedChunk2 =
+		  static_cast<const RTC::SCTP::HeartbeatRequestChunk*>(packet->GetChunkAt(1));
 
-		auto* obtainedChunk2 =
-		  reinterpret_cast<const HeartbeatRequestChunk*>(clonedPacket->GetChunkAt(1));
+		// NOLINTNEXTLINE(readability-identifier-naming)
+		const auto* const obtainedParameter2_1 =
+		  static_cast<const RTC::SCTP::HeartbeatInfoParameter*>(obtainedChunk2->GetParameterAt(0));
 
-		auto* obtainedParameter2_1 =
-		  reinterpret_cast<const HeartbeatInfoParameter*>(obtainedChunk2->GetParameterAt(0));
-
-		CHECK_PACKET(
-		  /*packet*/ clonedPacket,
-		  /*buffer*/ CloneBuffer,
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
 		  /*bufferLength*/ 60,
 		  /*length*/ 60,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 1000,
 		  /*destinationPort*/ 6000,
 		  /*verificationTag*/ 12345678,
@@ -708,18 +675,17 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ true,
 		  /*chunksCount*/ 2);
 
-		REQUIRE(clonedPacket->GetFirstChunkOfType<InitChunk>() == obtainedChunk1);
-		REQUIRE(clonedPacket->GetFirstChunkOfType<HeartbeatRequestChunk>() == obtainedChunk2);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::InitChunk>() == obtainedChunk1);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::HeartbeatRequestChunk>() == obtainedChunk2);
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ obtainedChunk1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 20 + 8 + 8,
 		  /*length*/ 20 + 8 + 8,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::INIT,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::INIT,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::STOP,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::STOP,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ true,
 		  /*parametersCount*/ 2,
@@ -732,102 +698,95 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		REQUIRE(obtainedChunk1->GetNumberOfInboundStreams() == 22200);
 		REQUIRE(obtainedChunk1->GetInitialTsn() == 14141414);
 
-		CHECK_PARAMETER(
+		CHECK_SCTP_PARAMETER(
 		  /*parameter*/ obtainedParameter1_1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::IPV4_ADDRESS,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::IPV4_ADDRESS,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(obtainedParameter1_1->GetIPv4Address()[0] == 0xC0);
 		REQUIRE(obtainedParameter1_1->GetIPv4Address()[1] == 0xA8);
 		REQUIRE(obtainedParameter1_1->GetIPv4Address()[2] == 0x00);
 		REQUIRE(obtainedParameter1_1->GetIPv4Address()[3] == 0x03);
 
-		CHECK_PARAMETER(
+		CHECK_SCTP_PARAMETER(
 		  /*parameter*/ obtainedParameter1_2,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::COOKIE_PRESERVATIVE,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::COOKIE_PRESERVATIVE,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(obtainedParameter1_2->GetLifeSpanIncrement() == 987654321);
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ obtainedChunk2,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 4 + 8,
 		  /*length*/ 4 + 8,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::HEARTBEAT_REQUEST,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::HEARTBEAT_REQUEST,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::STOP,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::STOP,
 		  /*flags*/ 0b00000000,
 		  /*canHaveParameters*/ true,
 		  /*parametersCount*/ 1,
 		  /*canHaveErrorCauses*/ false,
 		  /*errorCausesCount*/ 0);
 
-		CHECK_PARAMETER(
+		CHECK_SCTP_PARAMETER(
 		  /*parameter*/ obtainedParameter2_1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::HEARTBEAT_INFO,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::HEARTBEAT_INFO,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::STOP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::STOP);
 
 		REQUIRE(obtainedParameter2_1->HasInfo() == true);
 		REQUIRE(obtainedParameter2_1->GetInfoLength() == 3);
 		REQUIRE(obtainedParameter2_1->GetInfo()[0] == 0x00);
 		REQUIRE(obtainedParameter2_1->GetInfo()[1] == 0x01);
 		REQUIRE(obtainedParameter2_1->GetInfo()[2] == 0x02);
-
-		delete clonedPacket;
 	}
 
-	SECTION("Packet::Factory() using AddChunk() succeeds")
+	SECTION("Packet::Factory() using Packet::AddChunk() succeeds")
 	{
-		auto* packet = Packet::Factory(FactoryBuffer, sizeof(FactoryBuffer));
+		const std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Factory(
+			sctpCommon::FactoryBuffer, 1000) };
 
 		packet->SetSourcePort(1);
 		packet->SetDestinationPort(2);
 		packet->SetVerificationTag(3);
 		packet->SetChecksum(4);
 
-		// 4 bytes Chunk.
-		auto* chunk1 = ShutdownCompleteChunk::Factory(FactoryBuffer + 1000, sizeof(FactoryBuffer));
+		// 4 bytes chunk.
+		const std::unique_ptr<RTC::SCTP::ShutdownCompleteChunk> chunk1{
+			RTC::SCTP::ShutdownCompleteChunk::Factory(sctpCommon::FactoryBuffer + 1000, 1000)
+		};
 
 		chunk1->SetT(true);
 
-		packet->AddChunk(chunk1);
+		packet->AddChunk(chunk1.get());
 
-		REQUIRE(packet->GetFirstChunkOfType<ShutdownCompleteChunk>() != nullptr);
-		// NOTE: The stored Chunk is not the same than the given one since it's
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::ShutdownCompleteChunk>() != nullptr);
+		// NOTE: The stored chunk is not the same as the given one since it's
 		// internally cloned.
-		REQUIRE(packet->GetFirstChunkOfType<ShutdownCompleteChunk>() != chunk1);
-
-		// Once added, we can delete the Chunk.
-		delete chunk1;
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::ShutdownCompleteChunk>() != chunk1.get());
 
 		// Packet length must be:
 		// - Packet header: 12
 		// - Chunk 1: 4
 		// - Total: 16
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ 1000,
 		  /*length*/ 16,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 1,
 		  /*destinationPort*/ 2,
 		  /*verificationTag*/ 3,
@@ -835,19 +794,19 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*hasValidCrc32cChecksum*/ false,
 		  /*chunksCount*/ 1);
 
-		auto* obtainedChunk1 = reinterpret_cast<const ShutdownCompleteChunk*>(packet->GetChunkAt(0));
+		const auto* const obtainedChunk1 =
+		  static_cast<const RTC::SCTP::ShutdownCompleteChunk*>(packet->GetChunkAt(0));
 
-		REQUIRE(packet->GetFirstChunkOfType<ShutdownCompleteChunk>() == obtainedChunk1);
+		REQUIRE(packet->GetFirstChunkOfType<RTC::SCTP::ShutdownCompleteChunk>() == obtainedChunk1);
 
-		CHECK_CHUNK(
+		CHECK_SCTP_CHUNK(
 		  /*chunk*/ obtainedChunk1,
 		  /*buffer*/ nullptr,
 		  /*bufferLength*/ 4,
 		  /*length*/ 4,
-		  /*frozen*/ true,
-		  /*chunkType*/ Chunk::ChunkType::SHUTDOWN_COMPLETE,
+		  /*chunkType*/ RTC::SCTP::Chunk::ChunkType::SHUTDOWN_COMPLETE,
 		  /*unknownType*/ false,
-		  /*actionForUnknownChunkType*/ Chunk::ActionForUnknownChunkType::STOP,
+		  /*actionForUnknownChunkType*/ RTC::SCTP::Chunk::ActionForUnknownChunkType::STOP,
 		  /*flags*/ 0b00000001,
 		  /*canHaveParameters*/ false,
 		  /*parametersCount*/ 0,
@@ -855,20 +814,108 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*errorCausesCount*/ 0);
 
 		REQUIRE(obtainedChunk1->GetT() == true);
-
-		delete packet;
 	}
 
-	SECTION("Packet::BuildChunkInPlace() throws if given Chunk exceeds Packet buffer length")
+	SECTION("Packet::AddChunk() throws and leaves the Packet as it was")
 	{
-		auto* packet = Packet::Factory(FactoryBuffer, 28);
+		const std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Factory(
+			sctpCommon::FactoryBuffer, 28) };
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
-		  /*buffer*/ FactoryBuffer,
+		// INIT chunk, length: 20 bytes, which exceeds the Packet buffer length.
+		const std::unique_ptr<RTC::SCTP::InitChunk> chunk1{ RTC::SCTP::InitChunk::Factory(
+			sctpCommon::FactoryBuffer + 1000, 1000) };
+
+		const std::vector<uint8_t> originalBytesAfterHeader(
+		  sctpCommon::FactoryBuffer + RTC::SCTP::Packet::CommonHeaderLength,
+		  sctpCommon::FactoryBuffer + 32);
+
+		REQUIRE_THROWS_AS(packet->AddChunk(chunk1.get()), MediaSoupTypeError);
+
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
 		  /*bufferLength*/ 28,
 		  /*length*/ 12,
-		  /*frozen*/ false,
+		  /*sourcePort*/ 0,
+		  /*destinationPort*/ 0,
+		  /*verificationTag*/ 0,
+		  /*checksum*/ 0,
+		  /*hasValidCrc32cChecksum*/ false,
+		  /*chunksCount*/ 0);
+
+		// Nothing was written after the Packet header.
+		REQUIRE(
+		  helpers::AreBuffersEqual(
+		    sctpCommon::FactoryBuffer + RTC::SCTP::Packet::CommonHeaderLength,
+		    originalBytesAfterHeader.size(),
+		    originalBytesAfterHeader.data(),
+		    originalBytesAfterHeader.size()) == true);
+
+		// INIT chunk, length: 20 bytes, which fits in the Packet buffer but has a
+		// parameter being built in place within it (so it needs consolidation).
+		const std::unique_ptr<RTC::SCTP::InitChunk> chunk2{ RTC::SCTP::InitChunk::Factory(
+			sctpCommon::FactoryBuffer + 1000, 1000) };
+		const auto* const parameter2 =
+		  chunk2->BuildParameterInPlace<RTC::SCTP::CookiePreservativeParameter>();
+
+		REQUIRE(chunk2->NeedsConsolidation() == true);
+
+		const std::unique_ptr<RTC::SCTP::Packet> packet2{ RTC::SCTP::Packet::Factory(
+			sctpCommon::FactoryBuffer + 2000, 1000) };
+
+		REQUIRE_THROWS_AS(packet2->AddChunk(chunk2.get()), MediaSoupError);
+
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet2.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer + 2000,
+		  /*bufferLength*/ 1000,
+		  /*length*/ 12,
+		  /*sourcePort*/ 0,
+		  /*destinationPort*/ 0,
+		  /*verificationTag*/ 0,
+		  /*checksum*/ 0,
+		  /*hasValidCrc32cChecksum*/ false,
+		  /*chunksCount*/ 0);
+
+		parameter2->Discard();
+	}
+
+	SECTION("Packet::AddChunk() throws if the buffer of the chunk covers where it would be cloned")
+	{
+		// The chunk would be cloned at [212, 232).
+		const std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Factory(
+			sctpCommon::FactoryBuffer + 200, 1000) };
+
+		// The bytes of the chunk, [150, 170), don't overlap where it would be
+		// cloned, but its buffer, [150, 2000), does.
+		const std::unique_ptr<RTC::SCTP::InitChunk> chunk{ RTC::SCTP::InitChunk::Factory(
+			sctpCommon::FactoryBuffer + 150, 1850) };
+
+		REQUIRE_THROWS_AS(packet->AddChunk(chunk.get()), MediaSoupTypeError);
+
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer + 200,
+		  /*bufferLength*/ 1000,
+		  /*length*/ 12,
+		  /*sourcePort*/ 0,
+		  /*destinationPort*/ 0,
+		  /*verificationTag*/ 0,
+		  /*checksum*/ 0,
+		  /*hasValidCrc32cChecksum*/ false,
+		  /*chunksCount*/ 0);
+	}
+
+	SECTION("Packet::BuildChunkInPlace() throws if given chunk exceeds Packet buffer length")
+	{
+		const std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Factory(
+			sctpCommon::FactoryBuffer, 28) };
+
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ 28,
+		  /*length*/ 12,
 		  /*sourcePort*/ 0,
 		  /*destinationPort*/ 0,
 		  /*verificationTag*/ 0,
@@ -877,29 +924,144 @@ SCENARIO("SCTP Packet", "[sctp][serializable]")
 		  /*chunksCount*/ 0);
 
 		// Chunk 1: DATA, length: 16 bytes.
-		auto* chunk1 = packet->BuildChunkInPlace<DataChunk>();
+		auto* const chunk1 = packet->BuildChunkInPlace<RTC::SCTP::DataChunk>();
 
 		// Adding user data 10 bytes, must throw.
-		REQUIRE_THROWS_AS(chunk1->SetUserData(DataBuffer, 10), MediaSoupError);
+		REQUIRE_THROWS_AS(chunk1->SetUserDataPayload(sctpCommon::DataBuffer, 10), MediaSoupError);
 
-		delete chunk1;
+		chunk1->Discard();
 
 		// Chunk 2: INIT, length: 20 bytes. Must throw.
-		REQUIRE_THROWS_AS(packet->BuildChunkInPlace<InitChunk>(), MediaSoupError);
+		REQUIRE_THROWS_AS(packet->BuildChunkInPlace<RTC::SCTP::InitChunk>(), MediaSoupError);
 
-		CHECK_PACKET(
-		  /*packet*/ packet,
-		  /*buffer*/ FactoryBuffer,
+		CHECK_SCTP_PACKET(
+		  /*packet*/ packet.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
 		  /*bufferLength*/ 28,
 		  /*length*/ 12,
-		  /*frozen*/ false,
 		  /*sourcePort*/ 0,
 		  /*destinationPort*/ 0,
 		  /*verificationTag*/ 0,
 		  /*checksum*/ 0,
 		  /*hasValidCrc32cChecksum*/ false,
 		  /*chunksCount*/ 0);
+	}
 
-		delete packet;
+	SECTION("Packet::BuildChunkInPlace() and Packet::AddChunk() throw if the Packet needs consolidation")
+	{
+		const std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Factory(
+			sctpCommon::FactoryBuffer, 1000) };
+
+		REQUIRE(packet->NeedsConsolidation() == false);
+
+		const auto* const chunk1 = packet->BuildChunkInPlace<RTC::SCTP::InitChunk>();
+
+		REQUIRE(packet->NeedsConsolidation() == true);
+
+		// We didn't call `chunk1->Consolidate()` yet so this must throw.
+		REQUIRE_THROWS_AS(packet->BuildChunkInPlace<RTC::SCTP::ShutdownCompleteChunk>(), MediaSoupError);
+
+		const std::unique_ptr<RTC::SCTP::ShutdownCompleteChunk> chunk2{
+			RTC::SCTP::ShutdownCompleteChunk::Factory(
+			  sctpCommon::FactoryBuffer + 1000, sizeof(sctpCommon::FactoryBuffer) - 1000)
+		};
+
+		// We didn't call `chunk1->Consolidate()` yet so this must throw.
+		REQUIRE_THROWS_AS(packet->AddChunk(chunk2.get()), MediaSoupError);
+
+		chunk1->Consolidate();
+
+		REQUIRE(packet->NeedsConsolidation() == false);
+
+		// This shouldn't throw now.
+		const auto* const chunk3 = packet->BuildChunkInPlace<RTC::SCTP::ShutdownCompleteChunk>();
+
+		REQUIRE(packet->NeedsConsolidation() == true);
+
+		chunk3->Consolidate();
+
+		REQUIRE(packet->NeedsConsolidation() == false);
+
+		const std::unique_ptr<RTC::SCTP::ShutdownCompleteChunk> chunk4{
+			RTC::SCTP::ShutdownCompleteChunk::Factory(
+			  sctpCommon::FactoryBuffer + 1000, sizeof(sctpCommon::FactoryBuffer) - 1000)
+		};
+
+		// This shouldn't throw now.
+		packet->AddChunk(chunk4.get());
+
+		REQUIRE(packet->NeedsConsolidation() == false);
+	}
+
+	SECTION("Chunk::Discard() removes the chunk being built in place")
+	{
+		const std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Factory(
+			sctpCommon::FactoryBuffer, 1000) };
+
+		const auto* const chunk1 = packet->BuildChunkInPlace<RTC::SCTP::ShutdownCompleteChunk>();
+
+		chunk1->Consolidate();
+
+		REQUIRE(packet->GetLength() == 16);
+		REQUIRE(packet->GetChunksCount() == 1);
+
+		auto* const chunk2 = packet->BuildChunkInPlace<RTC::SCTP::InitChunk>();
+
+		// The Packet length doesn't include the chunk being built in place.
+		REQUIRE(packet->GetLength() == 16);
+		REQUIRE(chunk2->GetLength() == 20);
+		REQUIRE(packet->NeedsConsolidation() == true);
+
+		const auto* const parameter =
+		  chunk2->BuildParameterInPlace<RTC::SCTP::ForwardTsnSupportedParameter>();
+
+		// The chunk has an ongoing parameter so it cannot be discarded.
+		REQUIRE_THROWS_AS(chunk2->Discard(), MediaSoupError);
+
+		REQUIRE(packet->NeedsConsolidation() == true);
+
+		parameter->Consolidate();
+
+		// Now it can be discarded.
+		chunk2->Discard();
+
+		REQUIRE(packet->NeedsConsolidation() == false);
+		REQUIRE(packet->GetLength() == 16);
+		REQUIRE(packet->GetChunksCount() == 1);
+
+		// Another chunk is built in the same place.
+		const auto* const chunk3 = packet->BuildChunkInPlace<RTC::SCTP::ShutdownCompleteChunk>();
+
+		REQUIRE(chunk3->GetBuffer() == packet->GetBuffer() + 16);
+
+		chunk3->Consolidate();
+
+		REQUIRE(packet->GetLength() == 20);
+		REQUIRE(packet->GetChunksCount() == 2);
+		REQUIRE(packet->GetChunkAt(1) == chunk3);
+
+		// `Consolidate()` or `Discard()` can only be called once.
+		REQUIRE_THROWS_AS(chunk3->Consolidate(), MediaSoupError);
+		REQUIRE_THROWS_AS(chunk3->Discard(), MediaSoupError);
+	}
+
+	SECTION("Packet::ComputeLengthFor() succeeds")
+	{
+		REQUIRE(RTC::SCTP::Packet::ComputeLengthFor(0) == 12);
+
+		const std::unique_ptr<RTC::SCTP::Packet> packet{ RTC::SCTP::Packet::Factory(
+			sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer)) };
+
+		auto* const chunk = packet->BuildChunkInPlace<RTC::SCTP::DataChunk>();
+
+		// A payload whose length is not a multiple of 4, so the chunk needs padding.
+		chunk->SetUserDataPayload(sctpCommon::DataBuffer, 5);
+		chunk->Consolidate();
+
+		const size_t length =
+		  RTC::SCTP::Packet::ComputeLengthFor(RTC::SCTP::DataChunk::ComputeLengthFor(5));
+
+		REQUIRE(length == 36);
+		REQUIRE(packet->GetLength() == length);
 	}
 }

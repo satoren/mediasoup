@@ -1,10 +1,9 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
 import type {
-	Transport,
-	BaseTransportDump,
-	BaseTransportStats,
+	TransportBaseDump,
 	TransportEvents,
 	TransportObserverEvents,
+	Transport,
 } from './TransportTypes';
 import type { AppData } from './types';
 
@@ -12,10 +11,16 @@ export type DirectTransportOptions<
 	DirectTransportAppData extends AppData = AppData,
 > = {
 	/**
-	 * Maximum allowed size for direct messages sent from DataProducers.
+	 * Maximum allowed size for messages sent by DataConsumers (in bytes).
 	 * Default 262144.
 	 */
-	maxMessageSize: number;
+	maxSendMessageSize?: number;
+
+	/**
+	 * Maximum allowed size for SCTP messages received by DataProducers (in bytes).
+	 * Default 262144.
+	 */
+	maxReceiveMessageSize?: number;
 
 	/**
 	 * Custom application data.
@@ -23,11 +28,7 @@ export type DirectTransportOptions<
 	appData?: DirectTransportAppData;
 };
 
-export type DirectTransportDump = BaseTransportDump;
-
-export type DirectTransportStat = BaseTransportStats & {
-	type: string;
-};
+export type DirectTransportDump = TransportBaseDump;
 
 export type DirectTransportEvents = TransportEvents & {
 	rtcp: [Buffer];
@@ -43,10 +44,10 @@ export type DirectTransportObserverEvents = TransportObserverEvents & {
 export interface DirectTransport<
 	DirectTransportAppData extends AppData = AppData,
 > extends Transport<
-		DirectTransportAppData,
-		DirectTransportEvents,
-		DirectTransportObserver
-	> {
+	DirectTransportAppData,
+	DirectTransportEvents,
+	DirectTransportObserver
+> {
 	/**
 	 * Transport type.
 	 *
@@ -67,13 +68,6 @@ export interface DirectTransport<
 	 * @override
 	 */
 	dump(): Promise<DirectTransportDump>;
-
-	/**
-	 * Get DirectTransport stats.
-	 *
-	 * @override
-	 */
-	getStats(): Promise<DirectTransportStat[]>;
 
 	/**
 	 * NO-OP method in DirectTransport.

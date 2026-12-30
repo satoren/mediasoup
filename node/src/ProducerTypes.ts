@@ -1,7 +1,12 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
-import type { MediaKind, RtpParameters } from './rtpParametersTypes';
-import type { RtpStreamRecvStats } from './rtpStreamStatsTypes';
+import type { MediaKind, RtpParameters, RtpStreamDump } from './rtpTypes';
+import type {
+	InboundRtpStats,
+	RemoteOutboundRtpStats,
+	CodecStats,
+} from './statsTypes';
 import type { AppData } from './types';
+import type { RtpCodecsEncodingsMapping } from './ortc';
 
 export type ProducerOptions<ProducerAppData extends AppData = AppData> = {
 	/**
@@ -29,6 +34,12 @@ export type ProducerOptions<ProducerAppData extends AppData = AppData> = {
 	 * after having asked a previous one. Default 0.
 	 */
 	keyFrameRequestDelay?: number;
+
+	/**
+	 * Add mediasoup custom 'urn:mediasoup:params:rtp-hdrext:packet-id' header
+	 * extension to RTP packets received from the sender endpoint.
+	 */
+	enableMediasoupPacketIdHeaderExtension?: boolean;
 
 	/**
 	 * Custom application data.
@@ -82,27 +93,20 @@ export type ProducerVideoOrientation = {
 
 export type ProducerDump = {
 	id: string;
-	kind: string;
+	kind: MediaKind;
 	type: ProducerType;
 	rtpParameters: RtpParameters;
-	rtpMapping: any;
-	rtpStreams: any;
-	traceEventTypes: string[];
+	rtpMapping: RtpCodecsEncodingsMapping;
+	rtpStreams: RtpStreamDump[];
+	traceEventTypes: ProducerTraceEventType[];
 	paused: boolean;
 };
-
-export type ProducerStat = RtpStreamRecvStats;
 
 /**
  * Valid types for 'trace' event.
  */
 export type ProducerTraceEventType =
-	| 'rtp'
-	| 'keyframe'
-	| 'nack'
-	| 'pli'
-	| 'fir'
-	| 'sr';
+	'rtp' | 'keyframe' | 'nack' | 'pli' | 'fir' | 'sr';
 
 /**
  * 'trace' event data.
@@ -114,7 +118,7 @@ export type ProducerTraceEventData = {
 	type: ProducerTraceEventType;
 
 	/**
-	 * Event timestamp.
+	 * Event timestamp (ms since the Unix epoch).
 	 */
 	timestamp: number;
 
@@ -126,7 +130,7 @@ export type ProducerTraceEventData = {
 	/**
 	 * Per type information.
 	 */
-	info: any;
+	info?: Record<string, unknown>;
 };
 
 export type ProducerEvents = {
@@ -149,8 +153,9 @@ export type ProducerObserverEvents = {
 	trace: [ProducerTraceEventData];
 };
 
-export interface Producer<ProducerAppData extends AppData = AppData>
-	extends EnhancedEventEmitter<ProducerEvents> {
+export interface Producer<
+	ProducerAppData extends AppData = AppData,
+> extends EnhancedEventEmitter<ProducerEvents> {
 	/**
 	 * Producer id.
 	 */
@@ -228,7 +233,9 @@ export interface Producer<ProducerAppData extends AppData = AppData>
 	/**
 	 * Get Producer stats.
 	 */
-	getStats(): Promise<ProducerStat[]>;
+	getStats(): Promise<
+		(InboundRtpStats | RemoteOutboundRtpStats | CodecStats)[]
+	>;
 
 	/**
 	 * Pause the Producer.

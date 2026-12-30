@@ -4,12 +4,14 @@
 #include "RTC/RtpObserver.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
+#include <FBS/RTC/RtpObserver.h>
 
 namespace RTC
 {
 	/* Instance methods. */
 
-	RtpObserver::RtpObserver(RTC::Shared* shared, const std::string& id, RTC::RtpObserver::Listener* listener)
+	RtpObserver::RtpObserver(
+	  SharedInterface* shared, const std::string& id, RTC::RtpObserver::Listener* listener)
 	  : id(id), shared(shared), listener(listener)
 	{
 		MS_TRACE();
@@ -18,70 +20,6 @@ namespace RTC
 	RtpObserver::~RtpObserver()
 	{
 		MS_TRACE();
-	}
-
-	void RtpObserver::HandleRequest(Channel::ChannelRequest* request)
-	{
-		MS_TRACE();
-
-		switch (request->method)
-		{
-			case Channel::ChannelRequest::Method::RTPOBSERVER_PAUSE:
-			{
-				this->Pause();
-
-				request->Accept();
-
-				break;
-			}
-
-			case Channel::ChannelRequest::Method::RTPOBSERVER_RESUME:
-			{
-				this->Resume();
-
-				request->Accept();
-
-				break;
-			}
-
-			case Channel::ChannelRequest::Method::RTPOBSERVER_ADD_PRODUCER:
-			{
-				const auto* body = request->data->body_as<FBS::RtpObserver::AddProducerRequest>();
-				auto producerId  = body->producerId()->str();
-
-				RTC::Producer* producer = this->listener->RtpObserverGetProducer(this, producerId);
-
-				this->AddProducer(producer);
-
-				this->listener->OnRtpObserverAddProducer(this, producer);
-
-				request->Accept();
-
-				break;
-			}
-
-			case Channel::ChannelRequest::Method::RTPOBSERVER_REMOVE_PRODUCER:
-			{
-				const auto* body = request->data->body_as<FBS::RtpObserver::RemoveProducerRequest>();
-				auto producerId  = body->producerId()->str();
-
-				RTC::Producer* producer = this->listener->RtpObserverGetProducer(this, producerId);
-
-				this->RemoveProducer(producer);
-
-				// Remove from the map.
-				this->listener->OnRtpObserverRemoveProducer(this, producer);
-
-				request->Accept();
-
-				break;
-			}
-
-			default:
-			{
-				MS_THROW_ERROR("unknown method '%s'", request->methodCStr);
-			}
-		}
 	}
 
 	void RtpObserver::Pause()
@@ -110,5 +48,72 @@ namespace RTC
 		this->paused = false;
 
 		Resumed();
+	}
+
+	void RtpObserver::HandleRequest(Channel::ChannelRequest* request)
+	{
+		MS_TRACE();
+
+		switch (request->method)
+		{
+			case Channel::ChannelRequest::Method::RtpObserverPause:
+			{
+				Pause();
+
+				request->Accept();
+
+				break;
+			}
+
+			case Channel::ChannelRequest::Method::RtpObserverResume:
+			{
+				Resume();
+
+				request->Accept();
+
+				break;
+			}
+
+			case Channel::ChannelRequest::Method::RtpObserverAddProducer:
+			{
+				const auto* const body = request->data->body_as<FBS::RTC::RtpObserverAddProducerRequest>();
+				const auto producerId  = body->producerId()->str();
+
+				RTC::Producer* const producer = this->listener->RtpObserverGetProducer(this, producerId);
+
+				AddProducer(producer);
+
+				this->listener->OnRtpObserverAddProducer(this, producer);
+
+				request->Accept();
+
+				break;
+			}
+
+			case Channel::ChannelRequest::Method::RtpObserverRemoveProducer:
+			{
+				const auto* const body = request->data->body_as<FBS::RTC::RtpObserverRemoveProducerRequest>();
+				const auto producerId = body->producerId()->str();
+
+				RTC::Producer* const producer = this->listener->RtpObserverGetProducer(this, producerId);
+
+				RemoveProducer(producer);
+
+				// Remove from the map.
+				this->listener->OnRtpObserverRemoveProducer(this, producer);
+
+				request->Accept();
+
+				break;
+			}
+
+			default:
+			{
+				MS_THROW_ERROR(
+				  "unknown method '%.*s'",
+				  static_cast<int>(request->methodStr.size()),
+				  request->methodStr.data());
+			}
+		}
 	}
 } // namespace RTC

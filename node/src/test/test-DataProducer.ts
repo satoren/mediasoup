@@ -1,5 +1,6 @@
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
+import { NotFoundError } from '../errors';
 import type { WorkerEvents, DataProducerEvents } from '../types';
 import * as utils from '../utils';
 
@@ -37,11 +38,11 @@ beforeEach(async () => {
 	ctx.worker = await mediasoup.createWorker();
 	ctx.router = await ctx.worker.createRouter();
 	ctx.webRtcTransport1 = await ctx.router.createWebRtcTransport({
-		listenIps: ['127.0.0.1'],
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 		enableSctp: true,
 	});
 	ctx.webRtcTransport2 = await ctx.router.createWebRtcTransport({
-		listenIps: ['127.0.0.1'],
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 		enableSctp: true,
 	});
 });
@@ -176,6 +177,54 @@ test('transport.produceData() with ordered and maxPacketLifeTime rejects with Ty
 	).rejects.toThrow(TypeError);
 }, 2000);
 
+test('transport.produceData() with maxRetransmits 0 or maxPacketLifeTime 0 creates an unordered DataProducer', async () => {
+	const dataProducer1 = await ctx.webRtcTransport1!.produceData({
+		sctpStreamParameters: {
+			streamId: 888,
+			maxRetransmits: 0,
+		},
+	});
+
+	expect(dataProducer1.sctpStreamParameters?.ordered).toBe(false);
+	expect(dataProducer1.sctpStreamParameters?.maxPacketLifeTime).toBeUndefined();
+	expect(dataProducer1.sctpStreamParameters?.maxRetransmits).toBe(0);
+
+	const dataProducer2 = await ctx.webRtcTransport1!.produceData({
+		sctpStreamParameters: {
+			streamId: 999,
+			maxPacketLifeTime: 0,
+		},
+	});
+
+	expect(dataProducer2.sctpStreamParameters?.ordered).toBe(false);
+	expect(dataProducer2.sctpStreamParameters?.maxPacketLifeTime).toBe(0);
+	expect(dataProducer2.sctpStreamParameters?.maxRetransmits).toBeUndefined();
+}, 2000);
+
+test('transport.produceData() with ordered and maxRetransmits 0 rejects with TypeError', async () => {
+	await expect(
+		ctx.webRtcTransport1!.produceData({
+			sctpStreamParameters: {
+				streamId: 999,
+				ordered: true,
+				maxRetransmits: 0,
+			},
+		})
+	).rejects.toThrow(TypeError);
+}, 2000);
+
+test('transport.produceData() with maxPacketLifeTime 0 and maxRetransmits rejects with TypeError', async () => {
+	await expect(
+		ctx.webRtcTransport1!.produceData({
+			sctpStreamParameters: {
+				streamId: 999,
+				maxPacketLifeTime: 0,
+				maxRetransmits: 5,
+			},
+		})
+	).rejects.toThrow(TypeError);
+}, 2000);
+
 test('dataProducer.dump() succeeds', async () => {
 	const dataProducer1 = await ctx.webRtcTransport1!.produceData(
 		ctx.dataProducerOptions1
@@ -217,11 +266,15 @@ test('dataProducer.getStats() succeeds', async () => {
 		ctx.dataProducerOptions1
 	);
 
-	await expect(dataProducer1.getStats()).resolves.toMatchObject([
+	await expect(dataProducer1.getStats()).resolves.toStrictEqual([
 		{
+			id: expect.any(String),
 			type: 'data-producer',
+			timestamp: expect.any(Number),
 			label: dataProducer1.label,
 			protocol: dataProducer1.protocol,
+			sctpStreamId: dataProducer1.sctpStreamParameters!.streamId,
+			sctpState: ctx.webRtcTransport1!.sctpState,
 			messagesReceived: 0,
 			bytesReceived: 0,
 		},
@@ -231,11 +284,15 @@ test('dataProducer.getStats() succeeds', async () => {
 		ctx.dataProducerOptions2
 	);
 
-	await expect(dataProducer2.getStats()).resolves.toMatchObject([
+	await expect(dataProducer2.getStats()).resolves.toStrictEqual([
 		{
+			id: expect.any(String),
 			type: 'data-producer',
+			timestamp: expect.any(Number),
 			label: dataProducer2.label,
 			protocol: dataProducer2.protocol,
+			sctpStreamId: dataProducer2.sctpStreamParameters!.streamId,
+			sctpState: ctx.webRtcTransport2!.sctpState,
 			messagesReceived: 0,
 			bytesReceived: 0,
 		},
@@ -320,6 +377,8 @@ test('dataProducer.close() succeeds', async () => {
 	expect(onObserverClose).toHaveBeenCalledTimes(1);
 	expect(dataProducer1.closed).toBe(true);
 
+	await expect(dataProducer1.dump()).rejects.toThrow(NotFoundError);
+
 	await expect(ctx.router!.dump()).resolves.toMatchObject({
 		mapDataProducerIdDataConsumerIds: {},
 		mapDataConsumerIdDataProducerId: {},
@@ -339,9 +398,9 @@ test('DataProducer methods reject if closed', async () => {
 
 	dataProducer1.close();
 
-	await expect(dataProducer1.dump()).rejects.toThrow(Error);
+	await expect(dataProducer1.dump()).rejects.toThrow(NotFoundError);
 
-	await expect(dataProducer1.getStats()).rejects.toThrow(Error);
+	await expect(dataProducer1.getStats()).rejects.toThrow(NotFoundError);
 }, 2000);
 
 test('DataProducer emits "transportclose" if Transport is closed', async () => {
@@ -363,4 +422,6 @@ test('DataProducer emits "transportclose" if Transport is closed', async () => {
 
 	expect(onObserverClose).toHaveBeenCalledTimes(1);
 	expect(dataProducer2.closed).toBe(true);
+
+	await expect(dataProducer2.dump()).rejects.toThrow(NotFoundError);
 }, 2000);

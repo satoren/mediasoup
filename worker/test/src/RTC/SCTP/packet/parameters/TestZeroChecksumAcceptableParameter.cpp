@@ -1,158 +1,172 @@
 #include "common.hpp"
-#include "MediaSoupErrors.hpp"
-#include "RTC/SCTP/common.hpp" // in worker/test/include/
 #include "RTC/SCTP/packet/Parameter.hpp"
 #include "RTC/SCTP/packet/parameters/ZeroChecksumAcceptableParameter.hpp"
+#include "test/include/RTC/SCTP/sctpCommon.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
 
-using namespace RTC::SCTP;
-
-SCENARIO("Zero Checksum Acceptable Parameter (32769)", "[sctp][serializable]")
+SCENARIO("Zero Checksum Acceptable Parameter (32769)", "[serializable][sctp][parameter]")
 {
-	resetBuffers();
+	sctpCommon::ResetBuffers();
 
 	SECTION("ZeroChecksumAcceptableParameter::Parse() succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
-			// Type:32769 (ZERO_CHECKSUM_ACCEPTABLE), Length: 8
+			// Type:32769 (ZERO-CHECKSUM-ACCEPTABLE), Length: 8
 			0x80, 0x01, 0x00, 0x08,
-			// Alternate Error Detection Method (EDMID) : 666777888
-			0x27, 0xBE, 0x39, 0x20,
+			// Alternate Error Detection Method (EDMID): 0x00000001
+			0x00, 0x00, 0x00, 0x01,
 			// Extra bytes that should be ignored
 			0xAA, 0xBB, 0xCC, 0xDD,
 			0xAA, 0xBB, 0xCC
 		};
 		// clang-format on
 
-		auto* parameter = ZeroChecksumAcceptableParameter::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::ZeroChecksumAcceptableParameter> parameter{
+			RTC::SCTP::ZeroChecksumAcceptableParameter::Parse(buffer, sizeof(buffer))
+		};
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP);
 
 		REQUIRE(
 		  parameter->GetAlternateErrorDetectionMethod() ==
-		  static_cast<ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod>(666777888));
-
-		/* Should throw if modifications are attempted when it's frozen. */
-
-		REQUIRE_THROWS_AS(
-		  parameter->SetAlternateErrorDetectionMethod(
-		    ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS),
-		  MediaSoupError);
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS);
 
 		/* Serialize it. */
 
-		parameter->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		parameter->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP);
 
 		REQUIRE(
 		  parameter->GetAlternateErrorDetectionMethod() ==
-		  static_cast<ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod>(666777888));
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS);
 
 		/* Clone it. */
 
-		auto* clonedParameter = parameter->Clone(CloneBuffer, sizeof(CloneBuffer));
+		parameter.reset(parameter->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete parameter;
-
-		CHECK_PARAMETER(
-		  /*parameter*/ clonedParameter,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP);
 
 		REQUIRE(
-		  clonedParameter->GetAlternateErrorDetectionMethod() ==
-		  static_cast<ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod>(666777888));
+		  parameter->GetAlternateErrorDetectionMethod() ==
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS);
+	}
 
-		delete clonedParameter;
+	SECTION("ZeroChecksumAcceptableParameter::GetAlternateErrorDetectionMethod() succeeds")
+	{
+		// clang-format off
+		alignas(4) uint8_t buffer[] =
+		{
+			// Type:32769 (ZERO-CHECKSUM-ACCEPTABLE), Length: 8
+			0x80, 0x01, 0x00, 0x08,
+			// Alternate Error Detection Method (EDMID): 0xFFFFFFFE
+			0xFF, 0xFF, 0xFF, 0xFE
+		};
+		// clang-format on
+
+		const std::unique_ptr<RTC::SCTP::ZeroChecksumAcceptableParameter> parameter{
+			RTC::SCTP::ZeroChecksumAcceptableParameter::Parse(buffer, sizeof(buffer))
+		};
+
+		REQUIRE(parameter);
+		REQUIRE(
+		  parameter->GetAlternateErrorDetectionMethod() ==
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::TRUSTED_NETWORK);
+
+		// Unknown Alternate Error Detection Method (0x00000002).
+		parameter->SetAlternateErrorDetectionMethod(
+		  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+		  static_cast<RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod>(
+		    0x00000002));
+
+		REQUIRE(
+		  parameter->GetAlternateErrorDetectionMethod() ==
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::NONE);
 	}
 
 	SECTION("ZeroChecksumAcceptableParameter::Factory() succeeds")
 	{
-		auto* parameter = ZeroChecksumAcceptableParameter::Factory(FactoryBuffer, sizeof(FactoryBuffer));
+		std::unique_ptr<RTC::SCTP::ZeroChecksumAcceptableParameter> parameter{
+			RTC::SCTP::ZeroChecksumAcceptableParameter::Factory(
+			  sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer))
+		};
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP);
 
 		REQUIRE(
 		  parameter->GetAlternateErrorDetectionMethod() ==
-		  ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::NONE);
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::NONE);
 
 		/* Modify it. */
 
 		parameter->SetAlternateErrorDetectionMethod(
-		  ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS);
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS);
 
-		CHECK_PARAMETER(
-		  /*parameter*/ parameter,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*parameterType*/ Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP);
 
 		REQUIRE(
 		  parameter->GetAlternateErrorDetectionMethod() ==
-		  ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS);
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS);
 
 		/* Parse itself and compare. */
 
-		auto* parsedParameter =
-		  ZeroChecksumAcceptableParameter::Parse(parameter->GetBuffer(), parameter->GetLength());
+		parameter.reset(
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::Parse(
+		    parameter->GetBuffer(), parameter->GetLength()));
 
-		delete parameter;
-
-		CHECK_PARAMETER(
-		  /*parameter*/ parsedParameter,
-		  /*buffer*/ FactoryBuffer,
+		CHECK_SCTP_PARAMETER(
+		  /*parameter*/ parameter.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*parameterType*/ Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
+		  /*parameterType*/ RTC::SCTP::Parameter::ParameterType::ZERO_CHECKSUM_ACCEPTABLE,
 		  /*unknownType*/ false,
-		  /*actionForUnknownParameterType*/ Parameter::ActionForUnknownParameterType::SKIP);
+		  /*actionForUnknownParameterType*/ RTC::SCTP::Parameter::ActionForUnknownParameterType::SKIP);
 
 		REQUIRE(
-		  parsedParameter->GetAlternateErrorDetectionMethod() ==
-		  ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS);
-
-		delete parsedParameter;
+		  parameter->GetAlternateErrorDetectionMethod() ==
+		  RTC::SCTP::ZeroChecksumAcceptableParameter::AlternateErrorDetectionMethod::SCTP_OVER_DTLS);
 	}
 }

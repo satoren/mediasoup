@@ -2,24 +2,32 @@
 // #define MS_LOG_DEV_LEVEL 3
 
 #include "handles/UdpSocketHandle.hpp"
-#ifdef MS_LIBURING_SUPPORTED
-#include "DepLibUring.hpp"
-#endif
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
 #include "Utils.hpp"
+#include <cstdlib> // std::abort()
 #include <cstring> // std::memcpy()
+#include <exception>
 
 /* Static. */
 
 static constexpr size_t ReadBufferSize{ 65536 };
-thread_local static uint8_t ReadBuffer[ReadBufferSize];
+
+// NOTE: Buffer must be 4-byte aligned since RTP/RTCP/STUN packet parsing casts
+// it to structs (e.g. RTP::Packet::FixedHeader) that require 4-byte alignment.
+// Without this, accessing multi-byte fields would be undefined behavior on
+// strict-alignment architectures.
+alignas(4) static thread_local uint8_t ReadBuffer[ReadBufferSize];
 
 /* Static methods for UV callbacks. */
 
-inline static void onAlloc(uv_handle_t* handle, size_t suggestedSize, uv_buf_t* buf)
+// libuv imposes the callback signature.
+// NOLINTNEXTLINE(misc-const-correctness)
+static void onAlloc(uv_handle_t* handle, size_t suggestedSize, uv_buf_t* buf)
 {
-	auto* socket = static_cast<UdpSocketHandle*>(handle->data);
+	MS_TRACE();
+
+	auto* const socket = static_cast<UdpSocketHandle*>(handle->data);
 
 	if (socket)
 	{
@@ -27,10 +35,18 @@ inline static void onAlloc(uv_handle_t* handle, size_t suggestedSize, uv_buf_t* 
 	}
 }
 
-inline static void onRecv(
-  uv_udp_t* handle, ssize_t nread, const uv_buf_t* buf, const struct sockaddr* addr, unsigned int flags)
+// libuv imposes the callback signature.
+static void onRecv(
+  // NOLINTNEXTLINE(misc-const-correctness)
+  uv_udp_t* handle,
+  ssize_t nread,
+  const uv_buf_t* buf,
+  const sockaddr* addr,
+  unsigned int flags)
 {
-	auto* socket = static_cast<UdpSocketHandle*>(handle->data);
+	MS_TRACE();
+
+	auto* const socket = static_cast<UdpSocketHandle*>(handle->data);
 
 	if (socket)
 	{
@@ -38,24 +54,29 @@ inline static void onRecv(
 	}
 }
 
-inline static void onSend(uv_udp_send_t* req, int status)
+// libuv imposes the callback signature.
+// NOLINTNEXTLINE(misc-const-correctness)
+static void onSend(uv_udp_send_t* req, int status)
 {
-	auto* sendData = static_cast<UdpSocketHandle::UvSendData*>(req->data);
-	auto* handle   = req->handle;
-	auto* socket   = static_cast<UdpSocketHandle*>(handle->data);
-	const auto* cb = sendData->cb;
+	MS_TRACE();
+
+	const auto* const sendData   = static_cast<UdpSocketHandle::UvSendData*>(req->data);
+	const uv_udp_t* const handle = req->handle;
+	auto* const socket           = static_cast<UdpSocketHandle*>(handle->data);
 
 	if (socket)
 	{
-		socket->OnUvSend(status, cb);
+		socket->OnUvSend(status, sendData->storeSize, sendData->cb);
 	}
 
-	// Delete the UvSendData struct (it will delete the store and cb too).
+	// Delete the UvSendData struct (it will delete the store too).
 	delete sendData;
 }
 
-inline static void onCloseUdp(uv_handle_t* handle)
+static void onCloseUdp(uv_handle_t* handle)
 {
+	MS_TRACE();
+
 	delete reinterpret_cast<uv_udp_t*>(handle);
 }
 
@@ -68,8 +89,7 @@ UdpSocketHandle::UdpSocketHandle(uv_udp_t* uvHandle) : uvHandle(uvHandle)
 
 	this->uvHandle->data = static_cast<void*>(this);
 
-	// NOLINTNEXTLINE(misc-const-correctness)
-	int err = uv_udp_recv_start(
+	const int err = uv_udp_recv_start(
 	  this->uvHandle, static_cast<uv_alloc_cb>(onAlloc), static_cast<uv_udp_recv_cb>(onRecv));
 
 	if (err != 0)
@@ -86,18 +106,6 @@ UdpSocketHandle::UdpSocketHandle(uv_udp_t* uvHandle) : uvHandle(uvHandle)
 
 		MS_THROW_ERROR("error setting local IP and port");
 	}
-
-#ifdef MS_LIBURING_SUPPORTED
-	if (DepLibUring::IsEnabled())
-	{
-		err = uv_fileno(reinterpret_cast<uv_handle_t*>(this->uvHandle), std::addressof(this->fd));
-
-		if (err != 0)
-		{
-			MS_THROW_ERROR("uv_fileno() failed: %s", uv_strerror(err));
-		}
-	}
-#endif
 }
 
 UdpSocketHandle::~UdpSocketHandle()
@@ -106,21 +114,30 @@ UdpSocketHandle::~UdpSocketHandle()
 
 	if (!this->closed)
 	{
-		InternalClose();
+		try
+		{
+			InternalClose();
+		}
+		// NOTE: `MS_ABORT()` throws in the lib build, and an exception cannot leave
+		// a destructor.
+		catch (const std::exception&)
+		{
+			std::abort();
+		}
 	}
 }
 
-void UdpSocketHandle::Dump() const
+void UdpSocketHandle::Dump(int indentation) const
 {
-	MS_DUMP("<UdpSocketHandle>");
-	MS_DUMP("  localIp: %s", this->localIp.c_str());
-	MS_DUMP("  localPort: %" PRIu16, static_cast<uint16_t>(this->localPort));
-	MS_DUMP("  closed: %s", this->closed ? "yes" : "no");
-	MS_DUMP("</UdpSocketHandle>");
+	MS_TRACE();
+
+	MS_DUMP_CLEAN(indentation, "<UdpSocketHandle>");
+	MS_DUMP_CLEAN(indentation, "  local IP: %s", this->localIp.c_str());
+	MS_DUMP_CLEAN(indentation, "  local port: %" PRIu16, static_cast<uint16_t>(this->localPort));
+	MS_DUMP_CLEAN(indentation, "</UdpSocketHandle>");
 }
 
-void UdpSocketHandle::Send(
-  const uint8_t* data, size_t len, const struct sockaddr* addr, UdpSocketHandle::onSendCallback* cb)
+void UdpSocketHandle::Send(const uint8_t* data, size_t len, const sockaddr* addr, onSendCallback cb)
 {
 	MS_TRACE();
 
@@ -128,8 +145,7 @@ void UdpSocketHandle::Send(
 	{
 		if (cb)
 		{
-			(*cb)(false);
-			delete cb;
+			cb(SendResult::SOCKET_FAILED);
 		}
 
 		return;
@@ -139,55 +155,28 @@ void UdpSocketHandle::Send(
 	{
 		if (cb)
 		{
-			(*cb)(false);
-			delete cb;
+			cb(SendResult::SOCKET_FAILED);
 		}
 
 		return;
 	}
 
-#ifdef MS_LIBURING_SUPPORTED
-	if (DepLibUring::IsEnabled())
-	{
-		if (!DepLibUring::IsActive())
-		{
-			goto send_libuv;
-		}
-
-		// Prepare the data to be sent.
-		// NOTE: If all SQEs are currently in use or no UserData entry is available we'll
-		// fall back to libuv.
-		auto prepared = DepLibUring::PrepareSend(this->fd, data, len, addr, cb);
-
-		if (!prepared)
-		{
-			MS_DEBUG_DEV("cannot send via liburing, fallback to libuv");
-
-			goto send_libuv;
-		}
-
-		return;
-	}
-
-send_libuv:
-#endif
-
-	// First try uv_udp_try_send(). In case it can not directly send the datagram
-	// then build a uv_req_t and use uv_udp_send().
+	// First try `uv_udp_try_send()`. In case it can not directly send the
+	// datagram then build a `uv_req_t` and use `uv_udp_send()`.
 
 	uv_buf_t buffer = uv_buf_init(reinterpret_cast<char*>(const_cast<uint8_t*>(data)), len);
-	const int sent  = uv_udp_try_send(this->uvHandle, &buffer, 1, addr);
+
+	const int sent = uv_udp_try_send(this->uvHandle, std::addressof(buffer), 1, addr);
 
 	// Entire datagram was sent. Done.
-	if (sent == static_cast<int>(len))
+	if (std::cmp_equal(sent, len))
 	{
 		// Update sent bytes.
 		this->sentBytes += sent;
 
 		if (cb)
 		{
-			(*cb)(true);
-			delete cb;
+			cb(SendResult::SENT);
 		}
 
 		return;
@@ -201,47 +190,46 @@ send_libuv:
 
 		if (cb)
 		{
-			(*cb)(false);
-			delete cb;
+			cb(SendResult::SOCKET_FAILED);
 		}
 
 		return;
 	}
-	// Any error but legit EAGAIN. Use uv_udp_send().
+	// Any error but legit EAGAIN. Use `uv_udp_send()`.
 	else if (sent != UV_EAGAIN)
 	{
 		MS_WARN_DEV("uv_udp_try_send() failed, trying uv_udp_send(): %s", uv_strerror(sent));
 	}
 
-	auto* sendData = new UvSendData(len);
+	auto* const sendData = new UvSendData(len);
 
 	sendData->req.data = static_cast<void*>(sendData);
 	std::memcpy(sendData->store, data, len);
-	sendData->cb = cb;
+	sendData->cb = std::move(cb);
 
 	buffer = uv_buf_init(reinterpret_cast<char*>(sendData->store), len);
 
 	const int err = uv_udp_send(
-	  &sendData->req, this->uvHandle, &buffer, 1, addr, static_cast<uv_udp_send_cb>(onSend));
+	  std::addressof(sendData->req),
+	  this->uvHandle,
+	  std::addressof(buffer),
+	  1,
+	  addr,
+	  static_cast<uv_udp_send_cb>(onSend));
 
 	if (err != 0)
 	{
-		// NOTE: uv_udp_send() returns error if a wrong INET family is given
+		// NOTE: `uv_udp_send()` returns error if a wrong INET family is given
 		// (IPv6 destination on a IPv4 binded socket), so be ready.
 		MS_WARN_DEV("uv_udp_send() failed: %s", uv_strerror(err));
 
-		if (cb)
+		if (sendData->cb)
 		{
-			(*cb)(false);
+			sendData->cb(SendResult::SOCKET_FAILED);
 		}
 
-		// Delete the UvSendData struct (it will delete the store and cb too).
+		// Delete the UvSendData struct (it will delete the store too).
 		delete sendData;
-	}
-	else
-	{
-		// Update sent bytes.
-		this->sentBytes += len;
 	}
 }
 
@@ -250,6 +238,7 @@ uint32_t UdpSocketHandle::GetSendBufferSize() const
 	MS_TRACE();
 
 	int size{ 0 };
+
 	const int err =
 	  uv_send_buffer_size(reinterpret_cast<uv_handle_t*>(this->uvHandle), std::addressof(size));
 
@@ -286,6 +275,7 @@ uint32_t UdpSocketHandle::GetRecvBufferSize() const
 	MS_TRACE();
 
 	int size{ 0 };
+
 	const int err =
 	  uv_recv_buffer_size(reinterpret_cast<uv_handle_t*>(this->uvHandle), std::addressof(size));
 
@@ -346,11 +336,10 @@ bool UdpSocketHandle::SetLocalAddress()
 {
 	MS_TRACE();
 
-	int err;
 	int len = sizeof(this->localAddr);
 
-	err =
-	  uv_udp_getsockname(this->uvHandle, reinterpret_cast<struct sockaddr*>(&this->localAddr), &len);
+	const int err = uv_udp_getsockname(
+	  this->uvHandle, reinterpret_cast<sockaddr*>(std::addressof(this->localAddr)), std::addressof(len));
 
 	if (err != 0)
 	{
@@ -362,24 +351,27 @@ bool UdpSocketHandle::SetLocalAddress()
 	int family;
 
 	Utils::IP::GetAddressInfo(
-	  reinterpret_cast<const struct sockaddr*>(&this->localAddr), family, this->localIp, this->localPort);
+	  reinterpret_cast<const sockaddr*>(std::addressof(this->localAddr)),
+	  family,
+	  this->localIp,
+	  this->localPort);
 
 	return true;
 }
 
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-inline void UdpSocketHandle::OnUvRecvAlloc(size_t /*suggestedSize*/, uv_buf_t* buf)
+void UdpSocketHandle::OnUvRecvAlloc(size_t /*suggestedSize*/, uv_buf_t* buf)
 {
 	MS_TRACE();
 
 	// Tell UV to write into the static buffer.
 	buf->base = reinterpret_cast<char*>(ReadBuffer);
+
 	// Give UV all the buffer space.
 	buf->len = ReadBufferSize;
 }
 
-inline void UdpSocketHandle::OnUvRecv(
-  ssize_t nread, const uv_buf_t* buf, const struct sockaddr* addr, unsigned int flags)
+void UdpSocketHandle::OnUvRecv(
+  ssize_t nread, const uv_buf_t* buf, const sockaddr* addr, unsigned int flags)
 {
 	MS_TRACE();
 
@@ -390,7 +382,7 @@ inline void UdpSocketHandle::OnUvRecv(
 	}
 
 	// Check flags.
-	if ((flags & UV_UDP_PARTIAL) != 0u)
+	if ((flags & UV_UDP_PARTIAL) != 0)
 	{
 		MS_ERROR("received datagram was truncated due to insufficient buffer, ignoring it");
 
@@ -404,7 +396,7 @@ inline void UdpSocketHandle::OnUvRecv(
 		this->recvBytes += nread;
 
 		// Notify the subclass.
-		UserOnUdpDatagramReceived(reinterpret_cast<uint8_t*>(buf->base), nread, addr);
+		UserOnUdpDatagramReceived(reinterpret_cast<uint8_t*>(buf->base), nread, ReadBufferSize, addr);
 	}
 	// Some error.
 	else
@@ -413,29 +405,27 @@ inline void UdpSocketHandle::OnUvRecv(
 	}
 }
 
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-inline void UdpSocketHandle::OnUvSend(int status, UdpSocketHandle::onSendCallback* cb)
+void UdpSocketHandle::OnUvSend(int status, size_t len, const onSendCallback& cb)
 {
 	MS_TRACE();
 
-	// NOTE: Do not delete cb here since it will be delete in onSend() above.
-
 	if (status == 0)
 	{
+		// Update sent bytes.
+		this->sentBytes += len;
+
 		if (cb)
 		{
-			(*cb)(true);
+			cb(SendResult::SENT);
 		}
 	}
 	else
 	{
-#if MS_LOG_DEV_LEVEL == 3
 		MS_DEBUG_DEV("send error: %s", uv_strerror(status));
-#endif
 
 		if (cb)
 		{
-			(*cb)(false);
+			cb(SendResult::SOCKET_FAILED);
 		}
 	}
 }

@@ -1,6 +1,7 @@
 Language: Cpp
 AccessModifierOffset: -2
 AlignAfterOpenBracket: AlwaysBreak
+AlignArrayOfStructures: Left
 AlignConsecutiveAssignments: Consecutive
 AlignConsecutiveDeclarations: None
 AlignOperands: true
@@ -10,8 +11,8 @@ AllowShortBlocksOnASingleLine: Never
 AllowShortCaseLabelsOnASingleLine: false
 AllowShortFunctionsOnASingleLine: None
 AllowShortIfStatementsOnASingleLine: false
+AllowShortLambdasOnASingleLine: None
 AllowShortLoopsOnASingleLine: false
-AlwaysBreakAfterReturnType: None
 AlwaysBreakBeforeMultilineStrings: true
 AlwaysBreakTemplateDeclarations: Yes
 BinPackArguments: false
@@ -29,6 +30,7 @@ BraceWrapping:
   BeforeCatch: true
   BeforeElse: true
   IndentBraces: false
+BreakAfterReturnType: Automatic
 BreakBeforeBraces: Allman
 BreakBeforeBinaryOperators: None
 BreakBeforeInheritanceComma: false
@@ -38,7 +40,7 @@ BreakStringLiterals: false
 ColumnLimit: 100
 QualifierAlignment: Left
 CommentPragmas: 'NOLINT'
-ConstructorInitializerAllOnOneLineOrOnePerLine: false
+ConstructorInitializerAllOnOneLineOrOnePerLine: true
 ConstructorInitializerIndentWidth: 2
 ContinuationIndentWidth: 2
 Cpp11BracedListStyle: false
@@ -49,14 +51,18 @@ FixNamespaceComments: true
 IncludeCategories:
   - Regex: '"common.hpp"'
     Priority: 1
-  - Regex: '^"(Channel|PayloadChannel|FBS|RTC|Utils|handles)/'
-    Priority: 3
-  - Regex: '"*"'
+  - Regex: '^"(handles|channel|Utils)/'
     Priority: 2
-  - Regex: '^<(flatbuffers|uv|openssl|srtp|usrsctp|libwebrtc)(.|/)'
+  - Regex: '^"(test|fuzzer)/'
     Priority: 4
-  - Regex: '<*>'
+  - Regex: '^"(mocks)/'
     Priority: 5
+  - Regex: '"*"'
+    Priority: 3
+  - Regex: '^<(flatbuffers|FBS|uv|openssl|srtp)(.|/)'
+    Priority: 6
+  - Regex: '<*>'
+    Priority: 7
 IncludeIsMainRegex: '$'
 IndentCaseLabels: true
 IndentWidth: 2
@@ -72,7 +78,7 @@ PenaltyBreakString: 20
 PenaltyExcessCharacter: 10
 PenaltyReturnTypeOnItsOwnLine: 1000
 PointerAlignment: Left
-ReflowComments: true
+ReflowComments: Always
 SortIncludes: CaseSensitive
 SpaceAfterCStyleCast: false
 SpaceAfterTemplateKeyword: false

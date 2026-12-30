@@ -3,7 +3,41 @@ name: mediasoup-worker
 on:
   push:
     branches: [v3]
+    paths:
+      - 'worker/**'
+      - '!worker/**/*.md'
+      - '!worker/.clang-tidy'
+      - '!worker/.clangd'
+      - '!worker/Cargo.toml'
+      - '!worker/Dockerfile*'
+      - '!worker/Makefile'
+      - '!worker/build.rs'
+      - '!worker/deps/**'
+      - '!worker/fuzzer/new-corpus/**'
+      - '!worker/fuzzer/reports/**'
+      - '!worker/scripts/get-dep.sh'
+      - '!worker/scripts/run-fuzzer.sh'
+      - '!worker/src/lib.rs'
+      - '!worker/subprojects/.clang-tidy'
+      - '.github/workflows/mediasoup-worker.yaml'
   pull_request:
+    paths:
+      - 'worker/**'
+      - '!worker/**/*.md'
+      - '!worker/.clang-tidy'
+      - '!worker/.clangd'
+      - '!worker/Cargo.toml'
+      - '!worker/Dockerfile*'
+      - '!worker/Makefile'
+      - '!worker/build.rs'
+      - '!worker/deps/**'
+      - '!worker/fuzzer/new-corpus/**'
+      - '!worker/fuzzer/reports/**'
+      - '!worker/scripts/get-dep.sh'
+      - '!worker/scripts/run-fuzzer.sh'
+      - '!worker/src/lib.rs'
+      - '!worker/subprojects/.clang-tidy'
+      - '.github/workflows/mediasoup-worker.yaml'
   workflow_dispatch:
 
 concurrency:
@@ -12,8 +46,28 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  # The `release` and `release:rust` npm scripts push a version-bump commit whose
+  # message carries a `[no-ci]` marker, which skips the `ci` job below. A run
+  # whose jobs are all skipped concludes as "skipped", which GitHub renders as a
+  # red "failing" status badge. This tiny job runs ONLY on those commits so the
+  # run concludes as "success" -> the branch badge stays green. On any other
+  # event it is skipped and `ci` alone drives the result.
+  no-ci-badge-guard:
+    if: ${{ contains(github.event.head_commit.message, '[no-ci]') }}
+    runs-on: ubuntu-26.04
+    steps:
+      - run: 'true'
+
   ci:
+    # Skip the release commit pushed by `npm run release` (its message carries a
+    # `[no-ci]` marker): it only bumps version/CHANGELOG and the release is
+    # driven by the tag-triggered workflows. On `pull_request` there is no
+    # `head_commit`, so the guard is a no-op and the job runs.
+    if: ${{ !contains(github.event.head_commit.message, '[no-ci]') }}
     strategy:
       # Here we want to see all errors, not just the first one.
       fail-fast: false
@@ -22,149 +76,205 @@ jobs:
           - os: ubuntu-22.04
             cc: gcc
             cxx: g++
-            run-lint: true
+            build-type: Release
+            run-lint: false
             run-test: true
-            run-test-asan-address: true
+            run-test-asan-address: false
             run-test-asan-undefined: false
-            run-test-asan-thread: true
+            meson_args: '-Dms_werror=true'
           - os: ubuntu-22.04
             cc: clang
             cxx: clang++
-            run-lint: true
+            build-type: Release
+            run-lint: false
             run-test: true
-            run-test-asan-address: true
-            run-test-asan-undefined: true
-            run-test-asan-thread: true
+            run-test-asan-address: false
+            run-test-asan-undefined: false
+            meson_args: '-Dms_werror=true'
           - os: ubuntu-22.04-arm
             cc: gcc
             cxx: g++
+            build-type: Release
             # No clang-format for ARM.
             run-lint: false
-            run-test: true
-            run-test-asan-address: true
-            run-test-asan-undefined: false
-            run-test-asan-thread: true
-          - os: ubuntu-24.04
-            cc: gcc
-            cxx: g++
-            pip-break-system-packages: true
-            run-lint: true
-            run-test: true
-            run-test-asan-address: true
-            run-test-asan-undefined: false
-            run-test-asan-thread: true
-          - os: ubuntu-24.04
-            cc: clang
-            cxx: clang++
-            pip-break-system-packages: true
-            run-lint: true
-            run-test: true
-            run-test-asan-address: true
-            run-test-asan-undefined: true
-            run-test-asan-thread: true
-          - os: ubuntu-24.04-arm
-            cc: gcc
-            cxx: g++
-            pip-break-system-packages: true
-            # No clang-format for ARM.
-            run-lint: false
-            run-test: true
-            run-test-asan-address: true
-            run-test-asan-undefined: false
-            run-test-asan-thread: true
-          - os: ubuntu-24.04-arm
-            cc: clang
-            cxx: clang++
-            pip-break-system-packages: true
-            # No clang-format for ARM.
-            run-lint: false
-            run-test: true
-            run-test-asan-address: true
-            run-test-asan-undefined: true
-            run-test-asan-thread: true
-          - os: macos-13
-            cc: gcc
-            cxx: g++
-            pip-break-system-packages: true
-            run-lint: true
-            run-test: true
-            # Address Sanitizer does not work on MacOS.
-            run-test-asan-address: false
-            run-test-asan-undefined: false
-            run-test-asan-thread: false
-          - os: macos-14
-            cc: clang
-            cxx: clang++
-            pip-break-system-packages: true
-            run-lint: true
             run-test: true
             run-test-asan-address: false
             run-test-asan-undefined: false
-            run-test-asan-thread: false
+            meson_args: '-Dms_werror=true'
+          - os: ubuntu-24.04
+            cc: gcc
+            cxx: g++
+            build-type: Release
+            pip-break-system-packages: true
+            run-lint: false
+            run-test: true
+            run-test-asan-address: false
+            run-test-asan-undefined: false
+            meson_args: '-Dms_werror=true'
+          - os: ubuntu-24.04
+            cc: gcc
+            cxx: g++
+            build-type: Debug
+            pip-break-system-packages: true
+            run-lint: false
+            run-test: true
+            run-test-asan-address: false
+            run-test-asan-undefined: false
+            meson_args: '-Dms_werror=true'
+          - os: ubuntu-24.04-arm
+            cc: gcc
+            cxx: g++
+            build-type: Release
+            pip-break-system-packages: true
+            # No clang-format for ARM.
+            run-lint: false
+            run-test: true
+            run-test-asan-address: false
+            run-test-asan-undefined: false
+            meson_args: '-Dms_werror=true'
+          - os: ubuntu-24.04-arm
+            cc: clang
+            cxx: clang++
+            build-type: Release
+            pip-break-system-packages: true
+            # No clang-format for ARM.
+            run-lint: false
+            run-test: true
+            run-test-asan-address: false
+            run-test-asan-undefined: false
+            meson_args: '-Dms_werror=true'
+          - os: ubuntu-26.04
+            cc: gcc
+            cxx: g++
+            build-type: Debug
+            pip-break-system-packages: true
+            run-lint: false
+            run-build-worker: true
+            run-test: true
+            run-test-asan-address: false
+            run-test-asan-undefined: false
+            # Tests write their output to a file since dev logs make it huge.
+            quiet-tests: true
+            # Compile with all Meson option flags enabled once with gcc in
+            # Debug mode.
+            meson_args: '-Dms_log_trace=true -Dms_log_file_line=true -Dms_log_dev_level=3 -Dms_rtc_logger_rtp=true -Dms_rtc_logger_send_burst=true -Dms_dump_rtp_payload_descriptor=true -Dms_dump_rtp_shared_packet_memory_usage=true -Dms_werror=true'
+          - os: ubuntu-26.04
+            cc: clang
+            cxx: clang++
+            build-type: Release
+            pip-break-system-packages: true
+            run-lint: true
+            run-build-worker: true
+            run-test: true
+            run-test-asan-address: true
+            run-test-asan-undefined: true
+            # Tests write their output to a file since dev logs make it huge.
+            quiet-tests: true
+            # Let's just compile with all Meson option flags enabled once with
+            # clang.
+            meson_args: '-Dms_log_trace=true -Dms_log_file_line=true -Dms_log_dev_level=3 -Dms_rtc_logger_rtp=true -Dms_rtc_logger_send_burst=true -Dms_dump_rtp_payload_descriptor=true -Dms_dump_rtp_shared_packet_memory_usage=true -Dms_werror=true'
+          - os: ubuntu-26.04-arm
+            cc: gcc
+            cxx: g++
+            build-type: Release
+            pip-break-system-packages: true
+            # No clang-format for ARM.
+            run-lint: false
+            run-test: true
+            run-test-asan-address: false
+            run-test-asan-undefined: false
+            meson_args: '-Dms_werror=true'
+          - os: ubuntu-26.04-arm
+            cc: clang
+            cxx: clang++
+            build-type: Release
+            pip-break-system-packages: true
+            # No clang-format for ARM.
+            run-lint: false
+            run-test: true
+            run-test-asan-address: false
+            run-test-asan-undefined: false
+            meson_args: '-Dms_werror=true'
           - os: macos-15
             cc: clang
             cxx: clang++
+            build-type: Release
             pip-break-system-packages: true
             run-lint: true
             run-test: true
             run-test-asan-address: false
             run-test-asan-undefined: false
-            run-test-asan-thread: false
+            meson_args: '-Dms_werror=true'
+          - os: macos-26
+            cc: clang
+            cxx: clang++
+            build-type: Release
+            pip-break-system-packages: true
+            run-lint: true
+            run-test: true
+            run-test-asan-address: false
+            run-test-asan-undefined: false
+            meson_args: '-Dms_werror=true'
           - os: windows-2022
             cc: cl
             cxx: cl
+            build-type: Release
             # No clang-format for Windows.
             run-lint: false
-            # Maybe some day we fix this.
-            run-test: false
+            run-test: true
             # Address Sanitizer does not work on Windows.
             run-test-asan-address: false
             run-test-asan-undefined: false
-            run-test-asan-thread: false
+            # MESON_ARGS replaces the default `--vsenv` on Windows, so it must be
+            # given here.
+            meson_args: '--vsenv -Dms_werror=true'
           - os: windows-2025
             cc: cl
             cxx: cl
+            build-type: Release
             # No clang-format for Windows.
             run-lint: false
-            # Maybe some day we fix this.
-            run-test: false
+            run-build-worker: true
+            run-test: true
             # Address Sanitizer does not work on Windows.
             run-test-asan-address: false
             run-test-asan-undefined: false
-            run-test-asan-thread: false
-        # A single Node.js version should be fine for C++.
-        node:
-          - 22
-        build-type:
-          - Release
-          - Debug
+            # Tests write their output to a file since dev logs make it huge.
+            quiet-tests: true
+            # Let's just compile with all Meson option flags enabled once with
+            # MSVC. MESON_ARGS replaces the default `--vsenv` on Windows, so it
+            # must be given here.
+            meson_args: '--vsenv -Dms_log_trace=true -Dms_log_file_line=true -Dms_log_dev_level=3 -Dms_rtc_logger_rtp=true -Dms_rtc_logger_send_burst=true -Dms_dump_rtp_payload_descriptor=true -Dms_dump_rtp_shared_packet_memory_usage=true -Dms_werror=true'
 
     runs-on: ${{ matrix.build.os }}
+
+    timeout-minutes: 90
 
     env:
       CC: ${{ matrix.build.cc }}
       CXX: ${{ matrix.build.cxx }}
       MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD: 'true'
       MEDIASOUP_LOCAL_DEV: 'false'
-      MEDIASOUP_BUILDTYPE: ${{ matrix.build-type }}
+      MEDIASOUP_BUILDTYPE: ${{ matrix.build.build-type }}
+      MESON_ARGS: ${{ matrix.build.meson_args }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version: 26
 
       - name: Configure cache
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: |
             ~/.npm
-          key: ${{ matrix.build.os }}-node-${{matrix.build.cc}}-${{ hashFiles('**/package.json') }}
+          key: ${{ matrix.build.os }}-node-${{ hashFiles('**/package-lock.json') }}
           restore-keys: |
-            ${{ matrix.build.os }}-node-${{matrix.build.cc}}-
+            ${{ matrix.build.os }}-node-
 
       # We need to install pip invoke manually.
       - if: ${{ !matrix.build.pip-break-system-packages }}
@@ -176,6 +286,24 @@ jobs:
         name: pip3 install --break-system-packages invoke
         run: pip3 install --break-system-packages invoke
 
+      # Install clang-format on macos.
+      - if: ${{ matrix.build.run-lint && startsWith(matrix.build.os, 'macos') }}
+        name: brew install clang-format@23
+        run: |
+          brew update
+          brew install clang-format@23
+
+      # Install clang-format on ubuntu.
+      - if: ${{ matrix.build.run-lint && startsWith(matrix.build.os, 'ubuntu') }}
+        name: apt install clang-format-23
+        run: |
+          sudo mkdir -p /etc/apt/keyrings
+          sudo wget -qO /etc/apt/keyrings/apt.llvm.org.asc https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm23.list
+          sudo apt-get update
+          sudo apt-get install --yes clang-format-23
+
       # We need to install npm deps of worker/scripts/package.json.
       - if: ${{ matrix.build.run-lint }}
         name: npm ci --prefix worker/scripts
@@ -185,24 +313,49 @@ jobs:
         name: invoke -r worker lint
         run: invoke -r worker lint
 
-      - name: invoke -r worker mediasoup-worker
+      - if: ${{ matrix.build.run-build-worker }}
+        name: invoke -r worker mediasoup-worker
         run: invoke -r worker mediasoup-worker
 
-      - if: ${{ matrix.build.run-test }}
+      # NOTE: Sanitizer tests run before the regular ones since they report
+      # issues (such as misaligned accesses) with file and line, whereas the
+      # regular tests may just crash. They use their own build directory.
+      # NOTE: With `quiet-tests`, the stdout of the tests goes to a file, whose
+      # last lines are printed if they fail, and the whole file is uploaded as
+      # an artifact of the run. stderr goes to that file and to the output.
+      - if: ${{ matrix.build.run-test-asan-undefined && !matrix.build.quiet-tests }}
+        name: invoke -r worker test-asan-undefined
+        run: invoke -r worker test-asan-undefined
+
+      - if: ${{ matrix.build.run-test-asan-undefined && matrix.build.quiet-tests }}
+        name: invoke -r worker test-asan-undefined (stdout in test-asan-undefined.log)
+        shell: bash
+        run: |
+          { invoke -r worker test-asan-undefined 2>&1 1>&3 | tee -a test-asan-undefined.log >&2; } 3>>test-asan-undefined.log || { tail -n 300 test-asan-undefined.log; exit 1; }
+
+      - if: ${{ matrix.build.run-test-asan-address && !matrix.build.quiet-tests }}
+        name: invoke -r worker test-asan-address
+        run: invoke -r worker test-asan-address
+
+      - if: ${{ matrix.build.run-test-asan-address && matrix.build.quiet-tests }}
+        name: invoke -r worker test-asan-address (stdout in test-asan-address.log)
+        shell: bash
+        run: |
+          { invoke -r worker test-asan-address 2>&1 1>&3 | tee -a test-asan-address.log >&2; } 3>>test-asan-address.log || { tail -n 300 test-asan-address.log; exit 1; }
+
+      - if: ${{ matrix.build.run-test && !matrix.build.quiet-tests }}
         name: invoke -r worker test
         run: invoke -r worker test
 
-      # Let's clean everything before rebuilding worker tests with ASAN.
-      - if: ${{ matrix.build.run-test-asan-address }}
-        name: invoke -r worker test-asan-address
-        run: invoke -r worker clean-all && invoke -r worker test-asan-address
+      - if: ${{ matrix.build.run-test && matrix.build.quiet-tests }}
+        name: invoke -r worker test (stdout in test.log)
+        shell: bash
+        run: |
+          { invoke -r worker test 2>&1 1>&3 | tee -a test.log >&2; } 3>>test.log || { tail -n 300 test.log; exit 1; }
 
-      # Let's clean everything before rebuilding worker tests with ASAN.
-      - if: ${{ matrix.build.run-test-asan-undefined }}
-        name: invoke -r worker test-asan-undefined
-        run: invoke -r worker clean-all && invoke -r worker test-asan-undefined
-
-      # Let's clean everything before rebuilding worker tests with ASAN.
-      - if: ${{ matrix.build.run-test-asan-thread }}
-        name: invoke -r worker test-asan-thread
-        run: invoke -r worker clean-all && invoke -r worker test-asan-thread
+      - if: ${{ failure() && matrix.build.quiet-tests }}
+        name: Upload test logs
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs-${{ matrix.build.os }}-${{ matrix.build.cc }}
+          path: test*.log

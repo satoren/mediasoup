@@ -26,7 +26,7 @@ namespace RTC
 
 			if (chunkType != Chunk::ChunkType::ABORT)
 			{
-				MS_WARN_DEV("invalid Chunk type");
+				MS_WARN_DEV("invalid chunk type");
 
 				return nullptr;
 			}
@@ -43,12 +43,12 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* chunk = new AbortAssociationChunk(buffer, bufferLength);
+			auto* const chunk = new AbortAssociationChunk(buffer, bufferLength);
 
 			chunk->InitializeHeader(Chunk::ChunkType::ABORT, 0, Chunk::ChunkHeaderLength);
 
-			// No need to invoke SetLength() since constructor invoked it with
-			// minimum AbortAssociationChunk length.
+			// No need to invoke `SetLength()` since constructor invoked it with
+			// minimum `AbortAssociationChunk` length.
 
 			return chunk;
 		}
@@ -58,23 +58,21 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* chunk = new AbortAssociationChunk(const_cast<uint8_t*>(buffer), bufferLength);
+			auto* const chunk = new AbortAssociationChunk(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Parse Error Causes.
+			// Parse error causes.
 			if (!chunk->ParseErrorCauses())
 			{
-				MS_WARN_DEV("failed to parse Error Causes");
+				MS_WARN_DEV("failed to parse error causes");
 
 				delete chunk;
+
 				return nullptr;
 			}
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			chunk->SetLength(chunkLength + padding);
-
-			// Mark the Chunk as frozen since we are parsing.
-			chunk->Freeze();
 
 			return chunk;
 		}
@@ -109,7 +107,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedChunk = new AbortAssociationChunk(buffer, bufferLength);
+			auto* const clonedChunk = new AbortAssociationChunk(buffer, bufferLength);
 
 			CloneInto(clonedChunk);
 			SoftCloneInto(clonedChunk);
@@ -121,8 +119,6 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			SetBit0(flag);
 		}
 
@@ -130,7 +126,8 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedChunk = new AbortAssociationChunk(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedChunk =
+			  new AbortAssociationChunk(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedChunk);
 

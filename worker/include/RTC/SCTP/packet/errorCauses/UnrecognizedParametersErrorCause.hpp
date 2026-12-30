@@ -9,7 +9,7 @@ namespace RTC
 	namespace SCTP
 	{
 		/**
-		 * SCTP Unrecognized Parameters Error Cause (UNRECOGNIZED_PARAMETERS) (8)
+		 * SCTP Unrecognized Parameters Error Cause (UNRECOGNIZED-PARAMETERS) (8)
 		 *
 		 * @see RFC 9260.
 		 *
@@ -23,56 +23,52 @@ namespace RTC
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 */
 
-		// Forward declaration.
-		class Chunk;
-
 		class UnrecognizedParametersErrorCause : public ErrorCause
 		{
-			// We need that Chunk calls protected and private methods in this class.
+			// We need that `Chunk` calls protected and private methods in this class.
 			friend class Chunk;
 
 		public:
 			/**
-			 * Parse a UnrecognizedParametersErrorCause.
+			 * Parse an `UnrecognizedParametersErrorCause`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Error Cause.
+			 * - `bufferLength` may exceed the exact length of the error cause.
 			 */
 			static UnrecognizedParametersErrorCause* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a UnrecognizedParametersErrorCause.
+			 * Create an `UnrecognizedParametersErrorCause`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Error Cause real length.
+			 * - `bufferLength` could be greater than the error cause real length.
 			 */
 			static UnrecognizedParametersErrorCause* Factory(uint8_t* buffer, size_t bufferLength);
 
 		private:
 			/**
-			 * Parse a UnrecognizedParametersErrorCause.
+			 * Parse an `UnrecognizedParametersErrorCause`.
 			 *
 			 * @remarks
-			 * To be used only by `Chunk::ParseErrorCauses()`.
+			 * - To be used only by `Chunk::ParseErrorCauses()`.
 			 */
 			static UnrecognizedParametersErrorCause* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t causeLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse() and ParseStrict() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			UnrecognizedParametersErrorCause(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~UnrecognizedParametersErrorCause() override;
+			~UnrecognizedParametersErrorCause() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual UnrecognizedParametersErrorCause* Clone(
-			  uint8_t* buffer, size_t bufferLength) const override final;
+			UnrecognizedParametersErrorCause* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			virtual bool HasUnrecognizedParameters() const final
+			bool HasUnrecognizedParameters() const
 			{
 				return HasVariableLengthValue();
 			}
@@ -90,7 +86,7 @@ namespace RTC
 			void SetUnrecognizedParameters(const uint8_t* parameters, uint16_t parametersLength);
 
 		protected:
-			virtual UnrecognizedParametersErrorCause* SoftClone(const uint8_t* buffer) const final override;
+			UnrecognizedParametersErrorCause* SoftClone(const uint8_t* buffer) const final;
 		};
 	} // namespace SCTP
 } // namespace RTC

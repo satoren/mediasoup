@@ -3,37 +3,47 @@
 
 #include "RTC/UdpSocket.hpp"
 #include "Logger.hpp"
-#include "RTC/PortManager.hpp"
-#include <string>
 
 namespace RTC
 {
 	/* Instance methods. */
 
 	UdpSocket::UdpSocket(
-	  Listener* listener, std::string& ip, uint16_t port, RTC::Transport::SocketFlags& flags)
+	  Listener* listener,
+	  SharedInterface* shared,
+	  std::string& ip,
+	  const std::string& announcedAddress,
+	  uint16_t port,
+	  const RTC::TransportTypes::SocketFlags& flags)
 	  : // This may throw.
-	    ::UdpSocketHandle::UdpSocketHandle(RTC::PortManager::BindUdp(ip, port, flags)),
-	    listener(listener), fixedPort(true)
+	    UdpSocketHandle::UdpSocketHandle(RTC::PortManager::BindUdp(ip, port, flags)),
+	    listener(listener),
+	    shared(shared),
+	    announcedAddress(announcedAddress),
+	    fixedPort(true)
 	{
 		MS_TRACE();
 	}
 
 	UdpSocket::UdpSocket(
 	  Listener* listener,
+	  SharedInterface* shared,
 	  std::string& ip,
+	  const std::string& announcedAddress,
 	  uint16_t minPort,
 	  uint16_t maxPort,
-	  RTC::Transport::SocketFlags& flags,
-	  uint64_t& portRangeHash)
+	  const RTC::TransportTypes::SocketFlags& flags,
+	  RTC::PortManager::PortRangeKey& portRangeKey)
 	  : // This may throw.
-	    ::UdpSocketHandle::UdpSocketHandle(
-	      RTC::PortManager::BindUdp(ip, minPort, maxPort, flags, portRangeHash)),
-	    listener(listener), fixedPort(false)
+	    UdpSocketHandle::UdpSocketHandle(
+	      RTC::PortManager::BindUdp(ip, minPort, maxPort, flags, portRangeKey)),
+	    listener(listener),
+	    shared(shared),
+	    announcedAddress(announcedAddress),
+	    fixedPort(false),
+	    portRangeKey(portRangeKey)
 	{
 		MS_TRACE();
-
-		this->portRangeHash = portRangeHash;
 	}
 
 	UdpSocket::~UdpSocket()
@@ -42,13 +52,18 @@ namespace RTC
 
 		if (!this->fixedPort)
 		{
-			RTC::PortManager::Unbind(this->portRangeHash, this->localPort);
+			RTC::PortManager::Unbind(this->portRangeKey, this->localPort);
 		}
 	}
 
-	void UdpSocket::UserOnUdpDatagramReceived(const uint8_t* data, size_t len, const struct sockaddr* addr)
+	void UdpSocket::UserOnUdpDatagramReceived(
+	  const uint8_t* data, size_t len, size_t bufferLen, const sockaddr* addr)
 	{
 		MS_TRACE();
+
+		// NOTE: Take the arrival time before anything else is done with the
+		// datagram, so that it doesn't include the cost of processing it.
+		const int64_t receivedAtUs = this->shared->GetTimeUs();
 
 		if (!this->listener)
 		{
@@ -58,6 +73,6 @@ namespace RTC
 		}
 
 		// Notify the reader.
-		this->listener->OnUdpSocketPacketReceived(this, data, len, addr);
+		this->listener->OnUdpSocketPacketReceived(this, data, len, bufferLen, addr, receivedAtUs);
 	}
 } // namespace RTC

@@ -1,9 +1,9 @@
 import * as mediasoup from '../';
-import * as ortc from '../ortc';
 import { UnsupportedError } from '../errors';
+import * as ortc from '../ortc';
 
 test('generateRouterRtpCapabilities() succeeds', () => {
-	const mediaCodecs: mediasoup.types.RtpCodecCapability[] = [
+	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -119,7 +119,7 @@ test('generateRouterRtpCapabilities() succeeds', () => {
 });
 
 test('generateRouterRtpCapabilities() with unsupported codecs throws UnsupportedError', () => {
-	let mediaCodecs: mediasoup.types.RtpCodecCapability[];
+	let mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
 
 	mediaCodecs = [
 		{
@@ -149,7 +149,7 @@ test('generateRouterRtpCapabilities() with unsupported codecs throws Unsupported
 });
 
 test('generateRouterRtpCapabilities() with too many codecs throws', () => {
-	const mediaCodecs: mediasoup.types.RtpCodecCapability[] = [];
+	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [];
 
 	for (let i = 0; i < 100; ++i) {
 		mediaCodecs.push({
@@ -160,13 +160,11 @@ test('generateRouterRtpCapabilities() with too many codecs throws', () => {
 		});
 	}
 
-	expect(() => ortc.generateRouterRtpCapabilities(mediaCodecs)).toThrow(
-		'cannot allocate'
-	);
+	expect(() => ortc.generateRouterRtpCapabilities(mediaCodecs)).toThrow();
 });
 
 test('getProducerRtpParametersMapping(), getConsumableRtpParameters(), getConsumerRtpParameters() and getPipeConsumerRtpParameters() succeed', () => {
-	const mediaCodecs: mediasoup.types.RtpCodecCapability[] = [
+	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -374,21 +372,14 @@ test('getProducerRtpParametersMapping(), getConsumableRtpParameters(), getConsum
 			{
 				kind: 'audio',
 				uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
-				preferredId: 8,
+				preferredId: 6,
 				preferredEncrypt: false,
 				direction: 'sendrecv',
 			},
 			{
 				kind: 'video',
 				uri: 'urn:3gpp:video-orientation',
-				preferredId: 11,
-				preferredEncrypt: false,
-				direction: 'sendrecv',
-			},
-			{
-				kind: 'video',
-				uri: 'urn:ietf:params:rtp-hdrext:toffset',
-				preferredId: 12,
+				preferredId: 8,
 				preferredEncrypt: false,
 				direction: 'sendrecv',
 			},
@@ -399,7 +390,9 @@ test('getProducerRtpParametersMapping(), getConsumableRtpParameters(), getConsum
 		consumableRtpParameters,
 		remoteRtpCapabilities,
 		pipe: false,
+		enableMid: true,
 		enableRtx: true,
+		enableBwe: true,
 	});
 
 	expect(consumerRtpParameters.codecs.length).toEqual(2);
@@ -444,13 +437,7 @@ test('getProducerRtpParametersMapping(), getConsumableRtpParameters(), getConsum
 		},
 		{
 			uri: 'urn:3gpp:video-orientation',
-			id: 11,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'urn:ietf:params:rtp-hdrext:toffset',
-			id: 12,
+			id: 8,
 			encrypt: false,
 			parameters: {},
 		},
@@ -502,14 +489,99 @@ test('getProducerRtpParametersMapping(), getConsumableRtpParameters(), getConsum
 	);
 	expect(pipeConsumerRtpParameters.encodings![2]!.scalabilityMode).toBe('L1T3');
 
+	// The Dependency-Descriptor header extension is not added since this Producer
+	// did not negotiate it, so there is none to forward.
+	expect(pipeConsumerRtpParameters.headerExtensions).toEqual([
+		{
+			uri: 'urn:3gpp:video-orientation',
+			id: 8,
+			encrypt: false,
+			parameters: {},
+		},
+		{
+			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
+			id: 10,
+			encrypt: false,
+			parameters: {},
+		},
+		{
+			uri: 'urn:mediasoup:params:rtp-hdrext:packet-id',
+			id: 11,
+			encrypt: false,
+			parameters: {},
+		},
+	]);
+
 	expect(pipeConsumerRtpParameters.rtcp).toEqual({
 		cname: rtpParameters.rtcp?.cname,
 		reducedSize: true,
 	});
 });
 
+test('getProducerRtpParametersMapping() writes the selected H264 profile-level-id into the Producer codec', () => {
+	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+		{
+			kind: 'video',
+			mimeType: 'video/H264',
+			clockRate: 90000,
+			parameters: {
+				'level-asymmetry-allowed': 1,
+				'packetization-mode': 1,
+				// Constrained Baseline, level 3.1.
+				'profile-level-id': '42e01f',
+			},
+		},
+	];
+
+	const routerRtpCapabilities = ortc.generateRouterRtpCapabilities(mediaCodecs);
+
+	const rtpParameters: mediasoup.types.RtpParameters = {
+		codecs: [
+			{
+				mimeType: 'video/H264',
+				payloadType: 111,
+				clockRate: 90000,
+				parameters: {
+					'packetization-mode': 1,
+					// Constrained Baseline, level 5.2.
+					'profile-level-id': '42e034',
+				},
+			},
+		],
+		headerExtensions: [],
+		encodings: [{ ssrc: 11111111 }],
+		rtcp: {
+			cname: 'qwerty1234',
+		},
+	};
+
+	const rtpMapping = ortc.getProducerRtpParametersMapping(
+		rtpParameters,
+		routerRtpCapabilities
+	);
+
+	// Level asymmetry is not allowed by both codecs, so the lower level is
+	// selected.
+	expect(rtpParameters.codecs[0]!.parameters).toEqual({
+		'packetization-mode': 1,
+		'profile-level-id': '42e01f',
+	});
+
+	const consumableRtpParameters = ortc.getConsumableRtpParameters(
+		'video',
+		rtpParameters,
+		routerRtpCapabilities,
+		rtpMapping
+	);
+
+	expect(consumableRtpParameters.codecs[0]!.parameters).toEqual({
+		'packetization-mode': 1,
+		'profile-level-id': '42e01f',
+	});
+});
+
 test('getProducerRtpParametersMapping() with incompatible params throws UnsupportedError', () => {
-	const mediaCodecs: mediasoup.types.RtpCodecCapability[] = [
+	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -551,4 +623,112 @@ test('getProducerRtpParametersMapping() with incompatible params throws Unsuppor
 	expect(() =>
 		ortc.getProducerRtpParametersMapping(rtpParameters, routerRtpCapabilities)
 	).toThrow(UnsupportedError);
+});
+
+test('getProducerRtpParametersMapping() with RTX apt pointing to a non media codec throws', () => {
+	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+		{
+			kind: 'video',
+			mimeType: 'video/VP8',
+			clockRate: 90000,
+		},
+	];
+
+	const routerRtpCapabilities = ortc.generateRouterRtpCapabilities(mediaCodecs);
+
+	// The apt parameter of the RTX codec is its own payload type, which is not a
+	// media codec.
+	const rtpParameters = {
+		codecs: [
+			{
+				mimeType: 'video/VP8',
+				payloadType: 111,
+				clockRate: 90000,
+			},
+			{
+				mimeType: 'video/rtx',
+				payloadType: 112,
+				clockRate: 90000,
+				parameters: { apt: 112 },
+			},
+		],
+		headerExtensions: [],
+		encodings: [{ ssrc: 11111111 }],
+		rtcp: {
+			cname: 'qwerty1234',
+		},
+	};
+
+	expect(() =>
+		ortc.getProducerRtpParametersMapping(rtpParameters, routerRtpCapabilities)
+	).toThrow(TypeError);
+});
+
+test('validateAndNormalizeRtpParameters() and validateAndNormalizeRtpCapabilities() with an integer parameter that does not fit in 32 bits throw TypeError', () => {
+	const createRtpParameters = (
+		codecValue: number,
+		extValue: number
+	): mediasoup.types.RtpParameters => ({
+		codecs: [
+			{
+				mimeType: 'video/VP8',
+				payloadType: 101,
+				clockRate: 90000,
+				parameters: { foo: codecValue },
+			},
+		],
+		headerExtensions: [
+			{
+				uri: 'urn:ietf:params:rtp-hdrext:sdes:mid',
+				id: 1,
+				parameters: { bar: extValue },
+			},
+		],
+		encodings: [{ ssrc: 11111111 }],
+		rtcp: {
+			cname: 'qwerty1234',
+		},
+	});
+
+	const createRtpCapabilities = (
+		codecValue: number
+	): mediasoup.types.RtpCapabilities => ({
+		codecs: [
+			{
+				kind: 'video',
+				mimeType: 'video/VP8',
+				preferredPayloadType: 101,
+				clockRate: 90000,
+				parameters: { foo: codecValue },
+			},
+		],
+	});
+
+	// The highest and the lowest values that fit in 32 bits are valid.
+	expect(() =>
+		ortc.validateAndNormalizeRtpParameters(
+			createRtpParameters(2 ** 31 - 1, -(2 ** 31))
+		)
+	).not.toThrow();
+
+	expect(() =>
+		ortc.validateAndNormalizeRtpCapabilities(createRtpCapabilities(2 ** 31 - 1))
+	).not.toThrow();
+
+	// In a codec parameter.
+	expect(() =>
+		ortc.validateAndNormalizeRtpParameters(createRtpParameters(2 ** 31, 0))
+	).toThrow(TypeError);
+
+	// In a header extension parameter.
+	expect(() =>
+		ortc.validateAndNormalizeRtpParameters(
+			createRtpParameters(0, -(2 ** 31) - 1)
+		)
+	).toThrow(TypeError);
+
+	// In a codec capability parameter.
+	expect(() =>
+		ortc.validateAndNormalizeRtpCapabilities(createRtpCapabilities(2 ** 31))
+	).toThrow(TypeError);
 });

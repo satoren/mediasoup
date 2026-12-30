@@ -2,60 +2,74 @@
 #define MS_TIMER_HANDLE_HPP
 
 #include "common.hpp"
+#include "handles/TimerHandleInterface.hpp"
 #include <uv.h>
+#include <string>
 
-class TimerHandle
+// Forward declaration.
+class Shared;
+class BackoffTimerHandle;
+
+class TimerHandle : public TimerHandleInterface
 {
-public:
-	class Listener
-	{
-	public:
-		virtual ~Listener() = default;
+	// Only `Shared` and `BackoffTimerHandle` classes can invoke the constructor.
+	friend class Shared;
+	friend class BackoffTimerHandle;
 
-	public:
-		virtual void OnTimer(TimerHandle* timer) = 0;
-	};
+private:
+	TimerHandle(TimerHandleInterface::Listener* listener, std::string label);
 
 public:
-	explicit TimerHandle(Listener* listener);
 	TimerHandle& operator=(const TimerHandle&) = delete;
-	TimerHandle(const TimerHandle&)            = delete;
-	~TimerHandle();
+
+	TimerHandle(const TimerHandle&) = delete;
+
+	~TimerHandle() override;
 
 public:
-	void Start(uint64_t timeout, uint64_t repeat = 0);
-	void Stop();
-	void Reset();
-	void Restart();
-	uint64_t GetTimeout() const
+	void Start(int64_t timeoutMs, int64_t repeatMs = 0) override;
+
+	void Stop() override;
+
+	void Restart() override;
+
+	void Restart(int64_t timeoutMs, int64_t repeatMs = 0) override;
+
+	int64_t GetTimeoutMs() const override
 	{
-		return this->timeout;
+		return this->timeoutMs;
 	}
-	uint64_t GetRepeat() const
+
+	int64_t GetRepeatMs() const override
 	{
-		return this->repeat;
+		return this->repeatMs;
 	}
-	bool IsActive() const
+
+	bool IsActive() const override
 	{
 		return uv_is_active(reinterpret_cast<uv_handle_t*>(this->uvHandle)) != 0;
+	}
+
+	const std::string& GetLabel() const override
+	{
+		return this->label;
 	}
 
 private:
 	void InternalClose();
 
-	/* Callbacks fired by UV events. */
 public:
+	// Callbacks fired by UV events.
+
 	void OnUvTimer();
 
 private:
-	// Passed by argument.
-	Listener* listener{ nullptr };
-	// Allocated by this.
-	uv_timer_t* uvHandle{ nullptr };
-	// Others.
+	TimerHandleInterface::Listener* const listener;
+	const std::string label;
+	uv_timer_t* uvHandle;
 	bool closed{ false };
-	uint64_t timeout{ 0u };
-	uint64_t repeat{ 0u };
+	int64_t timeoutMs{ 0 };
+	int64_t repeatMs{ 0 };
 };
 
 #endif

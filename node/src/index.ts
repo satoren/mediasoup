@@ -1,23 +1,28 @@
-import { Logger, LoggerEmitter } from './Logger';
+import { LoggerEmitter, Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
 import type {
-	Observer,
 	ObserverEvents,
+	Observer,
 	LogEventListeners,
 	Index,
 } from './indexTypes';
-import type { Worker, WorkerSettings } from './WorkerTypes';
-import { WorkerImpl, workerBin } from './Worker';
+import type { WorkerSettings, Worker } from './WorkerTypes';
+import { defaultWorkerBin as workerBin, WorkerImpl } from './Worker';
+import type { RouterRtpCapabilities } from './rtpTypes';
 import { supportedRtpCapabilities } from './supportedRtpCapabilities';
-import type { RtpCapabilities } from './rtpParametersTypes';
-import { parseScalabilityMode } from './scalabilityModesUtils';
 import type { AppData } from './types';
 import * as utils from './utils';
+import { parseScalabilityMode } from './utils';
 
 /**
  * Expose all types.
  */
 export type * as types from './types';
+
+/**
+ * Expose all errors.
+ */
+export * as errors from './errors';
 
 /**
  * Expose mediasoup version.
@@ -33,9 +38,9 @@ const observer: Observer = new EnhancedEventEmitter<ObserverEvents>();
 export { observer };
 
 /**
- * Full path of the mediasoup-worker binary.
+ * Absolute path of the mediasoup-worker binary.
  */
-export { workerBin } from './Worker';
+export { defaultWorkerBin as workerBin } from './Worker';
 
 const logger = new Logger();
 
@@ -98,8 +103,8 @@ export async function createWorker<WorkerAppData extends AppData = AppData>({
 	rtcMaxPort = 59999,
 	dtlsCertificateFile,
 	dtlsPrivateKeyFile,
-	libwebrtcFieldTrials,
-	disableLiburing,
+	// eslint-disable-next-line no-shadow
+	workerBin,
 	appData,
 }: WorkerSettings<WorkerAppData> = {}): Promise<Worker<WorkerAppData>> {
 	logger.debug('createWorker()');
@@ -115,8 +120,7 @@ export async function createWorker<WorkerAppData extends AppData = AppData>({
 		rtcMaxPort,
 		dtlsCertificateFile,
 		dtlsPrivateKeyFile,
-		libwebrtcFieldTrials,
-		disableLiburing,
+		workerBin,
 		appData,
 	});
 
@@ -135,14 +139,19 @@ export async function createWorker<WorkerAppData extends AppData = AppData>({
 /**
  * Get a cloned copy of the mediasoup supported RTP capabilities.
  */
-export function getSupportedRtpCapabilities(): RtpCapabilities {
-	return utils.clone<RtpCapabilities>(supportedRtpCapabilities);
+export function getSupportedRtpCapabilities(): RouterRtpCapabilities {
+	return utils.clone<RouterRtpCapabilities>(supportedRtpCapabilities);
 }
 
 /**
  * Expose parseScalabilityMode() function.
  */
-export { parseScalabilityMode } from './scalabilityModesUtils';
+export { parseScalabilityMode };
+
+/**
+ * Expose all ORTC functions.
+ */
+export * as ortc from './ortc';
 
 /**
  * Expose extras module.

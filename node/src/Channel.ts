@@ -1,19 +1,19 @@
 import * as os from 'node:os';
-import { Duplex } from 'node:stream';
+import type { Duplex } from 'node:stream';
 import { info, warn } from 'node:console';
 import * as flatbuffers from 'flatbuffers';
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
-import { InvalidStateError } from './errors';
-import { Body as RequestBody, Method, Request } from './fbs/request';
-import { Response } from './fbs/response';
-import { Message, Body as MessageBody } from './fbs/message';
-import {
-	Notification,
-	Body as NotificationBody,
-	Event,
-} from './fbs/notification';
-import { Log } from './fbs/log';
+import { WorkerClosedError, NotFoundError } from './errors';
+import { ChannelRequest as FbsChannelRequest } from './fbs/channel/channel-request';
+import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
+import { ChannelRequestResponse as FbsChannelRequestResponse } from './fbs/channel/channel-request-response';
+import { ChannelRequestErrorType as FbsChannelRequestErrorType } from './fbs/channel/channel-request-error-type';
+import { ChannelNotification as FbsChannelNotification } from './fbs/channel/channel-notification';
+import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
+import { ChannelSocketMessage as FbsChannelSocketMessage } from './fbs/channel/channel-socket-message';
+import { ChannelSocketMessageBody as FbsChannelSocketMessageBody } from './fbs/channel/channel-socket-message-body';
+import { ChannelSocketLog as FbsChannelSocketLog } from './fbs/channel/channel-socket-log';
 
 const IS_LITTLE_ENDIAN = os.endianness() === 'LE';
 
@@ -22,14 +22,15 @@ const logger = new Logger('Channel');
 type Sent = {
 	id: number;
 	method: string;
-	resolve: (data?: any) => void;
+	resolve: (
+		data: FbsChannelRequestResponse | PromiseLike<FbsChannelRequestResponse>
+	) => void;
 	reject: (error: Error) => void;
 	close: () => void;
 };
 
-// Binary length for a 4194304 bytes payload.
-const MESSAGE_MAX_LEN = 4194308;
-const PAYLOAD_MAX_LEN = 4194304;
+const MESSAGE_MAX_LEN = 8388608;
+const PAYLOAD_MAX_LEN = MESSAGE_MAX_LEN - 4;
 
 export class Channel extends EnhancedEventEmitter {
 	// Closed flag.
@@ -58,16 +59,16 @@ export class Channel extends EnhancedEventEmitter {
 		consumerSocket,
 		pid,
 	}: {
-		producerSocket: any;
-		consumerSocket: any;
+		producerSocket: Duplex;
+		consumerSocket: Duplex;
 		pid: number;
 	}) {
 		super();
 
 		logger.debug('constructor()');
 
-		this.#producerSocket = producerSocket as Duplex;
-		this.#consumerSocket = consumerSocket as Duplex;
+		this.#producerSocket = producerSocket;
+		this.#consumerSocket = consumerSocket;
 
 		// Read Channel responses/notifications from the worker.
 		this.#consumerSocket.on('data', (buffer: Buffer) => {
@@ -118,12 +119,13 @@ export class Channel extends EnhancedEventEmitter {
 				msgStart += 4 + msgLen;
 
 				const buf = new flatbuffers.ByteBuffer(new Uint8Array(payload));
-				const message = Message.getRootAsMessage(buf);
+				const message =
+					FbsChannelSocketMessage.getRootAsChannelSocketMessage(buf);
 
 				try {
 					switch (message.dataType()) {
-						case MessageBody.Response: {
-							const response = new Response();
+						case FbsChannelSocketMessageBody.ChannelRequestResponse: {
+							const response = new FbsChannelRequestResponse();
 
 							message.data(response);
 
@@ -132,8 +134,8 @@ export class Channel extends EnhancedEventEmitter {
 							break;
 						}
 
-						case MessageBody.Notification: {
-							const notification = new Notification();
+						case FbsChannelSocketMessageBody.ChannelNotification: {
+							const notification = new FbsChannelNotification();
 
 							message.data(notification);
 
@@ -142,8 +144,8 @@ export class Channel extends EnhancedEventEmitter {
 							break;
 						}
 
-						case MessageBody.Log: {
-							const log = new Log();
+						case FbsChannelSocketMessageBody.ChannelSocketLog: {
+							const log = new FbsChannelSocketLog();
 
 							message.data(log);
 
@@ -173,27 +175,36 @@ export class Channel extends EnhancedEventEmitter {
 			}
 		});
 
-		this.#consumerSocket.on('end', () =>
-			logger.debug('Consumer Channel ended by the worker process')
-		);
+		this.#consumerSocket.on('end', () => {
+			logger.debug('Consumer Channel ended by the worker process');
+		});
 
-		this.#consumerSocket.on('error', error =>
-			logger.error(`Consumer Channel error: ${error}`)
-		);
+		this.#consumerSocket.on('error', error => {
+			logger.error(`Consumer Channel error: ${error}`);
+		});
 
-		this.#producerSocket.on('end', () =>
-			logger.debug('Producer Channel ended by the worker process')
-		);
+		this.#producerSocket.on('end', () => {
+			logger.debug('Producer Channel ended by the worker process');
+		});
 
-		this.#producerSocket.on('error', error =>
-			logger.error(`Producer Channel error: ${error}`)
-		);
+		this.#producerSocket.on('error', error => {
+			logger.error(`Producer Channel error: ${error}`);
+		});
 	}
 
 	/**
 	 * flatbuffer builder.
+	 *
+	 * NOTE: It must be retrieved once per message, right before building
+	 * its body. Retrieving it again while building the same message silently
+	 * wipes what was built so far.
+	 * It's reset here so a new message always starts with a clean builder,
+	 * which also recovers it if a previous build threw in the middle of the
+	 * serialization (which would otherwise break every future message).
 	 */
 	get bufferBuilder(): flatbuffers.Builder {
+		this.#bufferBuilder.clear();
+
 		return this.#bufferBuilder;
 	}
 
@@ -231,44 +242,28 @@ export class Channel extends EnhancedEventEmitter {
 	}
 
 	notify(
-		event: Event,
-		bodyType?: NotificationBody,
-		bodyOffset?: number,
+		event: FbsChannelNotificationBody,
+		bodyOffset: number,
 		handlerId?: string
 	): void {
-		logger.debug(`notify() [event:${Event[event]}]`);
+		logger.debug(`notify() [event:${FbsChannelNotificationBody[event]}]`);
 
 		if (this.#closed) {
-			throw new InvalidStateError(
-				`Channel closed, cannot send notification [event:${Event[event]}]`
+			throw new WorkerClosedError(
+				`Channel closed, cannot send notification [event:${FbsChannelNotificationBody[event]}]`
 			);
 		}
 
-		const handlerIdOffset = this.#bufferBuilder.createString(handlerId);
-
-		let notificationOffset: number;
-
-		if (bodyType && bodyOffset) {
-			notificationOffset = Notification.createNotification(
-				this.#bufferBuilder,
-				handlerIdOffset,
-				event,
-				bodyType,
-				bodyOffset
-			);
-		} else {
-			notificationOffset = Notification.createNotification(
-				this.#bufferBuilder,
-				handlerIdOffset,
-				event,
-				NotificationBody.NONE,
-				0
-			);
-		}
-
-		const messageOffset = Message.createMessage(
+		const handlerIdOffset = this.#bufferBuilder.createString(handlerId ?? '');
+		const notificationOffset = FbsChannelNotification.createChannelNotification(
 			this.#bufferBuilder,
-			MessageBody.Notification,
+			handlerIdOffset,
+			event,
+			bodyOffset
+		);
+		const messageOffset = FbsChannelSocketMessage.createChannelSocketMessage(
+			this.#bufferBuilder,
+			FbsChannelSocketMessageBody.ChannelNotification,
 			notificationOffset
 		);
 
@@ -279,34 +274,34 @@ export class Channel extends EnhancedEventEmitter {
 		// do not point to the builder buffer overriding others info.
 		const buffer = new Uint8Array(this.#bufferBuilder.asUint8Array());
 
-		// Clear the buffer builder so it's reused for the next request.
-		this.#bufferBuilder.clear();
-
 		if (buffer.byteLength > MESSAGE_MAX_LEN) {
-			throw new Error(`notification too big [event:${Event[event]}]`);
+			logger.error(
+				`notify() | notification too big [event:${FbsChannelNotificationBody[event]}]`
+			);
+
+			return;
 		}
 
 		try {
 			// This may throw if closed or remote side ended.
 			this.#producerSocket.write(buffer, 'binary');
 		} catch (error) {
-			logger.warn(`notify() | sending notification failed: ${error}`);
+			logger.error(`notify() | sending notification failed: ${error}`);
 
 			return;
 		}
 	}
 
 	async request(
-		method: Method,
-		bodyType?: RequestBody,
-		bodyOffset?: number,
+		method: FbsChannelRequestBody,
+		bodyOffset: number,
 		handlerId?: string
-	): Promise<Response> {
-		logger.debug(`request() [method:${Method[method]}]`);
+	): Promise<FbsChannelRequestResponse> {
+		logger.debug(`request() [method:${FbsChannelRequestBody[method]}]`);
 
 		if (this.#closed) {
-			throw new InvalidStateError(
-				`Channel closed, cannot send request [method:${Method[method]}]`
+			throw new WorkerClosedError(
+				`Channel closed, cannot send request [method:${FbsChannelRequestBody[method]}]`
 			);
 		}
 
@@ -317,34 +312,17 @@ export class Channel extends EnhancedEventEmitter {
 		}
 
 		const id = this.#nextId;
-
 		const handlerIdOffset = this.#bufferBuilder.createString(handlerId ?? '');
-
-		let requestOffset: number;
-
-		if (bodyType && bodyOffset) {
-			requestOffset = Request.createRequest(
-				this.#bufferBuilder,
-				id,
-				method,
-				handlerIdOffset,
-				bodyType,
-				bodyOffset
-			);
-		} else {
-			requestOffset = Request.createRequest(
-				this.#bufferBuilder,
-				id,
-				method,
-				handlerIdOffset,
-				RequestBody.NONE,
-				0
-			);
-		}
-
-		const messageOffset = Message.createMessage(
+		const requestOffset = FbsChannelRequest.createChannelRequest(
 			this.#bufferBuilder,
-			MessageBody.Request,
+			id,
+			handlerIdOffset,
+			method,
+			bodyOffset
+		);
+		const messageOffset = FbsChannelSocketMessage.createChannelSocketMessage(
+			this.#bufferBuilder,
+			FbsChannelSocketMessageBody.ChannelRequest,
 			requestOffset
 		);
 
@@ -355,11 +333,10 @@ export class Channel extends EnhancedEventEmitter {
 		// do not point to the builder buffer overriding others info.
 		const buffer = new Uint8Array(this.#bufferBuilder.asUint8Array());
 
-		// Clear the buffer builder so it's reused for the next request.
-		this.#bufferBuilder.clear();
-
 		if (buffer.byteLength > MESSAGE_MAX_LEN) {
-			throw new Error(`request too big [method:${Method[method]}]`);
+			throw new Error(
+				`request too big [method:${FbsChannelRequestBody[method]}]`
+			);
 		}
 
 		// This may throw if closed or remote side ended.
@@ -368,7 +345,7 @@ export class Channel extends EnhancedEventEmitter {
 		return new Promise((pResolve, pReject) => {
 			const sent: Sent = {
 				id: id,
-				method: Method[method],
+				method: FbsChannelRequestBody[method],
 				resolve: data2 => {
 					if (!this.#sents.delete(id)) {
 						return;
@@ -385,8 +362,8 @@ export class Channel extends EnhancedEventEmitter {
 				},
 				close: () => {
 					pReject(
-						new InvalidStateError(
-							`Channel closed, pending request aborted [method:${Method[method]}, id:${id}]`
+						new WorkerClosedError(
+							`Channel closed, pending request aborted [method:${FbsChannelRequestBody[method]}, id:${id}]`
 						)
 					);
 				},
@@ -397,7 +374,7 @@ export class Channel extends EnhancedEventEmitter {
 		});
 	}
 
-	private processResponse(response: Response): void {
+	private processResponse(response: FbsChannelRequestResponse): void {
 		const sent = this.#sents.get(response.id());
 
 		if (!sent) {
@@ -408,48 +385,52 @@ export class Channel extends EnhancedEventEmitter {
 			return;
 		}
 
-		if (response.accepted()) {
+		const error = response.error();
+
+		if (!error) {
 			logger.debug(`request succeeded [method:${sent.method}, id:${sent.id}]`);
 
 			sent.resolve(response);
-		} else if (response.error()) {
-			logger.warn(
-				`request failed [method:${sent.method}, id:${
-					sent.id
-				}]: ${response.reason()}`
-			);
 
-			switch (response.error()!) {
-				case 'TypeError': {
-					sent.reject(new TypeError(response.reason()!));
+			return;
+		}
 
-					break;
-				}
+		const reason = error.reason()!;
 
-				default: {
-					sent.reject(new Error(response.reason()!));
-				}
+		logger.warn(
+			`request failed [method:${sent.method}, id:${sent.id}]: ${reason}`
+		);
+
+		switch (error.type()) {
+			case FbsChannelRequestErrorType.TYPE_ERROR: {
+				sent.reject(new TypeError(reason));
+
+				break;
 			}
-		} else {
-			logger.error(
-				`received response is not accepted nor rejected [method:${sent.method}, id:${sent.id}]`
-			);
+
+			case FbsChannelRequestErrorType.NOT_FOUND_ERROR: {
+				sent.reject(new NotFoundError(reason));
+
+				break;
+			}
+
+			default: {
+				sent.reject(new Error(reason));
+			}
 		}
 	}
 
-	private processNotification(notification: Notification): void {
+	private processNotification(notification: FbsChannelNotification): void {
 		// Due to how Promises work, it may happen that we receive a response
 		// from the worker followed by a notification from the worker. If we
 		// emit the notification immediately it may reach its target **before**
 		// the response, destroying the ordered delivery. So we must wait a bit
 		// here.
 		// See https://github.com/versatica/mediasoup/issues/510
-		setImmediate(() =>
-			this.emit(notification.handlerId()!, notification.event(), notification)
-		);
+		setImmediate(() => this.emit(notification.handlerId()!, notification));
 	}
 
-	private processLog(pid: number, log: Log): void {
+	private processLog(pid: number, log: FbsChannelSocketLog): void {
 		const logData = log.data()!;
 
 		switch (logData[0]) {

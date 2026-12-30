@@ -26,7 +26,7 @@ namespace RTC
 
 			if (chunkType != Chunk::ChunkType::SHUTDOWN_ACK)
 			{
-				MS_WARN_DEV("invalid Chunk type");
+				MS_WARN_DEV("invalid chunk type");
 
 				return nullptr;
 			}
@@ -43,32 +43,29 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* chunk = new ShutdownAckChunk(buffer, bufferLength);
+			auto* const chunk = new ShutdownAckChunk(buffer, bufferLength);
 
 			chunk->InitializeHeader(Chunk::ChunkType::SHUTDOWN_ACK, 0, Chunk::ChunkHeaderLength);
 
-			// No need to invoke SetLength() since constructor invoked it with
-			// ShutdownAckChunk fixed length.
+			// No need to invoke `SetLength()` since constructor invoked it with
+			// `ShutdownAckChunk` fixed length.
 
 			return chunk;
 		}
 
 		ShutdownAckChunk* ShutdownAckChunk::ParseStrict(
-		  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding)
+		  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t /*padding*/)
 		{
 			MS_TRACE();
 
 			if (chunkLength != Chunk::ChunkHeaderLength)
 			{
-				MS_WARN_TAG(sctp, "ShutdownAckChunk Length field must be %zu", Chunk::ChunkHeaderLength);
+				MS_WARN_TAG(sctp, "ShutdownAckChunk length field must be %zu", Chunk::ChunkHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* chunk = new ShutdownAckChunk(const_cast<uint8_t*>(buffer), bufferLength);
-
-			// Mark the Chunk as frozen since we are parsing.
-			chunk->Freeze();
+			auto* const chunk = new ShutdownAckChunk(const_cast<uint8_t*>(buffer), bufferLength);
 
 			return chunk;
 		}
@@ -79,8 +76,6 @@ namespace RTC
 		  : Chunk(buffer, bufferLength)
 		{
 			MS_TRACE();
-
-			AssertNotFrozen();
 
 			SetLength(Chunk::ChunkHeaderLength);
 		}
@@ -103,7 +98,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedChunk = new ShutdownAckChunk(buffer, bufferLength);
+			auto* const clonedChunk = new ShutdownAckChunk(buffer, bufferLength);
 
 			CloneInto(clonedChunk);
 			SoftCloneInto(clonedChunk);
@@ -115,7 +110,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedChunk = new ShutdownAckChunk(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedChunk = new ShutdownAckChunk(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedChunk);
 

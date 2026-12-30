@@ -1,34 +1,24 @@
-#include "RTC/FuzzerRateCalculator.hpp"
+#include "fuzzer/include/RTC/FuzzerRateCalculator.hpp"
 #include "DepLibUV.hpp"
-#include "Utils.hpp"
 #include "RTC/Consts.hpp"
 #include "RTC/RateCalculator.hpp"
+#include "Utils.hpp"
 
-static ::RTC::RateCalculator rateCalculator;
-static uint64_t nowMs;
-
-// This Init() function must be declared static, otherwise linking will fail if
-// another source file defines same non static Init() function.
-static int Init();
-
-void Fuzzer::RTC::RateCalculator::Fuzz(const uint8_t* data, size_t len)
+void FuzzerRtcRateCalculator::Fuzz(const uint8_t* data, size_t len)
 {
-	// Trick to initialize our stuff just once.
-	static int unused = Init();
+	// Initialize our stuff just once.
+	static thread_local RTC::RateCalculator rateCalculator;
+	static thread_local int64_t nowMs{ DepLibUV::GetTimeMs() };
 
-	// Avoid [-Wunused-variable].
-	unused++;
-
-	// We need at least 2 bytes of |data|.
+	// We need at least 2 bytes of `data`.
 	if (len < 2)
 	{
 		return;
 	}
 
-	auto size = static_cast<size_t>(
-	  Utils::Crypto::GetRandomUInt(0u, static_cast<uint32_t>(::RTC::Consts::MtuSize)));
+	const auto size = Utils::Crypto::GetRandomUInt<size_t>(0, RTC::Consts::IncomingRtpPacketMaxSize);
 
-	nowMs += Utils::Crypto::GetRandomUInt(0u, 1000u);
+	nowMs += static_cast<int64_t>(Utils::Crypto::GetRandomUInt<uint64_t>(0, 1000));
 
 	rateCalculator.Update(size, nowMs);
 
@@ -37,11 +27,4 @@ void Fuzzer::RTC::RateCalculator::Fuzz(const uint8_t* data, size_t len)
 	{
 		rateCalculator.GetRate(nowMs);
 	}
-}
-
-int Init()
-{
-	nowMs = DepLibUV::GetTimeMs();
-
-	return 0;
 }

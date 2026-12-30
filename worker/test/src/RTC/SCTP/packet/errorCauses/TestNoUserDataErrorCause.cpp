@@ -1,21 +1,20 @@
 #include "common.hpp"
-#include "MediaSoupErrors.hpp"
-#include "RTC/SCTP/common.hpp" // in worker/test/include/
 #include "RTC/SCTP/packet/ErrorCause.hpp"
 #include "RTC/SCTP/packet/errorCauses/NoUserDataErrorCause.hpp"
+#include "test/include/RTC/SCTP/sctpCommon.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstring> // std::memset()
 
-SCENARIO("No User Data Error Cause (9)", "[sctp][serializable]")
+SCENARIO("No User Data Error Cause (9)", "[serializable][sctp][errorcause]")
 {
-	resetBuffers();
+	sctpCommon::ResetBuffers();
 
 	SECTION("NoUserDataErrorCause::Parse() succeeds")
 	{
 		// clang-format off
-		uint8_t buffer[] =
+		alignas(4) uint8_t buffer[] =
 		{
-			// Code:9 (NO_USER_DATA), Length: 8
+			// Code:9 (NO-USER-DATA), Length: 8
 			0x00, 0x09, 0x00, 0x08,
 			// TSN: 987654321
 			0x3A, 0xDE, 0x68, 0xB1,
@@ -26,129 +25,121 @@ SCENARIO("No User Data Error Cause (9)", "[sctp][serializable]")
 		};
 		// clang-format on
 
-		auto* errorCause = NoUserDataErrorCause::Parse(buffer, sizeof(buffer));
+		std::unique_ptr<RTC::SCTP::NoUserDataErrorCause> errorCause{
+			RTC::SCTP::NoUserDataErrorCause::Parse(buffer, sizeof(buffer))
+		};
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
 		  /*buffer*/ buffer,
 		  /*bufferLength*/ sizeof(buffer),
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::NO_USER_DATA,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::NO_USER_DATA,
 		  /*unknownCode*/ false);
 
 		REQUIRE(errorCause->GetTsn() == 987654321);
 
-		/* Should throw if modifications are attempted when it's frozen. */
-
-		REQUIRE_THROWS_AS(errorCause->SetTsn(44444), MediaSoupError);
-
 		/* Serialize it. */
 
-		errorCause->Serialize(SerializeBuffer, sizeof(SerializeBuffer));
+		errorCause->Serialize(sctpCommon::SerializeBuffer, sizeof(sctpCommon::SerializeBuffer));
 
 		std::memset(buffer, 0x00, sizeof(buffer));
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
-		  /*buffer*/ SerializeBuffer,
-		  /*bufferLength*/ sizeof(SerializeBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::SerializeBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::SerializeBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::NO_USER_DATA,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::NO_USER_DATA,
 		  /*unknownCode*/ false);
 
 		REQUIRE(errorCause->GetTsn() == 987654321);
 
 		/* Clone it. */
 
-		auto* clonedErrorCause = errorCause->Clone(CloneBuffer, sizeof(CloneBuffer));
+		errorCause.reset(errorCause->Clone(sctpCommon::CloneBuffer, sizeof(sctpCommon::CloneBuffer)));
 
-		std::memset(SerializeBuffer, 0x00, sizeof(SerializeBuffer));
+		std::memset(sctpCommon::SerializeBuffer, 0x00, sizeof(sctpCommon::SerializeBuffer));
 
-		delete errorCause;
-
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ clonedErrorCause,
-		  /*buffer*/ CloneBuffer,
-		  /*bufferLength*/ sizeof(CloneBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::CloneBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::CloneBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::NO_USER_DATA,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::NO_USER_DATA,
 		  /*unknownCode*/ false);
 
-		REQUIRE(clonedErrorCause->GetTsn() == 987654321);
-
-		delete clonedErrorCause;
+		REQUIRE(errorCause->GetTsn() == 987654321);
 	}
 
 	SECTION("NoUserDataErrorCause::Parse() fails")
 	{
 		// Wrong code.
 		// clang-format off
-		uint8_t buffer1[] =
+		alignas(4) const uint8_t buffer1[] =
 		{
 			// Code:999 (UNKNOWN), Length: 8
 			0x03, 0xE7, 0x00, 0x08,
 			// TSN: 987654321
-			0x3A, 0xDE, 0x68, 0xB1,
+			0x3A, 0xDE, 0x68, 0xB1
 		};
 		// clang-format on
 
-		REQUIRE(!NoUserDataErrorCause::Parse(buffer1, sizeof(buffer1)));
+		REQUIRE(!RTC::SCTP::NoUserDataErrorCause::Parse(buffer1, sizeof(buffer1)));
 
-		// Wrong Length field.
+		// Wrong length field.
 		// clang-format off
-		uint8_t buffer2[] =
+		alignas(4) const uint8_t buffer2[] =
 		{
-			// Code:9 (NO_USER_DATA), Length: 7
+			// Code:9 (NO-USER-DATA), Length: 7
 			0x00, 0x09, 0x00, 0x07,
-			// TSN: 987654321
-			0x3A, 0xDE, 0x68,
+			// TSN (last byte missing), 1 byte of padding
+			0x3A, 0xDE, 0x68, 0x00
 		};
 		// clang-format on
 
-		REQUIRE(!NoUserDataErrorCause::Parse(buffer2, sizeof(buffer2)));
+		REQUIRE(!RTC::SCTP::NoUserDataErrorCause::Parse(buffer2, sizeof(buffer2)));
 
-		// Wrong Length field.
+		// Wrong length field.
 		// clang-format off
-		uint8_t buffer3[] =
+		alignas(4) const uint8_t buffer3[] =
 		{
-			// Code:9 (NO_USER_DATA), Length: 9
+			// Code:9 (NO-USER-DATA), Length: 9
 			0x00, 0x09, 0x00, 0x09,
 			// TSN: 987654321
 			0x3A, 0xDE, 0x68, 0xB1,
-			0xEE
+			// 0xEE, 3 bytes of padding
+			0xEE, 0x00, 0x00, 0x00
 		};
 		// clang-format on
 
-		REQUIRE(!NoUserDataErrorCause::Parse(buffer3, sizeof(buffer3)));
+		REQUIRE(!RTC::SCTP::NoUserDataErrorCause::Parse(buffer3, sizeof(buffer3)));
 
 		// Wrong buffer length.
 		// clang-format off
-		uint8_t buffer4[] =
+		alignas(4) const uint8_t buffer4[] =
 		{
-			// Code:9 (NO_USER_DATA), Length: 8
+			// Code:9 (NO-USER-DATA), Length: 8
 			0x00, 0x09, 0x00, 0x08,
 			// TSN (last byte missing)
 			0x3A, 0xDE, 0x68
 		};
 		// clang-format on
 
-		REQUIRE(!NoUserDataErrorCause::Parse(buffer4, sizeof(buffer4)));
+		REQUIRE(!RTC::SCTP::NoUserDataErrorCause::Parse(buffer4, sizeof(buffer4)));
 	}
 
 	SECTION("NoUserDataErrorCause::Factory() succeeds")
 	{
-		auto* errorCause = NoUserDataErrorCause::Factory(FactoryBuffer, sizeof(FactoryBuffer));
+		std::unique_ptr<RTC::SCTP::NoUserDataErrorCause> errorCause{ RTC::SCTP::NoUserDataErrorCause::Factory(
+			sctpCommon::FactoryBuffer, sizeof(sctpCommon::FactoryBuffer)) };
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::NO_USER_DATA,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::NO_USER_DATA,
 		  /*unknownCode*/ false);
 
 		REQUIRE(errorCause->GetTsn() == 0);
@@ -157,35 +148,29 @@ SCENARIO("No User Data Error Cause (9)", "[sctp][serializable]")
 
 		errorCause->SetTsn(666666);
 
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ errorCause,
-		  /*buffer*/ FactoryBuffer,
-		  /*bufferLength*/ sizeof(FactoryBuffer),
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
+		  /*bufferLength*/ sizeof(sctpCommon::FactoryBuffer),
 		  /*length*/ 8,
-		  /*frozen*/ false,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::NO_USER_DATA,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::NO_USER_DATA,
 		  /*unknownCode*/ false);
 
 		REQUIRE(errorCause->GetTsn() == 666666);
 
 		/* Parse itself and compare. */
 
-		auto* parsedErrorCause =
-		  NoUserDataErrorCause::Parse(errorCause->GetBuffer(), errorCause->GetLength());
+		errorCause.reset(
+		  RTC::SCTP::NoUserDataErrorCause::Parse(errorCause->GetBuffer(), errorCause->GetLength()));
 
-		delete errorCause;
-
-		CHECK_ERROR_CAUSE(
-		  /*errorCause*/ parsedErrorCause,
-		  /*buffer*/ FactoryBuffer,
+		CHECK_SCTP_ERROR_CAUSE(
+		  /*errorCause*/ errorCause.get(),
+		  /*buffer*/ sctpCommon::FactoryBuffer,
 		  /*bufferLength*/ 8,
 		  /*length*/ 8,
-		  /*frozen*/ true,
-		  /*causeCode*/ ErrorCause::ErrorCauseCode::NO_USER_DATA,
+		  /*causeCode*/ RTC::SCTP::ErrorCause::ErrorCauseCode::NO_USER_DATA,
 		  /*unknownCode*/ false);
 
-		REQUIRE(parsedErrorCause->GetTsn() == 666666);
-
-		delete parsedErrorCause;
+		REQUIRE(errorCause->GetTsn() == 666666);
 	}
 }

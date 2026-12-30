@@ -2,20 +2,24 @@
 #define MS_RTC_ROUTER_HPP
 
 #include "common.hpp"
-#include "Channel/ChannelRequest.hpp"
+#include "channel/ChannelRequest.hpp"
 #include "RTC/Consumer.hpp"
 #include "RTC/DataConsumer.hpp"
 #include "RTC/DataProducer.hpp"
 #include "RTC/Producer.hpp"
+#include "RTC/RTP/Packet.hpp"
+#include "RTC/RTP/RtpStreamRecv.hpp"
 #include "RTC/RtpObserver.hpp"
-#include "RTC/RtpPacket.hpp"
-#include "RTC/RtpStreamRecv.hpp"
-#include "RTC/Shared.hpp"
+#include "RTC/SCTP/public/Message.hpp"
 #include "RTC/Transport.hpp"
 #include "RTC/WebRtcServer.hpp"
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
+#include "SharedInterface.hpp"
+#include <FBS/RTC/Router.h>
+#include <flatbuffers/buffer.h>
+#include <flatbuffers/flatbuffer_builder.h>
+#include <ankerl/unordered_dense.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace RTC
@@ -32,108 +36,142 @@ namespace RTC
 
 		public:
 			virtual RTC::WebRtcServer* OnRouterNeedWebRtcServer(
-			  RTC::Router* router, std::string& webRtcServerId) = 0;
+			  RTC::Router* router, const std::string& webRtcServerId) = 0;
 		};
 
 	public:
-		explicit Router(RTC::Shared* shared, const std::string& id, Listener* listener);
+		Router(SharedInterface* shared, const std::string& id, Listener* listener);
+
 		~Router() override;
 
 	public:
-		flatbuffers::Offset<FBS::Router::DumpResponse> FillBuffer(
-		  flatbuffers::FlatBufferBuilder& builder) const;
+		flatbuffers::Offset<FBS::RTC::RouterDump> FillBuffer(flatbuffers::FlatBufferBuilder& builder) const;
 
-		/* Methods inherited from Channel::ChannelSocket::RequestHandler. */
 	public:
+		// Methods inherited from Channel::ChannelSocket::RequestHandler.
+
 		void HandleRequest(Channel::ChannelRequest* request) override;
 
 	private:
-		RTC::Transport* GetTransportById(const std::string& transportId) const;
-		RTC::RtpObserver* GetRtpObserverById(const std::string& rtpObserverId) const;
-		void CheckNoTransport(const std::string& transportId) const;
-		void CheckNoRtpObserver(const std::string& rtpObserverId) const;
+		RTC::Transport* AssertAndGetTransportById(
+		  const std::string& transportId, std::string_view method) const;
 
-		/* Pure virtual methods inherited from RTC::Transport::Listener. */
+		RTC::RtpObserver* AssertAndGetRtpObserverById(
+		  const std::string& rtpObserverId, std::string_view method) const;
+
+		void CheckNoTransport(const std::string& transportId, std::string_view method) const;
+
+		void CheckNoRtpObserver(const std::string& rtpObserverId, std::string_view method) const;
+
 	public:
+		// Pure virtual methods inherited from RTC::Transport::Listener.
+
 		void OnTransportNewProducer(RTC::Transport* transport, RTC::Producer* producer) override;
+
 		void OnTransportProducerClosed(RTC::Transport* transport, RTC::Producer* producer) override;
+
 		void OnTransportProducerPaused(RTC::Transport* transport, RTC::Producer* producer) override;
+
 		void OnTransportProducerResumed(RTC::Transport* transport, RTC::Producer* producer) override;
+
 		void OnTransportProducerNewRtpStream(
 		  RTC::Transport* transport,
 		  RTC::Producer* producer,
-		  RTC::RtpStreamRecv* rtpStream,
+		  RTC::RTP::RtpStreamRecv* rtpStream,
 		  uint32_t mappedSsrc) override;
+
 		void OnTransportProducerRtpStreamScore(
 		  RTC::Transport* transport,
 		  RTC::Producer* producer,
-		  RTC::RtpStreamRecv* rtpStream,
+		  const RTC::RTP::RtpStreamRecv* rtpStream,
 		  uint8_t score,
 		  uint8_t previousScore) override;
+
 		void OnTransportProducerRtcpSenderReport(
 		  RTC::Transport* transport,
 		  RTC::Producer* producer,
-		  RTC::RtpStreamRecv* rtpStream,
+		  const RTC::RTP::RtpStreamRecv* rtpStream,
 		  bool first) override;
-		void OnTransportProducerRtpPacketReceived(
-		  RTC::Transport* transport, RTC::Producer* producer, RTC::RtpPacket* packet) override;
-		void OnTransportNeedWorstRemoteFractionLost(
+
+		void OnTransportProducerSpatialLayerActivityChanged(
 		  RTC::Transport* transport,
 		  RTC::Producer* producer,
-		  uint32_t mappedSsrc,
-		  uint8_t& worstRemoteFractionLost) override;
+		  const RTC::RTP::RtpStreamRecv* rtpStream,
+		  uint8_t spatialLayer,
+		  bool isActive) override;
+
+		void OnTransportProducerRtpPacketReceived(
+		  RTC::Transport* transport, RTC::Producer* producer, RTC::RTP::Packet* packet) override;
+
+		uint8_t OnTransportNeedWorstRemoteFractionLost(
+		  RTC::Transport* transport, RTC::Producer* producer, uint32_t mappedSsrc) override;
+
 		void OnTransportNewConsumer(
 		  RTC::Transport* transport, RTC::Consumer* consumer, const std::string& producerId) override;
+
 		void OnTransportConsumerClosed(RTC::Transport* transport, RTC::Consumer* consumer) override;
+
 		void OnTransportConsumerProducerClosed(RTC::Transport* transport, RTC::Consumer* consumer) override;
+
 		void OnTransportConsumerKeyFrameRequested(
 		  RTC::Transport* transport, RTC::Consumer* consumer, uint32_t mappedSsrc) override;
+
 		void OnTransportNewDataProducer(RTC::Transport* transport, RTC::DataProducer* dataProducer) override;
+
 		void OnTransportDataProducerClosed(RTC::Transport* transport, RTC::DataProducer* dataProducer) override;
+
 		void OnTransportDataProducerPaused(RTC::Transport* transport, RTC::DataProducer* dataProducer) override;
+
 		void OnTransportDataProducerResumed(
 		  RTC::Transport* transport, RTC::DataProducer* dataProducer) override;
+
 		void OnTransportDataProducerMessageReceived(
 		  RTC::Transport* transport,
 		  RTC::DataProducer* dataProducer,
-		  const uint8_t* msg,
-		  size_t len,
-		  uint32_t ppid,
-		  std::vector<uint16_t>& subchannels,
-		  std::optional<uint16_t> requiredSubchannel) override;
+		  RTC::SCTP::Message message,
+		  const std::vector<uint16_t>& subchannels,
+		  std::optional<uint16_t> requiredSubchannel,
+		  std::optional<uint16_t> ignoredSubchannel) override;
+
 		void OnTransportNewDataConsumer(
-		  RTC::Transport* transport, RTC::DataConsumer* dataConsumer, std::string& dataProducerId) override;
+		  RTC::Transport* transport,
+		  RTC::DataConsumer* dataConsumer,
+		  const std::string& dataProducerId) override;
+
 		void OnTransportDataConsumerClosed(RTC::Transport* transport, RTC::DataConsumer* dataConsumer) override;
+
 		void OnTransportDataConsumerDataProducerClosed(
 		  RTC::Transport* transport, RTC::DataConsumer* dataConsumer) override;
+
 		void OnTransportListenServerClosed(RTC::Transport* transport) override;
 
-		/* Pure virtual methods inherited from RTC::RtpObserver::Listener. */
 	public:
+		// Pure virtual methods inherited from RTC::RtpObserver::Listener.
+
 		RTC::Producer* RtpObserverGetProducer(RTC::RtpObserver* rtpObserver, const std::string& id) override;
+
 		void OnRtpObserverAddProducer(RTC::RtpObserver* rtpObserver, RTC::Producer* producer) override;
+
 		void OnRtpObserverRemoveProducer(RTC::RtpObserver* rtpObserver, RTC::Producer* producer) override;
 
 	public:
-		// Passed by argument.
 		const std::string id;
 
 	private:
-		// Passed by argument.
-		RTC::Shared* shared{ nullptr };
-		Listener* listener{ nullptr };
-		// Allocated by this.
-		absl::flat_hash_map<std::string, RTC::Transport*> mapTransports;
-		absl::flat_hash_map<std::string, RTC::RtpObserver*> mapRtpObservers;
-		// Others.
-		absl::flat_hash_map<RTC::Producer*, absl::flat_hash_set<RTC::Consumer*>> mapProducerConsumers;
-		absl::flat_hash_map<RTC::Consumer*, RTC::Producer*> mapConsumerProducer;
-		absl::flat_hash_map<RTC::Producer*, absl::flat_hash_set<RTC::RtpObserver*>> mapProducerRtpObservers;
-		absl::flat_hash_map<std::string, RTC::Producer*> mapProducers;
-		absl::flat_hash_map<RTC::DataProducer*, absl::flat_hash_set<RTC::DataConsumer*>>
+		SharedInterface* const shared;
+		Listener* const listener;
+		ankerl::unordered_dense::map<std::string, std::unique_ptr<RTC::Transport>> mapTransports;
+		ankerl::unordered_dense::map<std::string, std::unique_ptr<RTC::RtpObserver>> mapRtpObservers;
+		ankerl::unordered_dense::map<RTC::Producer*, ankerl::unordered_dense::set<RTC::Consumer*>>
+		  mapProducerConsumers;
+		ankerl::unordered_dense::map<RTC::Consumer*, RTC::Producer*> mapConsumerProducer;
+		ankerl::unordered_dense::map<RTC::Producer*, ankerl::unordered_dense::set<RTC::RtpObserver*>>
+		  mapProducerRtpObservers;
+		ankerl::unordered_dense::map<std::string, RTC::Producer*> mapProducers;
+		ankerl::unordered_dense::map<RTC::DataProducer*, ankerl::unordered_dense::set<RTC::DataConsumer*>>
 		  mapDataProducerDataConsumers;
-		absl::flat_hash_map<RTC::DataConsumer*, RTC::DataProducer*> mapDataConsumerDataProducer;
-		absl::flat_hash_map<std::string, RTC::DataProducer*> mapDataProducers;
+		ankerl::unordered_dense::map<RTC::DataConsumer*, RTC::DataProducer*> mapDataConsumerDataProducer;
+		ankerl::unordered_dense::map<std::string, RTC::DataProducer*> mapDataProducers;
 	};
 } // namespace RTC
 

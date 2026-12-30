@@ -5,7 +5,7 @@
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
 #include <cstring> // std::memmove()
-#include <limits>  // std::numeric_limits()
+#include <limits>  // std::numeric_limits
 
 namespace RTC
 {
@@ -19,7 +19,7 @@ namespace RTC
 
 			if (bufferLength < TLV::TLVHeaderLength)
 			{
-				MS_WARN_TAG(sctp, "no space for Header [bufferLength:%zu]", bufferLength);
+				MS_WARN_TAG(sctp, "no space for header [bufferLength:%zu]", bufferLength);
 
 				return false;
 			}
@@ -29,22 +29,22 @@ namespace RTC
 			if (itemLength < TLV::TLVHeaderLength)
 			{
 				MS_WARN_TAG(
-				  sctp, "Length field must have value greater or equal than %zu", TLV::TLVHeaderLength);
+				  sctp, "length field must have value greater or equal than %zu", TLV::TLVHeaderLength);
 
 				return false;
 			}
 
 			// Item total length must be multiple of 4 bytes and must include padding
-			// bytes despite item Length field doesn't not include padding.
-			// NOTE: We must cast to size_t, otherwise a maximum item Length value of
+			// bytes despite item length field does not include padding.
+			// NOTE: We must cast to size_t, otherwise a maximum item length value of
 			// 65535 would generate a padded length of 0 bytes!
-			size_t paddedItemLength = Utils::Byte::PadTo4Bytes(size_t{ itemLength });
+			const size_t paddedItemLength = Utils::Byte::PadTo4Bytes(size_t{ itemLength });
 
 			if (bufferLength < paddedItemLength)
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "no space for 4-byte padded announced Length [paddedItemLength:%zu, bufferLength:%zu]",
+				  "no space for 4-byte padded announced length [paddedItemLength:%zu, bufferLength:%zu]",
 				  paddedItemLength,
 				  bufferLength);
 
@@ -78,67 +78,59 @@ namespace RTC
 			  GetLengthField(),
 			  GetLength() - GetLengthField(),
 			  GetBufferLength());
-			MS_DUMP_CLEAN(indentation, "  frozen: %s", IsFrozen() ? "yes" : "no");
 		}
 
-		void TLV::InitializeTLVHeader(uint16_t lengthFieldValue)
+		void TLV::InitializeTLVHeader(uint16_t length)
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
-			SetLengthField(lengthFieldValue);
-		}
-
-		void TLV::SetLengthField(size_t lengthField)
-		{
-			MS_TRACE();
-
-			if (lengthField > std::numeric_limits<uint16_t>::max())
-			{
-				MS_THROW_TYPE_ERROR("lengthField (%zu bytes) cannot be greater than 65535", lengthField);
-			}
-
-			Utils::Byte::Set2Bytes(const_cast<uint8_t*>(GetBuffer()), 2, lengthField);
+			SetLengthField(length);
 		}
 
 		void TLV::SetVariableLengthValue(const uint8_t* value, size_t valueLength)
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
+			if (value == nullptr && valueLength > 0)
+			{
+				MS_THROW_TYPE_ERROR("value cannot be nullptr if valueLength is > 0");
+			}
 
 			// NOTE: This can throw.
 			SetVariableLengthValueLength(valueLength);
 
-			// Copy the given value into the buffer.
-			std::memmove(GetVariableLengthValuePointer(), value, valueLength);
+			if (value)
+			{
+				std::memmove(GetVariableLengthValuePointer(), value, valueLength);
+			}
 		}
 
 		void TLV::SetVariableLengthValueLength(size_t valueLength)
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
-			auto previousLength      = GetLength();
-			auto previousLengthField = GetLengthField();
-			auto previousValueLength = GetVariableLengthValueLength();
-			auto newNotPaddedLength =
+			const size_t previousLength        = GetLength();
+			const uint16_t previousLengthField = GetLengthField();
+			const uint16_t previousValueLength = GetVariableLengthValueLength();
+			const size_t newNotPaddedLength =
 			  size_t{ previousLengthField } - size_t{ previousValueLength } + valueLength;
-			auto newPaddedLength = Utils::Byte::PadTo4Bytes(newNotPaddedLength);
+			const size_t newPaddedLength = Utils::Byte::PadTo4Bytes(newNotPaddedLength);
 
 			try
 			{
-				// Let's call SetLength() on parent with the new computed length.
+				// Let's call `SetLength()` on parent with the new computed length.
 				// NOTE: If there is no space in the buffer for it, it will throw.
 				SetLength(newPaddedLength);
 
-				// Update Length field.
+				// Update length field.
 				// NOTE: This will throw if computed value is too big.
 				SetLengthField(newNotPaddedLength);
+
+				// Fill padding bytes with zero.
+				// NOTE: This may throw.
+				FillPadding(newPaddedLength - newNotPaddedLength);
 			}
-			catch (const MediaSoupError& error)
+			catch (const MediaSoupError&)
 			{
 				// Rollback.
 				SetLength(previousLength);
@@ -146,19 +138,13 @@ namespace RTC
 
 				throw;
 			}
-
-			// Fill padding bytes with zero.
-			FillPadding(newPaddedLength - newNotPaddedLength);
 		}
 
 		void TLV::AddItem(const TLV* item)
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
-			auto previousLength      = GetLength();
-			auto previousLengthField = GetLengthField();
+			const size_t previousLength = GetLength();
 
 			try
 			{
@@ -166,18 +152,43 @@ namespace RTC
 				// NOTE: This will throw if there is no enough space in the buffer.
 				SetLength(previousLength + item->GetLength());
 
-				// Update Length field.
-				// NOTE: This will throw if computed Length field value is too big.
+				// Update length field.
+				// NOTE: This will throw if computed length field value is too big.
 				SetLengthField(previousLength + item->GetLengthField());
 			}
-			catch (const MediaSoupError& error)
+			catch (const MediaSoupError&)
 			{
 				// Rollback.
 				SetLength(previousLength);
-				SetLengthField(previousLengthField);
 
 				throw;
 			}
+		}
+
+		void TLV::UndoAddItem(size_t previousLength, uint16_t previousLengthField)
+		{
+			MS_TRACE();
+
+			SetLength(previousLength);
+			SetLengthField(previousLengthField);
+		}
+
+		void TLV::SetLengthField(size_t length)
+		{
+			MS_TRACE();
+
+			if (length < TLV::TLVHeaderLength)
+			{
+				MS_THROW_TYPE_ERROR(
+				  "length (%zu bytes) cannot be lower than %zu", length, TLV::TLVHeaderLength);
+			}
+
+			if (length > std::numeric_limits<uint16_t>::max())
+			{
+				MS_THROW_TYPE_ERROR("length (%zu bytes) cannot be greater than 65535", length);
+			}
+
+			Utils::Byte::Set2Bytes(const_cast<uint8_t*>(GetBuffer()), 2, length);
 		}
 	} // namespace SCTP
 } // namespace RTC

@@ -2,15 +2,15 @@
 #define MS_RTC_SCTP_INIT_ACK_CHUNK_HPP
 
 #include "common.hpp"
+#include "RTC/SCTP/packet/chunks/AnyInitChunk.hpp"
 #include "Utils.hpp"
-#include "RTC/SCTP/packet/Chunk.hpp"
 
 namespace RTC
 {
 	namespace SCTP
 	{
 		/**
-		 * SCTP Initiation Acknowledgement Chunk (INIT_ACK) (2).
+		 * SCTP Initiation Acknowledgement Chunk (INIT-ACK) (2).
 		 *
 		 * @see RFC 9260.
 		 *
@@ -21,7 +21,7 @@ namespace RTC
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 * |                         Initiate Tag                          |
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-		 * |               Advertised Receiver Window Credit               |
+		 * |          Advertised Receiver Window Credit (a_rwnd)           |
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 * |  Number of Outbound Streams   |   Number of Inbound Streams   |
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
@@ -32,7 +32,7 @@ namespace RTC
 		 * \                                                               \
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
-		 * - Chunk Type (8 bits): 2.
+		 * - Chunk type (8 bits): 2.
 		 * - Flags (8 bits): All set to 0.
 		 * - Initiate Tag (32 bits): The receiver of the INIT ACK chunk records the
 		 *   value of the Initiate Tag parameter. This value MUST be placed into
@@ -51,102 +51,104 @@ namespace RTC
 		 * - Initial TSN (I-TSN) (32 bits): Defines the TSN that the sender of the
 		 *   INIT ACK chunk will use initially.
 		 *
-		 * Variable-Length Parameters:
+		 * Variable-length Parameters:
 		 * - State Cookie (7), mandatory.
 		 * - IPv4 Address (5), optional.
 		 * - IPv6 Address (6), optional.
-		 * - Unrecognized Parameter	(8), optional.
+		 * - Unrecognized parameter	(8), optional.
 		 * - Reserved for ECN Capable (32768, 0x8000), optional.
 		 * - Host Name Address (11), deprecated: The receiver of an INIT chunk or an
 		 *   INIT ACK containing a Host Name Address parameter MUST send an ABORT
 		 *   chunk and MAY include an "Unresolvable Address" error cause.
 		 */
 
-		// Forward declaration.
-		class Packet;
-
-		class InitAckChunk : public Chunk
+		class InitAckChunk : public AnyInitChunk
 		{
-			// We need that Packet calls protected and private methods in this class.
+			// We need that `Packet` calls protected and private methods in this class.
 			friend class Packet;
 
 		public:
-			static const size_t InitAckChunkHeaderLength{ 20 };
+			static constexpr size_t InitAckChunkHeaderLength{ 20 };
 
 		public:
 			/**
-			 * Parse a InitAckChunk.
+			 * Parse an `InitAckChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Chunk.
+			 * - `bufferLength` may exceed the exact length of the chunk.
 			 */
 			static InitAckChunk* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a InitAckChunk.
+			 * Create an `InitAckChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Chunk real length.
+			 * - `bufferLength` could be greater than the chunk real length.
 			 */
 			static InitAckChunk* Factory(uint8_t* buffer, size_t bufferLength);
 
 		private:
 			/**
-			 * Parse a InitAckChunk.
+			 * Parse an `InitAckChunk`.
 			 *
 			 * @remarks
-			 * To be used only by `Packet::Parse()`.
+			 * - To be used only by `Packet::Parse()`.
 			 */
 			static InitAckChunk* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			InitAckChunk(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~InitAckChunk() override;
+			~InitAckChunk() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual InitAckChunk* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			InitAckChunk* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			virtual bool CanHaveParameters() const final
+			bool CanHaveParameters() const final
 			{
 				return true;
 			}
 
-			uint32_t GetInitiateTag() const
+			bool CanHaveErrorCauses() const final
+			{
+				return false;
+			}
+
+			uint32_t GetInitiateTag() const final
 			{
 				return Utils::Byte::Get4Bytes(GetBuffer(), 4);
 			}
 
 			void SetInitiateTag(uint32_t value);
 
-			uint32_t GetAdvertisedReceiverWindowCredit() const
+			uint32_t GetAdvertisedReceiverWindowCredit() const final
 			{
 				return Utils::Byte::Get4Bytes(GetBuffer(), 8);
 			}
 
 			void SetAdvertisedReceiverWindowCredit(uint32_t value);
 
-			uint16_t GetNumberOfOutboundStreams() const
+			uint16_t GetNumberOfOutboundStreams() const final
 			{
 				return Utils::Byte::Get2Bytes(GetBuffer(), 12);
 			}
 
 			void SetNumberOfOutboundStreams(uint16_t value);
 
-			uint16_t GetNumberOfInboundStreams() const
+			uint16_t GetNumberOfInboundStreams() const final
 			{
 				return Utils::Byte::Get2Bytes(GetBuffer(), 14);
 			}
 
 			void SetNumberOfInboundStreams(uint16_t value);
 
-			uint32_t GetInitialTsn() const
+			uint32_t GetInitialTsn() const final
 			{
 				return Utils::Byte::Get4Bytes(GetBuffer(), 16);
 			}
@@ -154,15 +156,15 @@ namespace RTC
 			void SetInitialTsn(uint32_t value);
 
 		protected:
-			virtual InitAckChunk* SoftClone(const uint8_t* buffer) const final override;
+			InitAckChunk* SoftClone(const uint8_t* buffer) const final;
 
 			/**
-			 * We don't really need to override this method since this Chunk doesn't
+			 * We don't really need to override this method since this chunk doesn't
 			 * have variable-length value (despite the fixed header doesn't have
-			 * default length). Optional/Variable-Length Parameters and/or Error
-			 * Causes don't account here.
+			 * default length). Optional/variable-length parameters and/or error
+			 * causes don't account here.
 			 */
-			virtual size_t GetHeaderLength() const override final
+			size_t GetHeaderLength() const final
 			{
 				return InitAckChunk::InitAckChunkHeaderLength;
 			}

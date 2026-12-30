@@ -1,34 +1,43 @@
-#define MS_CLASS "KeyFrameRequestManager"
+#define MS_CLASS "RTC::KeyFrameRequestManager"
 // #define MS_LOG_DEV_LEVEL 3
 
 #include "RTC/KeyFrameRequestManager.hpp"
 #include "Logger.hpp"
 
-static constexpr uint32_t KeyFrameRetransmissionWaitTime{ 1000u };
+/* Static. */
+
+static constexpr int64_t KeyFrameRetransmissionWaitMs{ 1000 };
 
 /* PendingKeyFrameInfo methods. */
 
-RTC::PendingKeyFrameInfo::PendingKeyFrameInfo(PendingKeyFrameInfo::Listener* listener, uint32_t ssrc)
-  : listener(listener), ssrc(ssrc), timer(new TimerHandle(this))
+RTC::PendingKeyFrameInfo::PendingKeyFrameInfo(
+  PendingKeyFrameInfo::Listener* listener, SharedInterface* shared, uint32_t ssrc)
+  : listener(listener),
+    ssrc(ssrc),
+    timer(shared->CreateTimer(this, "key-frame-request-manager-pending-key-frame-info"))
 {
 	MS_TRACE();
 
-	this->timer->Start(KeyFrameRetransmissionWaitTime);
+	this->timer->Start(KeyFrameRetransmissionWaitMs);
 }
 
 RTC::PendingKeyFrameInfo::~PendingKeyFrameInfo()
 {
 	MS_TRACE();
-
-	this->timer->Stop();
-	delete this->timer;
 }
 
-inline void RTC::PendingKeyFrameInfo::OnTimer(TimerHandle* timer)
+void RTC::PendingKeyFrameInfo::SetRetryOnTimeout(bool retryOnTimeout)
 {
 	MS_TRACE();
 
-	if (timer == this->timer)
+	this->retryOnTimeout = retryOnTimeout;
+}
+
+void RTC::PendingKeyFrameInfo::OnTimer(TimerHandleInterface* timer)
+{
+	MS_TRACE();
+
+	if (timer == this->timer.get())
 	{
 		this->listener->OnKeyFrameRequestTimeout(this);
 	}
@@ -37,27 +46,33 @@ inline void RTC::PendingKeyFrameInfo::OnTimer(TimerHandle* timer)
 /* KeyFrameRequestDelayer methods. */
 
 RTC::KeyFrameRequestDelayer::KeyFrameRequestDelayer(
-  KeyFrameRequestDelayer::Listener* listener, uint32_t ssrc, uint32_t delay)
-  : listener(listener), ssrc(ssrc), timer(new TimerHandle(this))
+  KeyFrameRequestDelayer::Listener* listener, SharedInterface* shared, uint32_t ssrc, int64_t delayMs)
+  : listener(listener),
+    ssrc(ssrc),
+    timer(shared->CreateTimer(this, "key-frame-request-manager-key-frame-request-delayer"))
 {
 	MS_TRACE();
 
-	this->timer->Start(delay);
+	this->timer->Start(delayMs);
 }
 
 RTC::KeyFrameRequestDelayer::~KeyFrameRequestDelayer()
 {
 	MS_TRACE();
-
-	this->timer->Stop();
-	delete this->timer;
 }
 
-inline void RTC::KeyFrameRequestDelayer::OnTimer(TimerHandle* timer)
+void RTC::KeyFrameRequestDelayer::SetKeyFrameRequested(bool keyFrameRequested)
 {
 	MS_TRACE();
 
-	if (timer == this->timer)
+	this->keyFrameRequested = keyFrameRequested;
+}
+
+void RTC::KeyFrameRequestDelayer::OnTimer(TimerHandleInterface* timer)
+{
+	MS_TRACE();
+
+	if (timer == this->timer.get())
 	{
 		this->listener->OnKeyFrameDelayTimeout(this);
 	}
@@ -66,8 +81,8 @@ inline void RTC::KeyFrameRequestDelayer::OnTimer(TimerHandle* timer)
 /* KeyFrameRequestManager methods. */
 
 RTC::KeyFrameRequestManager::KeyFrameRequestManager(
-  KeyFrameRequestManager::Listener* listener, uint32_t keyFrameRequestDelay)
-  : listener(listener), keyFrameRequestDelay(keyFrameRequestDelay)
+  KeyFrameRequestManager::Listener* listener, SharedInterface* shared, int64_t keyFrameRequestDelayMs)
+  : listener(listener), shared(shared), keyFrameRequestDelayMs(keyFrameRequestDelayMs)
 {
 	MS_TRACE();
 }
@@ -75,38 +90,22 @@ RTC::KeyFrameRequestManager::KeyFrameRequestManager(
 RTC::KeyFrameRequestManager::~KeyFrameRequestManager()
 {
 	MS_TRACE();
-
-	for (auto& kv : this->mapSsrcPendingKeyFrameInfo)
-	{
-		auto* pendingKeyFrameInfo = kv.second;
-
-		delete pendingKeyFrameInfo;
-	}
-	this->mapSsrcPendingKeyFrameInfo.clear();
-
-	for (auto& kv : this->mapSsrcKeyFrameRequestDelayer)
-	{
-		auto* keyFrameRequestDelayer = kv.second;
-
-		delete keyFrameRequestDelayer;
-	}
-	this->mapSsrcKeyFrameRequestDelayer.clear();
 }
 
 void RTC::KeyFrameRequestManager::KeyFrameNeeded(uint32_t ssrc)
 {
 	MS_TRACE();
 
-	if (this->keyFrameRequestDelay > 0u)
+	if (this->keyFrameRequestDelayMs > 0)
 	{
-		auto it = this->mapSsrcKeyFrameRequestDelayer.find(ssrc);
+		const auto it = this->mapSsrcKeyFrameRequestDelayer.find(ssrc);
 
 		// There is a delayer for the given ssrc, so enable it and return.
 		if (it != this->mapSsrcKeyFrameRequestDelayer.end())
 		{
 			MS_DEBUG_DEV("there is a delayer for the given ssrc, enabling it and returning");
 
-			auto* keyFrameRequestDelayer = it->second;
+			const auto& keyFrameRequestDelayer = it->second;
 
 			keyFrameRequestDelayer->SetKeyFrameRequested(true);
 
@@ -117,17 +116,17 @@ void RTC::KeyFrameRequestManager::KeyFrameNeeded(uint32_t ssrc)
 		{
 			MS_DEBUG_DEV("creating a delayer for the given ssrc");
 
-			this->mapSsrcKeyFrameRequestDelayer[ssrc] =
-			  new KeyFrameRequestDelayer(this, ssrc, this->keyFrameRequestDelay);
+			this->mapSsrcKeyFrameRequestDelayer[ssrc] = std::make_unique<KeyFrameRequestDelayer>(
+			  this, this->shared, ssrc, this->keyFrameRequestDelayMs);
 		}
 	}
 
-	auto it = this->mapSsrcPendingKeyFrameInfo.find(ssrc);
+	const auto it = this->mapSsrcPendingKeyFrameInfo.find(ssrc);
 
 	// There is a pending key frame for the given ssrc.
 	if (it != this->mapSsrcPendingKeyFrameInfo.end())
 	{
-		auto* pendingKeyFrameInfo = it->second;
+		const auto& pendingKeyFrameInfo = it->second;
 
 		// Re-request the key frame if not received on time.
 		pendingKeyFrameInfo->SetRetryOnTimeout(true);
@@ -135,7 +134,8 @@ void RTC::KeyFrameRequestManager::KeyFrameNeeded(uint32_t ssrc)
 		return;
 	}
 
-	this->mapSsrcPendingKeyFrameInfo[ssrc] = new PendingKeyFrameInfo(this, ssrc);
+	this->mapSsrcPendingKeyFrameInfo[ssrc] =
+	  std::make_unique<PendingKeyFrameInfo>(this, this->shared, ssrc);
 
 	this->listener->OnKeyFrameNeeded(this, ssrc);
 }
@@ -144,36 +144,31 @@ void RTC::KeyFrameRequestManager::ForceKeyFrameNeeded(uint32_t ssrc)
 {
 	MS_TRACE();
 
-	if (this->keyFrameRequestDelay > 0u)
+	if (this->keyFrameRequestDelayMs > 0)
 	{
 		// Create/replace a delayer for this ssrc.
-		auto it = this->mapSsrcKeyFrameRequestDelayer.find(ssrc);
-
-		// There is a delayer for the given ssrc, so enable it and return.
-		if (it != this->mapSsrcKeyFrameRequestDelayer.end())
-		{
-			auto* keyFrameRequestDelayer = it->second;
-
-			delete keyFrameRequestDelayer;
-		}
-
-		this->mapSsrcKeyFrameRequestDelayer[ssrc] =
-		  new KeyFrameRequestDelayer(this, ssrc, this->keyFrameRequestDelay);
+		// NOTE: The existing one is deleted before creating the new one only because
+		// of the worker tests: `mocks::MockShared` rejects two timers with the same
+		// label at once.
+		this->mapSsrcKeyFrameRequestDelayer.erase(ssrc);
+		this->mapSsrcKeyFrameRequestDelayer[ssrc] = std::make_unique<KeyFrameRequestDelayer>(
+		  this, this->shared, ssrc, this->keyFrameRequestDelayMs);
 	}
 
-	auto it = this->mapSsrcPendingKeyFrameInfo.find(ssrc);
+	const auto it = this->mapSsrcPendingKeyFrameInfo.find(ssrc);
 
 	// There is a pending key frame for the given ssrc.
 	if (it != this->mapSsrcPendingKeyFrameInfo.end())
 	{
-		auto* pendingKeyFrameInfo = it->second;
+		const auto& pendingKeyFrameInfo = it->second;
 
 		pendingKeyFrameInfo->SetRetryOnTimeout(true);
 		pendingKeyFrameInfo->Restart();
 	}
 	else
 	{
-		this->mapSsrcPendingKeyFrameInfo[ssrc] = new PendingKeyFrameInfo(this, ssrc);
+		this->mapSsrcPendingKeyFrameInfo[ssrc] =
+		  std::make_unique<PendingKeyFrameInfo>(this, this->shared, ssrc);
 	}
 
 	this->listener->OnKeyFrameNeeded(this, ssrc);
@@ -183,7 +178,7 @@ void RTC::KeyFrameRequestManager::KeyFrameReceived(uint32_t ssrc)
 {
 	MS_TRACE();
 
-	auto it = this->mapSsrcPendingKeyFrameInfo.find(ssrc);
+	const auto it = this->mapSsrcPendingKeyFrameInfo.find(ssrc);
 
 	// There is no pending key frame for the given ssrc.
 	if (it == this->mapSsrcPendingKeyFrameInfo.end())
@@ -191,26 +186,20 @@ void RTC::KeyFrameRequestManager::KeyFrameReceived(uint32_t ssrc)
 		return;
 	}
 
-	auto* pendingKeyFrameInfo = it->second;
-
-	delete pendingKeyFrameInfo;
-
 	this->mapSsrcPendingKeyFrameInfo.erase(it);
 }
 
-inline void RTC::KeyFrameRequestManager::OnKeyFrameRequestTimeout(PendingKeyFrameInfo* pendingKeyFrameInfo)
+void RTC::KeyFrameRequestManager::OnKeyFrameRequestTimeout(PendingKeyFrameInfo* pendingKeyFrameInfo)
 {
 	MS_TRACE();
 
-	auto it = this->mapSsrcPendingKeyFrameInfo.find(pendingKeyFrameInfo->GetSsrc());
+	const auto it = this->mapSsrcPendingKeyFrameInfo.find(pendingKeyFrameInfo->GetSsrc());
 
 	MS_ASSERT(
 	  it != this->mapSsrcPendingKeyFrameInfo.end(), "PendingKeyFrameInfo not present in the map");
 
-	if (!pendingKeyFrameInfo->GetRetryOnTimeout())
+	if (!pendingKeyFrameInfo->IsRetryOnTimeoutEnabled())
 	{
-		delete pendingKeyFrameInfo;
-
 		this->mapSsrcPendingKeyFrameInfo.erase(it);
 
 		return;
@@ -225,20 +214,17 @@ inline void RTC::KeyFrameRequestManager::OnKeyFrameRequestTimeout(PendingKeyFram
 	this->listener->OnKeyFrameNeeded(this, pendingKeyFrameInfo->GetSsrc());
 }
 
-inline void RTC::KeyFrameRequestManager::OnKeyFrameDelayTimeout(
-  KeyFrameRequestDelayer* keyFrameRequestDelayer)
+void RTC::KeyFrameRequestManager::OnKeyFrameDelayTimeout(KeyFrameRequestDelayer* keyFrameRequestDelayer)
 {
 	MS_TRACE();
 
-	auto it = this->mapSsrcKeyFrameRequestDelayer.find(keyFrameRequestDelayer->GetSsrc());
+	const auto it = this->mapSsrcKeyFrameRequestDelayer.find(keyFrameRequestDelayer->GetSsrc());
 
 	MS_ASSERT(
 	  it != this->mapSsrcKeyFrameRequestDelayer.end(), "KeyFrameRequestDelayer not present in the map");
 
-	auto ssrc              = keyFrameRequestDelayer->GetSsrc();
-	auto keyFrameRequested = keyFrameRequestDelayer->GetKeyFrameRequested();
-
-	delete keyFrameRequestDelayer;
+	const auto ssrc              = keyFrameRequestDelayer->GetSsrc();
+	const auto keyFrameRequested = keyFrameRequestDelayer->IsKeyFrameRequested();
 
 	this->mapSsrcKeyFrameRequestDelayer.erase(it);
 

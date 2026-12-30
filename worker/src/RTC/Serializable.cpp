@@ -5,13 +5,42 @@
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
 #include <cstring> // std::memmove(), std::memset()
-#include <utility> // std::move()
+#include <exception>
 
 namespace RTC
 {
+	/* Instance methods. */
+
+	Serializable::Serializable(const uint8_t* buffer, size_t bufferLength)
+	  : buffer(const_cast<uint8_t*>(buffer)), bufferLength(bufferLength)
+	{
+		MS_TRACE();
+	}
+
+	Serializable::~Serializable()
+	{
+		MS_TRACE();
+
+		if (this->bufferReleasedListener)
+		{
+			try
+			{
+				(*this->bufferReleasedListener)(this, this->buffer);
+			}
+			catch (const std::exception& e)
+			{
+				MS_ERROR("error calling buffer released listener: %s", e.what());
+			}
+		}
+	}
+
 	void Serializable::Serialize(uint8_t* buffer, size_t bufferLength)
 	{
 		MS_TRACE();
+
+		// An item being built in place is beyond the current length, so it would
+		// not be serialized.
+		AssertDoesNotNeedConsolidation();
 
 		if (bufferLength < this->length)
 		{
@@ -23,30 +52,84 @@ namespace RTC
 
 		std::memmove(buffer, this->buffer, this->length);
 
+		if (buffer != this->buffer && this->bufferReleasedListener)
+		{
+			(*this->bufferReleasedListener)(this, this->buffer);
+		}
+
 		this->buffer       = buffer;
 		this->bufferLength = bufferLength;
-		this->frozen       = false;
 	}
 
-	void Serializable::Consolidate()
+	void Serializable::SetBufferReleasedListener(const Serializable::BufferReleasedListener* listener)
 	{
 		MS_TRACE();
 
-		AssertNotFrozen();
+		this->bufferReleasedListener = listener;
+	}
 
-		if (!this->consolidatedListener)
+	void Serializable::Consolidate() const
+	{
+		MS_TRACE();
+
+		if (!this->buildInPlaceListener)
 		{
-			MS_THROW_ERROR("consolidated listener not set");
+			MS_THROW_ERROR("build in place listener not set");
 		}
 
-		this->consolidatedListener();
+		AssertDoesNotNeedConsolidation();
+
+		const BuildInPlaceListener listener = std::move(this->buildInPlaceListener);
+
+		this->buildInPlaceListener = nullptr;
+
+		listener(/*consolidate*/ true);
+	}
+
+	void Serializable::Discard() const
+	{
+		MS_TRACE();
+
+		if (!this->buildInPlaceListener)
+		{
+			MS_THROW_ERROR("build in place listener not set");
+		}
+
+		// The listener of an item being built in place within this Serializable
+		// refers to it, so it cannot be deleted.
+		AssertDoesNotNeedConsolidation();
+
+		// The listener deletes this Serializable, so it must be moved out of it
+		// before being invoked.
+		const BuildInPlaceListener listener = std::move(this->buildInPlaceListener);
+
+		this->buildInPlaceListener = nullptr;
+
+		listener(/*consolidate*/ false);
+
+		// NOTE: This Serializable no longer exists here.
+	}
+
+	void Serializable::SetBuffer(uint8_t* buffer)
+	{
+		MS_TRACE();
+
+		if (buffer == this->buffer)
+		{
+			return;
+		}
+
+		if (this->bufferReleasedListener)
+		{
+			(*this->bufferReleasedListener)(this, this->buffer);
+		}
+
+		this->buffer = buffer;
 	}
 
 	void Serializable::SetBufferLength(size_t bufferLength)
 	{
 		MS_TRACE();
-
-		AssertNotFrozen();
 
 		if (bufferLength < this->length)
 		{
@@ -68,19 +151,12 @@ namespace RTC
 	{
 		MS_TRACE();
 
-		AssertNotFrozen();
-
 		if (length > this->bufferLength)
 		{
 			MS_THROW_TYPE_ERROR(
 			  "length (%zu bytes) is larger than internal buffer maximum length (%zu bytes)",
 			  length,
 			  this->bufferLength);
-		}
-
-		if (length == 0)
-		{
-			MS_THROW_TYPE_ERROR("length cannot be 0");
 		}
 
 		this->length = length;
@@ -90,14 +166,39 @@ namespace RTC
 	{
 		MS_TRACE();
 
+		// An item being built in place is beyond the current length, so it would
+		// not be cloned.
+		if (this->needsConsolidation)
+		{
+			delete serializable;
+
+			MS_THROW_ERROR("Serializable needs consolidation of some item being built in place");
+		}
+
 		if (serializable->GetBufferLength() < this->length)
 		{
+			const auto bufferLength = serializable->GetBufferLength();
+
 			delete serializable;
 
 			MS_THROW_TYPE_ERROR(
 			  "bufferLength (%zu bytes) is lower than current length (%zu bytes)",
 			  bufferLength,
 			  this->length);
+		}
+
+		// The clone would share memory with this Serializable, so growing any of
+		// them would overwrite the other one.
+		const std::less<> less;
+		const auto* const clonedBuffer = serializable->GetBuffer();
+
+		if (
+		  less(clonedBuffer, this->buffer + this->bufferLength) &&
+		  less(this->buffer, clonedBuffer + serializable->GetBufferLength()))
+		{
+			delete serializable;
+
+			MS_THROW_TYPE_ERROR("given buffer shares memory with the buffer of the Serializable");
 		}
 
 		std::memmove(const_cast<uint8_t*>(serializable->GetBuffer()), this->buffer, this->length);
@@ -110,8 +211,6 @@ namespace RTC
 	{
 		MS_TRACE();
 
-		AssertNotFrozen();
-
 		if (padding > this->length)
 		{
 			MS_THROW_TYPE_ERROR(
@@ -121,22 +220,27 @@ namespace RTC
 		std::memset(this->buffer + this->length - padding, 0x00, padding);
 	}
 
-	void Serializable::SetConsolidatedListener(const ConsolidatedListener&& listener)
+	void Serializable::SetBuildInPlaceListener(BuildInPlaceListener&& listener)
 	{
 		MS_TRACE();
 
-		AssertNotFrozen();
-
-		this->consolidatedListener = std::move(listener);
+		this->buildInPlaceListener = std::move(listener);
 	}
 
-	void Serializable::AssertNotFrozen() const
+	void Serializable::SetNeedsConsolidation(bool flag)
 	{
 		MS_TRACE();
 
-		if (this->frozen)
+		this->needsConsolidation = flag;
+	}
+
+	void Serializable::AssertDoesNotNeedConsolidation() const
+	{
+		MS_TRACE();
+
+		if (this->needsConsolidation)
 		{
-			MS_THROW_ERROR("Serializable is frozen");
+			MS_THROW_ERROR("Serializable needs consolidation of some item being built in place");
 		}
 	}
 } // namespace RTC

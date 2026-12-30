@@ -1,16 +1,17 @@
 import { pickPort } from 'pick-port';
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
+import { NotFoundError } from '../errors';
 import type {
 	WorkerEvents,
-	ConsumerEvents,
 	ProducerObserverEvents,
+	ConsumerEvents,
 	DataConsumerEvents,
 } from '../types';
 import * as utils from '../utils';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RtpCodecCapability[];
+	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
 	audioProducerOptions: mediasoup.types.ProducerOptions;
 	videoProducerOptions: mediasoup.types.ProducerOptions;
 	dataProducerOptions: mediasoup.types.DataProducerOptions;
@@ -29,7 +30,7 @@ type TestContext = {
 };
 
 const ctx: TestContext = {
-	mediaCodecs: utils.deepFreeze<mediasoup.types.RtpCodecCapability[]>([
+	mediaCodecs: utils.deepFreeze<mediasoup.types.RouterRtpCodecCapability[]>([
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -106,6 +107,7 @@ const ctx: TestContext = {
 			rtcp: {
 				cname: 'FOOBAR',
 			},
+			msid: 'aaaa-bbbb',
 		},
 		appData: { foo: 'bar2' },
 	}),
@@ -167,7 +169,7 @@ const ctx: TestContext = {
 				{
 					kind: 'audio',
 					uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
-					preferredId: 10,
+					preferredId: 6,
 					preferredEncrypt: false,
 				},
 			],
@@ -189,7 +191,7 @@ beforeEach(async () => {
 		enableSctp: true,
 	});
 	ctx.webRtcTransport2 = await ctx.router2.createWebRtcTransport({
-		listenIps: ['127.0.0.1'],
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 		enableSctp: true,
 	});
 	ctx.audioProducer = await ctx.webRtcTransport1.produce(
@@ -261,19 +263,19 @@ test('router.pipeToRouter() succeeds with audio', async () => {
 	expect(pipeConsumer.rtpParameters.headerExtensions).toEqual([
 		{
 			uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
-			id: 10,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
-			id: 13,
+			id: 6,
 			encrypt: false,
 			parameters: {},
 		},
 		{
 			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
-			id: 14,
+			id: 10,
+			encrypt: false,
+			parameters: {},
+		},
+		{
+			uri: 'urn:mediasoup:params:rtp-hdrext:packet-id',
+			id: 11,
 			encrypt: false,
 			parameters: {},
 		},
@@ -284,7 +286,7 @@ test('router.pipeToRouter() succeeds with audio', async () => {
 	expect(pipeConsumer.score).toEqual({
 		score: 10,
 		producerScore: 10,
-		producerScores: [],
+		producerScores: [0],
 	});
 	expect(pipeConsumer.appData).toEqual({});
 
@@ -309,19 +311,19 @@ test('router.pipeToRouter() succeeds with audio', async () => {
 	expect(pipeProducer.rtpParameters.headerExtensions).toEqual([
 		{
 			uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
-			id: 10,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
-			id: 13,
+			id: 6,
 			encrypt: false,
 			parameters: {},
 		},
 		{
 			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
-			id: 14,
+			id: 10,
+			encrypt: false,
+			parameters: {},
+		},
+		{
+			uri: 'urn:mediasoup:params:rtp-hdrext:packet-id',
+			id: 11,
 			encrypt: false,
 			parameters: {},
 		},
@@ -368,47 +370,21 @@ test('router.pipeToRouter() succeeds with video', async () => {
 		},
 	]);
 	expect(pipeConsumer.rtpParameters.headerExtensions).toEqual([
-		// NOTE: Remove this once framemarking draft becomes RFC.
-		{
-			uri: 'http://tools.ietf.org/html/draft-ietf-avtext-framemarking-07',
-			id: 6,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'urn:ietf:params:rtp-hdrext:framemarking',
-			id: 7,
-			encrypt: false,
-			parameters: {},
-		},
-		// TODO: Enable when DD is sendrecv.
-		// {
-		// 	uri: 'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension',
-		// 	id: 8,
-		// 	encrypt: false,
-		// 	parameters: {},
-		// },
 		{
 			uri: 'urn:3gpp:video-orientation',
-			id: 11,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'urn:ietf:params:rtp-hdrext:toffset',
-			id: 12,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
-			id: 13,
+			id: 8,
 			encrypt: false,
 			parameters: {},
 		},
 		{
 			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
-			id: 14,
+			id: 10,
+			encrypt: false,
+			parameters: {},
+		},
+		{
+			uri: 'urn:mediasoup:params:rtp-hdrext:packet-id',
+			id: 11,
 			encrypt: false,
 			parameters: {},
 		},
@@ -420,7 +396,7 @@ test('router.pipeToRouter() succeeds with video', async () => {
 	expect(pipeConsumer.score).toEqual({
 		score: 10,
 		producerScore: 10,
-		producerScores: [],
+		producerScores: [0, 0, 0],
 	});
 	expect(pipeConsumer.appData).toEqual({});
 
@@ -442,54 +418,159 @@ test('router.pipeToRouter() succeeds with video', async () => {
 		},
 	]);
 	expect(pipeProducer.rtpParameters.headerExtensions).toEqual([
-		// NOTE: Remove this once framemarking draft becomes RFC.
-		{
-			uri: 'http://tools.ietf.org/html/draft-ietf-avtext-framemarking-07',
-			id: 6,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'urn:ietf:params:rtp-hdrext:framemarking',
-			id: 7,
-			encrypt: false,
-			parameters: {},
-		},
-
-		// TODO: Enable when DD is sendrecv.
-		// {
-		// 	uri: 'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension',
-		// 	id: 8,
-		// 	encrypt: false,
-		// 	parameters: {},
-		// },
 		{
 			uri: 'urn:3gpp:video-orientation',
-			id: 11,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'urn:ietf:params:rtp-hdrext:toffset',
-			id: 12,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
-			id: 13,
+			id: 8,
 			encrypt: false,
 			parameters: {},
 		},
 		{
 			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
-			id: 14,
+			id: 10,
+			encrypt: false,
+			parameters: {},
+		},
+		{
+			uri: 'urn:mediasoup:params:rtp-hdrext:packet-id',
+			id: 11,
 			encrypt: false,
 			parameters: {},
 		},
 	]);
 	expect(pipeProducer.paused).toBe(true);
 }, 2000);
+
+test('router.pipeToRouter() gives abs-capture-time to the pipe Consumer if the Producer has it', async () => {
+	const videoProducer2 = await ctx.webRtcTransport1!.produce({
+		kind: 'video',
+		rtpParameters: {
+			mid: 'VIDEO2',
+			codecs: [
+				{
+					mimeType: 'video/VP8',
+					payloadType: 112,
+					clockRate: 90000,
+				},
+			],
+			headerExtensions: [
+				{
+					uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
+					id: 12,
+				},
+			],
+			encodings: [{ ssrc: 44444444 }],
+			rtcp: {
+				cname: 'FOOBAR',
+			},
+		},
+	});
+
+	const { pipeConsumer } = (await ctx.router1!.pipeToRouter({
+		producerId: videoProducer2.id,
+		router: ctx.router2!,
+	})) as {
+		pipeConsumer: mediasoup.types.Consumer;
+		pipeProducer: mediasoup.types.Producer;
+	};
+
+	expect(pipeConsumer.rtpParameters.headerExtensions).toContainEqual({
+		uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
+		id: 9,
+		encrypt: false,
+		parameters: {},
+	});
+}, 2000);
+
+test('router.pipeToRouter() gives dependency-descriptor to the pipe Consumer if the Producer has it', async () => {
+	const videoProducer3 = await ctx.webRtcTransport1!.produce({
+		kind: 'video',
+		rtpParameters: {
+			mid: 'VIDEO3',
+			codecs: [
+				{
+					mimeType: 'video/VP8',
+					payloadType: 112,
+					clockRate: 90000,
+				},
+			],
+			headerExtensions: [
+				{
+					uri: 'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension',
+					id: 12,
+				},
+			],
+			encodings: [{ ssrc: 55555555 }],
+			rtcp: {
+				cname: 'FOOBAR',
+			},
+		},
+	});
+
+	const { pipeConsumer } = (await ctx.router1!.pipeToRouter({
+		producerId: videoProducer3.id,
+		router: ctx.router2!,
+	})) as {
+		pipeConsumer: mediasoup.types.Consumer;
+		pipeProducer: mediasoup.types.Producer;
+	};
+
+	expect(pipeConsumer.rtpParameters.headerExtensions).toContainEqual({
+		uri: 'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension',
+		id: 7,
+		encrypt: false,
+		parameters: {},
+	});
+}, 2000);
+
+test('router.pipeToRouter() with unknown router, producerId or dataProducerId fails', async () => {
+	const router3 = await ctx.worker1!.createRouter({
+		mediaCodecs: ctx.mediaCodecs,
+	});
+
+	router3.close();
+
+	await expect(
+		ctx.router1!.pipeToRouter({
+			router: router3,
+			producerId: ctx.videoProducer!.id,
+		})
+	).rejects.toThrow(NotFoundError);
+
+	await expect(
+		ctx.router1!.pipeToRouter({
+			router: ctx.router2!,
+			producerId: '12345678',
+		})
+	).rejects.toThrow(NotFoundError);
+
+	await expect(
+		ctx.router1!.pipeToRouter({
+			router: ctx.router2!,
+			dataProducerId: '12345678',
+		})
+	).rejects.toThrow(NotFoundError);
+}, 2000);
+
+test('router.pipeToRouter() can be retried after failing to create the PipeTransport pair', async () => {
+	// Fails because the IP is not assigned to any local network interface.
+	await expect(
+		ctx.router1!.pipeToRouter({
+			router: ctx.router2!,
+			producerId: ctx.videoProducer!.id,
+			listenInfo: { protocol: 'udp', ip: '203.0.113.1' },
+		})
+	).rejects.toThrow();
+
+	const { pipeConsumer, pipeProducer } = await ctx.router1!.pipeToRouter({
+		router: ctx.router2!,
+		producerId: ctx.videoProducer!.id,
+		listenInfo: { protocol: 'udp', ip: '127.0.0.1' },
+	});
+
+	expect(pipeConsumer).toBeDefined();
+	expect(pipeProducer).toBeDefined();
+	expect(pipeProducer!.id).toBe(ctx.videoProducer!.id);
+}, 5000);
 
 test('router.createPipeTransport() with wrong arguments rejects with TypeError', async () => {
 	// @ts-expect-error --- Testing purposes.
@@ -506,12 +587,9 @@ test('router.createPipeTransport() with wrong arguments rejects with TypeError',
 	).rejects.toThrow(TypeError);
 
 	await expect(
-		ctx.router1!.createPipeTransport({ listenIp: '123' })
-	).rejects.toThrow(TypeError);
-
-	await expect(
-		// @ts-expect-error --- Testing purposes.
-		ctx.router1!.createPipeTransport({ listenIp: ['127.0.0.1'] })
+		ctx.router1!.createPipeTransport({
+			listenInfo: { protocol: 'udp', ip: '123' },
+		})
 	).rejects.toThrow(TypeError);
 
 	await expect(
@@ -571,47 +649,21 @@ test('router.createPipeTransport() with enableRtx succeeds', async () => {
 		},
 	]);
 	expect(pipeConsumer.rtpParameters.headerExtensions).toEqual([
-		// NOTE: Remove this once framemarking draft becomes RFC.
-		{
-			uri: 'http://tools.ietf.org/html/draft-ietf-avtext-framemarking-07',
-			id: 6,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'urn:ietf:params:rtp-hdrext:framemarking',
-			id: 7,
-			encrypt: false,
-			parameters: {},
-		},
-		// TODO: Enable when DD is sendrecv.
-		// {
-		// 	uri: 'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension',
-		// 	id: 8,
-		// 	encrypt: false,
-		// 	parameters: {},
-		// },
 		{
 			uri: 'urn:3gpp:video-orientation',
-			id: 11,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'urn:ietf:params:rtp-hdrext:toffset',
-			id: 12,
-			encrypt: false,
-			parameters: {},
-		},
-		{
-			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time',
-			id: 13,
+			id: 8,
 			encrypt: false,
 			parameters: {},
 		},
 		{
 			uri: 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay',
-			id: 14,
+			id: 10,
+			encrypt: false,
+			parameters: {},
+		},
+		{
+			uri: 'urn:mediasoup:params:rtp-hdrext:packet-id',
+			id: 11,
 			encrypt: false,
 			parameters: {},
 		},
@@ -623,14 +675,27 @@ test('router.createPipeTransport() with enableRtx succeeds', async () => {
 	expect(pipeConsumer.score).toEqual({
 		score: 10,
 		producerScore: 10,
-		producerScores: [],
+		producerScores: [0, 0, 0],
 	});
 	expect(pipeConsumer.appData).toEqual({});
 }, 2000);
 
+test('router.createPipeTransport() with fixed port succeeds', async () => {
+	const port = await pickPort({
+		type: 'udp',
+		ip: '127.0.0.1',
+		reserveTimeout: 0,
+	});
+	const pipeTransport = await ctx.router1!.createPipeTransport({
+		listenInfo: { protocol: 'udp', ip: '127.0.0.1', port },
+	});
+
+	expect(pipeTransport.tuple.localPort).toEqual(port);
+}, 2000);
+
 test('pipeTransport.connect() with valid SRTP parameters succeeds', async () => {
 	const pipeTransport = await ctx.router1!.createPipeTransport({
-		listenIp: '127.0.0.1',
+		listenInfo: { protocol: 'udp', ip: '127.0.0.1' },
 		enableSrtp: true,
 	});
 
@@ -690,7 +755,7 @@ test('pipeTransport.connect() with srtpParameters fails if enableSrtp is unset',
 
 test('pipeTransport.connect() with invalid srtpParameters fails', async () => {
 	const pipeTransport = await ctx.router1!.createPipeTransport({
-		listenIp: '127.0.0.1',
+		listenInfo: { protocol: 'udp', ip: '127.0.0.1' },
 		enableSrtp: true,
 	});
 
@@ -784,27 +849,68 @@ test('pipeTransport.connect() with invalid srtpParameters fails', async () => {
 	).rejects.toThrow(TypeError);
 }, 2000);
 
-test('router.createPipeTransport() with fixed port succeeds', async () => {
-	const port = await pickPort({
-		type: 'udp',
-		ip: '127.0.0.1',
-		reserveTimeout: 0,
-	});
+test('pipeTransport.getStats() succeeds', async () => {
 	const pipeTransport = await ctx.router1!.createPipeTransport({
-		listenInfo: { protocol: 'udp', ip: '127.0.0.1', port },
+		listenInfo: { protocol: 'udp', ip: '127.0.0.1' },
+		enableSrtp: true,
 	});
 
-	expect(pipeTransport.tuple.localPort).toEqual(port);
+	await pipeTransport.connect({
+		ip: '127.0.0.2',
+		port: 9999,
+		srtpParameters: {
+			cryptoSuite: 'AEAD_AES_256_GCM',
+			keyBase64: 'YTdjcDBvY2JoMGY5YXNlNDc0eDJsdGgwaWRvNnJsamRrdG16aWVpZHphdHo=',
+		},
+	});
+
+	const stats = await pipeTransport.getStats();
+
+	expect(stats).toStrictEqual([
+		{
+			id: `transport-${pipeTransport.id}`,
+			type: 'transport',
+			timestamp: expect.any(Number),
+			packetsReceived: 0,
+			packetsSent: 0,
+			bytesReceived: 0,
+			bytesSent: 0,
+			recvBitrate: 0,
+			sendBitrate: 0,
+			rtpBytesReceived: 0,
+			rtpBytesSent: 0,
+			recvRtpBitrate: 0,
+			sendRtpBitrate: 0,
+			retransmittedRtpBytesReceived: 0,
+			retransmittedRtpBytesSent: 0,
+			recvRetransmittedRtpBitrate: 0,
+			sendRetransmittedRtpBitrate: 0,
+			probationRtpBytesSent: 0,
+			sendProbationRtpBitrate: 0,
+			srtpCipher: 'SRTP_AEAD_AES_256_GCM',
+		},
+		{
+			id: expect.stringMatching(/^tuple-rtp-/),
+			type: 'tuple',
+			timestamp: expect.any(Number),
+			transportId: `transport-${pipeTransport.id}`,
+			localAddress: '127.0.0.1',
+			localPort: pipeTransport.tuple.localPort,
+			remoteIp: '127.0.0.2',
+			remotePort: 9999,
+			protocol: 'udp',
+		},
+	]);
 }, 2000);
 
 test('transport.consume() for a pipe Producer succeeds', async () => {
-	await ctx.router1!.pipeToRouter({
+	const { pipeProducer } = await ctx.router1!.pipeToRouter({
 		producerId: ctx.videoProducer!.id,
 		router: ctx.router2!,
 	});
 
 	const videoConsumer = await ctx.webRtcTransport2!.consume({
-		producerId: ctx.videoProducer!.id,
+		producerId: pipeProducer!.id,
 		rtpCapabilities: ctx.consumerDeviceCapabilities,
 	});
 
@@ -855,6 +961,7 @@ test('transport.consume() for a pipe Producer succeeds', async () => {
 	expect(typeof videoConsumer.rtpParameters.encodings![0]!.rtx?.ssrc).toBe(
 		'number'
 	);
+	expect(videoConsumer.rtpParameters.msid).toBe('aaaa-bbbb');
 	expect(videoConsumer.type).toBe('simulcast');
 	expect(videoConsumer.paused).toBe(false);
 	expect(videoConsumer.producerPaused).toBe(false);
@@ -871,7 +978,7 @@ test('producer.pause() and producer.resume() are transmitted to pipe Consumer', 
 
 	// We need to obtain the pipeProducer to await for its 'puase' and 'resume'
 	// events, otherwise we may get errors like this:
-	// InvalidStateError: Channel closed, pending request aborted [method:PRODUCER_PAUSE, id:8]
+	// WorkerClosedError: Channel closed, pending request aborted [method:PRODUCER_PAUSE, id:8]
 	// See related fixed issue:
 	// https://github.com/versatica/mediasoup/issues/1374
 	const { pipeProducer: pipeVideoProducer } = await ctx.router1!.pipeToRouter({
@@ -880,7 +987,7 @@ test('producer.pause() and producer.resume() are transmitted to pipe Consumer', 
 	});
 
 	const videoConsumer = await ctx.webRtcTransport2!.consume({
-		producerId: ctx.videoProducer!.id,
+		producerId: pipeVideoProducer!.id,
 		rtpCapabilities: ctx.consumerDeviceCapabilities,
 	});
 
@@ -921,13 +1028,13 @@ test('producer.pause() and producer.resume() are transmitted to pipe Consumer', 
 }, 2000);
 
 test('producer.close() is transmitted to pipe Consumer', async () => {
-	await ctx.router1!.pipeToRouter({
+	const { pipeProducer } = await ctx.router1!.pipeToRouter({
 		producerId: ctx.videoProducer!.id,
 		router: ctx.router2!,
 	});
 
 	const videoConsumer = await ctx.webRtcTransport2!.consume({
-		producerId: ctx.videoProducer!.id,
+		producerId: pipeProducer!.id,
 		rtpCapabilities: ctx.consumerDeviceCapabilities,
 	});
 
@@ -940,9 +1047,11 @@ test('producer.close() is transmitted to pipe Consumer', async () => {
 	}
 
 	expect(videoConsumer.closed).toBe(true);
+
+	await expect(videoConsumer.dump()).rejects.toThrow(NotFoundError);
 }, 2000);
 
-test('router.pipeToRouter() fails if both Routers belong to the same Worker', async () => {
+test('router.pipeToRouter() with keepId: true fails if both Routers belong to the same Worker', async () => {
 	const router1bis = await ctx.worker1!.createRouter({
 		mediaCodecs: ctx.mediaCodecs,
 	});
@@ -951,8 +1060,24 @@ test('router.pipeToRouter() fails if both Routers belong to the same Worker', as
 		ctx.router1!.pipeToRouter({
 			producerId: ctx.videoProducer!.id,
 			router: router1bis,
+			// Default value is true.
+			keepId: true,
 		})
 	).rejects.toThrow(Error);
+}, 2000);
+
+test('router.pipeToRouter() with keepId: false does not fail if both Routers belong to the same Worker', async () => {
+	const router1bis = await ctx.worker1!.createRouter({
+		mediaCodecs: ctx.mediaCodecs,
+	});
+
+	const { pipeProducer } = await ctx.router1!.pipeToRouter({
+		producerId: ctx.videoProducer!.id,
+		router: router1bis,
+		keepId: false,
+	});
+
+	expect(pipeProducer!.id).not.toBe(ctx.videoProducer!.id);
 }, 2000);
 
 test('router.pipeToRouter() succeeds with data', async () => {
@@ -1002,14 +1127,14 @@ test('router.pipeToRouter() succeeds with data', async () => {
 	expect(pipeDataProducer.protocol).toBe('bar');
 }, 2000);
 
-test('transport.dataConsume() for a pipe DataProducer succeeds', async () => {
-	await ctx.router1!.pipeToRouter({
+test('transport.consumeData() for a pipe DataProducer succeeds', async () => {
+	const { pipeDataProducer } = await ctx.router1!.pipeToRouter({
 		dataProducerId: ctx.dataProducer!.id,
 		router: ctx.router2!,
 	});
 
 	const dataConsumer = await ctx.webRtcTransport2!.consumeData({
-		dataProducerId: ctx.dataProducer!.id,
+		dataProducerId: pipeDataProducer!.id,
 	});
 
 	expect(typeof dataConsumer.id).toBe('string');
@@ -1024,14 +1149,248 @@ test('transport.dataConsume() for a pipe DataProducer succeeds', async () => {
 	expect(dataConsumer.protocol).toBe('bar');
 }, 2000);
 
+test('transport.consumeData() for a pipe DataProducer succeeds with subchannels', async () => {
+	const directTransport1 = await ctx.router1!.createDirectTransport();
+	const directDataProducer = await directTransport1.produceData({
+		label: 'foo',
+		protocol: 'bar',
+	});
+
+	const { pipeDataConsumer } = await ctx.router1!.pipeToRouter({
+		dataProducerId: directDataProducer.id,
+		router: ctx.router2!,
+	});
+
+	const directTransport2 = await ctx.router2!.createDirectTransport();
+	const directDataConsumer = await directTransport2.consumeData({
+		dataProducerId: directDataProducer.id,
+		subchannels: [123, 666, 777],
+	});
+
+	const receivedMessages: string[] = [];
+
+	directDataConsumer.on('message', message => {
+		const receivedMessage = message.toString('utf8');
+
+		receivedMessages.push(receivedMessage);
+	});
+
+	// The `pipeDataConsumer` is not subscribed to any subchannel, so it must allow
+	// the message to pass through and reach the final `directDataConsumer`.
+	directDataProducer.send(
+		'hello1',
+		/* ppid */ undefined,
+		/* subchannels */ [123, 124],
+		/* requiredSubchannel */ 666
+	);
+
+	// Subscribe `pipeDataConsumer` to subchannels 123, 124 and 666.
+	await pipeDataConsumer!.setSubchannels([123, 124, 666]);
+
+	// The `pipeDataConsumer` is subscribed to subchannels 123 and 666 so it must
+	// allow the message to pass through and reach the final `directDataConsumer`.
+	directDataProducer.send(
+		'hello2',
+		/* ppid */ undefined,
+		/* subchannels */ [123],
+		/* requiredSubchannel */ 666
+	);
+
+	// The `pipeDataConsumer` is subscribed to subchannels 124 and 666 so it must
+	// allow the message to pass through, however the final `directDataConsumer`
+	// is not subscribed to subchannel 124 so the message must not reach it.
+	directDataProducer.send(
+		'hello3',
+		/* ppid */ undefined,
+		/* subchannels */ [124],
+		/* requiredSubchannel */ 666
+	);
+
+	// The `pipeDataConsumer` is not subscribed to subchannel 125 so it must not
+	// allow the message to pass through.
+	directDataProducer.send(
+		'hello4',
+		/* ppid */ undefined,
+		/* subchannels */ [125],
+		/* requiredSubchannel */ 666
+	);
+
+	// The final `directDataConsumer` is subscribed to subchannel 666 so it must
+	// not receive the message.
+	directDataProducer.send(
+		'hello5',
+		/* ppid */ undefined,
+		/* subchannels */ [123],
+		/* requiredSubchannel */ undefined,
+		/* ignoredSubchannel */ 666
+	);
+
+	// The final `directDataConsumer` is subscribed to subchannel 777 so it must
+	// not receive the message.
+	directDataProducer.send(
+		'hello6',
+		/* ppid */ undefined,
+		/* subchannels */ undefined,
+		/* requiredSubchannel */ 123,
+		/* ignoredSubchannel */ 777
+	);
+
+	// Send a message without subchannels so it's guaranteed that it will reach
+	// the final `directDataConsumer`. And wait for reception of this message so
+	// at this time we know that previous ones already reached the final
+	// `directDataConsumer`.
+	await new Promise<void>(resolve => {
+		directDataConsumer.on('message', message => {
+			const receivedMessage = message.toString('utf8');
+
+			// Resolve once the last sent message is received.
+			if (receivedMessage === 'bye') {
+				resolve();
+			}
+		});
+
+		directDataProducer.send('bye');
+	});
+
+	expect(receivedMessages).toStrictEqual(['hello1', 'hello2', 'bye']);
+}, 2000);
+
+test('pipe DataConsumer and pipe DataProducer stats do not count the subchannels header', async () => {
+	const directTransport1 = await ctx.router1!.createDirectTransport();
+	const directDataProducer = await directTransport1.produceData();
+
+	const { pipeDataConsumer, pipeDataProducer } =
+		await ctx.router1!.pipeToRouter({
+			dataProducerId: directDataProducer.id,
+			router: ctx.router2!,
+		});
+
+	const directTransport2 = await ctx.router2!.createDirectTransport();
+	const directDataConsumer = await directTransport2.consumeData({
+		dataProducerId: directDataProducer.id,
+	});
+
+	// Wait for reception of the last message so at this time we know that the
+	// previous one already went through the pipe.
+	await new Promise<void>(resolve => {
+		directDataConsumer.on('message', message => {
+			if (message.toString('utf8') === 'bye') {
+				resolve();
+			}
+		});
+
+		directDataProducer.send(
+			'hello',
+			/* ppid */ undefined,
+			/* subchannels */ [123, 456],
+			/* requiredSubchannel */ 789
+		);
+		directDataProducer.send('bye');
+	});
+
+	const sentBytes = Buffer.byteLength('hello') + Buffer.byteLength('bye');
+
+	expect(await pipeDataConsumer!.getStats()).toMatchObject([
+		{
+			type: 'data-consumer',
+			messagesSent: 2,
+			bytesSent: sentBytes,
+		},
+	]);
+
+	expect(await pipeDataProducer!.getStats()).toMatchObject([
+		{
+			type: 'data-producer',
+			messagesReceived: 2,
+			bytesReceived: sentBytes,
+		},
+	]);
+}, 2000);
+
+test('transport.consumeData() for a pipe DataProducer succeeds with ignoredSubchannel', async () => {
+	const directTransport1 = await ctx.router1!.createDirectTransport();
+	const directDataProducer = await directTransport1.produceData({
+		label: 'foo',
+		protocol: 'bar',
+	});
+
+	const { pipeDataConsumer } = await ctx.router1!.pipeToRouter({
+		dataProducerId: directDataProducer.id,
+		router: ctx.router2!,
+	});
+
+	const directTransport2 = await ctx.router2!.createDirectTransport();
+	const directDataConsumer1 = await directTransport2.consumeData({
+		dataProducerId: directDataProducer.id,
+		subchannels: [111],
+	});
+	const directDataConsumer2 = await directTransport2.consumeData({
+		dataProducerId: directDataProducer.id,
+		subchannels: [222],
+	});
+
+	// A pipe DataConsumer must be subscribed to the union of the subchannels of
+	// all the DataConsumers behind it.
+	await pipeDataConsumer!.setSubchannels([111, 222]);
+
+	const receivedMessages1: string[] = [];
+	const receivedMessages2: string[] = [];
+
+	// Resolved once both final DataConsumers have received the last sent message.
+	const allReceived = Promise.all(
+		[
+			[directDataConsumer1, receivedMessages1] as const,
+			[directDataConsumer2, receivedMessages2] as const,
+		].map(
+			([dataConsumer, receivedMessages]) =>
+				new Promise<void>(resolve => {
+					dataConsumer.on('message', message => {
+						const receivedMessage = message.toString('utf8');
+
+						receivedMessages.push(receivedMessage);
+
+						// Resolve once the last sent message is received.
+						if (receivedMessage === 'bye') {
+							resolve();
+						}
+					});
+				})
+		)
+	);
+
+	// The `pipeDataConsumer` is subscribed to subchannel 111, but being a pipe
+	// DataConsumer it must not apply `ignoredSubchannel` itself. Otherwise it
+	// would drop the message for every DataConsumer behind it rather than just
+	// for `directDataConsumer1`. `ignoredSubchannel` travels within the message
+	// and is applied by the final DataConsumers, so `directDataConsumer2` must
+	// still receive it.
+	directDataProducer.send(
+		'hello1',
+		/* ppid */ undefined,
+		/* subchannels */ undefined,
+		/* requiredSubchannel */ undefined,
+		/* ignoredSubchannel */ 111
+	);
+
+	// Send a message without subchannels so it's guaranteed that it will reach
+	// both final DataConsumers. And wait for reception of this message so at
+	// this time we know whether the previous one reached them.
+	directDataProducer.send('bye');
+
+	await allReceived;
+
+	expect(receivedMessages1).toStrictEqual(['bye']);
+	expect(receivedMessages2).toStrictEqual(['hello1', 'bye']);
+}, 2000);
+
 test('dataProducer.close() is transmitted to pipe DataConsumer', async () => {
-	await ctx.router1!.pipeToRouter({
+	const { pipeDataProducer } = await ctx.router1!.pipeToRouter({
 		dataProducerId: ctx.dataProducer!.id,
 		router: ctx.router2!,
 	});
 
 	const dataConsumer = await ctx.webRtcTransport2!.consumeData({
-		dataProducerId: ctx.dataProducer!.id,
+		dataProducerId: pipeDataProducer!.id,
 	});
 
 	ctx.dataProducer!.close();
@@ -1043,6 +1402,8 @@ test('dataProducer.close() is transmitted to pipe DataConsumer', async () => {
 	}
 
 	expect(dataConsumer.closed).toBe(true);
+
+	await expect(dataConsumer.dump()).rejects.toThrow(NotFoundError);
 }, 2000);
 
 test('router.pipeToRouter() called twice generates a single PipeTransport pair', async () => {
@@ -1053,10 +1414,10 @@ test('router.pipeToRouter() called twice generates a single PipeTransport pair',
 		mediaCodecs: ctx.mediaCodecs,
 	});
 	const transportA1 = await routerA.createWebRtcTransport({
-		listenIps: ['127.0.0.1'],
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 	});
 	const transportA2 = await routerA.createWebRtcTransport({
-		listenIps: ['127.0.0.1'],
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 	});
 	const audioProducerA1 = await transportA1.produce(ctx.audioProducerOptions);
 	const audioProducerA2 = await transportA2.produce(ctx.audioProducerOptions);
@@ -1094,10 +1455,10 @@ test('router.pipeToRouter() called in two Routers passing one to each other as a
 		mediaCodecs: ctx.mediaCodecs,
 	});
 	const transportA = await routerA.createWebRtcTransport({
-		listenIps: ['127.0.0.1'],
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 	});
 	const transportB = await routerB.createWebRtcTransport({
-		listenIps: ['127.0.0.1'],
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 	});
 	const audioProducerA = await transportA.produce(ctx.audioProducerOptions);
 	const audioProducerB = await transportB.produce(ctx.audioProducerOptions);
@@ -1149,4 +1510,177 @@ test('router.pipeToRouter() called in two Routers passing one to each other as a
 
 	expect(pipeTransportsA.size).toBe(0);
 	expect(pipeTransportsB.size).toBe(0);
+}, 2000);
+
+test('pipeTransport removes BWE stuff from RTP parameters', async () => {
+	const pipeTransport = await ctx.router1!.createPipeTransport({
+		listenInfo: { protocol: 'udp', ip: '127.0.0.1' },
+	});
+
+	const producer = await pipeTransport.produce({
+		kind: 'video',
+		rtpParameters: {
+			mid: 'VIDEO',
+			codecs: [
+				{
+					mimeType: 'video/VP8',
+					payloadType: 112,
+					clockRate: 90000,
+					rtcpFeedback: [
+						{ type: 'nack', parameter: 'pli' },
+						{ type: 'goog-remb' },
+						{ type: 'transport-cc' },
+					],
+				},
+			],
+			headerExtensions: [
+				{
+					uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
+					id: 4,
+				},
+				{
+					uri: 'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01',
+					id: 5,
+				},
+				{
+					uri: 'urn:3gpp:video-orientation',
+					id: 13,
+				},
+			],
+			encodings: [{ ssrc: 22222222 }],
+			rtcp: { cname: 'video-1' },
+		},
+	});
+
+	expect(producer.rtpParameters.headerExtensions).toEqual([
+		{
+			uri: 'urn:3gpp:video-orientation',
+			id: 13,
+			encrypt: false,
+			parameters: {},
+		},
+	]);
+	expect(producer.rtpParameters.codecs[0]!.rtcpFeedback).toEqual([
+		{ type: 'nack', parameter: 'pli' },
+	]);
+
+	// Consume with the full Router RTP capabilities, which do include the BWE
+	// header extensions and RTCP feedback.
+	const consumer = await pipeTransport.consume({
+		producerId: producer.id,
+	});
+
+	expect(
+		consumer.rtpParameters.headerExtensions!.map(ext => ext.uri)
+	).not.toContain('http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time');
+	expect(
+		consumer.rtpParameters.headerExtensions!.map(ext => ext.uri)
+	).not.toContain(
+		'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01'
+	);
+
+	for (const codec of consumer.rtpParameters.codecs) {
+		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain('goog-remb');
+		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain(
+			'transport-cc'
+		);
+	}
+
+	pipeTransport.close();
+}, 2000);
+
+test('router.pipeToRouter() with neither producerId nor dataProducerId fails', async () => {
+	const router1bis = await ctx.worker1!.createRouter({
+		mediaCodecs: ctx.mediaCodecs,
+	});
+
+	await expect(
+		ctx.router1!.pipeToRouter({
+			router: router1bis,
+		})
+	).rejects.toThrow(Error);
+}, 2000);
+
+test('router.pipeToRouter() with both producerId and dataProducerId fails', async () => {
+	const router1bis = await ctx.worker1!.createRouter({
+		mediaCodecs: ctx.mediaCodecs,
+	});
+
+	await expect(
+		ctx.router1!.pipeToRouter({
+			producerId: '1234',
+			dataProducerId: '5678',
+			router: router1bis,
+		})
+	).rejects.toThrow(Error);
+}, 2000);
+
+test('piped data messages of exactly maxSendMessageSize are delivered', async () => {
+	// The piped DataConsumer prepends an encoded subchannels header to the payload
+	// of every message it sends. That header is internal framing, so it must not
+	// count against maxSendMessageSize nor maxReceiveMessageSize and a message of
+	// exactly maxSendMessageSize must still cross the PipeTransport.
+	const maxMessageSize = 1024;
+	const subchannel = 1;
+
+	const directTransport1 = await ctx.router1!.createDirectTransport();
+	const dataProducer = await directTransport1.produceData();
+
+	await ctx.router1!.pipeToRouter({
+		dataProducerId: dataProducer.id,
+		router: ctx.router2!,
+		maxSendMessageSize: maxMessageSize,
+		maxReceiveMessageSize: maxMessageSize,
+	});
+
+	const directTransport2 = await ctx.router2!.createDirectTransport();
+	const dataConsumer = await directTransport2.consumeData({
+		dataProducerId: dataProducer.id,
+		subchannels: [subchannel],
+	});
+
+	// Resolved with all received messages once the last sent one is received.
+	const receivedMessages: Buffer[] = [];
+	const received: Promise<Buffer[]> = new Promise(resolve => {
+		dataConsumer.on('message', message => {
+			const isLastMessage = message.toString('utf8') === 'bye';
+
+			receivedMessages.push(message);
+
+			if (isLastMessage) {
+				resolve(receivedMessages);
+			}
+		});
+	});
+
+	const tooLargeMessage = Buffer.alloc(maxMessageSize + 1, 'a');
+	const largestAllowedMessage = Buffer.alloc(maxMessageSize, 'b');
+
+	// Must be rejected by the piped DataConsumer, which never sends it.
+	dataProducer.send(
+		tooLargeMessage,
+		/* ppid */ undefined,
+		/* subchannels */ [subchannel],
+		/* requiredSubchannel */ subchannel
+	);
+
+	// Must be delivered even though the encoded subchannels header makes its
+	// payload larger than maxSendMessageSize while in transit.
+	dataProducer.send(
+		largestAllowedMessage,
+		/* ppid */ undefined,
+		/* subchannels */ [subchannel],
+		/* requiredSubchannel */ subchannel
+	);
+
+	// Send a message without subchannels so it's guaranteed that it will reach the
+	// final DataConsumer. And wait for reception of this message so at this time we
+	// know whether the previous ones also arrived.
+	dataProducer.send('bye');
+
+	// The too large message must have been dropped by the piped DataConsumer.
+	await expect(received).resolves.toEqual([
+		largestAllowedMessage,
+		Buffer.from('bye'),
+	]);
 }, 2000);

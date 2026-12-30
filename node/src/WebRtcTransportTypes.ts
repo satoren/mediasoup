@@ -1,18 +1,26 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
+import type { WebRtcServer } from './WebRtcServerTypes';
 import type {
-	Transport,
 	TransportListenInfo,
-	TransportListenIp,
-	TransportProtocol,
 	TransportTuple,
-	SctpState,
-	BaseTransportDump,
-	BaseTransportStats,
+	TransportBaseDump,
 	TransportEvents,
 	TransportObserverEvents,
+	Transport,
 } from './TransportTypes';
-import type { WebRtcServer } from './WebRtcServerTypes';
-import type { SctpParameters, NumSctpStreams } from './sctpParametersTypes';
+import type {
+	IceState,
+	IceRole,
+	IceCandidate,
+	IceParameters,
+} from './iceTypes';
+import type { DtlsState, DtlsParameters } from './dtlsTypes';
+import type {
+	SctpState,
+	SctpZeroChecksum,
+	SctpParameters,
+	SctpNegotiatedCapabilities,
+} from './sctpTypes';
 import type { Either, AppData } from './types';
 
 export type WebRtcTransportOptions<
@@ -46,9 +54,30 @@ type WebRtcTransportOptionsBase<WebRtcTransportAppData> = {
 	iceConsentTimeout?: number;
 
 	/**
+	 * Estimate the bandwidth of the transport link, as far as the negotiated RTP
+	 * parameters allow it. Default true.
+	 */
+	enableBwe?: boolean;
+
+	/**
 	 * Initial available outgoing bitrate (in bps). Default 600000.
 	 */
 	initialAvailableOutgoingBitrate?: number;
+
+	/**
+	 * Maximum incoming bitrate (in bps). Unset by default, meaning no limit.
+	 */
+	maxIncomingBitrate?: number;
+
+	/**
+	 * Maximum outgoing bitrate (in bps). Unset by default, meaning no limit.
+	 */
+	maxOutgoingBitrate?: number;
+
+	/**
+	 * Minimum outgoing bitrate (in bps). Unset by default, meaning no limit.
+	 */
+	minOutgoingBitrate?: number;
 
 	/**
 	 * Create a SCTP association. Default false.
@@ -56,21 +85,51 @@ type WebRtcTransportOptionsBase<WebRtcTransportAppData> = {
 	enableSctp?: boolean;
 
 	/**
-	 * SCTP streams number.
-	 */
-	numSctpStreams?: NumSctpStreams;
-
-	/**
-	 * Maximum allowed size for SCTP messages sent by DataProducers.
+	 * Maximum allowed size for SCTP messages sent by DataConsumers (in bytes).
 	 * Default 262144.
 	 */
-	maxSctpMessageSize?: number;
+	maxSendMessageSize?: number;
 
 	/**
-	 * Maximum SCTP send buffer used by DataConsumers.
+	 * Maximum allowed size for SCTP messages received by DataProducers (in bytes).
 	 * Default 262144.
+	 */
+	maxReceiveMessageSize?: number;
+
+	/**
+	 * Maximum SCTP send buffer used by DataConsumers (in bytes).
+	 * Default 2000000. It must be greater than 0.
 	 */
 	sctpSendBufferSize?: number;
+
+	/**
+	 * Per stream send queue size limit. Similar to `sctpSendBufferSize`, but
+	 * limiting the size of individual streams.
+	 * Default 2000000. It must be greater than 0.
+	 */
+	sctpPerStreamSendQueueLimit?: number;
+
+	/**
+	 * Maximum received window buffer size (in bytes). This should be a bit larger
+	 * than the largest sized message you want to be able to receive.
+	 * Default 5242880. Minimum 65536.
+	 */
+	sctpMaxReceiverWindowBufferSize?: number;
+
+	/**
+	 * SCTP default stream buffered amount low threshold (in bytes). When the
+	 * buffered amount of a DataConsumer stream drops to or below this value, the
+	 * 'bufferedamountlow' event is emitted. It can be overridden per DataConsumer
+	 * via `dataConsumer.setBufferedAmountLowThreshold()`.
+	 * Default 1024. It must be lower than `sctpPerStreamSendQueueLimit`.
+	 */
+	sctpDefaultStreamBufferedAmountLowThreshold?: number;
+
+	/**
+	 * SCTP Zero Checksum (RFC 9653) alternate error detection method to
+	 * announce. Default 'sctp-over-dtls'.
+	 */
+	sctpZeroChecksum?: SctpZeroChecksum;
 
 	/**
 	 * Custom application data.
@@ -79,10 +138,7 @@ type WebRtcTransportOptionsBase<WebRtcTransportAppData> = {
 };
 
 type WebRtcTransportListen = Either<
-	Either<
-		WebRtcTransportListenIndividualListenInfo,
-		WebRtcTransportListenIndividualListenIp
-	>,
+	WebRtcTransportListenIndividualListenInfo,
 	WebRtcTransportListenServer
 >;
 
@@ -93,20 +149,6 @@ type WebRtcTransportListenIndividualListenInfo = {
 	listenInfos: TransportListenInfo[];
 };
 
-type WebRtcTransportListenIndividualListenIp = {
-	/**
-	 * Listening IP address or addresses in order of preference (first one is the
-	 * preferred one).
-	 */
-	listenIps: (TransportListenIp | string)[];
-
-	/**
-	 * Fixed port to listen on instead of selecting automatically from Worker's port
-	 * range.
-	 */
-	port?: number;
-};
-
 type WebRtcTransportListenServer = {
 	/**
 	 * Instance of WebRtcServer.
@@ -114,88 +156,13 @@ type WebRtcTransportListenServer = {
 	webRtcServer: WebRtcServer;
 };
 
-export type IceParameters = {
-	usernameFragment: string;
-	password: string;
-	iceLite?: boolean;
-};
-
-export type IceCandidate = {
-	foundation: string;
-	priority: number;
-	// @deprecated Use |address| instead.
-	ip: string;
-	address: string;
-	protocol: TransportProtocol;
-	port: number;
-	type: IceCandidateType;
-	tcpType?: IceCandidateTcpType;
-};
-
-export type DtlsParameters = {
-	role?: DtlsRole;
-	fingerprints: DtlsFingerprint[];
-};
-
-/**
- * The hash function algorithm (as defined in the "Hash function Textual Names"
- * registry initially specified in RFC 4572 Section 8).
- */
-export type FingerprintAlgorithm =
-	| 'sha-1'
-	| 'sha-224'
-	| 'sha-256'
-	| 'sha-384'
-	| 'sha-512';
-
-/**
- * The hash function algorithm and its corresponding certificate fingerprint
- * value (in lowercase hex string as expressed utilizing the syntax of
- * "fingerprint" in RFC 4572 Section 5).
- */
-export type DtlsFingerprint = {
-	algorithm: FingerprintAlgorithm;
-	value: string;
-};
-
-export type IceRole = 'controlled' | 'controlling';
-
-export type IceState =
-	| 'new'
-	| 'connected'
-	| 'completed'
-	| 'disconnected'
-	| 'closed';
-
-export type IceCandidateType = 'host';
-
-export type IceCandidateTcpType = 'passive';
-
-export type DtlsRole = 'auto' | 'client' | 'server';
-
-export type DtlsState =
-	| 'new'
-	| 'connecting'
-	| 'connected'
-	| 'failed'
-	| 'closed';
-
-export type WebRtcTransportDump = BaseTransportDump & {
-	iceRole: 'controlled';
+export type WebRtcTransportDump = TransportBaseDump & {
+	iceRole: IceRole;
 	iceParameters: IceParameters;
 	iceCandidates: IceCandidate[];
 	iceState: IceState;
 	iceSelectedTuple?: TransportTuple;
 	dtlsParameters: DtlsParameters;
-	dtlsState: DtlsState;
-	dtlsRemoteCert?: string;
-};
-
-export type WebRtcTransportStat = BaseTransportStats & {
-	type: string;
-	iceRole: string;
-	iceState: IceState;
-	iceSelectedTuple?: TransportTuple;
 	dtlsState: DtlsState;
 };
 
@@ -219,10 +186,10 @@ export type WebRtcTransportObserverEvents = TransportObserverEvents & {
 export interface WebRtcTransport<
 	WebRtcTransportAppData extends AppData = AppData,
 > extends Transport<
-		WebRtcTransportAppData,
-		WebRtcTransportEvents,
-		WebRtcTransportObserver
-	> {
+	WebRtcTransportAppData,
+	WebRtcTransportEvents,
+	WebRtcTransportObserver
+> {
 	/**
 	 * Transport type.
 	 *
@@ -240,7 +207,7 @@ export interface WebRtcTransport<
 	/**
 	 * ICE role.
 	 */
-	get iceRole(): 'controlled';
+	get iceRole(): IceRole;
 
 	/**
 	 * ICE parameters.
@@ -288,18 +255,19 @@ export interface WebRtcTransport<
 	get sctpState(): SctpState | undefined;
 
 	/**
+	 * SCTP negotiated capabilities.
+	 *
+	 * @remarks
+	 * - Only present if SCTP association is connected.
+	 */
+	get sctpNegotiatedCapabilities(): SctpNegotiatedCapabilities | undefined;
+
+	/**
 	 * Dump WebRtcTransport.
 	 *
 	 * @override
 	 */
 	dump(): Promise<WebRtcTransportDump>;
-
-	/**
-	 * Get WebRtcTransport stats.
-	 *
-	 * @override
-	 */
-	getStats(): Promise<WebRtcTransportStat[]>;
 
 	/**
 	 * Provide the WebRtcTransport remote parameters.

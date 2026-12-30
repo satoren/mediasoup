@@ -26,7 +26,7 @@ namespace RTC
 
 			if (causeCode != ErrorCause::ErrorCauseCode::NO_USER_DATA)
 			{
-				MS_WARN_DEV("invalid Error Cause code");
+				MS_WARN_DEV("invalid error cause code");
 
 				return nullptr;
 			}
@@ -43,7 +43,7 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* errorCause = new NoUserDataErrorCause(buffer, bufferLength);
+			auto* const errorCause = new NoUserDataErrorCause(buffer, bufferLength);
 
 			errorCause->InitializeHeader(
 			  ErrorCause::ErrorCauseCode::NO_USER_DATA,
@@ -52,13 +52,13 @@ namespace RTC
 			// Initialize value.
 			errorCause->SetTsn(0);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return errorCause;
 		}
 
 		NoUserDataErrorCause* NoUserDataErrorCause::ParseStrict(
-		  const uint8_t* buffer, size_t bufferLength, uint16_t causeLength, uint8_t padding)
+		  const uint8_t* buffer, size_t bufferLength, uint16_t causeLength, uint8_t /*padding*/)
 		{
 			MS_TRACE();
 
@@ -66,16 +66,13 @@ namespace RTC
 			{
 				MS_WARN_TAG(
 				  sctp,
-				  "NoUserDataErrorCause Length field must be %zu",
+				  "NoUserDataErrorCause length field must be %zu",
 				  NoUserDataErrorCause::NoUserDataErrorCauseHeaderLength);
 
 				return nullptr;
 			}
 
-			auto* errorCause = new NoUserDataErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
-
-			// Mark the Error Cause as frozen since we are parsing.
-			errorCause->Freeze();
+			auto* const errorCause = new NoUserDataErrorCause(const_cast<uint8_t*>(buffer), bufferLength);
 
 			return errorCause;
 		}
@@ -109,7 +106,7 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedErrorCause = new NoUserDataErrorCause(buffer, bufferLength);
+			auto* const clonedErrorCause = new NoUserDataErrorCause(buffer, bufferLength);
 
 			CloneInto(clonedErrorCause);
 
@@ -120,8 +117,6 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			Utils::Byte::Set4Bytes(const_cast<uint8_t*>(GetBuffer()), 4, value);
 		}
 
@@ -129,12 +124,19 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* softClonedErrorCause =
+			auto* const softClonedErrorCause =
 			  new NoUserDataErrorCause(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedErrorCause);
 
 			return softClonedErrorCause;
+		}
+
+		std::string NoUserDataErrorCause::ContentToString() const
+		{
+			MS_TRACE();
+
+			return "tsn:\"" + std::to_string(GetTsn()) + "\"";
 		}
 	} // namespace SCTP
 } // namespace RTC

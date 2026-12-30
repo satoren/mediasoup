@@ -1,5 +1,5 @@
-#ifndef MS_RTC_SCTP_DATA_UNKNOWN_HPP
-#define MS_RTC_SCTP_DATA_UNKNOWN_HPP
+#ifndef MS_RTC_SCTP_UNKNOWN_CHUNK_HPP
+#define MS_RTC_SCTP_UNKNOWN_CHUNK_HPP
 
 #include "common.hpp"
 #include "RTC/SCTP/packet/Chunk.hpp"
@@ -22,47 +22,54 @@ namespace RTC
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 */
 
-		// Forward declaration.
-		class Packet;
-
 		class UnknownChunk : public Chunk
 		{
-			// We need that Packet calls protected and private methods in this class.
+			// We need that `Packet` calls protected and private methods in this class.
 			friend class Packet;
 
 		public:
 			/**
-			 * Parse a UnknownChunk.
+			 * Parse an `UnknownChunk`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Chunk.
+			 * - `bufferLength` may exceed the exact length of the chunk.
 			 */
 			static UnknownChunk* Parse(const uint8_t* buffer, size_t bufferLength);
 
 		private:
 			/**
-			 * Parse a UnknownChunk.
+			 * Parse an `UnknownChunk`.
 			 *
 			 * @remarks
-			 * To be used only by `Packet::Parse()`.
+			 * - To be used only by `Packet::Parse()`.
 			 */
 			static UnknownChunk* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t chunkLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse() and ParseStrict() static methods.
+			 * Only used by `Parse()` and `ParseStrict()` static methods.
 			 */
 			UnknownChunk(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~UnknownChunk() override;
+			~UnknownChunk() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual UnknownChunk* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			UnknownChunk* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			virtual bool HasUnknownType() const override
+			bool CanHaveParameters() const final
+			{
+				return false;
+			}
+
+			bool CanHaveErrorCauses() const final
+			{
+				return false;
+			}
+
+			bool HasUnknownType() const override
 			{
 				return true;
 			}
@@ -83,7 +90,7 @@ namespace RTC
 			}
 
 		protected:
-			virtual UnknownChunk* SoftClone(const uint8_t* buffer) const final override;
+			UnknownChunk* SoftClone(const uint8_t* buffer) const final;
 		};
 	} // namespace SCTP
 } // namespace RTC

@@ -2,15 +2,16 @@
 #define MS_RTC_SCTP_OUTGOING_SSN_RESET_REQUEST_PARAMETER_HPP
 
 #include "common.hpp"
-#include "Utils.hpp"
 #include "RTC/SCTP/packet/Parameter.hpp"
+#include "Utils.hpp"
+#include <vector>
 
 namespace RTC
 {
 	namespace SCTP
 	{
 		/**
-		 * SCTP Outgoing SSN Reset Request Parameter (OUTGOING_SSN_RESET_REQUEST)
+		 * SCTP Outgoing SSN Reset Request Parameter (OUTGOING-SSN-RESET-REQUEST)
 		 * (13).
 		 *
 		 * @see RFC 6525.
@@ -34,57 +35,59 @@ namespace RTC
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 */
 
-		// Forward declaration.
-		class Chunk;
-
 		class OutgoingSsnResetRequestParameter : public Parameter
 		{
-			// We need that Chunk calls protected and private methods in this class.
+			// We need that `Chunk` calls protected and private methods in this class.
 			friend class Chunk;
 
 		public:
-			static const size_t OutgoingSsnResetRequestParameterHeaderLength{ 16 };
+			static constexpr size_t OutgoingSsnResetRequestParameterHeaderLength{ 16 };
 
 		public:
 			/**
-			 * Parse a OutgoingSsnResetRequestParameter.
+			 * Parse an `OutgoingSsnResetRequestParameter`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Parameter.
+			 * - `bufferLength` may exceed the exact length of the parameter.
 			 */
 			static OutgoingSsnResetRequestParameter* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a OutgoingSsnResetRequestParameter.
+			 * Create an `OutgoingSsnResetRequestParameter`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Parameter real length.
+			 * - `bufferLength` could be greater than the parameter real length.
 			 */
 			static OutgoingSsnResetRequestParameter* Factory(uint8_t* buffer, size_t bufferLength);
 
+			/**
+			 * Length (in bytes) of an `OutgoingSsnResetRequestParameter` with the
+			 * given number of stream identifiers, padding included.
+			 */
+			static size_t ComputeLengthFor(size_t numStreamIds);
+
 		private:
 			/**
-			 * Parse a OutgoingSsnResetRequestParameter.
+			 * Parse an `OutgoingSsnResetRequestParameter`.
 			 *
 			 * @remarks
-			 * To be used only by `Chunk::ParseParameters()`.
+			 * - To be used only by `Chunk::ParseParameters()`.
 			 */
 			static OutgoingSsnResetRequestParameter* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			OutgoingSsnResetRequestParameter(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~OutgoingSsnResetRequestParameter() override;
+			~OutgoingSsnResetRequestParameter() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual OutgoingSsnResetRequestParameter* Clone(
-			  uint8_t* buffer, size_t bufferLength) const override final;
+			OutgoingSsnResetRequestParameter* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
 			uint32_t GetReconfigurationRequestSequenceNumber() const
 			{
@@ -107,6 +110,23 @@ namespace RTC
 
 			void SetSenderLastAssignedTsn(uint32_t value);
 
+			std::vector<uint16_t> GetStreamIds() const;
+
+			void AddStreamId(uint16_t streamId);
+
+		protected:
+			OutgoingSsnResetRequestParameter* SoftClone(const uint8_t* buffer) const final;
+
+			/**
+			 * We need to override this method since this chunk has a variable-length
+			 * value and the fixed header doesn't have default length.
+			 */
+			size_t GetHeaderLength() const final
+			{
+				return OutgoingSsnResetRequestParameter::OutgoingSsnResetRequestParameterHeaderLength;
+			}
+
+		private:
 			uint16_t GetNumberOfStreams() const
 			{
 				return GetVariableLengthValueLength() / 2;
@@ -115,20 +135,6 @@ namespace RTC
 			uint16_t GetStreamAt(uint16_t idx) const
 			{
 				return Utils::Byte::Get2Bytes(GetVariableLengthValuePointer(), (idx * 2));
-			}
-
-			void AddStream(uint16_t stream);
-
-		protected:
-			virtual OutgoingSsnResetRequestParameter* SoftClone(const uint8_t* buffer) const final override;
-
-			/**
-			 * We need to override this method since this Chunk has a variable-length
-			 * value and the fixed header doesn't have default length.
-			 */
-			virtual size_t GetHeaderLength() const override final
-			{
-				return OutgoingSsnResetRequestParameter::OutgoingSsnResetRequestParameterHeaderLength;
 			}
 		};
 	} // namespace SCTP

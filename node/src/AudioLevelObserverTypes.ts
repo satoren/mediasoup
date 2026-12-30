@@ -1,23 +1,23 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
+import type { Producer } from './ProducerTypes';
 import type {
-	RtpObserver,
 	RtpObserverEvents,
 	RtpObserverObserverEvents,
+	RtpObserver,
 } from './RtpObserverTypes';
-import type { Producer } from './ProducerTypes';
 import type { AppData } from './types';
 
 export type AudioLevelObserverOptions<
 	AudioLevelObserverAppData extends AppData = AppData,
 > = {
 	/**
-	 * Maximum number of entries in the 'volumes”' event. Default 1.
+	 * Maximum number of entries in the 'volumes' event. Default 1.
 	 */
 	maxEntries?: number;
 
 	/**
 	 * Minimum average volume (in dBvo from -127 to 0) for entries in the
-	 * 'volumes' event.	Default -80.
+	 * 'volumes' event. Default -80.
 	 */
 	threshold?: number;
 
@@ -61,10 +61,10 @@ export type AudioLevelObserverObserverEvents = RtpObserverObserverEvents & {
 export interface AudioLevelObserver<
 	AudioLevelObserverAppData extends AppData = AppData,
 > extends RtpObserver<
-		AudioLevelObserverAppData,
-		AudioLevelObserverEvents,
-		AudioLevelObserverObserver
-	> {
+	AudioLevelObserverAppData,
+	AudioLevelObserverEvents,
+	AudioLevelObserverObserver
+> {
 	/**
 	 * RtpObserver type.
 	 *

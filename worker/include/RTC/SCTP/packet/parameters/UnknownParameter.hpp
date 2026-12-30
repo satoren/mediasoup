@@ -22,52 +22,49 @@ namespace RTC
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 */
 
-		// Forward declaration.
-		class Chunk;
-
 		class UnknownParameter : public Parameter
 		{
-			// We need that Chunk calls protected and private methods in this class.
+			// We need that `Chunk` calls protected and private methods in this class.
 			friend class Chunk;
 
 		public:
 			/**
-			 * Parse a UnknownParameter.
+			 * Parse an `UnknownParameter`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Parameter.
+			 * - `bufferLength` may exceed the exact length of the parameter.
 			 */
 			static UnknownParameter* Parse(const uint8_t* buffer, size_t bufferLength);
 
 		private:
 			/**
-			 * Parse a UnknownParameter.
+			 * Parse an `UnknownParameter`.
 			 *
 			 * @remarks
-			 * To be used only by `Chunk::ParseParameters()`.
+			 * - To be used only by `Chunk::ParseParameters()`.
 			 */
 			static UnknownParameter* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse() and ParseStrict() static methods.
+			 * Only used by `Parse()` and `ParseStrict()` static methods.
 			 */
 			UnknownParameter(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~UnknownParameter() override;
+			~UnknownParameter() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual UnknownParameter* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			UnknownParameter* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
-			virtual bool HasUnknownType() const override
+			bool HasUnknownType() const override
 			{
 				return true;
 			}
 
-			virtual bool HasUnknownValue() const final
+			bool HasUnknownValue() const
 			{
 				return HasVariableLengthValue();
 			}
@@ -83,7 +80,7 @@ namespace RTC
 			}
 
 		protected:
-			virtual UnknownParameter* SoftClone(const uint8_t* buffer) const final override;
+			UnknownParameter* SoftClone(const uint8_t* buffer) const final;
 		};
 	} // namespace SCTP
 } // namespace RTC

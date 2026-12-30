@@ -4,54 +4,46 @@
 #include "RTC/RtpListener.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
-#include "RTC/Producer.hpp"
+#include <vector>
 
 namespace RTC
 {
 	/* Instance methods. */
 
-	flatbuffers::Offset<FBS::Transport::RtpListener> RtpListener::FillBuffer(
+	flatbuffers::Offset<FBS::RTC::RtpListenerDump> RtpListener::FillBuffer(
 	  flatbuffers::FlatBufferBuilder& builder) const
 	{
 		MS_TRACE();
 
 		// Add ssrcTable.
-		std::vector<flatbuffers::Offset<FBS::Common::Uint32String>> ssrcTable;
+		std::vector<flatbuffers::Offset<FBS::RTC::RtpListenerSsrcEntry>> ssrcTable;
 
-		for (const auto& kv : this->ssrcTable)
+		for (const auto& [ssrc, producer] : this->ssrcTable)
 		{
-			auto ssrc      = kv.first;
-			auto* producer = kv.second;
-
 			ssrcTable.emplace_back(
-			  FBS::Common::CreateUint32StringDirect(builder, ssrc, producer->id.c_str()));
+			  FBS::RTC::CreateRtpListenerSsrcEntryDirect(builder, ssrc, producer->id.c_str()));
 		}
 
 		// Add midTable.
-		std::vector<flatbuffers::Offset<FBS::Common::StringString>> midTable;
+		std::vector<flatbuffers::Offset<FBS::RTC::RtpListenerMidEntry>> midTable;
 
-		for (const auto& kv : this->midTable)
+		for (const auto& [mid, producer] : this->midTable)
 		{
-			const auto& mid = kv.first;
-			auto* producer  = kv.second;
-
 			midTable.emplace_back(
-			  FBS::Common::CreateStringStringDirect(builder, mid.c_str(), producer->id.c_str()));
+			  FBS::RTC::CreateRtpListenerMidEntryDirect(builder, mid.c_str(), producer->id.c_str()));
 		}
 
 		// Add ridTable.
-		std::vector<flatbuffers::Offset<FBS::Common::StringString>> ridTable;
+		std::vector<flatbuffers::Offset<FBS::RTC::RtpListenerRidEntry>> ridTable;
 
-		for (const auto& kv : this->ridTable)
+		for (const auto& [rid, producer] : this->ridTable)
 		{
-			const auto& rid = kv.first;
-			auto* producer  = kv.second;
-
 			ridTable.emplace_back(
-			  FBS::Common::CreateStringStringDirect(builder, rid.c_str(), producer->id.c_str()));
+			  FBS::RTC::CreateRtpListenerRidEntryDirect(builder, rid.c_str(), producer->id.c_str()));
 		}
 
-		return FBS::Transport::CreateRtpListenerDirect(builder, &ssrcTable, &midTable, &ridTable);
+		return FBS::RTC::CreateRtpListenerDumpDirect(
+		  builder, std::addressof(ssrcTable), std::addressof(midTable), std::addressof(ridTable));
 	}
 
 	void RtpListener::AddProducer(RTC::Producer* producer)
@@ -60,17 +52,15 @@ namespace RTC
 
 		const auto& rtpParameters = producer->GetRtpParameters();
 
-		// Add entries into the ssrcTable.
+		// Add entries into `ssrcTable`.
 		for (const auto& encoding : rtpParameters.encodings)
 		{
-			uint32_t ssrc;
-
-			// Check encoding.ssrc.
-			ssrc = encoding.ssrc;
-
-			if (ssrc != 0u)
+			// Check `encoding.ssrc`.
+			if (encoding.ssrc.has_value())
 			{
-				if (this->ssrcTable.find(ssrc) == this->ssrcTable.end())
+				const uint32_t ssrc = encoding.ssrc.value();
+
+				if (!this->ssrcTable.contains(ssrc))
 				{
 					this->ssrcTable[ssrc] = producer;
 				}
@@ -82,30 +72,30 @@ namespace RTC
 				}
 			}
 
-			// Check encoding.rtx.ssrc.
-			ssrc = encoding.rtx.ssrc;
-
-			if (ssrc != 0u)
+			// Check the `ssrc` of `encoding.rtx`.
+			if (encoding.rtx.has_value() && encoding.rtx.value().ssrc != 0)
 			{
-				if (this->ssrcTable.find(ssrc) == this->ssrcTable.end())
+				const uint32_t rtxSsrc = encoding.rtx.value().ssrc;
+
+				if (!this->ssrcTable.contains(rtxSsrc))
 				{
-					this->ssrcTable[ssrc] = producer;
+					this->ssrcTable[rtxSsrc] = producer;
 				}
 				else
 				{
 					RemoveProducer(producer);
 
-					MS_THROW_ERROR("RTX ssrc already exists in RTP listener [ssrc:%" PRIu32 "]", ssrc);
+					MS_THROW_ERROR("RTX ssrc already exists in RTP listener [ssrc:%" PRIu32 "]", rtxSsrc);
 				}
 			}
 		}
 
-		// Add entries into midTable.
+		// Add entries into `midTable`.
 		if (!rtpParameters.mid.empty())
 		{
 			const auto& mid = rtpParameters.mid;
 
-			if (this->midTable.find(mid) == this->midTable.end())
+			if (!this->midTable.contains(mid))
 			{
 				this->midTable[mid] = producer;
 			}
@@ -117,7 +107,7 @@ namespace RTC
 			}
 		}
 
-		// Add entries into ridTable.
+		// Add entries into `ridTable`.
 		for (const auto& encoding : rtpParameters.encodings)
 		{
 			const auto& rid = encoding.rid;
@@ -127,7 +117,7 @@ namespace RTC
 				continue;
 			}
 
-			if (this->ridTable.find(rid) == this->ridTable.end())
+			if (!this->ridTable.contains(rid))
 			{
 				this->ridTable[rid] = producer;
 			}
@@ -149,7 +139,9 @@ namespace RTC
 
 		for (auto it = this->ssrcTable.begin(); it != this->ssrcTable.end();)
 		{
-			if (it->second == producer)
+			const RTC::Producer* const tableProducer = it->second;
+
+			if (tableProducer == producer)
 			{
 				it = this->ssrcTable.erase(it);
 			}
@@ -161,7 +153,9 @@ namespace RTC
 
 		for (auto it = this->midTable.begin(); it != this->midTable.end();)
 		{
-			if (it->second == producer)
+			const RTC::Producer* const tableProducer = it->second;
+
+			if (tableProducer == producer)
 			{
 				it = this->midTable.erase(it);
 			}
@@ -173,7 +167,9 @@ namespace RTC
 
 		for (auto it = this->ridTable.begin(); it != this->ridTable.end();)
 		{
-			if (it->second == producer)
+			const RTC::Producer* const tableProducer = it->second;
+
+			if (tableProducer == producer)
 			{
 				it = this->ridTable.erase(it);
 			}
@@ -184,61 +180,96 @@ namespace RTC
 		}
 	}
 
-	RTC::Producer* RtpListener::GetProducer(const RTC::RtpPacket* packet)
+	void RtpListener::RemoveSsrc(uint32_t ssrc)
+	{
+		MS_TRACE();
+
+		const auto it = this->ssrcTable.find(ssrc);
+
+		if (it == this->ssrcTable.end())
+		{
+			return;
+		}
+
+		const RTC::Producer* const producer = it->second;
+
+		// An SSRC declared in the encodings of the Producer stays, since nothing
+		// else would lead to the Producer for it.
+		for (const auto& encoding : producer->GetRtpParameters().encodings)
+		{
+			if (encoding.ssrc == ssrc || (encoding.rtx.has_value() && encoding.rtx.value().ssrc == ssrc))
+			{
+				return;
+			}
+		}
+
+		this->ssrcTable.erase(it);
+	}
+
+	RTC::Producer* RtpListener::GetProducer(const RTC::RTP::Packet* packet)
 	{
 		MS_TRACE();
 
 		// First lookup into the SSRC table.
 		{
-			auto it = this->ssrcTable.find(packet->GetSsrc());
+			const auto it = this->ssrcTable.find(packet->GetSsrc());
 
 			if (it != this->ssrcTable.end())
 			{
-				auto* producer = it->second;
+				auto* const producer = it->second;
 
 				return producer;
 			}
 		}
 
+		bool hasMid{ false };
+		std::string mid;
+		std::string rid;
+
 		// Otherwise lookup into the MID table.
+		if (packet->ReadMid(mid))
 		{
-			std::string mid;
+			hasMid = true;
 
-			if (packet->ReadMid(mid))
+			const auto it = this->midTable.find(mid);
+
+			if (it != this->midTable.end())
 			{
-				auto it = this->midTable.find(mid);
+				auto* const producer = it->second;
 
-				if (it != this->midTable.end())
-				{
-					auto* producer = it->second;
+				// Fill `ssrcTable`.
+				MS_DEBUG_DEV(
+				  "inserting entry in ssrcTable [mid:%s, ssrc:%" PRIu32 ", producerId:%s]",
+				  mid.c_str(),
+				  packet->GetSsrc(),
+				  producer->id.c_str());
 
-					// Fill the ssrc table.
-					// NOTE: We may be overriding an exiting SSRC here, but we don't care.
-					this->ssrcTable[packet->GetSsrc()] = producer;
+				this->ssrcTable[packet->GetSsrc()] = producer;
 
-					return producer;
-				}
+				return producer;
 			}
 		}
 
-		// Otherwise lookup into the RID table.
+		// Otherwise lookup into the RID table but only do it if the packet doesn't
+		// have MID extension.
+		if (!hasMid && packet->ReadRid(rid))
 		{
-			std::string rid;
+			const auto it = this->ridTable.find(rid);
 
-			if (packet->ReadRid(rid))
+			if (it != this->ridTable.end())
 			{
-				auto it = this->ridTable.find(rid);
+				auto* const producer = it->second;
 
-				if (it != this->ridTable.end())
-				{
-					auto* producer = it->second;
+				// Fill `ssrcTable`.
+				MS_DEBUG_DEV(
+				  "inserting entry in ssrcTable [rid:%s, ssrc:%" PRIu32 ", producerId:%s]",
+				  rid.c_str(),
+				  packet->GetSsrc(),
+				  producer->id.c_str());
 
-					// Fill the ssrc table.
-					// NOTE: We may be overriding an exiting SSRC here, but we don't care.
-					this->ssrcTable[packet->GetSsrc()] = producer;
+				this->ssrcTable[packet->GetSsrc()] = producer;
 
-					return producer;
-				}
+				return producer;
 			}
 		}
 
@@ -250,11 +281,11 @@ namespace RTC
 		MS_TRACE();
 
 		// Lookup into the SSRC table.
-		auto it = this->ssrcTable.find(ssrc);
+		const auto it = this->ssrcTable.find(ssrc);
 
 		if (it != this->ssrcTable.end())
 		{
-			auto* producer = it->second;
+			auto* const producer = it->second;
 
 			return producer;
 		}

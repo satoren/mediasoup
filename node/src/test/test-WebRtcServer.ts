@@ -1,11 +1,12 @@
+import * as net from 'node:net';
 import { pickPort } from 'pick-port';
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { WorkerImpl } from '../Worker';
-import type { WorkerEvents, WebRtcServerEvents } from '../types';
 import type { WebRtcServerImpl } from '../WebRtcServer';
 import type { RouterImpl } from '../Router';
-import { InvalidStateError } from '../errors';
+import { WorkerClosedError, NotFoundError } from '../errors';
+import type { WorkerEvents, WebRtcServerEvents } from '../types';
 
 type TestContext = {
 	worker?: mediasoup.types.Worker;
@@ -66,8 +67,8 @@ test('worker.createWebRtcServer() succeeds', async () => {
 
 	await expect(ctx.worker!.dump()).resolves.toMatchObject({
 		pid: ctx.worker!.pid,
-		webRtcServerIds: [webRtcServer.id],
 		routerIds: [],
+		webRtcServerIds: [webRtcServer.id],
 		channelMessageHandlers: {
 			channelRequestHandlers: [webRtcServer.id],
 			channelNotificationHandlers: [],
@@ -80,7 +81,6 @@ test('worker.createWebRtcServer() succeeds', async () => {
 		tcpServers: [{ ip: '127.0.0.1', port: port2 }],
 		webRtcTransportIds: [],
 		localIceUsernameFragments: [],
-		tupleHashes: [],
 	});
 
 	// API not exposed in the interface.
@@ -135,8 +135,8 @@ test('worker.createWebRtcServer() with portRange succeeds', async () => {
 
 	await expect(ctx.worker!.dump()).resolves.toMatchObject({
 		pid: ctx.worker!.pid,
-		webRtcServerIds: [webRtcServer.id],
 		routerIds: [],
+		webRtcServerIds: [webRtcServer.id],
 		channelMessageHandlers: {
 			channelRequestHandlers: [webRtcServer.id],
 			channelNotificationHandlers: [],
@@ -149,7 +149,6 @@ test('worker.createWebRtcServer() with portRange succeeds', async () => {
 		tcpServers: [{ ip: '127.0.0.1', port: port2 }],
 		webRtcTransportIds: [],
 		localIceUsernameFragments: [],
-		tupleHashes: [],
 	});
 
 	// API not exposed in the interface.
@@ -191,8 +190,8 @@ test('worker.createWebRtcServer() without specifying port/portRange succeeds', a
 
 	await expect(ctx.worker!.dump()).resolves.toMatchObject({
 		pid: ctx.worker!.pid,
-		webRtcServerIds: [webRtcServer.id],
 		routerIds: [],
+		webRtcServerIds: [webRtcServer.id],
 		channelMessageHandlers: {
 			channelRequestHandlers: [webRtcServer.id],
 			channelNotificationHandlers: [],
@@ -205,7 +204,6 @@ test('worker.createWebRtcServer() without specifying port/portRange succeeds', a
 		tcpServers: [{ ip: '127.0.0.1', port: expect.any(Number) }],
 		webRtcTransportIds: [],
 		localIceUsernameFragments: [],
-		tupleHashes: [],
 	});
 
 	// API not exposed in the interface.
@@ -315,7 +313,7 @@ test('worker.createWebRtcServer() with unavailable listenInfos rejects with Erro
 	worker2.close();
 }, 2000);
 
-test('worker.createWebRtcServer() rejects with InvalidStateError if Worker is closed', async () => {
+test('worker.createWebRtcServer() rejects with WorkerClosedError if Worker is closed', async () => {
 	ctx.worker!.close();
 
 	const port = await pickPort({
@@ -328,7 +326,7 @@ test('worker.createWebRtcServer() rejects with InvalidStateError if Worker is cl
 		ctx.worker!.createWebRtcServer({
 			listenInfos: [{ protocol: 'udp', ip: '127.0.0.1', port }],
 		})
-	).rejects.toThrow(InvalidStateError);
+	).rejects.toThrow(WorkerClosedError);
 }, 2000);
 
 test('webRtcServer.close() succeeds', async () => {
@@ -344,6 +342,8 @@ test('webRtcServer.close() succeeds', async () => {
 
 	webRtcServer.observer.once('close', onObserverClose);
 	webRtcServer.close();
+
+	await expect(webRtcServer.dump()).rejects.toThrow(NotFoundError);
 
 	expect(onObserverClose).toHaveBeenCalledTimes(1);
 	expect(webRtcServer.closed).toBe(true);
@@ -369,6 +369,8 @@ test('WebRtcServer emits "workerclose" if Worker is closed', async () => {
 
 	expect(onObserverClose).toHaveBeenCalledTimes(1);
 	expect(webRtcServer.closed).toBe(true);
+
+	await expect(webRtcServer.dump()).rejects.toThrow(WorkerClosedError);
 }, 2000);
 
 test('router.createWebRtcTransport() with webRtcServer succeeds and transport is closed', async () => {
@@ -385,7 +387,13 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and transport is
 	const webRtcServer = await ctx.worker!.createWebRtcServer({
 		listenInfos: [
 			{ protocol: 'udp', ip: '127.0.0.1', port: port1 },
-			{ protocol: 'tcp', ip: '127.0.0.1', port: port2 },
+			{
+				protocol: 'tcp',
+				ip: '127.0.0.1',
+				announcedAddress: 'media1.foo.org',
+				exposeInternalIp: true,
+				port: port2,
+			},
 		],
 	});
 
@@ -402,7 +410,6 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and transport is
 	);
 
 	const router = await ctx.worker!.createRouter();
-
 	const onObserverNewTransport = jest.fn();
 
 	router.observer.once('newtransport', onObserverNewTransport);
@@ -428,12 +435,22 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and transport is
 
 	const iceCandidates = transport.iceCandidates;
 
-	expect(iceCandidates.length).toBe(1);
-	expect(iceCandidates[0]!.ip).toBe('127.0.0.1');
+	expect(iceCandidates.length).toBe(2);
+
+	expect(iceCandidates[0]!.address).toBe('media1.foo.org');
 	expect(iceCandidates[0]!.port).toBe(port2);
 	expect(iceCandidates[0]!.protocol).toBe('tcp');
 	expect(iceCandidates[0]!.type).toBe('host');
 	expect(iceCandidates[0]!.tcpType).toBe('passive');
+	expect(iceCandidates[1]!.address).toBe('127.0.0.1');
+	expect(iceCandidates[1]!.port).toBe(port2);
+	expect(iceCandidates[1]!.protocol).toBe('tcp');
+	expect(iceCandidates[1]!.type).toBe('host');
+	expect(iceCandidates[1]!.tcpType).toBe('passive');
+
+	expect(iceCandidates[0]!.priority).toBeGreaterThan(
+		iceCandidates[1]!.priority
+	);
 
 	expect(transport.iceState).toBe('new');
 	expect(transport.iceSelectedTuple).toBeUndefined();
@@ -453,7 +470,6 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and transport is
 		localIceUsernameFragments: [
 			{ /* localIceUsernameFragment: xxx, */ webRtcTransportId: transport.id },
 		],
-		tupleHashes: [],
 	});
 
 	transport.close();
@@ -474,7 +490,6 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and transport is
 		tcpServers: [{ ip: '127.0.0.1', port: port2 }],
 		webRtcTransportIds: [],
 		localIceUsernameFragments: [],
-		tupleHashes: [],
 	});
 }, 2000);
 
@@ -528,12 +543,12 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and webRtcServer
 	const iceCandidates = transport.iceCandidates;
 
 	expect(iceCandidates.length).toBe(2);
-	expect(iceCandidates[0]!.ip).toBe('127.0.0.1');
+	expect(iceCandidates[0]!.address).toBe('127.0.0.1');
 	expect(iceCandidates[0]!.port).toBe(port1);
 	expect(iceCandidates[0]!.protocol).toBe('udp');
 	expect(iceCandidates[0]!.type).toBe('host');
 	expect(iceCandidates[0]!.tcpType).toBeUndefined();
-	expect(iceCandidates[1]!.ip).toBe('127.0.0.1');
+	expect(iceCandidates[1]!.address).toBe('127.0.0.1');
 	expect(iceCandidates[1]!.port).toBe(port2);
 	expect(iceCandidates[1]!.protocol).toBe('tcp');
 	expect(iceCandidates[1]!.type).toBe('host');
@@ -557,7 +572,6 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and webRtcServer
 		localIceUsernameFragments: [
 			{ /* localIceUsernameFragment: xxx, */ webRtcTransportId: transport.id },
 		],
-		tupleHashes: [],
 	});
 
 	// Let's restart ICE in the transport so it should add a new entry in
@@ -573,7 +587,6 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and webRtcServer
 			{ /* localIceUsernameFragment: xxx, */ webRtcTransportId: transport.id },
 			{ /* localIceUsernameFragment: yyy, */ webRtcTransportId: transport.id },
 		],
-		tupleHashes: [],
 	});
 
 	const onObserverClose = jest.fn();
@@ -605,8 +618,8 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and webRtcServer
 
 	await expect(ctx.worker!.dump()).resolves.toMatchObject({
 		pid: ctx.worker!.pid,
-		webRtcServerIds: [],
 		routerIds: [router.id],
+		webRtcServerIds: [],
 		channelMessageHandlers: {
 			channelRequestHandlers: [router.id],
 			channelNotificationHandlers: [],
@@ -618,3 +631,211 @@ test('router.createWebRtcTransport() with webRtcServer succeeds and webRtcServer
 		transportIds: [],
 	});
 }, 2000);
+
+test('WebRtcTransport with webRtcServer emits "routerclose" if Worker is closed', async () => {
+	const webRtcServer = await ctx.worker!.createWebRtcServer({
+		listenInfos: [
+			{
+				protocol: 'udp',
+				ip: '127.0.0.1',
+			},
+		],
+	});
+	const router = await ctx.worker!.createRouter();
+	const transport = await router.createWebRtcTransport({ webRtcServer });
+	const events: string[] = [];
+
+	transport.on('routerclose', () => {
+		events.push('transport routerclose');
+	});
+
+	transport.on('listenserverclose', () => {
+		events.push('transport listenserverclose');
+	});
+
+	router.on('workerclose', () => {
+		events.push('router workerclose');
+	});
+
+	webRtcServer.on('workerclose', () => {
+		events.push('webRtcServer workerclose');
+	});
+
+	const promise = enhancedOnce<WebRtcServerEvents>(webRtcServer, 'workerclose');
+
+	ctx.worker!.close();
+	await promise;
+
+	expect(transport.closed).toBe(true);
+	expect(events).toEqual([
+		'transport routerclose',
+		'router workerclose',
+		'webRtcServer workerclose',
+	]);
+}, 2000);
+
+test('router.close() makes WebRtcServer emit observer "webrtctransportunhandled"', async () => {
+	const webRtcServer = await ctx.worker!.createWebRtcServer({
+		listenInfos: [
+			{
+				protocol: 'udp',
+				ip: '127.0.0.1',
+			},
+		],
+	});
+	const router = await ctx.worker!.createRouter();
+	const transport = await router.createWebRtcTransport({ webRtcServer });
+	const onObserverWebRtcTransportUnhandled = jest.fn();
+
+	webRtcServer.observer.on(
+		'webrtctransportunhandled',
+		onObserverWebRtcTransportUnhandled
+	);
+
+	router.close();
+
+	expect(transport.closed).toBe(true);
+	expect(onObserverWebRtcTransportUnhandled).toHaveBeenCalledTimes(1);
+	expect(onObserverWebRtcTransportUnhandled).toHaveBeenCalledWith(transport);
+	// API not exposed in the interface.
+	expect(
+		(webRtcServer as WebRtcServerImpl).webRtcTransportsForTesting.size
+	).toBe(0);
+
+	await expect(webRtcServer.dump()).resolves.toMatchObject({
+		id: webRtcServer.id,
+		webRtcTransportIds: [],
+	});
+
+	const onObserverWebRtcTransportUnhandled2 = jest.fn();
+
+	webRtcServer.observer.on(
+		'webrtctransportunhandled',
+		onObserverWebRtcTransportUnhandled2
+	);
+
+	// Closing the WebRtcServer later must not emit it again for the already
+	// closed transport.
+	webRtcServer.close();
+
+	expect(onObserverWebRtcTransportUnhandled2).not.toHaveBeenCalled();
+}, 2000);
+
+test('webRtcServer.close() removes the Producers and DataProducers of its WebRtcTransports from their Router', async () => {
+	const webRtcServer = await ctx.worker!.createWebRtcServer({
+		listenInfos: [
+			{
+				protocol: 'udp',
+				ip: '127.0.0.1',
+			},
+		],
+	});
+	const router = await ctx.worker!.createRouter({
+		mediaCodecs: [
+			{
+				kind: 'video',
+				mimeType: 'video/VP8',
+				clockRate: 90000,
+			},
+		],
+	});
+	const transport = await router.createWebRtcTransport({
+		webRtcServer,
+		enableSctp: true,
+	});
+	const producer = await transport.produce({
+		kind: 'video',
+		rtpParameters: {
+			mid: 'VIDEO',
+			codecs: [
+				{
+					mimeType: 'video/VP8',
+					payloadType: 112,
+					clockRate: 90000,
+				},
+			],
+			encodings: [{ ssrc: 11111111 }],
+		},
+	});
+	const dataProducer = await transport.produceData({
+		sctpStreamParameters: { streamId: 1 },
+	});
+
+	// API not exposed in the interface.
+	expect((router as RouterImpl).producersForTesting.size).toBe(1);
+	// API not exposed in the interface.
+	expect((router as RouterImpl).dataProducersForTesting.size).toBe(1);
+
+	webRtcServer.close();
+
+	expect(transport.closed).toBe(true);
+	expect(producer.closed).toBe(true);
+	expect(dataProducer.closed).toBe(true);
+	// API not exposed in the interface.
+	expect((router as RouterImpl).producersForTesting.size).toBe(0);
+	// API not exposed in the interface.
+	expect((router as RouterImpl).dataProducersForTesting.size).toBe(0);
+}, 2000);
+
+test('WebRtcServer closes TCP connections that do not become an ICE tuple', async () => {
+	const port = await pickPort({
+		type: 'tcp',
+		ip: '127.0.0.1',
+		reserveTimeout: 0,
+	});
+
+	await ctx.worker!.createWebRtcServer({
+		listenInfos: [
+			{
+				protocol: 'tcp',
+				ip: '127.0.0.1',
+				port,
+				tcpValidationTimeoutMs: 2000,
+			},
+		],
+	});
+
+	// RFC 4571 framed non STUN data.
+	const nonStunFrame = Buffer.from([0x00, 0x04, 0xff, 0xff, 0xff, 0xff]);
+
+	// RFC 4571 framed STUN Binding request with USERNAME "foo:bar", which does
+	// not match any WebRtcTransport.
+	const unknownUsernameFragmentStunFrame = Buffer.from([
+		// Frame length.
+		0x00, 0x20,
+		// Binding request, message length 12, magic cookie.
+		0x00, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42,
+		// Transaction ID.
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+		// USERNAME attribute, length 7, "foo:bar" plus 1 byte of padding.
+		0x00, 0x06, 0x00, 0x07, 0x66, 0x6f, 0x6f, 0x3a, 0x62, 0x61, 0x72, 0x00,
+	]);
+
+	const connectAndWaitForClose = async (
+		data: Buffer | undefined
+	): Promise<boolean> => {
+		const socket = net.connect({ host: '127.0.0.1', port });
+
+		await new Promise<void>((resolve, reject) => {
+			socket.once('connect', () => resolve());
+			socket.once('error', reject);
+		});
+
+		if (data) {
+			socket.write(data);
+		}
+
+		return new Promise<boolean>(resolve =>
+			socket.once('close', hadError => resolve(hadError))
+		);
+	};
+
+	const hadErrors = await Promise.all([
+		connectAndWaitForClose(undefined),
+		connectAndWaitForClose(nonStunFrame),
+		connectAndWaitForClose(unknownUsernameFragmentStunFrame),
+	]);
+
+	// The worker closes the three connections gracefully.
+	expect(hadErrors).toEqual([false, false, false]);
+}, 4000);

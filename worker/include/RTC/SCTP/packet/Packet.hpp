@@ -4,6 +4,7 @@
 #include "common.hpp"
 #include "RTC/SCTP/packet/Chunk.hpp"
 #include "RTC/Serializable.hpp"
+#include <typeinfo> // typeid
 #include <vector>
 
 namespace RTC
@@ -27,7 +28,7 @@ namespace RTC
 		 * |                           Chunk #n                            |
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 *
-		 * It's mandatory that the Packet total length is multiple of 4 bytes.
+		 * It's mandatory that the packet total length is multiple of 4 bytes.
 		 */
 
 		/**
@@ -52,11 +53,17 @@ namespace RTC
 		class Packet : public Serializable
 		{
 		public:
-			using ChunksIterator = typename std::vector<Chunk*>::const_iterator;
+			static constexpr size_t CommonHeaderLength{ 12 };
+
+		public:
+			using ChunksIterator = std::vector<Chunk*>::const_iterator;
 
 		public:
 			/**
-			 * Struct of a SCTP Packet Common Header.
+			 * Struct of an SCTP Packet Common Header.
+			 *
+			 * @remarks
+			 * - This struct is guaranteed to be aligned to 4 bytes.
 			 */
 			struct CommonHeader
 			{
@@ -67,65 +74,84 @@ namespace RTC
 			};
 
 		public:
-			static const size_t CommonHeaderLength{ 12 };
-
 			/**
-			 * Parse a SCTP packet.
+			 * Whether given buffer could be a valid SCTP packet.
 			 *
 			 * @remarks
-			 * `bufferLength` must be the exact length of the Packet.
+			 * - `bufferLength` must be the exact length of the packet.
+			 * - This check is very lazy. It should NEVER be done before checking if
+			 *   given buffer is an RTP or RTCP packet.
+			 */
+			static bool IsSctp(const uint8_t* buffer, size_t bufferLength);
+
+			/**
+			 * Parse an SCTP packet.
+			 *
+			 * @remarks
+			 * - `bufferLength` must be the exact length of the packet.
 			 */
 			static Packet* Parse(const uint8_t* buffer, size_t bufferLength);
 
+			/**
+			 * Create an SCTP packet.
+			 */
 			static Packet* Factory(uint8_t* buffer, size_t bufferLength);
+
+			/**
+			 * Length (in bytes) of a Packet carrying the given chunks.
+			 *
+			 * @param chunksLength - Sum of what `ComputeLengthFor()` of each chunk the
+			 *   packet will carry returns.
+			 */
+			static size_t ComputeLengthFor(size_t chunksLength);
 
 		private:
 			/**
-			 * Constructor is private because we only want to create Packet instances
-			 * via Parse() and Factory().
+			 * Constructor is private because we only want to create packet instances
+			 * via `Parse()` and `Factory()`.
 			 */
 			Packet(uint8_t* buffer, size_t bufferLength);
 
 		public:
 			~Packet() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual void Serialize(uint8_t* buffer, size_t bufferLength) override final;
+			void Serialize(uint8_t* buffer, size_t bufferLength) final;
 
-			virtual Packet* Clone(uint8_t* buffer, size_t bufferLength) const override final;
+			Packet* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
 			uint16_t GetSourcePort() const
 			{
-				return uint16_t{ ntohs(GetHeaderPointer()->sourcePort) };
+				return ntohs(GetHeaderPointer()->sourcePort);
 			}
 
 			void SetSourcePort(uint16_t sourcePort);
 
 			uint16_t GetDestinationPort() const
 			{
-				return uint16_t{ ntohs(GetHeaderPointer()->destinationPort) };
+				return ntohs(GetHeaderPointer()->destinationPort);
 			}
 
 			void SetDestinationPort(uint16_t destinationPort);
 
 			uint32_t GetVerificationTag() const
 			{
-				return uint32_t{ ntohl(GetHeaderPointer()->verificationTag) };
+				return ntohl(GetHeaderPointer()->verificationTag);
 			}
 
 			void SetVerificationTag(uint32_t verificationTag);
 
 			uint32_t GetChecksum() const
 			{
-				return uint32_t{ ntohl(GetHeaderPointer()->checksum) };
+				return ntohl(GetHeaderPointer()->checksum);
 			}
 
 			void SetChecksum(uint32_t checksum);
 
 			bool HasChunks() const
 			{
-				return this->chunks.size() > 0;
+				return !this->chunks.empty();
 			}
 
 			size_t GetChunksCount() const
@@ -150,6 +176,7 @@ namespace RTC
 					return nullptr;
 				}
 
+				// NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-avoid-unchecked-container-access)
 				return this->chunks[idx];
 			}
 
@@ -168,29 +195,56 @@ namespace RTC
 			}
 
 			/**
-			 * Clone given Chunk into Packet's buffer.
+			 * Clone given chunk into packet's buffer.
 			 *
 			 * @remarks
-			 * Once this method is called, the caller may want to free the original
-			 * given Chunk (otherwise it will leak since the Packet manages a clone
-			 * of it).
+			 * - Once this method is called, the caller may want to free the original
+			 *   given chunk (otherwise it will leak since the packet manages a clone
+			 *   of it).
+			 *
+			 * @throw
+			 * - MediaSoupError - If `BuildChunkInPlace()` was called before and the
+			 *   caller didn't invoke `Consolidate()` or `Discard()` on the returned
+			 *   chunk yet.
+			 * - MediaSoupError - If given chunk needs consolidation (some item is
+			 *   being built in place within it).
+			 * - MediaSoupTypeError - If there is no space in the buffer for given
+			 *   chunk.
+			 * - MediaSoupTypeError - If the buffer of given chunk shares memory with
+			 *   the position where it would be cloned.
 			 */
 			void AddChunk(const Chunk* chunk);
 
 			/**
-			 * Build a Chunk within the Packet's buffer and append it to the list of
-			 * Chunks. The caller can perform modifications in that Chunk and those
-			 * will affect the Packet body where the Chunk is serialzed. The desired
-			 * Chunk class type is given via template argument.
+			 * Build a chunk within the packet's buffer, which is appended to the list
+			 * of chunks once `Consolidate()` is invoked on it. The caller can perform
+			 * modifications in that chunk and those will affect the packet body
+			 * where the chunk is serialized. The desired chunk class type is given
+			 * via template argument.
 			 *
-			 * @returns Pointer of the created Chunk specific class.
+			 * @returns Pointer of the created chunk specific class.
+			 *
+			 * @throw
+			 * - MediaSoupError - If `BuildChunkInPlace()` was called before and the
+			 *   caller didn't invoke `Consolidate()` or `Discard()` on the returned
+			 *   chunk yet.
 			 *
 			 * @remarks
-			 * - The caller MUST invoke `Consolidate()` once the Chunk is completed.
-			 * - The caller MUST NOT call `BuildChunkInPlace()` while other Chunk is
+			 * - The caller MUST invoke `Consolidate()` once the chunk is completed,
+			 *   or `Discard()` to remove it from the packet (which deletes it).
+			 *   Meanwhile, `GetLength()` of the packet does not include the length
+			 *   of the chunk.
+			 * - `Consolidate()` and `Discard()` throw without changing anything if
+			 *   the chunk has some ongoing parameter or error cause.
+			 * - The caller MUST NOT call `BuildChunkInPlace()` while other chunk is
 			 *   in progress.
-			 * - The caller MUST NOT free the obtained Chunk pointer since it's now
-			 *   part of the Packet.
+			 * - The caller MUST NOT free the obtained chunk pointer since it's now
+			 *   part of the packet.
+			 * - The caller MUST free the obtained chunk only in case the
+			 *   `Consolidate()` method on the chunk throws for any other reason.
+			 * - The caller MUST NOT invoke `Consolidate()` or `Discard()` on the
+			 *   obtained chunk once the packet has been destroyed, since the chunk
+			 *   holds a listener that refers to the packet.
 			 * - Method implemented in header file due to C++ template usage.
 			 *
 			 * @example
@@ -201,20 +255,21 @@ namespace RTC
 			template<typename T>
 			T* BuildChunkInPlace()
 			{
-				AssertNotFrozen();
+				AssertDoesNotNeedConsolidation();
 
-				// The new Chunk will be added after other Chunks in the Packet, this is,
-				// at the end of the Packet,  whose length we know it's padded to 4
-				// bytes, and each Parameter total length is also multiple of 4 bytes.
-				auto* ptr = const_cast<uint8_t*>(GetBuffer()) + GetLength();
+				// The new chunk will be added after other chunks in the packet, this is,
+				// at the end of the packet, whose length we know it's padded to 4 bytes,
+				// and each chunk total length is also multiple of 4 bytes.
+				auto* const ptr = const_cast<uint8_t*>(GetBuffer()) + GetLength();
+
 				// The remaining length in the buffer is the potential buffer length
-				// of the Chunk.
-				size_t chunkMaxBufferLength = GetBufferLength() - (ptr - GetBuffer());
+				// of the chunk.
+				const size_t chunkMaxBufferLength = GetBufferLength() - (ptr - GetBuffer());
 
-				auto* chunk = T::Factory(ptr, chunkMaxBufferLength);
+				auto* const chunk = T::Factory(ptr, chunkMaxBufferLength);
 
-				// NOTE: Do not fix/update the Chunk buffer length since the caller
-				// probably wants to modify the Chunk.
+				// NOTE: Do not fix/update the chunk buffer length since the caller
+				// probably wants to modify the chunk.
 
 				HandleInPlaceChunk(chunk);
 
@@ -222,10 +277,10 @@ namespace RTC
 			}
 
 			/**
-			 * Calculate CRC32C value of the whole Packet and insert it into the
+			 * Calculate CRC32C value of the whole packet and insert it into the
 			 * Checksum field.
 			 */
-			void SetCRC32cChecksum();
+			void WriteCRC32cChecksum();
 
 			/**
 			 * Validate CRC32C value in the Checksum field.
@@ -234,8 +289,9 @@ namespace RTC
 
 		private:
 			/**
-			 * NOTE: Return CommonHeader* instead of const CommonHeader* since we may
-			 * want to modify its fields.
+			 * @remarks
+			 * - Return CommonHeader* instead of const CommonHeader* since we may
+			 *   want to modify its fields.
 			 */
 			CommonHeader* GetHeaderPointer() const
 			{
@@ -250,7 +306,9 @@ namespace RTC
 			virtual void HandleInPlaceChunk(Chunk* chunk) final;
 
 		private:
-			// Chunks.
+			/**
+			 * Chunks.
+			 */
 			std::vector<Chunk*> chunks;
 		};
 	} // namespace SCTP

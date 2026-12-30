@@ -2,15 +2,15 @@
 #define MS_RTC_SCTP_COOKIE_PRESERVATIVE_PARAMETER_HPP
 
 #include "common.hpp"
-#include "Utils.hpp"
 #include "RTC/SCTP/packet/Parameter.hpp"
+#include "Utils.hpp"
 
 namespace RTC
 {
 	namespace SCTP
 	{
 		/**
-		 * SCTP Cookie Preservative Parameter (COOKIE_PRESERVATIVE) (9).
+		 * SCTP Cookie Preservative Parameter (COOKIE-PRESERVATIVE) (9).
 		 *
 		 * @see RFC 9260.
 		 *
@@ -23,57 +23,53 @@ namespace RTC
 		 * +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 		 */
 
-		// Forward declaration.
-		class Chunk;
-
 		class CookiePreservativeParameter : public Parameter
 		{
-			// We need that Chunk calls protected and private methods in this class.
+			// We need that `Chunk` calls protected and private methods in this class.
 			friend class Chunk;
 
 		public:
-			static const size_t CookiePreservativeParameterHeaderLength{ 8 };
+			static constexpr size_t CookiePreservativeParameterHeaderLength{ 8 };
 
 		public:
 			/**
-			 * Parse a CookiePreservativeParameter.
+			 * Parse a `CookiePreservativeParameter`.
 			 *
 			 * @remarks
-			 * `bufferLength` may exceed the exact length of the Parameter.
+			 * - `bufferLength` may exceed the exact length of the parameter.
 			 */
 			static CookiePreservativeParameter* Parse(const uint8_t* buffer, size_t bufferLength);
 
 			/**
-			 * Create a CookiePreservativeParameter.
+			 * Create a `CookiePreservativeParameter`.
 			 *
 			 * @remarks
-			 * `bufferLength` could be greater than the Parameter real length.
+			 * - `bufferLength` could be greater than the parameter real length.
 			 */
 			static CookiePreservativeParameter* Factory(uint8_t* buffer, size_t bufferLength);
 
 		private:
 			/**
-			 * Parse a CookiePreservativeParameter.
+			 * Parse a `CookiePreservativeParameter`.
 			 *
 			 * @remarks
-			 * To be used only by `Chunk::ParseParameters()`.
+			 * - To be used only by `Chunk::ParseParameters()`.
 			 */
 			static CookiePreservativeParameter* ParseStrict(
 			  const uint8_t* buffer, size_t bufferLength, uint16_t parameterLength, uint8_t padding);
 
 		private:
 			/**
-			 * Only used by Parse(), ParseStrict() and Factory() static methods.
+			 * Only used by `Parse()`, `ParseStrict()` and `Factory()` static methods.
 			 */
 			CookiePreservativeParameter(uint8_t* buffer, size_t bufferLength);
 
 		public:
-			virtual ~CookiePreservativeParameter() override;
+			~CookiePreservativeParameter() override;
 
-			virtual void Dump(int indentation = 0) const override final;
+			void Dump(int indentation = 0) const final;
 
-			virtual CookiePreservativeParameter* Clone(
-			  uint8_t* buffer, size_t bufferLength) const override final;
+			CookiePreservativeParameter* Clone(uint8_t* buffer, size_t bufferLength) const final;
 
 			uint32_t GetLifeSpanIncrement() const
 			{
@@ -83,14 +79,14 @@ namespace RTC
 			void SetLifeSpanIncrement(uint32_t increment);
 
 		protected:
-			virtual CookiePreservativeParameter* SoftClone(const uint8_t* buffer) const final override;
+			CookiePreservativeParameter* SoftClone(const uint8_t* buffer) const final;
 
 			/**
-			 * We don't really need to override this method since this Parameter
+			 * We don't really need to override this method since this parameter
 			 * doesn't have variable-length value (despite the fixed header doesn't
 			 * have default length).
 			 */
-			virtual size_t GetHeaderLength() const override final
+			size_t GetHeaderLength() const final
 			{
 				return CookiePreservativeParameter::CookiePreservativeParameterHeaderLength;
 			}

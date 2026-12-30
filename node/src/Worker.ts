@@ -1,12 +1,14 @@
-import * as process from 'node:process';
+// NOTE: Must import `process` using default import otherwise we get the
+// `process` namespace and it doesn't have `removeListener()`.
+import process from 'node:process';
 import * as path from 'node:path';
+import type { Duplex } from 'node:stream';
 import { spawn, ChildProcess } from 'node:child_process';
 import { version } from './';
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
-import * as ortc from './ortc';
+import { Channel } from './Channel';
 import type {
-	Worker,
 	WorkerSettings,
 	WorkerUpdateableSettings,
 	WorkerResourceUsage,
@@ -14,50 +16,33 @@ import type {
 	WorkerEvents,
 	WorkerObserver,
 	WorkerObserverEvents,
+	Worker,
 } from './WorkerTypes';
-import { Channel } from './Channel';
-import type { WebRtcServer, WebRtcServerOptions } from './WebRtcServerTypes';
-import { WebRtcServerImpl } from './WebRtcServer';
-import type { Router, RouterOptions } from './RouterTypes';
+import type { RouterOptions, Router } from './RouterTypes';
 import { RouterImpl } from './Router';
-import { portRangeToFbs, socketFlagsToFbs } from './Transport';
-import type { RtpCodecCapability } from './rtpParametersTypes';
-import * as utils from './utils';
-import * as fbsUtils from './fbsUtils';
+import type { WebRtcServerOptions, WebRtcServer } from './WebRtcServerTypes';
+import { WebRtcServerImpl } from './WebRtcServer';
+import type { RouterRtpCodecCapability } from './rtpTypes';
 import type { AppData } from './types';
-import { Event } from './fbs/notification';
-import * as FbsRequest from './fbs/request';
-import * as FbsWorker from './fbs/worker';
-import * as FbsTransport from './fbs/transport';
-import { Protocol as FbsTransportProtocol } from './fbs/transport/protocol';
-
-// If env MEDIASOUP_WORKER_BIN is given, use it as worker binary.
-// Otherwise if env MEDIASOUP_BUILDTYPE is 'Debug' use the Debug binary.
-// Otherwise use the Release binary.
-export const workerBin = process.env['MEDIASOUP_WORKER_BIN']
-	? process.env['MEDIASOUP_WORKER_BIN']
-	: process.env['MEDIASOUP_BUILDTYPE'] === 'Debug'
-		? path.join(
-				__dirname,
-				'..',
-				'..',
-				'worker',
-				'out',
-				'Debug',
-				'mediasoup-worker'
-			)
-		: path.join(
-				__dirname,
-				'..',
-				'..',
-				'worker',
-				'out',
-				'Release',
-				'mediasoup-worker'
-			);
+import * as utils from './utils';
+import * as ortc from './ortc';
+import * as fbsConversions from './fbsConversions';
+import type { ChannelNotification as FbsChannelNotification } from './fbs/channel/channel-notification';
+import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
+import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
+import { WorkerCloseNotification as FbsWorkerCloseNotification } from './fbs/worker-close-notification';
+import { WorkerCreateRouterRequestT as FbsWorkerCreateRouterRequestT } from './fbs/worker-create-router-request';
+import { WorkerCreateWebRtcServerRequestT as FbsWorkerCreateWebRtcServerRequestT } from './fbs/worker-create-web-rtc-server-request';
+import { WorkerDump as FbsWorkerDump } from './fbs/worker-dump';
+import { WorkerDumpRequest as FbsWorkerDumpRequest } from './fbs/worker-dump-request';
+import { WorkerGetResourceUsageRequest as FbsWorkerGetResourceUsageRequest } from './fbs/worker-get-resource-usage-request';
+import { WorkerGetResourceUsageResponse as FbsWorkerGetResourceUsageResponse } from './fbs/worker-get-resource-usage-response';
+import { WorkerUpdateSettingsRequest as FbsWorkerUpdateSettingsRequest } from './fbs/worker-update-settings-request';
 
 const logger = new Logger('Worker');
 const workerLogger = new Logger('Worker');
+
+export const defaultWorkerBin: string = getDefaultWorkerBin();
 
 export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	extends EnhancedEventEmitter<WorkerEvents>
@@ -84,11 +69,11 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	// Custom app data.
 	#appData: WorkerAppData;
 
-	// WebRtcServers set.
-	readonly #webRtcServers: Set<WebRtcServer> = new Set();
-
 	// Routers set.
 	readonly #routers: Set<Router> = new Set();
+
+	// WebRtcServers set.
+	readonly #webRtcServers: Set<WebRtcServer> = new Set();
 
 	// Observer instance.
 	readonly #observer: WorkerObserver =
@@ -101,13 +86,14 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		rtcMaxPort,
 		dtlsCertificateFile,
 		dtlsPrivateKeyFile,
-		libwebrtcFieldTrials,
-		disableLiburing,
+		workerBin,
 		appData,
 	}: WorkerSettings<WorkerAppData>) {
 		super();
 
 		logger.debug('constructor()');
+
+		workerBin = workerBin ?? defaultWorkerBin;
 
 		let spawnBin = workerBin;
 		let spawnArgs: string[] = [];
@@ -150,14 +136,6 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 			spawnArgs.push(`--dtlsPrivateKeyFile=${dtlsPrivateKeyFile}`);
 		}
 
-		if (typeof libwebrtcFieldTrials === 'string' && libwebrtcFieldTrials) {
-			spawnArgs.push(`--libwebrtcFieldTrials=${libwebrtcFieldTrials}`);
-		}
-
-		if (disableLiburing) {
-			spawnArgs.push(`--disableLiburing=true`);
-		}
-
 		logger.debug(`spawning worker process: ${spawnBin} ${spawnArgs.join(' ')}`);
 
 		this.#child = spawn(
@@ -190,8 +168,8 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		this.#pid = this.#child.pid!;
 
 		this.#channel = new Channel({
-			producerSocket: this.#child.stdio[3],
-			consumerSocket: this.#child.stdio[4],
+			producerSocket: this.#child.stdio[3] as Duplex,
+			consumerSocket: this.#child.stdio[4] as Duplex,
 			pid: this.#pid,
 		});
 
@@ -200,15 +178,21 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		let spawnDone = false;
 
 		// Listen for 'running' notification.
-		this.#channel.once(String(this.#pid), (event: Event) => {
-			if (!spawnDone && event === Event.WORKER_RUNNING) {
-				spawnDone = true;
+		this.#channel.once(
+			String(this.#pid),
+			(notification: FbsChannelNotification) => {
+				if (
+					!spawnDone &&
+					notification.bodyType() === FbsChannelNotificationBody.WorkerRunning
+				) {
+					spawnDone = true;
 
-				logger.debug(`worker process running [pid:${this.#pid}]`);
+					logger.debug(`worker process running [pid:${this.#pid}]`);
 
-				this.emit('@success');
+					this.emit('@success');
+				}
 			}
-		});
+		);
 
 		this.#child.on('exit', (code, signal) => {
 			// If closed by ourselves, do nothing.
@@ -262,7 +246,7 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 				);
 
 				this.close();
-				this.emit('@failure', error);
+				this.emit('@failure', new Error(error.message));
 			} else {
 				logger.error(
 					`worker process error [pid:${this.#pid}]: ${error.message}`
@@ -304,6 +288,16 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 			}
 		});
 
+		// NOTE: Avoid "Possible EventEmitter memory leak detected" Node warning.
+		const processListenerCount = process.getMaxListeners();
+
+		if (processListenerCount >= 10) {
+			process.setMaxListeners(processListenerCount + 2);
+		}
+
+		process.once('SIGINT', this.onSignal);
+		process.once('SIGTERM', this.onSignal);
+
 		this.handleListenerError();
 	}
 
@@ -338,15 +332,15 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	/**
 	 * Just for testing purposes.
 	 */
-	get webRtcServersForTesting(): Set<WebRtcServer> {
-		return this.#webRtcServers;
+	get routersForTesting(): Set<Router> {
+		return this.#routers;
 	}
 
 	/**
 	 * Just for testing purposes.
 	 */
-	get routersForTesting(): Set<Router> {
-		return this.#routers;
+	get webRtcServersForTesting(): Set<WebRtcServer> {
+		return this.#webRtcServers;
 	}
 
 	close(): void {
@@ -357,6 +351,9 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		logger.debug('close()');
 
 		this.#closed = true;
+
+		process.removeListener('SIGINT', this.onSignal);
+		process.removeListener('SIGTERM', this.onSignal);
 
 		// Close every Router.
 		for (const router of this.#routers) {
@@ -370,22 +367,16 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		}
 		this.#webRtcServers.clear();
 
-		/* Send Request. */
-		this.#channel
-			.request(FbsRequest.Method.WORKER_CLOSE)
-			.then(() => {
-				// Close the Channel instance now.
-				this.#channel.close();
-			})
-			.catch(error => {
-				logger.error(
-					'close() | worker process failed to process the close request:',
-					error
-				);
+		// Send notification to worker process.
+		this.#channel.notify(
+			FbsChannelNotificationBody.WorkerClose,
+			FbsWorkerCloseNotification.createWorkerCloseNotification(
+				this.#channel.bufferBuilder
+			)
+		);
 
-				// Close the Channel instance anyway.
-				this.#channel.close();
-			});
+		// Close the Channel instance now.
+		this.#channel.close();
 
 		// Emit observer event.
 		this.#observer.safeEmit('close');
@@ -395,48 +386,35 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		logger.debug('dump()');
 
 		// Send the request and wait for the response.
-		const response = await this.#channel.request(FbsRequest.Method.WORKER_DUMP);
+		const response = await this.#channel.request(
+			FbsChannelRequestBody.WorkerDump,
+			FbsWorkerDumpRequest.createWorkerDumpRequest(this.#channel.bufferBuilder)
+		);
 
 		/* Decode Response. */
-		const dump = new FbsWorker.DumpResponse();
+		const dump = new FbsWorkerDump();
 
 		response.body(dump);
 
-		return parseWorkerDumpResponse(dump);
+		return fbsConversions.workerDumpFromFbs(dump);
 	}
 
 	async getResourceUsage(): Promise<WorkerResourceUsage> {
 		logger.debug('getResourceUsage()');
 
 		const response = await this.#channel.request(
-			FbsRequest.Method.WORKER_GET_RESOURCE_USAGE
+			FbsChannelRequestBody.WorkerGetResourceUsage,
+			FbsWorkerGetResourceUsageRequest.createWorkerGetResourceUsageRequest(
+				this.#channel.bufferBuilder
+			)
 		);
 
 		/* Decode Response. */
-		const resourceUsage = new FbsWorker.ResourceUsageResponse();
+		const resourceUsage = new FbsWorkerGetResourceUsageResponse();
 
 		response.body(resourceUsage);
 
-		const ru = resourceUsage.unpack();
-
-		return {
-			ru_utime: Number(ru.ruUtime),
-			ru_stime: Number(ru.ruStime),
-			ru_maxrss: Number(ru.ruMaxrss),
-			ru_ixrss: Number(ru.ruIxrss),
-			ru_idrss: Number(ru.ruIdrss),
-			ru_isrss: Number(ru.ruIsrss),
-			ru_minflt: Number(ru.ruMinflt),
-			ru_majflt: Number(ru.ruMajflt),
-			ru_nswap: Number(ru.ruNswap),
-			ru_inblock: Number(ru.ruInblock),
-			ru_oublock: Number(ru.ruOublock),
-			ru_msgsnd: Number(ru.ruMsgsnd),
-			ru_msgrcv: Number(ru.ruMsgrcv),
-			ru_nsignals: Number(ru.ruNsignals),
-			ru_nvcsw: Number(ru.ruNvcsw),
-			ru_nivcsw: Number(ru.ruNivcsw),
-		};
+		return fbsConversions.workerResourceUsageFromFbs(resourceUsage);
 	}
 
 	async updateSettings({
@@ -445,79 +423,38 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	}: WorkerUpdateableSettings<WorkerAppData> = {}): Promise<void> {
 		logger.debug('updateSettings()');
 
-		// Build the request.
-		const requestOffset = new FbsWorker.UpdateSettingsRequestT(
-			logLevel,
-			logTags
-		).pack(this.#channel.bufferBuilder);
+		/* Build Request. */
+		const builder = this.#channel.bufferBuilder;
+
+		// Only the given fields are added to the request, so the worker keeps the
+		// current value of the others.
+		const logLevelOffset =
+			logLevel !== undefined ? builder.createString(logLevel) : undefined;
+		const logTagsOffset =
+			logTags !== undefined
+				? FbsWorkerUpdateSettingsRequest.createLogTagsVector(
+						builder,
+						logTags.map((logTag): number => builder.createString(logTag))
+					)
+				: undefined;
+
+		FbsWorkerUpdateSettingsRequest.startWorkerUpdateSettingsRequest(builder);
+
+		if (logLevelOffset !== undefined) {
+			FbsWorkerUpdateSettingsRequest.addLogLevel(builder, logLevelOffset);
+		}
+
+		if (logTagsOffset !== undefined) {
+			FbsWorkerUpdateSettingsRequest.addLogTags(builder, logTagsOffset);
+		}
+
+		const requestOffset =
+			FbsWorkerUpdateSettingsRequest.endWorkerUpdateSettingsRequest(builder);
 
 		await this.#channel.request(
-			FbsRequest.Method.WORKER_UPDATE_SETTINGS,
-			FbsRequest.Body.Worker_UpdateSettingsRequest,
+			FbsChannelRequestBody.WorkerUpdateSettings,
 			requestOffset
 		);
-	}
-
-	async createWebRtcServer<WebRtcServerAppData extends AppData = AppData>({
-		listenInfos,
-		appData,
-	}: WebRtcServerOptions<WebRtcServerAppData>): Promise<
-		WebRtcServer<WebRtcServerAppData>
-	> {
-		logger.debug('createWebRtcServer()');
-
-		if (appData && typeof appData !== 'object') {
-			throw new TypeError('if given, appData must be an object');
-		}
-
-		// Build the request.
-		const fbsListenInfos: FbsTransport.ListenInfoT[] = [];
-
-		for (const listenInfo of listenInfos) {
-			fbsListenInfos.push(
-				new FbsTransport.ListenInfoT(
-					listenInfo.protocol === 'udp'
-						? FbsTransportProtocol.UDP
-						: FbsTransportProtocol.TCP,
-					listenInfo.ip,
-					listenInfo.announcedAddress ?? listenInfo.announcedIp,
-					listenInfo.port,
-					portRangeToFbs(listenInfo.portRange),
-					socketFlagsToFbs(listenInfo.flags),
-					listenInfo.sendBufferSize,
-					listenInfo.recvBufferSize
-				)
-			);
-		}
-
-		const webRtcServerId = utils.generateUUIDv4();
-
-		const createWebRtcServerRequestOffset =
-			new FbsWorker.CreateWebRtcServerRequestT(
-				webRtcServerId,
-				fbsListenInfos
-			).pack(this.#channel.bufferBuilder);
-
-		await this.#channel.request(
-			FbsRequest.Method.WORKER_CREATE_WEBRTCSERVER,
-			FbsRequest.Body.Worker_CreateWebRtcServerRequest,
-			createWebRtcServerRequestOffset
-		);
-
-		const webRtcServer: WebRtcServer<WebRtcServerAppData> =
-			new WebRtcServerImpl({
-				internal: { webRtcServerId },
-				channel: this.#channel,
-				appData,
-			});
-
-		this.#webRtcServers.add(webRtcServer);
-		webRtcServer.on('@close', () => this.#webRtcServers.delete(webRtcServer));
-
-		// Emit observer event.
-		this.#observer.safeEmit('newwebrtcserver', webRtcServer);
-
-		return webRtcServer;
 	}
 
 	async createRouter<RouterAppData extends AppData = AppData>({
@@ -531,9 +468,9 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		}
 
 		// Clone given media codecs to not modify input data.
-		const clonedMediaCodecs = utils.clone<RtpCodecCapability[] | undefined>(
-			mediaCodecs
-		);
+		const clonedMediaCodecs = utils.clone<
+			RouterRtpCodecCapability[] | undefined
+		>(mediaCodecs);
 
 		// This may throw.
 		const rtpCapabilities =
@@ -541,15 +478,14 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 
 		const routerId = utils.generateUUIDv4();
 
-		// Get flatbuffer builder.
-		const createRouterRequestOffset = new FbsWorker.CreateRouterRequestT(
-			routerId
-		).pack(this.#channel.bufferBuilder);
+		/* Build Request. */
+		const requestOffset = new FbsWorkerCreateRouterRequestT(routerId).pack(
+			this.#channel.bufferBuilder
+		);
 
 		await this.#channel.request(
-			FbsRequest.Method.WORKER_CREATE_ROUTER,
-			FbsRequest.Body.Worker_CreateRouterRequest,
-			createRouterRequestOffset
+			FbsChannelRequestBody.WorkerCreateRouter,
+			requestOffset
 		);
 
 		const data = { rtpCapabilities };
@@ -569,6 +505,50 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		this.#observer.safeEmit('newrouter', router);
 
 		return router;
+	}
+
+	async createWebRtcServer<WebRtcServerAppData extends AppData = AppData>({
+		listenInfos,
+		appData,
+	}: WebRtcServerOptions<WebRtcServerAppData>): Promise<
+		WebRtcServer<WebRtcServerAppData>
+	> {
+		logger.debug('createWebRtcServer()');
+
+		if (appData && typeof appData !== 'object') {
+			throw new TypeError('if given, appData must be an object');
+		}
+
+		const webRtcServerId = utils.generateUUIDv4();
+
+		/* Build Request. */
+		const fbsListenInfos = listenInfos.map(listenInfo =>
+			fbsConversions.transportListenInfoToFbs(listenInfo)
+		);
+		const requestOffset = new FbsWorkerCreateWebRtcServerRequestT(
+			webRtcServerId,
+			fbsListenInfos
+		).pack(this.#channel.bufferBuilder);
+
+		await this.#channel.request(
+			FbsChannelRequestBody.WorkerCreateWebRtcServer,
+			requestOffset
+		);
+
+		const webRtcServer: WebRtcServer<WebRtcServerAppData> =
+			new WebRtcServerImpl({
+				internal: { webRtcServerId },
+				channel: this.#channel,
+				appData,
+			});
+
+		this.#webRtcServers.add(webRtcServer);
+		webRtcServer.on('@close', () => this.#webRtcServers.delete(webRtcServer));
+
+		// Emit observer event.
+		this.#observer.safeEmit('newwebrtcserver', webRtcServer);
+
+		return webRtcServer;
 	}
 
 	private workerDied(error: Error): void {
@@ -614,34 +594,67 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 			);
 		});
 	}
+
+	// NOTE: Arrow method on purpose.
+	private onSignal = (signal: 'SIGINT' | 'SIGTERM'): void => {
+		logger.debug(
+			`signal received, closing the worker process [pid:${this.#pid}, signal:${signal}]`
+		);
+
+		this.close();
+	};
 }
 
-export function parseWorkerDumpResponse(
-	binary: FbsWorker.DumpResponse
-): WorkerDump {
-	const dump: WorkerDump = {
-		pid: binary.pid(),
-		webRtcServerIds: fbsUtils.parseVector(binary, 'webRtcServerIds'),
-		routerIds: fbsUtils.parseVector(binary, 'routerIds'),
-		channelMessageHandlers: {
-			channelRequestHandlers: fbsUtils.parseVector(
-				binary.channelMessageHandlers()!,
-				'channelRequestHandlers'
-			),
-			channelNotificationHandlers: fbsUtils.parseVector(
-				binary.channelMessageHandlers()!,
-				'channelNotificationHandlers'
-			),
-		},
-	};
+function getDefaultWorkerBin(): string {
+	// If MEDIASOUP_WORKER_BIN env is given, use it as worker binary.
+	if (process.env['MEDIASOUP_WORKER_BIN']) {
+		logger.debug(
+			`getDefaultWorkerBin() | using MEDIASOUP_WORKER_BIN environment variable: ${process.env['MEDIASOUP_WORKER_BIN']}`
+		);
 
-	if (binary.liburing()) {
-		dump.liburing = {
-			sqeProcessCount: Number(binary.liburing()!.sqeProcessCount()),
-			sqeMissCount: Number(binary.liburing()!.sqeMissCount()),
-			userDataMissCount: Number(binary.liburing()!.userDataMissCount()),
-		};
+		return process.env['MEDIASOUP_WORKER_BIN'];
 	}
 
-	return dump;
+	// Obtain the path of the mediasoup module.
+	let mediasoupModulePath: string | undefined;
+
+	try {
+		// NOTE: This will throw `MODULE_NOT_FOUND` if mediasoup is installed
+		// globally.
+		mediasoupModulePath = require.resolve('mediasoup');
+
+		// NOTE: Returned path will include 'node/lib/index.js' since that's the
+		// main entry point in package.json, so remove it.
+		mediasoupModulePath = path.join(
+			path.dirname(mediasoupModulePath),
+			'..',
+			'..'
+		);
+	} catch (error) {
+		logger.warn(
+			`getDefaultWorkerBin() | require.resolve('mediasoup') failed, using __dirname: ${error}`
+		);
+
+		// mediasoup module path is two folders above this file.
+		mediasoupModulePath = path.join(__dirname, '..', '..');
+	}
+
+	// If env MEDIASOUP_BUILDTYPE is 'Debug' use the Debug binary. Otherwise use
+	// the Release binary.
+	const buildType: 'Release' | 'Debug' =
+		process.env['MEDIASOUP_BUILDTYPE'] === 'Debug' ? 'Debug' : 'Release';
+
+	const defaultWorkerBinPath = path.join(
+		mediasoupModulePath,
+		'worker',
+		'out',
+		buildType,
+		'mediasoup-worker'
+	);
+
+	logger.debug(
+		`getDefaultWorkerBin() | detected worker binary path: ${defaultWorkerBinPath}`
+	);
+
+	return defaultWorkerBinPath;
 }

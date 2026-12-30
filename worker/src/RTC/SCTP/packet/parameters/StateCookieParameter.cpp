@@ -4,6 +4,7 @@
 #include "RTC/SCTP/packet/parameters/StateCookieParameter.hpp"
 #include "Logger.hpp"
 #include "MediaSoupErrors.hpp"
+#include "RTC/SCTP/association/StateCookie.hpp"
 
 namespace RTC
 {
@@ -26,7 +27,7 @@ namespace RTC
 
 			if (parameterType != Parameter::ParameterType::STATE_COOKIE)
 			{
-				MS_WARN_DEV("invalid Parameter type");
+				MS_WARN_DEV("invalid parameter type");
 
 				return nullptr;
 			}
@@ -43,12 +44,12 @@ namespace RTC
 				MS_THROW_TYPE_ERROR("buffer too small");
 			}
 
-			auto* parameter = new StateCookieParameter(buffer, bufferLength);
+			auto* const parameter = new StateCookieParameter(buffer, bufferLength);
 
 			parameter->InitializeHeader(
 			  Parameter::ParameterType::STATE_COOKIE, Parameter::ParameterHeaderLength);
 
-			// No need to invoke SetLength() since parent constructor invoked it.
+			// No need to invoke `SetLength()` since parent constructor invoked it.
 
 			return parameter;
 		}
@@ -58,14 +59,11 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* parameter = new StateCookieParameter(const_cast<uint8_t*>(buffer), bufferLength);
+			auto* const parameter = new StateCookieParameter(const_cast<uint8_t*>(buffer), bufferLength);
 
-			// Must always invoke SetLength() after constructing a Serializable with
-			// not fixed length.
+			// Must always invoke `SetLength()` after constructing a `Serializable`
+			// with not fixed length.
 			parameter->SetLength(parameterLength + padding);
-
-			// Mark the Parameter as frozen since we are parsing.
-			parameter->Freeze();
 
 			return parameter;
 		}
@@ -103,27 +101,70 @@ namespace RTC
 		{
 			MS_TRACE();
 
-			auto* clonedParameter = new StateCookieParameter(buffer, bufferLength);
+			auto* const clonedParameter = new StateCookieParameter(buffer, bufferLength);
 
 			CloneInto(clonedParameter);
 
 			return clonedParameter;
 		}
 
-		void StateCookieParameter::SetCookie(const uint8_t* cookie, uint16_t cookieLength)
+		void StateCookieParameter::SetCookie(const uint8_t* cookie, size_t cookieLength)
 		{
 			MS_TRACE();
 
-			AssertNotFrozen();
-
 			SetVariableLengthValue(cookie, cookieLength);
+		}
+
+		void StateCookieParameter::WriteStateCookieInPlace(
+		  uint32_t localVerificationTag,
+		  uint32_t remoteVerificationTag,
+		  uint32_t localInitialTsn,
+		  uint32_t remoteInitialTsn,
+		  uint32_t remoteAdvertisedReceiverWindowCredit,
+		  uint64_t tieTag,
+		  const Capabilities& remoteCapabilities,
+		  int64_t creationTimestampUs,
+		  const uint8_t* macKey,
+		  size_t macKeyLength)
+		{
+			MS_TRACE();
+
+			// The buffer in which the `StateCookie` will be written starts at the
+			// position of the cookie field in the `StateCookieParameter`.
+			auto* const buffer = GetVariableLengthValuePointer();
+
+			// The available buffer length is the total buffer length of the
+			// `StateCookieParameter` minus its fixed header length (no matter there
+			// was a cookie already in the parameter since we are overriding it
+			// anyway).
+			const size_t bufferLength = GetBufferLength() - Parameter::ParameterHeaderLength;
+
+			StateCookie::Write(
+			  buffer,
+			  bufferLength,
+			  localVerificationTag,
+			  remoteVerificationTag,
+			  localInitialTsn,
+			  remoteInitialTsn,
+			  remoteAdvertisedReceiverWindowCredit,
+			  tieTag,
+			  remoteCapabilities,
+			  creationTimestampUs,
+			  macKey,
+			  macKeyLength);
+
+			const size_t cookieLength = macKey != nullptr ? StateCookie::AuthenticatedStateCookieLength
+			                                              : StateCookie::StateCookieLength;
+
+			SetVariableLengthValueLength(cookieLength);
 		}
 
 		StateCookieParameter* StateCookieParameter::SoftClone(const uint8_t* buffer) const
 		{
 			MS_TRACE();
 
-			auto* softClonedParameter = new StateCookieParameter(const_cast<uint8_t*>(buffer), GetLength());
+			auto* const softClonedParameter =
+			  new StateCookieParameter(const_cast<uint8_t*>(buffer), GetLength());
 
 			SoftCloneInto(softClonedParameter);
 

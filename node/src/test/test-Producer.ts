@@ -1,19 +1,25 @@
 import * as flatbuffers from 'flatbuffers';
+
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
-import type { WorkerEvents, ProducerEvents } from '../types';
 import type { ProducerImpl } from '../Producer';
-import { UnsupportedError } from '../errors';
+import { UnsupportedError, NotFoundError } from '../errors';
+import type {
+	WorkerEvents,
+	ProducerEvents,
+	InboundRtpStats,
+	RemoteOutboundRtpStats,
+	CodecStats,
+} from '../types';
 import * as utils from '../utils';
-import {
-	Notification,
-	Body as NotificationBody,
-	Event,
-} from '../fbs/notification';
-import * as FbsProducer from '../fbs/producer';
+import { createRtpPacket, createRtcpSenderReportPacket } from './testUtils';
+import { ChannelNotification as FbsChannelNotification } from '../fbs/channel/channel-notification';
+import { ChannelNotificationBody as FbsChannelNotificationBody } from '../fbs/channel/channel-notification-body';
+import { ProducerScoreT as FbsProducerScoreT } from '../fbs/rtc/producer-score';
+import { ProducerScoreNotificationT as FbsProducerScoreNotificationT } from '../fbs/rtc/producer-score-notification';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RtpCodecCapability[];
+	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
 	audioProducerOptions: mediasoup.types.ProducerOptions;
 	videoProducerOptions: mediasoup.types.ProducerOptions;
 	worker?: mediasoup.types.Worker;
@@ -23,7 +29,7 @@ type TestContext = {
 };
 
 const ctx: TestContext = {
-	mediaCodecs: utils.deepFreeze<mediasoup.types.RtpCodecCapability[]>([
+	mediaCodecs: utils.deepFreeze<mediasoup.types.RouterRtpCodecCapability[]>([
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -123,7 +129,12 @@ const ctx: TestContext = {
 				},
 			],
 			encodings: [
-				{ ssrc: 22222222, rtx: { ssrc: 22222223 }, scalabilityMode: 'L1T3' },
+				{
+					ssrc: 22222222,
+					rtx: { ssrc: 22222223 },
+					scalabilityMode: 'L1T3',
+					maxBitrate: 2000000,
+				},
 				{ ssrc: 22222224, rtx: { ssrc: 22222225 } },
 				{ ssrc: 22222226, rtx: { ssrc: 22222227 } },
 				{ ssrc: 22222228, rtx: { ssrc: 22222229 } },
@@ -140,10 +151,10 @@ beforeEach(async () => {
 	ctx.worker = await mediasoup.createWorker();
 	ctx.router = await ctx.worker.createRouter({ mediaCodecs: ctx.mediaCodecs });
 	ctx.webRtcTransport1 = await ctx.router.createWebRtcTransport({
-		listenIps: ['127.0.0.1'],
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 	});
 	ctx.webRtcTransport2 = await ctx.router.createWebRtcTransport({
-		listenIps: ['127.0.0.1'],
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 	});
 });
 
@@ -360,6 +371,89 @@ test('webRtcTransport1.produce() with wrong arguments rejects with TypeError', a
 			},
 		})
 	).rejects.toThrow(TypeError);
+
+	// String maxBitrate.
+	await expect(
+		ctx.webRtcTransport1!.produce({
+			kind: 'audio',
+			rtpParameters: {
+				...ctx.audioProducerOptions.rtpParameters,
+				// @ts-expect-error --- Testing purposes.
+				encodings: [{ ssrc: 1111, maxBitrate: '2000000' }],
+			},
+		})
+	).rejects.toThrow(TypeError);
+
+	// Non integer maxBitrate.
+	await expect(
+		ctx.webRtcTransport1!.produce({
+			kind: 'audio',
+			rtpParameters: {
+				...ctx.audioProducerOptions.rtpParameters,
+				encodings: [{ ssrc: 1111, maxBitrate: 2000000.5 }],
+			},
+		})
+	).rejects.toThrow(TypeError);
+
+	// NaN maxBitrate.
+	await expect(
+		ctx.webRtcTransport1!.produce({
+			kind: 'audio',
+			rtpParameters: {
+				...ctx.audioProducerOptions.rtpParameters,
+				encodings: [{ ssrc: 1111, maxBitrate: NaN }],
+			},
+		})
+	).rejects.toThrow(TypeError);
+
+	// Negative maxBitrate.
+	await expect(
+		ctx.webRtcTransport1!.produce({
+			kind: 'audio',
+			rtpParameters: {
+				...ctx.audioProducerOptions.rtpParameters,
+				encodings: [{ ssrc: 1111, maxBitrate: -2000000 }],
+			},
+		})
+	).rejects.toThrow(TypeError);
+
+	// Too big maxBitrate (bigger than Number.MAX_SAFE_INTEGER).
+	await expect(
+		ctx.webRtcTransport1!.produce({
+			kind: 'audio',
+			rtpParameters: {
+				...ctx.audioProducerOptions.rtpParameters,
+				encodings: [{ ssrc: 1111, maxBitrate: 1e30 }],
+			},
+		})
+	).rejects.toThrow(TypeError);
+
+	// bigint maxBitrate.
+	await expect(
+		ctx.webRtcTransport1!.produce({
+			kind: 'audio',
+			rtpParameters: {
+				...ctx.audioProducerOptions.rtpParameters,
+				// @ts-expect-error --- Testing purposes.
+				encodings: [{ ssrc: 1111, maxBitrate: 2000000n }],
+			},
+		})
+	).rejects.toThrow(TypeError);
+
+	// null maxBitrate. It used to throw "Cannot convert null to a BigInt" in the
+	// middle of the Channel buffer builder serialization.
+	// NOTE: Check the error message since BigInt(null) would also throw
+	// TypeError if the validation didn't catch it.
+	await expect(
+		ctx.webRtcTransport1!.produce({
+			kind: 'audio',
+			rtpParameters: {
+				...ctx.audioProducerOptions.rtpParameters,
+				// @ts-expect-error --- Testing purposes.
+				encodings: [{ ssrc: 1111, maxBitrate: null }],
+			},
+		})
+	).rejects.toThrow('invalid encoding.maxBitrate');
 }, 2000);
 
 test('webRtcTransport1.produce() with unsupported codecs rejects with UnsupportedError', async () => {
@@ -487,6 +581,66 @@ test('transport.produce() with no MID and with single encoding without RID or SS
 	).rejects.toThrow(Error);
 }, 2000);
 
+test('transport.produce() with single encoding and no temporal layers is of type simple', async () => {
+	const producer = await ctx.webRtcTransport1!.produce({
+		kind: 'video',
+		rtpParameters: {
+			codecs: [
+				{
+					mimeType: 'video/VP8',
+					payloadType: 96,
+					clockRate: 90000,
+				},
+			],
+			encodings: [{ ssrc: 11111111 }],
+			rtcp: { cname: 'test' },
+		},
+	});
+
+	expect(producer.type).toBe('simple');
+}, 2000);
+
+test('transport.produce() with single encoding and temporal layers is of type svc', async () => {
+	const producer = await ctx.webRtcTransport1!.produce({
+		kind: 'video',
+		rtpParameters: {
+			codecs: [
+				{
+					mimeType: 'video/VP8',
+					payloadType: 96,
+					clockRate: 90000,
+				},
+			],
+			encodings: [{ ssrc: 11111111, scalabilityMode: 'L1T3' }],
+			rtcp: { cname: 'test' },
+		},
+	});
+
+	expect(producer.type).toBe('svc');
+}, 2000);
+
+test('transport.produce() with multiple encodings is of type simulcast', async () => {
+	const producer = await ctx.webRtcTransport1!.produce({
+		kind: 'video',
+		rtpParameters: {
+			codecs: [
+				{
+					mimeType: 'video/VP8',
+					payloadType: 96,
+					clockRate: 90000,
+				},
+			],
+			encodings: [
+				{ ssrc: 11111111, scalabilityMode: 'L1T3' },
+				{ ssrc: 22222222, scalabilityMode: 'L1T3' },
+			],
+			rtcp: { cname: 'test' },
+		},
+	});
+
+	expect(producer.type).toBe('simulcast');
+}, 2000);
+
 test('producer.dump() succeeds', async () => {
 	const audioProducer = await ctx.webRtcTransport1!.produce(
 		ctx.audioProducerOptions
@@ -533,6 +687,8 @@ test('producer.dump() succeeds', async () => {
 			codecPayloadType: 0,
 		})
 	);
+	// No RTP has been received yet, so there are no RTP streams.
+	expect(dump1.rtpStreams).toEqual([]);
 	expect(dump1.type).toBe('simple');
 
 	const videoProducer = await ctx.webRtcTransport2!.produce(
@@ -589,12 +745,108 @@ test('producer.dump() succeeds', async () => {
 			ssrc: 22222222,
 			rtx: { ssrc: 22222223 },
 			scalabilityMode: 'L1T3',
+			maxBitrate: 2000000,
 		},
 		{ codecPayloadType: 112, ssrc: 22222224, rtx: { ssrc: 22222225 } },
 		{ codecPayloadType: 112, ssrc: 22222226, rtx: { ssrc: 22222227 } },
 		{ codecPayloadType: 112, ssrc: 22222228, rtx: { ssrc: 22222229 } },
 	]);
+	// These encodings have no rid, so it must be undefined in rtpMapping.
+	expect(dump2.rtpMapping).toMatchObject({
+		encodings: [
+			{ rid: undefined, ssrc: 22222222 },
+			{ rid: undefined, ssrc: 22222224 },
+			{ rid: undefined, ssrc: 22222226 },
+			{ rid: undefined, ssrc: 22222228 },
+		],
+	});
+	expect(dump2.rtpStreams).toEqual([]);
 	expect(dump2.type).toBe('simulcast');
+}, 2000);
+
+test('producer.dump() exposes rid in rtpMapping.encodings', async () => {
+	const videoProducer = await ctx.webRtcTransport1!.produce({
+		kind: 'video',
+		rtpParameters: {
+			mid: 'VIDEO',
+			codecs: [
+				{
+					mimeType: 'video/VP8',
+					payloadType: 96,
+					clockRate: 90000,
+				},
+			],
+			headerExtensions: [
+				{
+					uri: 'urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id',
+					id: 11,
+				},
+			],
+			encodings: [{ rid: 'r0' }, { rid: 'r1' }, { rid: 'r2' }],
+			rtcp: { cname: 'video-rid' },
+		},
+	});
+
+	const dump = await videoProducer.dump();
+
+	expect(dump.type).toBe('simulcast');
+	expect(dump.rtpMapping).toMatchObject({
+		encodings: [
+			{ rid: 'r0', ssrc: undefined },
+			{ rid: 'r1', ssrc: undefined },
+			{ rid: 'r2', ssrc: undefined },
+		],
+	});
+}, 2000);
+
+test('producer.dump() exposes rtpStreams once RTP is received', async () => {
+	const rtpPacket = createRtpPacket({
+		ssrc: 5,
+		payloadType: 1,
+		seq: 8,
+		timestamp: 4,
+	});
+
+	const directTransport = await ctx.router!.createDirectTransport();
+	const audioProducer = await directTransport.produce({
+		kind: 'audio',
+		rtpParameters: {
+			mid: 'AUDIO',
+			codecs: [
+				{
+					mimeType: 'audio/opus',
+					payloadType: 1,
+					clockRate: 48000,
+					channels: 2,
+				},
+			],
+			encodings: [{ ssrc: 5 }],
+			rtcp: { cname: 'audio-rtp' },
+		},
+	});
+
+	// No RTP has been received yet, so there are no RTP streams.
+	await expect(audioProducer.dump()).resolves.toMatchObject({
+		rtpStreams: [],
+	});
+
+	audioProducer.send(rtpPacket);
+
+	const dump = await audioProducer.dump();
+
+	expect(dump.rtpStreams.length).toBe(1);
+	expect(typeof dump.rtpStreams[0]!.score).toBe('number');
+	expect(dump.rtpStreams[0]!.params).toMatchObject({
+		encodingIdx: 0,
+		ssrc: 5,
+		payloadType: 1,
+		mimeType: 'audio/opus',
+		clockRate: 48000,
+		cname: 'audio-rtp',
+		rid: undefined,
+		rtxSsrc: undefined,
+		rtxPayloadType: undefined,
+	});
 }, 2000);
 
 test('producer.getStats() succeeds', async () => {
@@ -609,6 +861,139 @@ test('producer.getStats() succeeds', async () => {
 	await expect(audioProducer.getStats()).resolves.toEqual([]);
 
 	await expect(videoProducer.getStats()).resolves.toEqual([]);
+
+	const directTransport = await ctx.router!.createDirectTransport();
+	const directAudioProducer = await directTransport.produce({
+		kind: 'audio',
+		rtpParameters: {
+			mid: 'AUDIO',
+			codecs: [
+				{
+					mimeType: 'audio/opus',
+					payloadType: 1,
+					clockRate: 48000,
+					channels: 2,
+				},
+			],
+			encodings: [{ ssrc: 5 }],
+			rtcp: { cname: 'audio-rtp' },
+		},
+	});
+
+	// The inbound-rtp and codec stats objects only exist once the Producer has
+	// received RTP.
+	directAudioProducer.send(
+		createRtpPacket({
+			ssrc: 5,
+			payloadType: 1,
+			seq: 8,
+			timestamp: 4,
+			body: Buffer.alloc(10),
+		})
+	);
+
+	const stats = await directAudioProducer.getStats();
+
+	expect(stats).toStrictEqual([
+		{
+			id: expect.any(String),
+			type: 'inbound-rtp',
+			timestamp: expect.any(Number),
+			ssrc: 5,
+			kind: 'audio',
+			transportId: expect.any(String),
+			codecId: expect.any(String),
+			mid: 'AUDIO',
+			packetsReceived: 1,
+			bytesReceived: 10,
+			headerBytesReceived: 12,
+			packetsLost: 0,
+			fractionLost: 0,
+			jitter: 0,
+			packetsDiscarded: 0,
+			packetsFailedDecryption: 0,
+			packetsRepaired: 0,
+			nackCount: 0,
+			pliCount: 0,
+			firCount: 0,
+			lastPacketReceivedTimestamp: expect.any(Number),
+			score: expect.any(Number),
+			recvBitrate: expect.any(Number),
+		},
+		{
+			id: expect.any(String),
+			type: 'codec',
+			timestamp: expect.any(Number),
+			transportId: expect.any(String),
+			payloadType: 1,
+			mimeType: 'audio/opus',
+			clockRate: 48000,
+			channels: 2,
+		},
+	]);
+
+	const [inboundRtpStats, codecStats] = stats as [InboundRtpStats, CodecStats];
+
+	expect(inboundRtpStats.codecId).toBe(codecStats.id);
+	expect(inboundRtpStats.transportId).toBe(codecStats.transportId);
+
+	// The remote-outbound-rtp stats object only exists once the Producer has
+	// received a Sender Report.
+	directTransport.sendRtcp(
+		createRtcpSenderReportPacket({
+			ssrc: 5,
+			ntpSeconds: 2208988800 + 1000,
+			ntpFraction: 0,
+			rtpTimestamp: 4,
+			packetCount: 1,
+			octetCount: 10,
+		})
+	);
+
+	const statsAfterSenderReport = await directAudioProducer.getStats();
+
+	expect(statsAfterSenderReport).toStrictEqual([
+		expect.objectContaining({
+			type: 'inbound-rtp',
+			remoteId: expect.any(String),
+		}),
+		{
+			id: expect.any(String),
+			type: 'remote-outbound-rtp',
+			timestamp: expect.any(Number),
+			ssrc: 5,
+			kind: 'audio',
+			transportId: expect.any(String),
+			codecId: expect.any(String),
+			localId: expect.any(String),
+			packetsSent: 1,
+			bytesSent: 10,
+			remoteTimestamp: 1000000,
+			reportsSent: 1,
+		},
+		expect.objectContaining({ type: 'codec' }),
+	]);
+
+	const [
+		inboundRtpStatsAfterSenderReport,
+		remoteOutboundRtpStats,
+		codecStatsAfterSenderReport,
+	] = statsAfterSenderReport as [
+		InboundRtpStats,
+		RemoteOutboundRtpStats,
+		CodecStats,
+	];
+
+	expect(inboundRtpStatsAfterSenderReport.remoteId).toBe(
+		remoteOutboundRtpStats.id
+	);
+	expect(remoteOutboundRtpStats.localId).toBe(
+		inboundRtpStatsAfterSenderReport.id
+	);
+	expect(remoteOutboundRtpStats.codecId).toBe(codecStatsAfterSenderReport.id);
+	expect(remoteOutboundRtpStats.transportId).toBe(
+		codecStatsAfterSenderReport.transportId
+	);
 }, 2000);
 
 test('producer.pause() and resume() succeed', async () => {
@@ -735,37 +1120,36 @@ test('Producer emits "score"', async () => {
 
 	// Simulate a 'score' notification coming through the channel.
 	const builder = new flatbuffers.Builder();
-	const producerScoreNotification = new FbsProducer.ScoreNotificationT([
-		new FbsProducer.ScoreT(
+	const producerScoreNotification = new FbsProducerScoreNotificationT([
+		new FbsProducerScoreT(
 			/* encodingIdx */ 0,
 			/* ssrc */ 11,
 			/* rid */ undefined,
 			/* score */ 10
 		),
-		new FbsProducer.ScoreT(
+		new FbsProducerScoreT(
 			/* encodingIdx */ 1,
 			/* ssrc */ 22,
 			/* rid */ undefined,
 			/* score */ 9
 		),
 	]);
-	const notificationOffset = Notification.createNotification(
+	const notificationOffset = FbsChannelNotification.createChannelNotification(
 		builder,
 		builder.createString(videoProducer.id),
-		Event.PRODUCER_SCORE,
-		NotificationBody.Producer_ScoreNotification,
+		FbsChannelNotificationBody.ProducerScore,
 		producerScoreNotification.pack(builder)
 	);
 
 	builder.finish(notificationOffset);
 
-	const notification = Notification.getRootAsNotification(
+	const notification = FbsChannelNotification.getRootAsChannelNotification(
 		new flatbuffers.ByteBuffer(builder.asUint8Array())
 	);
 
-	channel.emit(videoProducer.id, Event.PRODUCER_SCORE, notification);
-	channel.emit(videoProducer.id, Event.PRODUCER_SCORE, notification);
-	channel.emit(videoProducer.id, Event.PRODUCER_SCORE, notification);
+	channel.emit(videoProducer.id, notification);
+	channel.emit(videoProducer.id, notification);
+	channel.emit(videoProducer.id, notification);
 
 	expect(onScore).toHaveBeenCalledTimes(3);
 	expect(videoProducer.score).toEqual([
@@ -787,6 +1171,8 @@ test('producer.close() succeeds', async () => {
 	expect(onObserverClose).toHaveBeenCalledTimes(1);
 	expect(audioProducer.closed).toBe(true);
 
+	await expect(audioProducer.dump()).rejects.toThrow(NotFoundError);
+
 	await expect(ctx.router!.dump()).resolves.toMatchObject({
 		mapProducerIdConsumerIds: [],
 		mapConsumerIdProducerId: [],
@@ -806,10 +1192,10 @@ test('Producer methods reject if closed', async () => {
 
 	audioProducer.close();
 
-	await expect(audioProducer.dump()).rejects.toThrow(Error);
-	await expect(audioProducer.getStats()).rejects.toThrow(Error);
-	await expect(audioProducer.pause()).rejects.toThrow(Error);
-	await expect(audioProducer.resume()).rejects.toThrow(Error);
+	await expect(audioProducer.dump()).rejects.toThrow(NotFoundError);
+	await expect(audioProducer.getStats()).rejects.toThrow(NotFoundError);
+	await expect(audioProducer.pause()).rejects.toThrow(NotFoundError);
+	await expect(audioProducer.resume()).rejects.toThrow(NotFoundError);
 }, 2000);
 
 test('Producer emits "transportclose" if Transport is closed', async () => {
@@ -828,4 +1214,6 @@ test('Producer emits "transportclose" if Transport is closed', async () => {
 
 	expect(onObserverClose).toHaveBeenCalledTimes(1);
 	expect(videoProducer.closed).toBe(true);
+
+	await expect(videoProducer.dump()).rejects.toThrow(NotFoundError);
 }, 2000);

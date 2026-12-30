@@ -1,5 +1,6 @@
 import type { EnhancedEventEmitter } from './enhancedEvents';
-import type { SctpStreamParameters } from './sctpParametersTypes';
+import type { SctpStreamParameters } from './sctpTypes';
+import type { DataProducerStats } from './statsTypes';
 import type { AppData } from './types';
 
 export type DataProducerOptions<DataProducerAppData extends AppData = AppData> =
@@ -50,15 +51,6 @@ export type DataProducerDump = {
 	protocol: string;
 };
 
-export type DataProducerStat = {
-	type: string;
-	timestamp: number;
-	label: string;
-	protocol: string;
-	messagesReceived: number;
-	bytesReceived: number;
-};
-
 export type DataProducerEvents = {
 	transportclose: [];
 	// Private events.
@@ -74,8 +66,9 @@ export type DataProducerObserverEvents = {
 	resume: [];
 };
 
-export interface DataProducer<DataProducerAppData extends AppData = AppData>
-	extends EnhancedEventEmitter<DataProducerEvents> {
+export interface DataProducer<
+	DataProducerAppData extends AppData = AppData,
+> extends EnhancedEventEmitter<DataProducerEvents> {
 	/**
 	 * DataProducer id.
 	 */
@@ -146,7 +139,7 @@ export interface DataProducer<DataProducerAppData extends AppData = AppData>
 	/**
 	 * Get DataProducer stats.
 	 */
-	getStats(): Promise<DataProducerStat[]>;
+	getStats(): Promise<DataProducerStats[]>;
 
 	/**
 	 * Pause the DataProducer.
@@ -165,6 +158,7 @@ export interface DataProducer<DataProducerAppData extends AppData = AppData>
 		message: string | Buffer,
 		ppid?: number,
 		subchannels?: number[],
-		requiredSubchannel?: number
+		requiredSubchannel?: number,
+		ignoredSubchannel?: number
 	): void;
 }
