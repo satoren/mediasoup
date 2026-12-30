@@ -1,10 +1,11 @@
-use crate::channel::{ChannelRequest, HandlerId};
+use crate::channel::{ChannelRequest, HandlerId, Registration};
 use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
+use crate::rtc::keys::WebRtcServerKey;
 use crate::rtc::listen_socket::{ListenInfo, ListenSocket};
 use crate::rtc::port_manager::Protocol;
-use crate::shared::Shared;
+use crate::shared::{Shared, SocketOwner};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::WebRtcServer";
@@ -13,14 +14,14 @@ const MAX_LISTEN_INFOS: usize = 100;
 
 /// NOTE: WebRtcTransports have not been ported yet, so it just listens.
 pub(crate) struct WebRtcServer {
-    id: String,
+    registration: Registration,
     sockets: Vec<ListenSocket>,
-    shared: Rc<Shared>,
 }
 
 impl WebRtcServer {
     pub(crate) fn new(
         shared: &Rc<Shared>,
+        key: WebRtcServerKey,
         id: &str,
         listen_infos: planus::Vector<'_, planus::Result<fbs::transport_types::ListenInfoRef<'_>>>,
     ) -> Result<Self> {
@@ -39,18 +40,23 @@ impl WebRtcServer {
 
         let sockets = listen_infos
             .iter()
-            .map(|info| ListenSocket::new(shared, &ListenInfo::from_fbs(info?)?))
+            .map(|info| {
+                ListenSocket::new(
+                    shared,
+                    &ListenInfo::from_fbs(info?)?,
+                    SocketOwner::WebRtcServer(key),
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
 
-        shared
-            .registrator
-            .register_request_handler(id, HandlerId::WebRtcServer(id.to_owned()))?;
-
         Ok(Self {
-            id: id.to_owned(),
+            registration: Registration::new(shared, id, HandlerId::WebRtcServer(key))?,
             sockets,
-            shared: Rc::clone(shared),
         })
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        self.registration.id()
     }
 
     pub(crate) fn handle_request(&mut self, request: &ChannelRequest<'_>) -> Result<()> {
@@ -83,17 +89,11 @@ impl WebRtcServer {
         };
 
         fbs::WebRtcServerDump {
-            id: self.id.clone(),
+            id: self.id().to_owned(),
             udp_sockets: dump_sockets(Protocol::Udp),
             tcp_servers: dump_sockets(Protocol::Tcp),
             web_rtc_transport_ids: Vec::new(),
             local_ice_username_fragments: Vec::new(),
         }
-    }
-}
-
-impl Drop for WebRtcServer {
-    fn drop(&mut self) {
-        self.shared.registrator.unregister_handler(&self.id);
     }
 }

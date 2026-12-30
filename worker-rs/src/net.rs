@@ -2,6 +2,9 @@
 //!
 //! Packets sent and received over TCP are framed as in RFC 4571.
 
+// NOTE: Remove it once Transports use it.
+#![allow(dead_code)]
+
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::TCP_FRAMING_SIZE;
 use crate::rtc::port_manager::Protocol;

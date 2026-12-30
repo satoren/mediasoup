@@ -11,7 +11,7 @@ mod request;
 
 pub(crate) use consumer::{ConsumerSocket, ReadStatus};
 pub(crate) use producer::ChannelSocket;
-pub(crate) use registrator::{ChannelMessageRegistrator, HandlerId};
+pub(crate) use registrator::{ChannelMessageRegistrator, HandlerId, Registration, RouterEntity};
 pub(crate) use request::ChannelRequest;
 
 /// Maximum length of a message, including the 4 bytes of its size prefix.
