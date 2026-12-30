@@ -81,7 +81,7 @@ mod tests {
 
     const INITIAL_RTO_US: i64 = 200_000;
     const MIN_RTO_US: i64 = 120_000;
-    const MAX_RTO_US: i64 = 400_000;
+    const MAX_RTO_US: i64 = 800_000;
     const MAX_RTT_US: i64 = 8_000_000;
 
     fn new_with_variance(min_rtt_variance_us: i64) -> RetransmissionTimeout {
@@ -172,5 +172,47 @@ mod tests {
 
         assert_eq!(rto_us(160_000), 124_000 + 4 * 20_000);
         assert_eq!(rto_us(320_000), 124_000 + 4 * 40_000);
+    }
+
+    #[test]
+    fn sequences() {
+        for (rtts, expected) in [
+            // Stable.
+            (
+                &[124, 128, 123, 125, 127][..],
+                &[372_000, 314_500, 268_313, 234_398, 234_724][..],
+            ),
+            // Unstable, that stabilizes after a while.
+            (
+                &[
+                    124, 402, 728, 89, 126, 124, 122, 123, 124, 122, 124, 124, 124, 124,
+                ],
+                &[
+                    372_000, 622_750, 800_000, 800_000, 800_000, 800_000, 709_247, 630_287,
+                    561_742, 504_830, 453_768, 409_954, 372_264, 339_772,
+                ],
+            ),
+        ] {
+            let mut rto = new_with_variance(220_000);
+            let rtos = rtts
+                .iter()
+                .map(|rtt_ms| observe(&mut rto, &[*rtt_ms]))
+                .collect::<Vec<_>>();
+
+            assert_eq!(rtos, expected);
+        }
+
+        for (variance_us, expected) in [(220_000, 234_000), (120_000, 184_000), (320_000, 284_000)]
+        {
+            let mut rto = new_with_variance(variance_us);
+
+            assert_eq!(observe(&mut rto, &[124; 1000]), expected);
+        }
+
+        // RTTs below a millisecond are not rounded.
+        let mut rto = new_with_variance(220_000);
+
+        rto.observe_rtt_us(500);
+        assert_eq!((rto.rto_us(), rto.srtt_us()), (MIN_RTO_US, 500));
     }
 }

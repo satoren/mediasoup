@@ -971,4 +971,102 @@ mod tests {
         assert_eq!(test.queue.stream_buffered_amount_low_threshold(1), 7);
         assert_eq!(test.queue.stream_buffered_amount_low_threshold(2), 10);
     }
+
+    #[test]
+    fn message_ids_are_never_reset() {
+        let mut test = Test::new();
+
+        for expected in [(0, 0), (1, 1), (2, 0)] {
+            test.add(1, PPID, 50);
+
+            let data_to_send = test.produce(100).unwrap();
+
+            assert_eq!(
+                (data_to_send.outgoing_message_id, data_to_send.data.ssn),
+                expected
+            );
+
+            if expected.0 == 1 {
+                test.prepare_reset(1);
+                assert_eq!(test.queue.begin_reset_streams(), [1]);
+                test.queue.commit_reset_streams();
+            }
+        }
+    }
+
+    #[test]
+    fn messages_added_while_sending_other() {
+        let mut test = Test::new();
+
+        test.add(5, PPID, 1);
+        assert_eq!(test.produce(100).unwrap().data.stream_id, 5);
+        test.add(1, PPID, 200);
+        assert_eq!(test.produce(100).unwrap().data.stream_id, 1);
+        test.add(6, PPID, 1);
+        assert_eq!(test.produce_all(100), [(1, PPID, 100), (6, PPID, 1)]);
+    }
+
+    #[test]
+    fn priorities() {
+        let mut test = Test::new();
+
+        assert_eq!(test.queue.stream_priority(1), 256);
+        test.queue.enable_message_interleaving(true);
+
+        for (stream_id, priority, len) in [(1, 10, 40), (2, 20, 20), (3, 30, 10)] {
+            test.queue.set_stream_priority(stream_id, priority);
+            assert_eq!(test.queue.stream_priority(stream_id), priority);
+            test.add(stream_id, PPID, len);
+        }
+
+        let stream_ids = test
+            .produce_all(10)
+            .into_iter()
+            .map(|(stream_id, ..)| stream_id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(stream_ids, [3, 2, 2, 1, 1, 1, 1]);
+    }
+
+    /// Nothing is reported while the buffered amount remains below the threshold.
+    #[test]
+    fn buffered_amount_always_low() {
+        let mut test = Test::with_low_thresholds(1000, 500);
+
+        for len in [10, 20, 499] {
+            test.add(1, PPID, len);
+            assert_eq!(test.queue.stream_buffered_amount(1), len);
+            assert_eq!(test.produce_all(1000), [(1, PPID, len)]);
+        }
+        assert_eq!(test.take_events(), []);
+
+        test.add(1, PPID, 500);
+        test.add(1, PPID, 1);
+        assert_eq!(test.take_events(), []);
+        test.produce(100);
+        assert_eq!(
+            test.take_events(),
+            [AssociationEvent::TotalBufferedAmountLow]
+        );
+    }
+
+    #[test]
+    fn thresholds_changed_many_times() {
+        let mut test = Test::new();
+
+        test.add(1, PPID, 100);
+
+        for (bytes, is_low) in [
+            (50, false),
+            (99, false),
+            (100, true),
+            (50, false),
+            (150, true),
+            (0, false),
+        ] {
+            test.queue
+                .set_stream_buffered_amount_low_threshold(1, bytes, &mut test.events);
+            assert_eq!(!test.take_events().is_empty(), is_low, "{bytes}");
+        }
+    }
 }
