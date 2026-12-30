@@ -420,4 +420,135 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn reports_are_split() {
+        /// Number of Sender Reports, of report blocks of each Receiver Report and of SDES chunks,
+        /// and whether there are a chunk of the transport, a Receiver Reference Time and a DLRR.
+        type Expected = (usize, &'static [usize], usize, bool, bool, bool);
+
+        /// Number of DLRR sub-blocks and of Sender Reports, their CNAME, whether there is also a
+        /// probator, and number of report blocks.
+        type Case = (u32, u32, &'static str, bool, u32, &'static [Expected]);
+
+        const PROBATOR_CNAME: &str = "probator";
+
+        let cases: [Case; 7] = [
+            // The probator goes last.
+            (
+                0,
+                31,
+                "c",
+                true,
+                0,
+                &[
+                    (31, &[], 31, false, false, false),
+                    (1, &[], 1, false, false, false),
+                ],
+            ),
+            (1, 0, "c", true, 0, &[(1, &[], 2, true, false, true)]),
+            (0, 0, "c", false, 32, &[(0, &[31, 1], 1, true, true, false)]),
+            // Its length is what limits it.
+            (
+                0,
+                22,
+                "a-long-stream-cname",
+                false,
+                0,
+                &[
+                    (21, &[], 21, false, false, false),
+                    (1, &[], 1, false, false, false),
+                ],
+            ),
+            // The report block needs the SDES chunk of the transport.
+            (
+                0,
+                31,
+                "c",
+                false,
+                1,
+                &[
+                    (31, &[], 31, false, false, false),
+                    (0, &[1], 1, true, true, false),
+                ],
+            ),
+            // And so does the DLRR.
+            (
+                1,
+                31,
+                "c",
+                false,
+                0,
+                &[
+                    (30, &[], 31, true, false, true),
+                    (1, &[], 1, false, false, false),
+                ],
+            ),
+            (0, 0, "c", false, 0, &[]),
+        ];
+
+        for (num_dlrr, num_senders, cname, with_probator, num_blocks, expected) in cases {
+            let mut builder = builder(num_dlrr);
+
+            builder.own_sdes_chunk = SdesChunk::with_cname(OWN_SSRC, "abcdefghijklmnopqrs");
+
+            for ssrc in 0..num_senders {
+                builder.add_sender_report(sender_report(1000 + ssrc), cname);
+            }
+
+            if with_probator {
+                builder.add_sender_report(sender_report(1234), PROBATOR_CNAME);
+            }
+
+            for ssrc in 0..num_blocks {
+                builder.add_report_block(report_block(ssrc));
+            }
+
+            let reports = builder.build();
+
+            assert_eq!(reports.packets.len(), expected.len());
+
+            for (compound, expected) in reports.packets.iter().zip(expected) {
+                let mut num_senders = 0;
+                let mut blocks = Vec::new();
+                let mut num_chunks = 0;
+                let mut has_own_chunk = false;
+                let mut has_rrt = false;
+                let mut has_dlrr = false;
+
+                for packet in &compound.packets {
+                    match packet {
+                        Packet::SenderReport(_) => num_senders += 1,
+                        Packet::ReceiverReport(report) => blocks.push(report.report_blocks.len()),
+                        Packet::Sdes(sdes) => {
+                            num_chunks = sdes.chunks.len();
+                            has_own_chunk = sdes.chunks[0].ssrc == OWN_SSRC;
+                        }
+                        Packet::Xr(xr) => {
+                            for report in &xr.reports {
+                                match report {
+                                    ExtendedReport::ReceiverReferenceTime(_) => has_rrt = true,
+                                    ExtendedReport::Dlrr(_) => has_dlrr = true,
+                                    _ => panic!("unexpected report"),
+                                }
+                            }
+                        }
+                        _ => panic!("unexpected packet"),
+                    }
+                }
+
+                assert_eq!(
+                    (
+                        num_senders,
+                        &blocks[..],
+                        num_chunks,
+                        has_own_chunk,
+                        has_rrt,
+                        has_dlrr
+                    ),
+                    *expected
+                );
+            }
+        }
+    }
 }

@@ -175,14 +175,45 @@ impl Router {
     }
 
     pub(super) fn close_data_consumer(&mut self, key: DataConsumerKey, now_us: i64) {
-        let Some(consumer) = self.data_consumers.remove(key) else {
-            return;
-        };
+        if let Some(consumer) = self.remove_data_consumer(key) {
+            self.detach_data_consumer(key, &consumer, now_us);
+        }
+    }
+
+    fn remove_data_consumer(&mut self, key: DataConsumerKey) -> Option<DataConsumer> {
+        let consumer = self.data_consumers.remove(key)?;
 
         self.data_producers[consumer.producer]
             .consumers
             .retain(|other| *other != key);
-        self.detach_data_consumer(key, &consumer, now_us);
+
+        Some(consumer)
+    }
+
+    /// Closes the DataConsumers whose streams were reset by the remote side, which did it because it
+    /// closed those data channels, so ours must be reset too.
+    fn close_reset_data_consumers(&mut self, key: TransportKey, stream_ids: &[u16], now_us: i64) {
+        let mut streams_to_reset = Vec::new();
+
+        for stream_id in stream_ids {
+            let consumer_key = self.transports[key]
+                .sctp
+                .as_mut()
+                .and_then(|sctp| sctp.stream_consumers.remove(stream_id));
+
+            if let Some(consumer_key) = consumer_key {
+                self.remove_data_consumer(consumer_key);
+                self.transports[key]
+                    .data_consumers
+                    .retain(|other| *other != consumer_key);
+                streams_to_reset.push(*stream_id);
+            }
+        }
+
+        if let (Some(sctp), false) = (&mut self.transports[key].sctp, streams_to_reset.is_empty()) {
+            // NOTE: All at once, so that they go in the same request.
+            sctp.association.reset_streams(&streams_to_reset, now_us);
+        }
     }
 
     /// Removes a closed DataConsumer from its Transport.
@@ -334,13 +365,13 @@ impl Router {
                 self.pending_work
                     .push_back(Work::FlushSctp(consumer.transport));
 
-                match send_message(
-                    consumer,
-                    transport,
-                    message,
-                    &MessageFilter::default(),
-                    now_us,
-                ) {
+                let status = consumer
+                    .prepare_message(message, &MessageFilter::default())
+                    .map_or(SendMessageStatus::Failed, |message| {
+                        transport.send_message(consumer, message, now_us)
+                    });
+
+                match status {
                     SendMessageStatus::Sent => {
                         let stream = transport.sctp_stream_info(consumer.stream_id());
 
@@ -352,7 +383,8 @@ impl Router {
                     }
                     // NOTE: The other side of the channel checks these texts.
                     SendMessageStatus::SendBufferFull => {
-                        return Err(Error::new(ErrorKind::Generic, "sctpsendbufferfull"));
+                        request.reject(&Error::new(ErrorKind::Generic, "sctpsendbufferfull"));
+                        consumer.sctp_send_buffer_full();
                     }
                     SendMessageStatus::Failed => {
                         return Err(Error::new(ErrorKind::Generic, "message send failed"));
@@ -545,21 +577,8 @@ impl Router {
                 self.receive_sctp_message(key, message, now_us);
             }
             AssociationEvent::InboundStreamsReset(stream_ids) => {
-                if !sctp.association.is_data_channel() {
-                    return;
-                }
-
-                // The remote side closed those data channels. Its DataConsumers reset their streams
-                // when closed.
-                for stream_id in stream_ids {
-                    let consumer = self.transports[key]
-                        .sctp
-                        .as_ref()
-                        .and_then(|sctp| sctp.stream_consumers.get(&stream_id).copied());
-
-                    if let Some(consumer) = consumer {
-                        self.close_data_consumer(consumer, now_us);
-                    }
+                if sctp.association.is_data_channel() {
+                    self.close_reset_data_consumers(key, &stream_ids, now_us);
                 }
             }
             AssociationEvent::StreamBufferedAmountLow(stream_id) => {
@@ -661,15 +680,12 @@ fn send_message(
     message: DataMessage,
     filter: &MessageFilter,
     now_us: i64,
-) -> SendMessageStatus {
+) {
     let Some(message) = consumer.prepare_message(message, filter) else {
-        return SendMessageStatus::Failed;
+        return;
     };
-    let status = transport.send_message(consumer, message, now_us);
 
-    if status == SendMessageStatus::SendBufferFull {
+    if transport.send_message(consumer, message, now_us) == SendMessageStatus::SendBufferFull {
         consumer.sctp_send_buffer_full();
     }
-
-    status
 }

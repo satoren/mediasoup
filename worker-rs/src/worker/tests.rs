@@ -1,0 +1,300 @@
+//! Tests of a whole Worker: requests go through its channel and packets through real sockets.
+
+mod data;
+mod transports;
+mod web_rtc;
+
+use super::*;
+use crate::error::ErrorKind;
+use crate::fbs::channel::{
+    ChannelNotification, ChannelRequest as OwnedRequest, ChannelRequestBody as Request,
+    ChannelRequestErrorType, ChannelRequestResponseBody as Response, ChannelSocketMessage,
+    ChannelSocketMessageBody,
+};
+use crate::fbs::rtc;
+use crate::fbs::rtc::transport_types::{ListenInfo, Protocol};
+use std::fs::File;
+use std::io::Read;
+use std::net::{SocketAddr, UdpSocket};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream as StdUnixStream;
+use std::time::Instant;
+
+use ChannelNotificationBody as Notification;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+type Reply<T> = std::result::Result<T, (ErrorKind, String)>;
+
+/// Something sent by the Worker, in order.
+#[derive(Debug, Clone, PartialEq)]
+enum Sent {
+    /// Reply to a request. The text of the error if it failed.
+    Reply(Option<String>),
+    Notification(String, Notification),
+}
+
+struct Tester {
+    worker: Worker,
+    poll: Poll,
+    channel: StdUnixStream,
+    /// Bytes read from the channel that are not a whole message yet.
+    received: Vec<u8>,
+    sent: Vec<Sent>,
+    last_reply: Option<Reply<Option<Response>>>,
+}
+
+impl Tester {
+    /// It has a Router called 'router'.
+    fn new() -> Self {
+        let (ours, theirs) = StdUnixStream::pair().unwrap();
+        let poll = Poll::new().unwrap();
+
+        ours.set_nonblocking(true).unwrap();
+        theirs.set_nonblocking(true).unwrap();
+
+        let mut this = Self {
+            worker: Worker::new(Rc::new(Shared::new(
+                Rc::new(ChannelSocket::from_pipe(File::from(OwnedFd::from(theirs)))),
+                poll.registry().try_clone().unwrap(),
+                DtlsContext::generate().unwrap(),
+            ))),
+            poll,
+            channel: ours,
+            received: Vec::new(),
+            sent: Vec::new(),
+            last_reply: None,
+        };
+
+        this.create_router("router");
+        this.sent.clear();
+        this
+    }
+
+    fn create_router(&mut self, id: &str) {
+        self.ok(
+            "",
+            Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
+                router_id: id.to_owned(),
+            })),
+        );
+    }
+
+    fn read_channel(&mut self) {
+        loop {
+            let mut chunk = [0; 65536];
+
+            self.worker.shared.channel.flush();
+
+            match self.channel.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(len) => self.received.extend_from_slice(&chunk[..len]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("{error}"),
+            }
+        }
+
+        while let Some(prefix) = self.received.first_chunk::<4>() {
+            let end = 4 + u32::from_le_bytes(*prefix) as usize;
+            let Some(data) = self.received.get(4..end) else {
+                break;
+            };
+            let message = ChannelSocketMessageRef::read_as_root(data)
+                .and_then(ChannelSocketMessage::try_from)
+                .unwrap();
+
+            self.received.drain(..end);
+
+            match message.data {
+                ChannelSocketMessageBody::ChannelRequestResponse(response) => {
+                    let error = response.error.map(|error| {
+                        let kind = match error.type_ {
+                            ChannelRequestErrorType::GenericError => ErrorKind::Generic,
+                            ChannelRequestErrorType::TypeError => ErrorKind::Type,
+                            ChannelRequestErrorType::NotFoundError => ErrorKind::NotFound,
+                        };
+
+                        (kind, error.reason)
+                    });
+
+                    self.sent.push(Sent::Reply(
+                        error.as_ref().map(|(_, reason)| reason.clone()),
+                    ));
+                    assert!(self.last_reply.is_none(), "replied twice");
+                    self.last_reply = Some(error.map_or(Ok(response.body), Err));
+                }
+                ChannelSocketMessageBody::ChannelNotification(notification) => {
+                    self.sent.push(Sent::Notification(
+                        notification.handler_id,
+                        notification.body,
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn send(&mut self, data: ChannelSocketMessageBody) {
+        let message = planus::Builder::new()
+            .finish(ChannelSocketMessage { data }, None)
+            .to_vec();
+
+        self.worker.handle_message(&message);
+        self.read_channel();
+    }
+
+    /// Returns the body of the response, or the error.
+    fn request(&mut self, handler_id: &str, body: Request) -> Reply<Option<Response>> {
+        self.last_reply = None;
+        self.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
+            OwnedRequest {
+                id: 1,
+                handler_id: handler_id.to_owned(),
+                body,
+            },
+        )));
+
+        self.last_reply.take().expect("no reply")
+    }
+
+    fn ok(&mut self, handler_id: &str, body: Request) -> Option<Response> {
+        self.request(handler_id, body).unwrap()
+    }
+
+    fn notify(&mut self, handler_id: &str, body: Notification) {
+        self.send(ChannelSocketMessageBody::ChannelNotification(Box::new(
+            ChannelNotification {
+                handler_id: handler_id.to_owned(),
+                body,
+            },
+        )));
+    }
+
+    /// Everything sent since the last call.
+    fn take_sent(&mut self) -> Vec<Sent> {
+        self.read_channel();
+
+        mem::take(&mut self.sent)
+    }
+
+    /// Same but just the notifications of the given entity.
+    fn take_notifications(&mut self, handler_id: &str) -> Vec<Notification> {
+        self.take_sent()
+            .into_iter()
+            .filter_map(|sent| match sent {
+                Sent::Notification(id, body) if id == handler_id => Some(body),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn step(&mut self) {
+        let mut events = Events::with_capacity(16);
+
+        self.poll
+            .poll(&mut events, Some(Duration::from_millis(1)))
+            .unwrap();
+        self.worker.handle_timeout();
+
+        for event in &events {
+            self.worker.handle_net_event(event);
+        }
+
+        self.read_channel();
+    }
+
+    /// Runs the event loop until the closure, called after each iteration, returns something.
+    fn run_until<R>(&mut self, mut f: impl FnMut(&mut Self) -> Option<R>) -> R {
+        let start = Instant::now();
+
+        loop {
+            if let Some(result) = f(self) {
+                return result;
+            }
+
+            assert!(start.elapsed() < TIMEOUT, "timeout, sent: {:?}", self.sent);
+            self.step();
+        }
+    }
+
+    /// Gives some time to things that must not happen.
+    fn run_for_a_while(&mut self) {
+        for _ in 0..20 {
+            self.step();
+        }
+    }
+
+    fn has_sent(&self, condition: impl Fn(&Notification) -> bool) -> Option<()> {
+        self.sent
+            .iter()
+            .any(|sent| matches!(sent, Sent::Notification(_, body) if condition(body)))
+            .then_some(())
+    }
+
+    fn stats(&mut self, handler_id: &str) -> Vec<rtc::StatsCollectorStatsData> {
+        let request = if handler_id.starts_with("dp") {
+            Request::DataProducerGetStats(Box::default())
+        } else if handler_id.starts_with("dc") {
+            Request::DataConsumerGetStats(Box::default())
+        } else {
+            Request::TransportGetStats(Box::default())
+        };
+
+        match self.ok(handler_id, request) {
+            Some(Response::StatsCollectorGetStatsResponse(response)) => {
+                response.stats.into_iter().map(|stats| stats.data).collect()
+            }
+            other => panic!("not stats: {other:?}"),
+        }
+    }
+
+    fn transport_stats(&mut self, handler_id: &str) -> rtc::TransportStats {
+        match self.stats(handler_id).remove(0) {
+            rtc::StatsCollectorStatsData::TransportStats(stats) => *stats,
+            other => panic!("not transport stats: {other:?}"),
+        }
+    }
+
+    fn router_dump(&mut self) -> rtc::RouterDump {
+        match self.ok("router", Request::RouterDump(Box::default())) {
+            Some(Response::RouterDump(dump)) => *dump,
+            other => panic!("not a dump: {other:?}"),
+        }
+    }
+
+    fn close_transport(&mut self, id: &str) {
+        self.ok(
+            "router",
+            Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
+                transport_id: id.to_owned(),
+            })),
+        );
+    }
+}
+
+fn listen_info(protocol: Protocol) -> ListenInfo {
+    ListenInfo {
+        protocol,
+        ip: "127.0.0.1".to_owned(),
+        ..Default::default()
+    }
+}
+
+/// With SCTP.
+fn transport_options() -> Box<rtc::TransportOptions> {
+    Box::new(rtc::TransportOptions {
+        enable_sctp: true,
+        max_send_message_size: 262_144,
+        max_receive_message_size: 262_144,
+        sctp_send_buffer_size: 262_144,
+        sctp_per_stream_send_queue_limit: 262_144,
+        sctp_max_receiver_window_buffer_size: 1_000_000,
+        ..Default::default()
+    })
+}
+
+fn assert_error<T: std::fmt::Debug>(reply: Reply<T>, kind: ErrorKind, text: &str) {
+    let (error_kind, error_text) = reply.unwrap_err();
+
+    assert_eq!((error_kind, error_text.as_str()), (kind, text));
+}

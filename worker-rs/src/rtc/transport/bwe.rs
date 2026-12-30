@@ -166,12 +166,11 @@ impl Bwe {
         state: TransportState,
         now_us: i64,
     ) {
-        let had_remb = self.recv_supports_remb;
-
         self.recv_supports_transport_cc |= supports_transport_cc;
         self.recv_supports_remb |= supports_remb;
 
-        if !self.may_create_receiver(state, now_us) && !had_remb && self.recv_supports_remb {
+        // It may be the one that brings REMB.
+        if !self.may_create_receiver(state, now_us) && self.recv_supports_remb {
             self.apply_max_incoming_bitrate(false, now_us);
         }
     }
@@ -462,6 +461,7 @@ mod tests {
         assert_eq!(packet.transport_wide_cc01(), Some(0x0203));
     }
 
+<<<<<<< HEAD
     /// Lets a whole burst out. `on_shot` is called before each packet, and also at the end, along with
     /// the current time. Returns the sequence numbers and the time at the end.
     fn run_burst(
@@ -580,5 +580,141 @@ mod tests {
         assert!(timestamps
             .windows(2)
             .all(|pair| pair[1].wrapping_sub(pair[0]) < 1 << 31));
+=======
+    fn new_bwe(options: fbs::TransportOptions) -> Bwe {
+        let data = planus::Builder::new().finish(options, None).to_vec();
+
+        Bwe::new(
+            planus::ReadAsRoot::read_as_root(&data[..]).unwrap(),
+            /* congestion_control_supported */ true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn limits() {
+        const MIN: i64 = ABSOLUTE_MIN_BITRATE;
+        const MAX: i64 = ABSOLUTE_MAX_BITRATE;
+
+        let limits = |bwe: &Bwe| {
+            (
+                bwe.min_outgoing_bitrate,
+                bwe.max_outgoing_bitrate,
+                bwe.initial_available_outgoing_bitrate,
+                bwe.max_incoming_bitrate,
+            )
+        };
+
+        // Given ones in the order of the resulting ones.
+        for (min, max, initial, max_incoming, expected) in [
+            (None, None, None, None, (MIN, MAX, 600_000, MAX)),
+            (Some(0), Some(0), Some(0), Some(0), (MIN, MIN, MIN, MIN)),
+            (
+                Some(u64::MAX),
+                Some(u64::MAX),
+                Some(u64::MAX),
+                Some(u64::MAX),
+                (MAX, MAX, MAX, MAX),
+            ),
+            (
+                Some(500_000),
+                Some(400_000),
+                None,
+                Some(100_000),
+                (500_000, 500_000, 500_000, 100_000),
+            ),
+            (
+                None,
+                Some(300_000),
+                None,
+                None,
+                (MIN, 300_000, 300_000, MAX),
+            ),
+        ] {
+            let bwe = new_bwe(fbs::TransportOptions {
+                min_outgoing_bitrate: min,
+                max_outgoing_bitrate: max,
+                initial_available_outgoing_bitrate: initial,
+                max_incoming_bitrate: max_incoming,
+                ..Default::default()
+            });
+
+            assert_eq!(limits(&bwe), expected);
+        }
+
+        // Unlike above, 0 removes the limit.
+        let mut bwe = new_bwe(fbs::TransportOptions::default());
+
+        bwe.set_max_outgoing_bitrate(1, 0);
+        bwe.set_max_incoming_bitrate(1, 0);
+        assert_eq!(limits(&bwe), (MIN, MIN, MIN, MIN));
+        bwe.set_max_outgoing_bitrate(0, 0);
+        bwe.set_max_incoming_bitrate(0, 0);
+        assert_eq!(limits(&bwe), (MIN, MAX, MIN, MAX));
+        bwe.set_min_outgoing_bitrate(700_000, 0);
+        assert_eq!(limits(&bwe), (700_000, MAX, 700_000, MAX));
+        // The maximum is raised up to the minimum.
+        bwe.set_max_outgoing_bitrate(200_000, 0);
+        assert_eq!(limits(&bwe), (700_000, 700_000, 700_000, MAX));
+        bwe.set_min_outgoing_bitrate(0, 0);
+        assert_eq!(limits(&bwe), (MIN, 700_000, 700_000, MAX));
+    }
+
+    #[test]
+    fn controllers_are_created_when_needed() {
+        let connected = TransportState {
+            connected: true,
+            has_consumers: true,
+            packet_overhead: 50,
+            rtcp_ssrc: 1,
+        };
+        let disconnected = TransportState {
+            connected: false,
+            ..connected
+        };
+        let without_consumers = TransportState {
+            has_consumers: false,
+            ..connected
+        };
+        let enabled = || {
+            new_bwe(fbs::TransportOptions {
+                enable_bwe: true,
+                max_incoming_bitrate: Some(100_000),
+                ..Default::default()
+            })
+        };
+        let mut disabled = new_bwe(fbs::TransportOptions {
+            enable_bwe: false,
+            ..Default::default()
+        });
+
+        disabled.producer_added(true, true, connected, 0);
+        disabled.may_create_or_update_sender(connected, 0);
+        assert!(disabled.sender.is_none() && disabled.receiver.is_none());
+
+        let mut bwe = enabled();
+
+        bwe.producer_added(false, false, connected, 0);
+        bwe.producer_added(true, false, disconnected, 0);
+        bwe.may_create_or_update_sender(disconnected, 0);
+        bwe.may_create_or_update_sender(without_consumers, 0);
+        assert!(bwe.sender.is_none() && bwe.receiver.is_none());
+        assert!(bwe.may_create_receiver(connected, 0));
+        assert!(!bwe.may_create_receiver(connected, 0));
+        bwe.may_create_or_update_sender(connected, 0);
+        assert!(bwe.sender.is_some());
+
+        // The limit is told by each Producer once there is REMB.
+        let mut num_packets = |supports_remb, now_us| {
+            bwe.producer_added(false, supports_remb, connected, now_us);
+            let receiver = bwe.receiver.as_mut().unwrap();
+
+            std::iter::from_fn(|| receiver.poll_event()).count()
+        };
+
+        assert_eq!(num_packets(false, 1_000_000), 0);
+        assert_eq!(num_packets(true, 2_000_000), 1);
+        assert_eq!(num_packets(false, 3_000_000), 1);
+>>>>>>> audit/net
     }
 }

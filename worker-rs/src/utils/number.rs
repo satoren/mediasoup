@@ -108,4 +108,33 @@ mod tests {
         assert_eq!(reverse_diff(0, 0, 123), 0);
         assert_eq!(reverse_diff(122, 0, 123), 122);
     }
+
+    #[test]
+    fn comparison_in_all_types() {
+        macro_rules! check {
+            ($($type:ty),+) => {$(
+                let half = <$type>::MAX / 2;
+
+                assert!((half - 1).is_higher_than(<$type>::MAX));
+                assert!(<$type>::MAX.is_higher_than(half + 1));
+                assert!((0 as $type).is_higher_than_n::<4>(14));
+                assert!(!(0 as $type).is_higher_than_n::<6>(64));
+                assert!(!(0 as $type).is_lower_than_n::<7>(128));
+                assert!((15 as $type).is_lower_than_n::<3>(2));
+                assert!((3 as $type).is_lower_than_n::<2>(1));
+            )+};
+        }
+
+        check!(u8, u16, u32, u64);
+
+        // It depends on the length of the field, whose bits beyond it are ignored.
+        for (higher, lower, in_16_bits, in_15_bits, in_14_bits) in [
+            (20000u16, 5, true, false, true),
+            (10000, 5, true, true, false),
+        ] {
+            assert_eq!(u16::is_higher_than(higher, lower), in_16_bits);
+            assert_eq!(higher.is_higher_than_n::<15>(lower), in_15_bits);
+            assert_eq!(higher.is_higher_than_n::<14>(lower), in_14_bits);
+        }
+    }
 }

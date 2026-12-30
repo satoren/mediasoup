@@ -147,17 +147,39 @@ mod tests {
         assert_eq!(crc32(&[]), 0);
         assert_eq!(crc32(&[0]), 0xD202_EF8D);
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(
+            crc32(&[
+                0xFF, 0x00, 0xAB, 0xCD, 0x12, 0x39, 0x54, 0xBB, 0xDD, 0xEE, 0x01, 0x01, 0x01, 0x01,
+                0x88, 0x88, 0xAA
+            ]),
+            0xEEE3_1378
+        );
     }
 
     #[test]
     fn crc32c_values() {
         let incrementing: Vec<u8> = (0..32).collect();
+        let decrementing: Vec<u8> = (0..32).rev().collect();
 
         assert_eq!(crc32c(&[]), 0);
         assert_eq!(crc32c(&[0]), 0x5153_7D52);
         assert_eq!(crc32c(&[0; 32]), 0xAA36_918A);
         assert_eq!(crc32c(&[0xFF; 32]), 0x43AB_A862);
         assert_eq!(crc32c(&incrementing), 0x4E79_DD46);
+        assert_eq!(crc32c(&decrementing), 0x5CDB_3F11);
+        assert_eq!(crc32c(&[0; 4]), 0xC74B_6748);
+        assert_eq!(crc32c(&[1, 2, 3, 4]), 0xF48C_3029);
+        assert_eq!(crc32c(&[1, 2, 3, 4, 5, 6, 7, 8]), 0x811F_8946);
+        // SCSI read command of RFC 3720.
+        assert_eq!(
+            crc32c(&[
+                0x01, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x14,
+                0x00, 0x00, 0x00, 0x18, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+            ]),
+            0x563A_96D9
+        );
     }
 
     #[test]
@@ -194,5 +216,27 @@ mod tests {
         assert_eq!(seen, [true; 5]);
         assert_eq!(random_index(1), 0);
         assert!(random_index(u32::MAX) < u32::MAX);
+    }
+
+    #[test]
+    fn crcs_match_a_reference_that_goes_byte_by_byte() {
+        let reference = |polynomial: u32, data: &[u8]| {
+            !data.iter().fold(!0, |crc, byte| {
+                (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                    (crc >> 1) ^ (polynomial * (crc & 1))
+                })
+            })
+        };
+        let data = random_bytes::<300>();
+
+        for offset in 0..8 {
+            for end in offset..data.len() {
+                let data = &data[offset..end];
+
+                assert_eq!(crc32(data), reference(0xEDB8_8320, data));
+                // NOTE: It is in network byte order as SCTP wants it.
+                assert_eq!(crc32c(data).swap_bytes(), reference(0x82F6_3B78, data));
+            }
+        }
     }
 }

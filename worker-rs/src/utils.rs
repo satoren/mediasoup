@@ -1,5 +1,6 @@
 //! Common utilities.
 
+pub(crate) mod base64;
 pub(crate) mod bits;
 pub(crate) mod bytes;
 pub(crate) mod crypto;

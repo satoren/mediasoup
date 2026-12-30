@@ -329,4 +329,30 @@ mod tests {
         PortManager::bind(Protocol::Udp, ip, port, SocketFlags::default()).unwrap_err();
         PortManager::bind(Protocol::Udp, ip, port, flags).unwrap();
     }
+
+    #[test]
+    fn port_ranges_are_told_apart() {
+        let key = |protocol, ip: &str, min_port, max_port| PortRangeKey {
+            protocol,
+            ip: ip.parse().unwrap(),
+            min_port,
+            max_port,
+        };
+        let keys = [
+            key(Protocol::Udp, "192.168.1.0", 40000, 40099),
+            key(Protocol::Udp, "192.168.1.1", 40000, 40099),
+            key(Protocol::Udp, "192.168.1.2", 40000, 40099),
+            key(Protocol::Udp, "192.168.1.3", 40000, 40099),
+            key(Protocol::Tcp, "192.168.1.3", 40000, 40099),
+            key(Protocol::Udp, "192.168.1.3", 40000, 40100),
+            key(Protocol::Udp, "192.168.1.3", 40001, 40099),
+            key(Protocol::Udp, "::1", 40000, 40099),
+            key(Protocol::Udp, "::1:0:0", 40000, 40099),
+            key(Protocol::Udp, "0.0.0.0", 40000, 40099),
+            key(Protocol::Udp, "::", 40000, 40099),
+        ];
+        let ranges: HashMap<_, _> = keys.iter().chain(&keys).map(|key| (*key, ())).collect();
+
+        assert_eq!(ranges.len(), keys.len());
+    }
 }

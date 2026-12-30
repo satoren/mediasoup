@@ -46,7 +46,11 @@ impl ListenInfo {
             },
             send_buffer_size: info.send_buffer_size()?,
             recv_buffer_size: info.recv_buffer_size()?,
-            announced_address: info.announced_address()?.map(str::to_owned),
+            // As in C++, an empty one is the same as none.
+            announced_address: info
+                .announced_address()?
+                .filter(|address| !address.is_empty())
+                .map(str::to_owned),
             expose_internal_ip: info.expose_internal_ip()?,
             tcp_validation_timeout_ms: info.tcp_validation_timeout_ms()?,
         })

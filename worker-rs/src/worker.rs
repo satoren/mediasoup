@@ -25,6 +25,9 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::{io, mem, process};
 
+#[cfg(test)]
+mod tests;
+
 const MS_CLASS: &str = "Worker";
 
 const CHANNEL_CONSUMER_TOKEN: Token = Token(0);

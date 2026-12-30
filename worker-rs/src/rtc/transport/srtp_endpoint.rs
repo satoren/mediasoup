@@ -7,7 +7,7 @@ use crate::logger::ms_warn_tag;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
-use crate::utils::crypto;
+use crate::utils::{base64, crypto};
 use base64ct::{Base64, Encoding};
 
 const MS_CLASS: &str = "RTC::Transport";
@@ -47,8 +47,7 @@ impl SrtpEndpoint {
         } else {
             random_key(crypto_suite)
         };
-        let remote_key = Base64::decode_vec(remote.key_base64()?)
-            .map_err(|_| ms_new_type_error!(FUNC, "invalid SRTP key encoding"))?;
+        let remote_key = base64::decode(remote.key_base64()?)?;
 
         if remote_key.len() != key_len(crypto_suite) {
             return Err(ms_new_type_error!(FUNC, "invalid decoded SRTP key length"));
