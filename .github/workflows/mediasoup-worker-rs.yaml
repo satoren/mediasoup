@@ -1,0 +1,116 @@
+name: mediasoup-worker-rs
+
+on:
+  push:
+    branches: [v3]
+    paths: &paths
+      - 'worker-rs/**'
+      - '!worker-rs/**/*.md'
+      - 'worker/fbs/**'
+      - 'node/**'
+      - 'rust/**'
+      - '!rust/CHANGELOG.md'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'npm-scripts.mjs'
+      - '.github/workflows/mediasoup-worker-rs.yaml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  # Cancel a currently running workflow from the same PR, branch or tag when a
+  # new workflow is triggered.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # See the comments in mediasoup-node.yaml.
+  no-ci-badge-guard:
+    if: ${{ contains(github.event.head_commit.message, '[no-ci]') }}
+    runs-on: ubuntu-26.04
+    steps:
+      - run: 'true'
+
+  ci:
+    if: ${{ !contains(github.event.head_commit.message, '[no-ci]') }}
+    strategy:
+      # Here we want to see all errors, not just the first one.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, macos-15, macos-26]
+
+    runs-on: ${{ matrix.os }}
+
+    timeout-minutes: 60
+
+    env:
+      MEDIASOUP_LOCAL_DEV: 'true'
+      # Makes the Node library use this worker, and avoids building the C++ one
+      # during `npm ci`.
+      MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/target/debug/mediasoup-worker
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Configure cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.npm
+          key: ${{ matrix.os }}-worker-rs-${{ hashFiles('**/Cargo.lock', '**/package-lock.json') }}
+          restore-keys: |
+            ${{ matrix.os }}-worker-rs-
+
+      - name: cargo fmt -p mediasoup-worker -- --check
+        run: cargo fmt -p mediasoup-worker -- --check
+
+      - name: cargo clippy -p mediasoup-worker --all-targets -- -D warnings
+        run: cargo clippy -p mediasoup-worker --all-targets -- -D warnings
+
+      - name: cargo test -p mediasoup-worker
+        run: cargo test -p mediasoup-worker
+
+      - name: cargo build -p mediasoup-worker
+        run: cargo build -p mediasoup-worker
+
+      # NOTE: This worker just supports ECDSA certificates, while the ones used by
+      # the tests of both libraries are RSA.
+      - name: Replace the DTLS certificates of the tests
+        run: |
+          set -euo pipefail
+          openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out key.pem
+          openssl req -new -x509 -key key.pem -out cert.pem -days 30 -subj '/CN=mediasoup'
+          for dir in node/src/test/data rust/tests/integration/data; do
+            cp cert.pem "${dir}/dtls-cert.pem"
+            cp key.pem "${dir}/dtls-key.pem"
+          done
+
+      - name: npm ci --foreground-scripts
+        run: npm ci --foreground-scripts
+
+      - name: npm run test:node
+        run: npm run test:node
+
+      - name: Make the Rust library use this worker
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's|\[dependencies.mediasoup-sys\]\npath = "../worker"\nversion = "[^"]*"|[dependencies.mediasoup-sys]\npackage = "mediasoup-worker"\npath = "../worker-rs"|' rust/Cargo.toml
+          grep -q 'package = "mediasoup-worker"' rust/Cargo.toml
+
+      - name: cargo test -p mediasoup
+        run: cargo test -p mediasoup --verbose
