@@ -2,6 +2,7 @@
 
 pub(crate) mod aimd_rate_control;
 pub(crate) mod alr_detector;
+pub(crate) mod bitrate_allocator;
 pub(crate) mod bitrate_prober;
 pub(crate) mod delay_based_bwe;
 pub(crate) mod feedback_adapter;
