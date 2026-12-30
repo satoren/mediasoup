@@ -146,6 +146,14 @@ mod tests {
             (0, 2.0, 0),
             (BITRATE_INFINITE, 2.0, BITRATE_INFINITE),
             (BITRATE_INFINITE, 1.0, BITRATE_INFINITE),
+            (BITRATE_INFINITE / 2, 4.0, BITRATE_INFINITE),
+            (600_000, 1.02, 612_000),
+            (600_000, 0.95, 570_000),
+            (600_000, 1.0, 600_000),
+            // Rounded to the nearest.
+            (3, 0.4, 1),
+            (3, 0.5, 2),
+            (7, 0.5, 4),
         ] {
             assert_eq!(apply_bitrate_factor(bitrate, factor), expected);
         }

@@ -1186,6 +1186,12 @@ mod tests {
         assert_eq!(simulation.wait(1000), []);
         assert_eq!(simulation.wait(1000).len(), 1);
 
+        let mut simulation = Simulation::started(skip(with_capacity(2000), 0.9));
+
+        simulation.set_capacity(2 * MAX);
+        assert_eq!(simulation.estimate(MAX), []);
+        assert_eq!(simulation.wait(10_000), []);
+
         let mut simulation = Simulation::started(skip(periodic(), 0.9));
 
         assert_eq!(simulation.estimate(MAX), []);

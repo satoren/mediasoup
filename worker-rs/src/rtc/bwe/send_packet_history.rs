@@ -163,6 +163,15 @@ mod tests {
         history.add_packet(1000, None, NOW_US + 60_001_000);
         assert_eq!(history.retrieve_packet(0, true), None);
         assert!(history.retrieve_packet(1, true).is_some());
+
+        // Their age is the one since they were added, not since they were sent.
+        let mut history = SendPacketHistory::default();
+
+        history.add_packet(1000, None, NOW_US);
+        history.process_sent_packet(0, NOW_US + 60_000_000);
+        assert!(history.retrieve_packet(0, false).is_some());
+        history.add_packet(1000, None, NOW_US + 60_001_000);
+        assert_eq!(history.retrieve_packet(0, false), None);
     }
 
     #[test]

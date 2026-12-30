@@ -380,4 +380,22 @@ mod tests {
         prober.on_incoming_packet(PACKET_SIZE);
         assert!(!prober.is_probing());
     }
+
+    #[test]
+    fn new_burst_after_the_previous_one() {
+        let mut prober = without_min_packet_size();
+        let config = |id, at_us| ProbeClusterConfig {
+            at_us,
+            target_probe_count: 1,
+            ..config(id, 300_000)
+        };
+
+        prober.create_probe_cluster(&config(1, NOW_US));
+        assert!(prober.is_probing());
+        // Those of 15 ms.
+        prober.probe_sent(563, NOW_US + 1000);
+        assert!(!prober.is_probing());
+        prober.create_probe_cluster(&config(2, NOW_US + 100_000));
+        assert!(prober.is_probing());
+    }
 }

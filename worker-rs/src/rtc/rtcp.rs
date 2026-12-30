@@ -562,8 +562,37 @@ mod tests {
     }
 
     #[test]
+    fn padding_is_removed() {
+        let mut count = 0;
+
+        for packet in all_packets().packets {
+            let data = packet.to_vec();
+
+            // It already has it.
+            if data[0] & 0x20 != 0 {
+                continue;
+            }
+
+            for padding in [4, 8] {
+                let len = data.len();
+                let mut data = data.clone();
+
+                data.resize(len + padding, 0);
+                *data.last_mut().unwrap() = padding as u8;
+                data[0] |= 0x20;
+                bytes::set_u16(&mut data, 2, ((len + padding) / 4 - 1) as u16);
+                assert_eq!(Packet::parse(&data), Some((packet.clone(), data.len())));
+            }
+
+            count += 1;
+        }
+
+        assert!(count >= 9);
+    }
+
+    #[test]
     fn malformed_packets() {
-        let cases: [&[u8]; 12] = [
+        let cases: [&[u8]; 15] = [
             &[],
             // Valid packet followed by a BYE whose SSRCs do not fit.
             &[0x85, 222, 0, 1, 1, 2, 3, 4, 0x82, BYE, 0, 1, 0, 0, 4, 87],
@@ -583,6 +612,13 @@ mod tests {
             &[0xA0, BYE, 0, 0],
             // Feedback without SSRCs.
             &[0x82, RTPFB, 0, 1, 0, 0, 0, 0],
+            // What remains without padding is not a multiple of 4 bytes.
+            &[
+                0xA1, RTPFB, 0, 4, 0, 0, 4, 87, 0, 0, 8, 0xAE, 3, 0xE8, 0, 0, 0x11, 0x22, 0, 2,
+            ],
+            &[0xA0, XR, 0, 3, 0, 0, 0, 1, 42, 0, 0, 0, 0x11, 0x22, 0, 2],
+            // The padding is part of the block.
+            &[0xA0, XR, 0, 3, 0, 0, 0, 1, 42, 0, 0, 1, 0, 0, 0, 4],
         ];
 
         for data in cases {

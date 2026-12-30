@@ -714,4 +714,45 @@ mod tests {
 
         assert!(estimator.probes.len() <= MAX_PENDING_PROBE_PACKETS);
     }
+
+    /// The send time does not change for a while, which makes a group so big that rounding errors break
+    /// the covariance matrix of the overuse estimator.
+    #[test]
+    fn huge_groups() {
+        for extra in 0..20 {
+            let mut estimator = RemoteBitrateEstimatorAbsSendTime::default();
+            let mut now_us = 100_000_000;
+            let mut receive = |count: i64, send_step: u32, step_us: i64, send_time: &mut u32| {
+                for _ in 0..count {
+                    estimator.receive_packet(1, *send_time, 1200, now_us, now_us);
+                    *send_time = send_time.wrapping_add(send_step) & 0xFF_FFFF;
+                    now_us += step_us;
+                }
+
+                estimator.latest_estimate()
+            };
+            let mut send_time = 0;
+            let step = abs_send_time(1, 100);
+
+            receive(200, step, 10_000, &mut send_time);
+            receive(58_000 + extra * 7, 0, 96, &mut send_time);
+            assert!(receive(1000, step, 10_000, &mut send_time).is_some());
+        }
+    }
+
+    #[test]
+    fn pending_probes_are_bounded() {
+        let mut estimator = RemoteBitrateEstimatorAbsSendTime::default();
+
+        // Too close to be measured, so they are a single useless cluster.
+        for idx in 0..20_000i64 {
+            let now_us = idx * 200;
+
+            estimator.receive_packet(1, abs_send_time(idx, 5000), 1200, now_us, now_us);
+            assert!(estimator.probes.len() <= MAX_PENDING_PROBE_PACKETS);
+        }
+
+        // The oldest one is discarded once the bound is reached.
+        assert_eq!(estimator.probes.len(), MAX_PENDING_PROBE_PACKETS - 1);
+    }
 }
