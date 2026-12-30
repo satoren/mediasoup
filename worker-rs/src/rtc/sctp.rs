@@ -1,6 +1,6 @@
 //! SCTP over DTLS or UDP (RFC 9260, RFC 3758, RFC 6525, RFC 8260 and RFC 9653).
 //!
-//! It is modelled on dcSCTP, as the C++ implementation is. An `Association` does not perform any
+//! It is modelled on dcSCTP, as the C++ implementation is. An [`Association`] does not perform any
 //! I/O nor read the clock:
 //!
 //! - `Association::new(SctpOptions, is_data_channel)`.
@@ -25,6 +25,7 @@
 //! association, including `close()`. There are no more events after `Closed` or `Failed` except
 //! errors, and the association cannot be used again.
 
+mod association;
 mod options;
 mod packet;
 mod rx;
@@ -35,6 +36,7 @@ mod types;
 // NOTE: Remove it once Transports use them.
 #[allow(unused_imports)]
 pub(crate) use {
+    association::Association,
     options::{SctpOptions, SendMessageOptions},
     packet::is_sctp,
     types::{
