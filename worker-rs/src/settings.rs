@@ -111,6 +111,12 @@ pub(crate) fn has_debug_tag(tag: LogTag) -> bool {
     log_level() == LogLevel::Debug && LOG_TAGS_MASK.get() & tag.bit() != 0
 }
 
+// NOTE: Remove it once `ms_warn_tag!()` is used.
+#[allow(dead_code)]
+pub(crate) fn has_warn_tag(tag: LogTag) -> bool {
+    log_level() >= LogLevel::Warn && LOG_TAGS_MASK.get() & tag.bit() != 0
+}
+
 pub(crate) fn rtc_port_range() -> (u16, u16) {
     CONFIGURATION.with_borrow(|config| (config.rtc_min_port, config.rtc_max_port))
 }

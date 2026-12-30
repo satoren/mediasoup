@@ -33,6 +33,16 @@ macro_rules! ms_debug_tag {
     };
 }
 
+// NOTE: Remove it once it is used.
+#[allow(unused_macros)]
+macro_rules! ms_warn_tag {
+    ($tag:ident, $func:expr, $($arg:tt)+) => {
+        if $crate::settings::has_warn_tag($crate::settings::LogTag::$tag) {
+            $crate::logger::send(format!("W{}::{}() | {}", MS_CLASS, $func, format_args!($($arg)+)));
+        }
+    };
+}
+
 macro_rules! ms_error {
     ($func:expr, $($arg:tt)+) => {
         if $crate::settings::log_level() >= $crate::settings::LogLevel::Error {
@@ -49,4 +59,5 @@ macro_rules! ms_error_std {
     };
 }
 
-pub(crate) use {ms_debug_tag, ms_error, ms_error_std};
+#[allow(unused_imports)]
+pub(crate) use {ms_debug_tag, ms_error, ms_error_std, ms_warn_tag};
