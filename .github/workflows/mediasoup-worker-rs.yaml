@@ -103,8 +103,11 @@ jobs:
       - name: npm ci --foreground-scripts
         run: npm ci --foreground-scripts
 
+      # NOTE: Jest needs the flag to load the dependencies that are ES modules.
       - name: npm run test:node
         run: npm run test:node
+        env:
+          NODE_OPTIONS: '--experimental-vm-modules'
 
       - name: Make the Rust library use this worker
         run: |
