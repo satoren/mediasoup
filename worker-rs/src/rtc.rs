@@ -5,6 +5,7 @@
 
 pub(crate) mod bwe;
 pub(crate) mod consts;
+pub(crate) mod consumer_types;
 pub(crate) mod dtls;
 pub(crate) mod ice;
 pub(crate) mod key_frame_request_manager;

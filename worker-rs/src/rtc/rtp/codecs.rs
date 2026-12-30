@@ -1,0 +1,567 @@
+//! Payload descriptors of the codecs, which tell key frames and layers, filter the layers that a
+//! Consumer does not want and rewrite what makes its stream continuous.
+//!
+//! - The Producer calls [`process_rtp_packet()`] for every received packet and stores the returned
+//!   [`PayloadDescriptorHandlers`] with it.
+//! - Every Consumer calls [`PayloadDescriptorHandlers::process()`] with its own [`EncodingContext`],
+//!   sends the packet, and calls [`PayloadDescriptorHandlers::restore()`] so that the next Consumer
+//!   gets the packet as received.
+//! - To retransmit it, the Consumer calls [`PayloadDescriptorHandlers::encode()`] with the [`Encoder`]
+//!   that `process()` gave.
+
+pub(crate) mod av1;
+pub(crate) mod dependency_descriptor;
+pub(crate) mod dependency_descriptor_payload_descriptor;
+pub(crate) mod encoding_context;
+pub(crate) mod h264;
+pub(crate) mod opus;
+pub(crate) mod picture_id_unwrapper;
+pub(crate) mod vp8;
+pub(crate) mod vp9;
+
+// NOTE: Remove the attribute once it is used.
+#[allow(unused_imports)]
+pub(crate) use encoding_context::{EncodingContext, EncodingContextParams};
+
+use dependency_descriptor::DependencyDescriptor;
+use dependency_descriptor_payload_descriptor::DependencyDescriptorPayloadDescriptor;
+use picture_id_unwrapper::PictureIdUnwrapper;
+
+/// What the codecs need from a RTP packet.
+pub(crate) trait PacketPayload {
+    /// Payload without padding.
+    fn payload(&self) -> &[u8];
+
+    fn payload_mut(&mut self) -> &mut [u8];
+
+    /// Makes room for `delta` bytes (or removes `-delta`) at the given offset of the payload, which
+    /// removes any padding. It returns `false` and does nothing if there is no space.
+    fn shift_payload(&mut self, offset: usize, delta: i32) -> bool;
+
+    /// Value of the Dependency Descriptor RTP header extension. `None` if the packet does not carry it.
+    fn dependency_descriptor(&self) -> Option<&[u8]>;
+
+    /// Replaces the value above, taking the padding that follows it if needed. It returns `false` and
+    /// does nothing if there is no space.
+    fn update_dependency_descriptor(&mut self, data: &[u8]) -> bool;
+}
+
+/// Codecs with a known payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodecKind {
+    /// Also multiopus.
+    Opus,
+    Vp8,
+    Vp9,
+    H264,
+    Av1,
+}
+
+impl CodecKind {
+    /// Whether key frames can be told apart, and hence streams of this codec can be switched.
+    pub(crate) fn can_be_key_frame(self) -> bool {
+        self != Self::Opus
+    }
+
+    /// Whether the codec can be used with simulcast and SVC. Any codec can be used otherwise.
+    pub(crate) fn supports_layers(self) -> bool {
+        self != Self::Opus
+    }
+
+    /// Bits that the codec numbers its frames with.
+    ///
+    /// H264 and AV1 do not number them, so they are the ones of the Dependency Descriptor. Opus frame
+    /// ids are never used.
+    fn frame_id_length(self) -> u32 {
+        match self {
+            Self::Vp8 | Self::Vp9 => 15,
+            Self::Opus | Self::H264 | Self::Av1 => dependency_descriptor::FRAME_ID_LENGTH,
+        }
+    }
+}
+
+/// State needed to parse the packets of a received stream.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ParsingContext {
+    pub(crate) dependency_descriptor: dependency_descriptor::Context,
+    pub(crate) picture_id_unwrapper: PictureIdUnwrapper,
+}
+
+/// How the payload of a packet was rewritten for a Consumer, so that its retransmissions are rewritten
+/// the very same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Encoder {
+    /// Which of the handlers of the packet made this encoder.
+    prefer_dependency_descriptor: bool,
+    data: EncodingData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EncodingData {
+    Vp8 {
+        picture_id: u16,
+        tl0_picture_index: u8,
+    },
+    DependencyDescriptor(dependency_descriptor::RewriteParams),
+}
+
+/// Result of processing a packet that must be sent.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Processed {
+    /// The marker bit must be set, no matter how it was received.
+    pub(crate) marker: bool,
+    /// `None` if the payload was not rewritten.
+    pub(crate) encoder: Option<Encoder>,
+}
+
+/// It is cheap to clone.
+#[derive(Debug, Clone)]
+pub(crate) enum PayloadDescriptorHandler {
+    Opus(opus::PayloadDescriptor),
+    Vp8(vp8::PayloadDescriptor),
+    Vp9(vp9::PayloadDescriptor),
+    H264(h264::PayloadDescriptor),
+    Av1(av1::PayloadDescriptor),
+    DependencyDescriptor(DependencyDescriptorPayloadDescriptor),
+}
+
+impl PayloadDescriptorHandler {
+    /// Decides whether the packet is sent, updating the current layers of the context, and rewrites
+    /// it. `None` if it must be dropped.
+    pub(crate) fn process(
+        &self,
+        context: &mut EncodingContext,
+        packet: &mut impl PacketPayload,
+    ) -> Option<Processed> {
+        match self {
+            Self::Opus(descriptor) => descriptor.process(context),
+            Self::Vp8(descriptor) => descriptor.process(context, packet.payload_mut()),
+            Self::Vp9(descriptor) => descriptor.process(context),
+            Self::H264(descriptor) => descriptor.process(context),
+            // Without Dependency Descriptor the layers are unknown, so nothing can be filtered out.
+            Self::Av1(_) => Some(Processed::default()),
+            Self::DependencyDescriptor(descriptor) => descriptor.process(context, packet),
+        }
+    }
+
+    /// Rewrites the packet as `process()` did.
+    pub(crate) fn encode(&self, packet: &mut impl PacketPayload, encoder: &Encoder) {
+        match (self, encoder.data) {
+            (
+                Self::Vp8(descriptor),
+                EncodingData::Vp8 {
+                    picture_id,
+                    tl0_picture_index,
+                },
+            ) => descriptor.encode(packet.payload_mut(), picture_id, tl0_picture_index),
+            (
+                Self::DependencyDescriptor(descriptor),
+                EncodingData::DependencyDescriptor(params),
+            ) => {
+                descriptor.dependency_descriptor().rewrite(&params, packet);
+            }
+            _ => (),
+        }
+    }
+
+    /// Leaves the packet as it was received.
+    pub(crate) fn restore(&self, packet: &mut impl PacketPayload) {
+        match self {
+            Self::Vp8(descriptor) => descriptor.restore(packet.payload_mut()),
+            Self::DependencyDescriptor(descriptor) => {
+                descriptor.dependency_descriptor().restore(packet);
+            }
+            Self::Opus(_) | Self::Vp9(_) | Self::H264(_) | Self::Av1(_) => (),
+        }
+    }
+
+    pub(crate) fn spatial_layer(&self) -> u8 {
+        match self {
+            Self::Vp9(descriptor) => descriptor.spatial_layer(),
+            Self::DependencyDescriptor(descriptor) => {
+                descriptor.dependency_descriptor().spatial_layer
+            }
+            Self::Opus(_) | Self::Vp8(_) | Self::H264(_) | Self::Av1(_) => 0,
+        }
+    }
+
+    pub(crate) fn temporal_layer(&self) -> u8 {
+        match self {
+            Self::Vp8(descriptor) => descriptor.temporal_layer.unwrap_or(0),
+            Self::Vp9(descriptor) => descriptor.temporal_layer(),
+            Self::H264(descriptor) => descriptor.temporal_layer(),
+            Self::DependencyDescriptor(descriptor) => {
+                descriptor.dependency_descriptor().temporal_layer
+            }
+            Self::Opus(_) | Self::Av1(_) => 0,
+        }
+    }
+
+    pub(crate) fn is_key_frame(&self) -> bool {
+        match self {
+            Self::Opus(_) => false,
+            Self::Vp8(descriptor) => descriptor.is_key_frame,
+            Self::Vp9(descriptor) => descriptor.is_key_frame,
+            Self::H264(descriptor) => descriptor.is_key_frame,
+            Self::Av1(descriptor) => descriptor.is_key_frame,
+            Self::DependencyDescriptor(descriptor) => {
+                descriptor.dependency_descriptor().is_key_frame
+            }
+        }
+    }
+
+    /// Bytes that the Dependency Descriptor of the packet may take once rewritten, or 0 if it is never
+    /// rewritten.
+    pub(crate) fn dependency_descriptor_max_length(&self) -> usize {
+        match self {
+            Self::DependencyDescriptor(descriptor) => {
+                descriptor.dependency_descriptor().max_length()
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// Handlers of a packet. Methods that do not depend on a Consumer use the Dependency Descriptor one if
+/// present.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct PayloadDescriptorHandlers {
+    /// The one of the codec.
+    payload: Option<PayloadDescriptorHandler>,
+    /// Only for the Consumers that negotiated the Dependency Descriptor.
+    dependency_descriptor: Option<PayloadDescriptorHandler>,
+}
+
+impl PayloadDescriptorHandlers {
+    pub(crate) fn get(
+        &self,
+        prefer_dependency_descriptor: bool,
+    ) -> Option<&PayloadDescriptorHandler> {
+        self.dependency_descriptor
+            .as_ref()
+            .filter(|_| prefer_dependency_descriptor)
+            .or(self.payload.as_ref())
+    }
+
+    /// See [`PayloadDescriptorHandler::process()`].
+    pub(crate) fn process(
+        &self,
+        context: &mut EncodingContext,
+        packet: &mut impl PacketPayload,
+    ) -> Option<Processed> {
+        match self.get(context.prefers_dependency_descriptor()) {
+            Some(handler) => handler.process(context, packet),
+            None => Some(Processed::default()),
+        }
+    }
+
+    pub(crate) fn encode(&self, packet: &mut impl PacketPayload, encoder: &Encoder) {
+        if let Some(handler) = self.get(encoder.prefer_dependency_descriptor) {
+            handler.encode(packet, encoder);
+        }
+    }
+
+    pub(crate) fn restore(
+        &self,
+        packet: &mut impl PacketPayload,
+        prefer_dependency_descriptor: bool,
+    ) {
+        if let Some(handler) = self.get(prefer_dependency_descriptor) {
+            handler.restore(packet);
+        }
+    }
+
+    pub(crate) fn is_key_frame(&self) -> bool {
+        self.get(true).is_some_and(|it| it.is_key_frame())
+    }
+
+    pub(crate) fn spatial_layer(&self) -> u8 {
+        self.get(true).map_or(0, |it| it.spatial_layer())
+    }
+
+    pub(crate) fn temporal_layer(&self) -> u8 {
+        self.get(true).map_or(0, |it| it.temporal_layer())
+    }
+
+    pub(crate) fn dependency_descriptor_max_length(&self) -> usize {
+        self.get(true)
+            .map_or(0, |it| it.dependency_descriptor_max_length())
+    }
+}
+
+/// Parses a received packet, whose payload may be rewritten. `None` if the packet must not be
+/// forwarded: its Dependency Descriptor or payload is not valid, or there is no space for what is
+/// written into the latter.
+pub(crate) fn process_rtp_packet(
+    codec: CodecKind,
+    packet: &mut impl PacketPayload,
+    context: &mut ParsingContext,
+) -> Option<PayloadDescriptorHandlers> {
+    use PayloadDescriptorHandler as Handler;
+
+    if codec == CodecKind::Opus {
+        return Some(PayloadDescriptorHandlers {
+            payload: opus::PayloadDescriptor::parse(packet.payload()).map(Handler::Opus),
+            dependency_descriptor: None,
+        });
+    }
+
+    let dependency_descriptor = match packet.dependency_descriptor() {
+        Some(data) => Some(DependencyDescriptorPayloadDescriptor::new(
+            DependencyDescriptor::parse(data, &mut context.dependency_descriptor)?,
+        )),
+        None => None,
+    };
+    // NOTE: The descriptor of the codec is also parsed if there is a Dependency Descriptor, for the
+    // Consumers that did not negotiate the latter.
+    let payload = match codec {
+        CodecKind::Opus => None,
+        CodecKind::Vp8 => {
+            vp8::PayloadDescriptor::process_rtp_packet(packet, &mut context.picture_id_unwrapper)?
+                .map(Handler::Vp8)
+        }
+        CodecKind::Vp9 => vp9::PayloadDescriptor::process_payload(
+            packet.payload(),
+            &mut context.picture_id_unwrapper,
+        )?
+        .map(Handler::Vp9),
+        CodecKind::H264 => Some(Handler::H264(h264::PayloadDescriptor::parse(
+            packet.payload(),
+            dependency_descriptor
+                .as_ref()
+                .map(|descriptor| descriptor.dependency_descriptor()),
+        ))),
+        // NOTE: The Dependency Descriptor also serves the Consumers that did not negotiate it, since
+        // nothing else tells the layers of AV1. An endpoint without it takes every frame for spatial
+        // layer 0, so sending several ones would mix them up. See
+        // https://issues.webrtc.org/issues/560293075.
+        CodecKind::Av1 => {
+            return Some(PayloadDescriptorHandlers {
+                payload: match dependency_descriptor {
+                    Some(descriptor) => Some(Handler::DependencyDescriptor(descriptor)),
+                    None => av1::PayloadDescriptor::parse(packet.payload()).map(Handler::Av1),
+                },
+                dependency_descriptor: None,
+            });
+        }
+    };
+
+    Some(PayloadDescriptorHandlers {
+        payload,
+        dependency_descriptor: dependency_descriptor.map(Handler::DependencyDescriptor),
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod test_utils {
+    use super::*;
+
+    #[derive(Debug, Clone, Default)]
+    pub(crate) struct TestPacket {
+        pub(crate) payload: Vec<u8>,
+        /// Maximum payload length.
+        pub(crate) payload_capacity: usize,
+        pub(crate) dependency_descriptor: Option<Vec<u8>>,
+        /// Space for the Dependency Descriptor.
+        pub(crate) dependency_descriptor_capacity: usize,
+    }
+
+    impl TestPacket {
+        pub(crate) fn new(payload: &[u8]) -> Self {
+            Self {
+                payload: payload.to_vec(),
+                payload_capacity: 1500,
+                ..Self::default()
+            }
+        }
+
+        pub(crate) fn with_dependency_descriptor(mut self, data: &[u8], capacity: usize) -> Self {
+            self.dependency_descriptor = Some(data.to_vec());
+            self.dependency_descriptor_capacity = capacity;
+            self
+        }
+    }
+
+    impl PacketPayload for TestPacket {
+        fn payload(&self) -> &[u8] {
+            &self.payload
+        }
+
+        fn payload_mut(&mut self) -> &mut [u8] {
+            &mut self.payload
+        }
+
+        fn shift_payload(&mut self, offset: usize, delta: i32) -> bool {
+            assert_eq!(delta, 1);
+
+            if offset >= self.payload.len() || self.payload.len() >= self.payload_capacity {
+                return false;
+            }
+
+            self.payload.insert(offset, self.payload[offset]);
+
+            true
+        }
+
+        fn dependency_descriptor(&self) -> Option<&[u8]> {
+            self.dependency_descriptor.as_deref()
+        }
+
+        fn update_dependency_descriptor(&mut self, data: &[u8]) -> bool {
+            if data.is_empty() || data.len() > self.dependency_descriptor_capacity {
+                return false;
+            }
+
+            self.dependency_descriptor = Some(data.to_vec());
+
+            true
+        }
+    }
+
+    /// Deterministic pseudo random numbers.
+    pub(crate) struct Random(pub(crate) u64);
+
+    impl Random {
+        pub(crate) fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        pub(crate) fn below(&mut self, max: usize) -> usize {
+            (self.next() >> 16) as usize % max
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_utils::{Random, TestPacket};
+    use super::*;
+
+    const VIDEO_CODECS: [CodecKind; 4] = [
+        CodecKind::Vp8,
+        CodecKind::Vp9,
+        CodecKind::H264,
+        CodecKind::Av1,
+    ];
+
+    #[test]
+    fn codec_kinds() {
+        assert!(!CodecKind::Opus.can_be_key_frame() && !CodecKind::Opus.supports_layers());
+        assert!(VIDEO_CODECS
+            .iter()
+            .all(|codec| codec.can_be_key_frame() && codec.supports_layers()));
+    }
+
+    #[test]
+    fn invalid_dependency_descriptors_are_rejected() {
+        // It carries a template dependency structure but does not start a frame.
+        let mut descriptor = dependency_descriptor::tests::L1T2_KEY_FRAME;
+
+        descriptor[0] = 0;
+
+        for codec in VIDEO_CODECS {
+            let mut packet = TestPacket::new(&[]).with_dependency_descriptor(&descriptor, 255);
+
+            assert!(process_rtp_packet(codec, &mut packet, &mut Default::default()).is_none());
+        }
+    }
+
+    /// Random, mutated and truncated packets must neither panic nor be left modified.
+    #[test]
+    fn garbage() {
+        let mut random = Random(0x1234_5678_9ABC_DEF1);
+        let codecs = [CodecKind::Opus]
+            .into_iter()
+            .chain(VIDEO_CODECS)
+            .collect::<Vec<_>>();
+        let descriptors: [&[u8]; 3] = [
+            &dependency_descriptor::tests::L1T2_KEY_FRAME,
+            &dependency_descriptor::tests::L3T3_KEY_KEY_FRAME,
+            &[0x4d, 0x00, 0x60],
+        ];
+
+        for codec in codecs {
+            let mut parsing_context = ParsingContext::default();
+            let mut contexts = [(true, true), (true, false), (false, true), (false, false)].map(
+                |(simulcast, prefer_dependency_descriptor)| {
+                    let mut context = EncodingContext::new(
+                        codec,
+                        EncodingContextParams {
+                            spatial_layers: 3,
+                            temporal_layers: 3,
+                            ksvc: prefer_dependency_descriptor,
+                            simulcast,
+                            prefer_dependency_descriptor,
+                        },
+                    );
+
+                    context.sync_required();
+                    context
+                },
+            );
+
+            for _ in 0..20_000 {
+                let mut payload = vec![0; random.below(12)];
+
+                payload.fill_with(|| random.next() as u8);
+
+                let mut packet = TestPacket::new(&payload);
+
+                packet.payload_capacity = payload.len() + random.below(2);
+
+                if random.below(2) == 0 {
+                    let mut descriptor = descriptors[random.below(descriptors.len())].to_vec();
+
+                    for _ in 0..random.below(3) {
+                        let index = random.below(descriptor.len());
+
+                        descriptor[index] ^= 1 << random.below(8);
+                    }
+                    if random.below(4) == 0 {
+                        descriptor.truncate(random.below(descriptor.len()));
+                    }
+
+                    let capacity = descriptor.len() + random.below(6);
+
+                    packet = packet.with_dependency_descriptor(&descriptor, capacity);
+                }
+
+                let Some(handlers) = process_rtp_packet(codec, &mut packet, &mut parsing_context)
+                else {
+                    continue;
+                };
+                let received = packet.clone();
+
+                assert!(handlers.dependency_descriptor_max_length() <= 255);
+
+                for context in &mut contexts {
+                    context.set_target_spatial_layer(Some(random.below(3) as u8));
+                    context.set_target_temporal_layer(Some(random.below(3) as u8));
+
+                    let processed = handlers.process(context, &mut packet);
+                    let sent = packet.clone();
+
+                    handlers.restore(&mut packet, context.prefers_dependency_descriptor());
+                    assert_eq!(packet.payload, received.payload);
+                    assert_eq!(packet.dependency_descriptor, received.dependency_descriptor);
+
+                    if let Some(encoder) = processed.and_then(|processed| processed.encoder) {
+                        handlers.encode(&mut packet, &encoder);
+                        assert_eq!(packet.payload, sent.payload);
+                        assert_eq!(packet.dependency_descriptor, sent.dependency_descriptor);
+                        handlers.restore(&mut packet, context.prefers_dependency_descriptor());
+
+                        // A truncated payload.
+                        let mut truncated = packet.clone();
+
+                        truncated.payload.truncate(random.below(4));
+                        handlers.encode(&mut truncated, &encoder);
+                    }
+                }
+            }
+        }
+    }
+}
