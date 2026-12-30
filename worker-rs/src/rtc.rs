@@ -14,4 +14,5 @@ pub(crate) mod rtcp;
 pub(crate) mod rtp;
 pub(crate) mod sctp;
 pub(crate) mod srtp;
+pub(crate) mod subchannels_codec;
 pub(crate) mod web_rtc_server;
