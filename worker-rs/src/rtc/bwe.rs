@@ -17,6 +17,7 @@ pub(crate) mod probe_packet_generator;
 pub(crate) mod probing_scheduler;
 pub(crate) mod robust_throughput_estimator;
 pub(crate) mod send_packet_history;
+pub(crate) mod sender_transport_congestion_controller;
 pub(crate) mod target_rate_controller;
 pub(crate) mod trendline_estimator;
 pub(crate) mod types;

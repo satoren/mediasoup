@@ -30,8 +30,7 @@ impl Default for AlrDetector {
 }
 
 impl AlrDetector {
-    /// `now_us` may be higher than `sent_at_us`, and it is the time at which the state may start.
-    pub(crate) fn on_bytes_sent(&mut self, bytes: i64, sent_at_us: i64, now_us: i64) {
+    pub(crate) fn on_bytes_sent(&mut self, bytes: i64, sent_at_us: i64) {
         let Some(last_sent_us) = self.last_sent_us.replace(sent_at_us) else {
             return;
         };
@@ -42,7 +41,7 @@ impl AlrDetector {
         let ratio = self.budget.budget_ratio();
 
         if ratio > START_BUDGET_LEVEL_RATIO {
-            self.start_us.get_or_insert(now_us);
+            self.start_us.get_or_insert(sent_at_us);
         } else if ratio < STOP_BUDGET_LEVEL_RATIO {
             self.start_us = None;
         }
@@ -98,11 +97,7 @@ mod tests {
 
                 for _ in 0..duration_ms * 1000 / STEP_US {
                     now_us += STEP_US;
-                    detector.on_bytes_sent(
-                        BITRATE * usage * STEP_US / (100 * 8_000_000),
-                        now_us,
-                        now_us,
-                    );
+                    detector.on_bytes_sent(BITRATE * usage * STEP_US / (100 * 8_000_000), now_us);
                 }
 
                 assert_eq!(detector.start_time_us().is_some(), *in_alr, "{steps:?}");

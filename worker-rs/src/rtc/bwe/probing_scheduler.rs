@@ -120,3 +120,113 @@ impl ProbingScheduler {
         packets
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START_US: i64 = 100_000_000;
+    const BITRATE: i64 = 900_000;
+    /// Those of 15 ms.
+    const MIN_BYTES: usize = 1688;
+
+    fn config(id: i64, min_probe_delta_us: i64) -> ProbeClusterConfig {
+        ProbeClusterConfig {
+            id,
+            at_us: START_US,
+            target_bitrate: BITRATE,
+            target_duration_us: 15_000,
+            min_probe_delta_us,
+            target_probe_count: 5,
+        }
+    }
+
+    /// Lengths and cluster ids of the packets of the next shot, if any.
+    fn next_shot(scheduler: &mut ProbingScheduler) -> Option<Vec<(usize, i64)>> {
+        let now_us = scheduler.next_timeout()?;
+
+        Some(
+            scheduler
+                .handle_timeout(now_us)
+                .into_iter()
+                .map(|(packet, cluster)| (packet.len, cluster.id))
+                .collect(),
+        )
+    }
+
+    fn all_shots(scheduler: &mut ProbingScheduler) -> Vec<Vec<(usize, i64)>> {
+        std::iter::from_fn(|| next_shot(scheduler)).collect()
+    }
+
+    #[test]
+    fn burst() {
+        let mut scheduler = ProbingScheduler::default();
+
+        assert!(!scheduler.is_probing());
+        assert_eq!(scheduler.next_timeout(), None);
+        scheduler.create_probe_clusters(&[], START_US);
+        assert_eq!(scheduler.next_timeout(), None);
+        scheduler.create_probe_clusters(&[config(0, 2000)], START_US);
+        assert_eq!(scheduler.next_timeout(), Some(START_US));
+        assert!(scheduler.handle_timeout(START_US - 1).is_empty());
+
+        let shots = all_shots(&mut scheduler);
+        let bytes: usize = shots.iter().flatten().map(|(len, _)| len).sum();
+
+        assert!(shots.len() >= 5);
+        assert!(bytes >= MIN_BYTES);
+        assert!(!scheduler.is_probing());
+    }
+
+    #[test]
+    fn pace() {
+        let mut scheduler = ProbingScheduler::default();
+
+        scheduler.create_probe_clusters(&[config(0, 10_000)], START_US);
+
+        let shot = next_shot(&mut scheduler).unwrap();
+        let bytes: usize = shot.iter().map(|(len, _)| len).sum();
+        let expected_us = START_US + bytes as i64 * 8_000_000 / BITRATE;
+        let next_us = scheduler.next_timeout().unwrap();
+
+        assert!((0..1000).contains(&(expected_us - next_us)));
+
+        // Those delayed are sent together.
+        let mut scheduler = ProbingScheduler::default();
+
+        scheduler.create_probe_clusters(&[config(0, 2000)], START_US);
+        scheduler.handle_timeout(START_US);
+        assert!(scheduler.handle_timeout(START_US + 6000).len() > 1);
+    }
+
+    #[test]
+    fn several_bursts() {
+        for stop in [false, true] {
+            let mut scheduler = ProbingScheduler::default();
+
+            scheduler.create_probe_clusters(&[config(0, 2000), config(1, 2000)], START_US);
+
+            let mut shots = vec![next_shot(&mut scheduler).unwrap()];
+
+            // Only the current one ends.
+            if stop {
+                scheduler.stop_probing();
+            }
+
+            shots.extend(all_shots(&mut scheduler));
+
+            let ids: Vec<_> = shots.iter().flatten().map(|(_, id)| *id).collect();
+
+            assert!(ids.is_sorted());
+            assert_eq!(ids[0], 0);
+            assert_eq!(ids.last(), Some(&i64::from(!stop)));
+            assert!(!scheduler.is_probing());
+
+            scheduler.create_probe_clusters(&[config(2, 2000)], START_US + 1_000_000);
+            assert!(all_shots(&mut scheduler)
+                .iter()
+                .flatten()
+                .all(|(_, id)| *id == 2));
+        }
+    }
+}
