@@ -72,4 +72,27 @@ mod tests {
         assert_eq!(unwrapper.unwrap(0), 0);
         assert_eq!(unwrapper.unwrap(u16::MAX), -1);
     }
+
+    #[test]
+    fn neighbours_are_always_higher_or_lower() {
+        let mut unwrapper = Unwrapper::<u16>::default();
+
+        for expected in 0..65536 * 3 {
+            let value = expected as u16;
+
+            assert_eq!(unwrapper.unwrap(value), expected);
+
+            // NOTE: They change the state, and the next one must be unwrapped properly anyway.
+            for diff in [1, 5, 10, 100] {
+                assert_eq!(
+                    unwrapper.unwrap(value.wrapping_add(diff)),
+                    expected + i64::from(diff)
+                );
+                assert_eq!(
+                    unwrapper.unwrap(value.wrapping_sub(diff)),
+                    expected - i64::from(diff)
+                );
+            }
+        }
+    }
 }

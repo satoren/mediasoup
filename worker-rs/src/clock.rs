@@ -39,3 +39,18 @@ impl Clock {
         self.unix_offset_us + UNIX_NTP_OFFSET_US
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ntp_offset() {
+        let clock = Clock::new();
+        let ntp_us = clock.now_us() + clock.ntp_offset_us();
+
+        // Jan 1, 2026.
+        assert!(ntp_us > 3_976_214_400_000_000);
+        assert!((clock.epoch_ms() - (ntp_us - UNIX_NTP_OFFSET_US) / 1000).abs() < 1000);
+    }
+}

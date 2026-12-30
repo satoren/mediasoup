@@ -904,6 +904,125 @@ mod tests {
         }
     }
 
+    /// Splits a datagram made of a whole ClientHello into several ones, along with its extensions
+    /// if any.
+    fn fragment_client_hello(
+        datagram: &[u8],
+        more_extensions: &[u8],
+        max_fragment_len: usize,
+    ) -> Vec<Vec<u8>> {
+        const RECORD_HEADER_LEN: usize = 13;
+        const HANDSHAKE_HEADER_LEN: usize = 12;
+
+        let (record_header, handshake) = datagram.split_at(RECORD_HEADER_LEN);
+        let (handshake_header, body) = handshake.split_at(HANDSHAKE_HEADER_LEN);
+        let mut body = body.to_vec();
+        // After version and random. All these fields are preceded by their length.
+        let session_id = 34;
+        let cookie = session_id + 1 + usize::from(body[session_id]);
+        let cipher_suites = cookie + 1 + usize::from(body[cookie]);
+        let compression = cipher_suites + 2 + usize::from(get_u16(&body, cipher_suites));
+        let extensions = compression + 1 + usize::from(body[compression]);
+
+        assert_eq!((record_header[0], handshake_header[0]), (22, 1));
+        assert_eq!(
+            extensions + 2 + usize::from(get_u16(&body, extensions)),
+            body.len()
+        );
+        body.extend_from_slice(more_extensions);
+
+        let extensions_len = (body.len() - extensions - 2) as u16;
+
+        body[extensions..extensions + 2].copy_from_slice(&extensions_len.to_be_bytes());
+
+        let u24 = |value: usize| (value as u32).to_be_bytes()[1..].to_vec();
+
+        body.chunks(max_fragment_len)
+            .enumerate()
+            .map(|(i, fragment)| {
+                let mut sequence_number = record_header[3..11].to_vec();
+
+                // Each record needs its own one.
+                sequence_number[6] = i as u8;
+
+                [
+                    &record_header[..3],
+                    &sequence_number,
+                    &((HANDSHAKE_HEADER_LEN + fragment.len()) as u16).to_be_bytes(),
+                    &handshake_header[..1],
+                    &u24(body.len()),
+                    &handshake_header[4..6],
+                    &u24(i * max_fragment_len),
+                    &u24(fragment.len()),
+                    fragment,
+                ]
+                .concat()
+            })
+            .collect()
+    }
+
+    /// As that of browsers when it has a post-quantum key share.
+    #[test]
+    fn client_hello_in_several_datagrams() {
+        for is_reordered in [false, true] {
+            let (mut client, mut server) = Peer::pair();
+
+            start(&mut client, &mut server);
+
+            while !client.to_send.is_empty() {
+                let datagram = client.to_send.pop_front().unwrap();
+
+                // It may be sent twice, the second one with a cookie.
+                if (datagram[0], datagram[13]) == (22, 1) {
+                    let mut fragments = fragment_client_hello(&datagram, &[], 60);
+
+                    assert!(fragments.len() >= 2);
+
+                    if is_reordered {
+                        fragments.reverse();
+                    }
+
+                    for fragment in fragments {
+                        server.receive(&fragment);
+                    }
+                } else {
+                    server.receive(&datagram);
+                }
+
+                if client.to_send.is_empty() {
+                    server.deliver_to(&mut client);
+                }
+            }
+
+            assert_eq!((client.connected, server.connected), (1, 1));
+        }
+
+        // Longer than the MTU due to an ALPN extension with 20 protocols.
+        let (mut client, mut server) = Peer::pair();
+        let protocols = [&[100], &[b'a'; 100][..]].concat().repeat(20);
+        let alpn = [
+            &16u16.to_be_bytes()[..],
+            &(protocols.len() as u16 + 2).to_be_bytes(),
+            &(protocols.len() as u16).to_be_bytes(),
+            &protocols,
+        ]
+        .concat();
+
+        start(&mut client, &mut server);
+
+        let fragments = fragment_client_hello(&client.take_sent_as_one(), &alpn, 1100);
+
+        assert!(fragments.len() >= 2);
+
+        for fragment in fragments {
+            assert_eq!(server.sent_len, 0);
+            server.receive(&fragment);
+        }
+
+        assert_eq!((server.state(), server.failed), (DtlsState::Connecting, 0));
+        assert!(server.sent_len > 0);
+    }
+
     #[test]
     fn retransmissions() {
         // Lose each one of the datagrams.

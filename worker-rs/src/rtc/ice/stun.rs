@@ -508,7 +508,7 @@ fn xor<const N: usize>(data: &[u8], mask: &[u8]) -> [u8; N] {
 /// The Worker never sends requests.
 #[cfg(test)]
 impl StunPacketBuilder {
-    pub(super) fn request(method: u16) -> Self {
+    pub(crate) fn request(method: u16) -> Self {
         Self::new(
             StunClass::Request,
             method,
@@ -516,33 +516,33 @@ impl StunPacketBuilder {
         )
     }
 
-    pub(super) fn username(self, username: &str) -> Self {
+    pub(crate) fn username(self, username: &str) -> Self {
         self.attribute(USERNAME, username.as_bytes())
     }
 
-    pub(super) fn priority(self, priority: u32) -> Self {
+    pub(crate) fn priority(self, priority: u32) -> Self {
         self.attribute(PRIORITY, &priority.to_be_bytes())
     }
 
-    pub(super) fn ice_controlling(self, value: u64) -> Self {
+    pub(crate) fn ice_controlling(self, value: u64) -> Self {
         self.attribute(ICE_CONTROLLING, &value.to_be_bytes())
     }
 
-    pub(super) fn ice_controlled(self, value: u64) -> Self {
+    pub(crate) fn ice_controlled(self, value: u64) -> Self {
         self.attribute(ICE_CONTROLLED, &value.to_be_bytes())
     }
 
-    pub(super) fn use_candidate(self) -> Self {
+    pub(crate) fn use_candidate(self) -> Self {
         self.attribute(USE_CANDIDATE, &[])
     }
 
-    pub(super) fn nomination(self, nomination: u32) -> Self {
+    pub(crate) fn nomination(self, nomination: u32) -> Self {
         self.attribute(NOMINATION, &nomination.to_be_bytes())
             .attribute(NOMINATION_OLD, &nomination.to_be_bytes())
     }
 
     /// Ends the packet without protecting it.
-    pub(super) fn build(self) -> Vec<u8> {
+    pub(crate) fn build(self) -> Vec<u8> {
         self.data
     }
 }
@@ -591,6 +591,14 @@ mod tests {
         assert_eq!(packet.error_code(), None);
         assert!(packet.has_message_integrity());
         assert!(packet.has_fingerprint());
+
+        assert_eq!(
+            packet.check_authentication(
+                "78tal5pc6dkyv1rpg56vuay5je13cewm",
+                "1ezk7fni4jeo5bt7ibcdk4wjl8712suw"
+            ),
+            AuthenticationResult::Ok
+        );
 
         // Any change breaks the fingerprint.
         let mut wrong = REQUEST;
@@ -808,5 +816,60 @@ mod tests {
                 packet.nomination();
             }
         }
+    }
+
+    /// Binding Error Response.
+    const ERROR_RESPONSE: [u8; 108] = [
+        0x01, 0x11, 0x00, 0x58, 0x21, 0x12, 0xA4, 0x42, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x00, 0x06, 0x00, 0x0F, 0xC5, 0x93, 0xC3, 0xA6, 0xE2, 0x82,
+        0xAC, 0xC3, 0xA5, 0xE2, 0x88, 0xAB, 0xE2, 0x88, 0x82, 0x00, 0x80, 0x29, 0x00, 0x08, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xBC, 0x61, 0x4E, 0x80, 0x22, 0x00, 0x0E, 0x6D, 0x65, 0x64, 0x69,
+        0x61, 0x73, 0x6F, 0x75, 0x70, 0x20, 0x74, 0x65, 0x73, 0x74, 0x00, 0x00, 0x00, 0x09, 0x00,
+        0x1F, 0x00, 0x00, 0x04, 0x38, 0x53, 0x6F, 0x6D, 0x65, 0x74, 0x68, 0x69, 0x6E, 0x67, 0x20,
+        0x66, 0x61, 0x69, 0x6C, 0x65, 0x64, 0x20, 0xCE, 0xA9, 0xE2, 0x88, 0x91, 0xC2, 0xA9, 0x20,
+        0x3A, 0x29, 0x00,
+    ];
+
+    #[test]
+    fn captured_packets_are_built_equally() {
+        let packet = StunPacket::parse(&ERROR_RESPONSE).unwrap();
+        let reason = "Something failed Ω∑© :)";
+
+        assert_eq!(packet.class(), StunClass::ErrorResponse);
+        assert_eq!(packet.username(), Some("œæ€å∫∂".as_bytes()));
+        assert_eq!(packet.ice_controlled(), Some(12_345_678));
+        assert_eq!(packet.software(), Some(&b"mediasoup test"[..]));
+        assert_eq!(packet.error_code(), Some((456, reason.as_bytes())));
+        assert_eq!(
+            StunPacketBuilder::new(
+                StunClass::ErrorResponse,
+                METHOD_BINDING,
+                packet.transaction_id()
+            )
+            .username("œæ€å∫∂")
+            .ice_controlled(12_345_678)
+            .attribute(SOFTWARE, b"mediasoup test")
+            .attribute(ERROR_CODE, &[&[0, 0, 4, 56], reason.as_bytes()].concat())
+            .build(),
+            ERROR_RESPONSE
+        );
+
+        let packet = StunPacket::parse(&RESPONSE).unwrap();
+
+        assert_eq!(
+            StunPacketBuilder::success_response(&packet)
+                .xor_mapped_address(packet.xor_mapped_address().unwrap())
+                .build(),
+            RESPONSE
+        );
+
+        // Not a code that exists.
+        let reason = "UPPS UNKNOWN ERROR 😊";
+        let response = StunPacketBuilder::error_response(&packet, 666, reason).protect(None);
+
+        assert_eq!(
+            StunPacket::parse(&response).unwrap().error_code(),
+            Some((666, reason.as_bytes()))
+        );
     }
 }

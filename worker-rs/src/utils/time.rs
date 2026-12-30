@@ -135,6 +135,8 @@ mod tests {
         for (later, earlier) in [
             (ntp_of(0x12654, 0x64335), ntp_of(0x12345, 0x23456)),
             (ntp_of(0x20000, 0x64335), ntp_of(0x1ffff, 0x23456)),
+            // As long as possible.
+            (ntp_of(0x17fff, 0xffff5), ntp_of(0x10000, 0x00006)),
             // Negative.
             (ntp_of(0x1ffff, 0x64335), ntp_of(0x20000, 0x23456)),
         ] {
@@ -179,6 +181,11 @@ mod tests {
         assert_eq!(us_to_q32x32(OUT_OF_RANGE_US), None);
         assert_eq!(us_to_q32x32(-OUT_OF_RANGE_US), None);
         assert!(us_to_q32x32(OUT_OF_RANGE_US - 1).is_some());
-        assert_eq!(q32x32_to_us(us_to_q32x32(-12_345).unwrap()), -12_345);
+        assert!(us_to_q32x32(1 - OUT_OF_RANGE_US).is_some());
+
+        for us in [0, 1, 1000, 1_000_000, 123_456_789] {
+            assert_eq!(q32x32_to_us(us_to_q32x32(us).unwrap()), us);
+            assert_eq!(q32x32_to_us(us_to_q32x32(-us).unwrap()), -us);
+        }
     }
 }
