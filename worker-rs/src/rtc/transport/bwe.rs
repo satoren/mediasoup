@@ -461,7 +461,6 @@ mod tests {
         assert_eq!(packet.transport_wide_cc01(), Some(0x0203));
     }
 
-<<<<<<< HEAD
     /// Lets a whole burst out. `on_shot` is called before each packet, and also at the end, along with
     /// the current time. Returns the sequence numbers and the time at the end.
     fn run_burst(
@@ -580,7 +579,8 @@ mod tests {
         assert!(timestamps
             .windows(2)
             .all(|pair| pair[1].wrapping_sub(pair[0]) < 1 << 31));
-=======
+    }
+
     fn new_bwe(options: fbs::TransportOptions) -> Bwe {
         let data = planus::Builder::new().finish(options, None).to_vec();
 
@@ -715,6 +715,5 @@ mod tests {
         assert_eq!(num_packets(false, 1_000_000), 0);
         assert_eq!(num_packets(true, 2_000_000), 1);
         assert_eq!(num_packets(false, 3_000_000), 1);
->>>>>>> audit/net
     }
 }
