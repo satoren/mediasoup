@@ -700,7 +700,10 @@ impl ExtensionMapping {
         let mut mapping = Self::default();
 
         for extension in extensions {
-            mapping.set(extension.uri, extension.id);
+            // The first one wins.
+            if mapping.id(extension.uri) == 0 {
+                mapping.set(extension.uri, extension.id);
+            }
         }
 
         mapping

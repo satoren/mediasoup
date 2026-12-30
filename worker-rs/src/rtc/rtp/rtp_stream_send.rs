@@ -48,7 +48,7 @@ pub(crate) struct Loss {
     pub(crate) expected_packets: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ReceiverReportResult {
     /// `None` if the report does not measure any interval.
     pub(crate) loss: Option<Loss>,

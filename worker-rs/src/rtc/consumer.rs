@@ -779,7 +779,7 @@ impl Consumer {
         };
         let mut packet = Packet::clone(original);
         let result = self.with_manager(producer, now_us, |manager, state| {
-            manager.process_rtp_packet(state, &mut packet, sent)
+            manager.process_rtp_packet(state, &mut packet, original.payload_descriptors(), sent)
         });
         let send_stream = &mut self.streams[index];
         let forward = match result {

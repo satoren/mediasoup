@@ -5,6 +5,7 @@
 
 pub(crate) mod bwe;
 pub(crate) mod consts;
+pub(crate) mod consumer;
 pub(crate) mod consumer_types;
 pub(crate) mod data_consumer;
 pub(crate) mod data_message;
@@ -16,6 +17,7 @@ pub(crate) mod keys;
 pub(crate) mod listen_socket;
 pub(crate) mod nack_generator;
 pub(crate) mod port_manager;
+pub(crate) mod producer;
 pub(crate) mod producer_stream_manager;
 pub(crate) mod rate_calculator;
 pub(crate) mod remote_capture_time_estimator;

@@ -10,7 +10,7 @@ use crate::rtc::consts::{
 };
 use crate::rtc::key_frame_request_manager::KeyFrameRequestManager;
 use crate::rtc::keys::{ConsumerKey, RtpObserverKey, TransportKey};
-use crate::rtc::producer_stream_manager::ProducerStreams;
+use crate::rtc::producer_stream_manager::{ProducerStream, ProducerStreams};
 use crate::rtc::remote_capture_time_estimator::{CaptureTimeSource, RemoteCaptureTimeEstimator};
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::{Extension, Packet, VideoOrientation};
@@ -654,32 +654,19 @@ impl Producer {
         is_rtcp_due(self.kind, self.last_rtcp_sent_at_us, now_us)
     }
 
-    /// Report blocks about its streams. `worst_remote_fraction_lost` must return the worst one of the
-    /// Consumers of the stream with the given mapped SSRC.
+    /// Report blocks about its streams. `worst_remote_fraction_lost` is the worst one of its Consumers.
     pub(crate) fn report_blocks(
         &mut self,
         now_us: i64,
-        worst_remote_fraction_lost: impl Fn(u32) -> u8,
+        worst_remote_fraction_lost: u8,
     ) -> Vec<rtcp::ReportBlock> {
         self.last_rtcp_sent_at_us = now_us;
 
         let mut blocks = Vec::new();
 
-        for (encoding, stream) in self
-            .streams
-            .encodings
-            .iter()
-            .zip(&mut self.streams.streams)
-        {
-            let Some(stream) = stream else {
-                continue;
-            };
-
+        for stream in self.active_streams_mut() {
             if stream.has_report_block(now_us) {
-                blocks.extend(stream.report_block(
-                    worst_remote_fraction_lost(encoding.mapped_ssrc),
-                    now_us,
-                ));
+                blocks.extend(stream.report_block(worst_remote_fraction_lost, now_us));
             }
 
             if stream.has_rtx_report_block(now_us) {
@@ -1197,9 +1184,9 @@ fn local_capture_us(
 ) -> Option<i64> {
     estimator.local_capture_us(stream.has_abs_capture_time(), now_us, |source| match source {
         CaptureTimeSource::AbsCaptureTime => {
-            stream.remote_capture_us_from_abs_capture_time(timestamp)
+            stream.remote_capture_at_us_from_abs_capture_time(timestamp)
         }
-        CaptureTimeSource::SenderReport => stream.remote_capture_us_from_sender_report(timestamp),
+        CaptureTimeSource::SenderReport => stream.remote_capture_at_us_from_sender_report(timestamp),
     })
 }
 

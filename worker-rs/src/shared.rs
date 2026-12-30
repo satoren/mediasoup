@@ -1,8 +1,10 @@
 use crate::channel::{ChannelMessageRegistrator, ChannelSocket};
 use crate::clock::Clock;
 use crate::net::Net;
+use crate::channel::RouterEntity;
 use crate::rtc::keys::{RouterKey, TransportKey, WebRtcServerKey};
 use crate::rtc::port_manager::PortManager;
+use crate::timers::Timers;
 use mio::Registry;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -23,6 +25,8 @@ pub(crate) struct Shared {
     pub(crate) port_manager: RefCell<PortManager>,
     pub(crate) net: Net<SocketOwner>,
     pub(crate) clock: Clock,
+    /// Entities of the Routers that must be told when the time comes.
+    pub(crate) timers: RefCell<Timers<(RouterKey, RouterEntity)>>,
 }
 
 impl Shared {
@@ -33,6 +37,7 @@ impl Shared {
             port_manager: RefCell::default(),
             net: Net::new(registry),
             clock: Clock::new(),
+            timers: RefCell::default(),
         }
     }
 
