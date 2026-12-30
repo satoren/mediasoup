@@ -5,6 +5,10 @@ use crate::logger::ms_warn_tag;
 use crate::rtc::consts::{
     INCOMING_RTP_PACKET_MAX_SIZE, MID_RTP_EXTENSION_MAX_LENGTH, RTX_OVERHEAD,
 };
+use crate::rtc::rtp::codecs::{
+    process_rtp_packet, CodecKind, Encoder, EncodingContext, ParsingContext,
+    PayloadDescriptorHandlers, Processed,
+};
 use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUriType};
 use crate::utils::bytes::{
     get_u16, get_u24, get_u32, get_u64, pad_to_4_bytes, set_u16, set_u24, set_u32, set_u64,
@@ -94,6 +98,8 @@ pub(crate) struct Packet {
     capture_at_us: Option<i64>,
     /// SSRC overwritten by `rtx_encode()`.
     media_ssrc: Option<u32>,
+    /// Empty until `parse_payload()` is called.
+    payload_descriptors: PayloadDescriptorHandlers,
 }
 
 impl Packet {
@@ -118,6 +124,7 @@ impl Packet {
             extension_mapping: ExtensionMapping::default(),
             capture_at_us: None,
             media_ssrc: None,
+            payload_descriptors: PayloadDescriptorHandlers::default(),
         };
         let len = packet.data.len();
         let header_extension_start = packet.header_extension_start();
@@ -196,6 +203,7 @@ impl Packet {
             extension_mapping: ExtensionMapping::default(),
             capture_at_us: None,
             media_ssrc: None,
+            payload_descriptors: PayloadDescriptorHandlers::default(),
         }
     }
 
@@ -856,7 +864,67 @@ impl Packet {
         true
     }
 
+    /// Processes a received packet at codec level, which may rewrite its payload. Returns `false` if
+    /// it must not be forwarded.
+    #[must_use]
+    pub(crate) fn parse_payload(&mut self, codec: CodecKind, context: &mut ParsingContext) -> bool {
+        match process_rtp_packet(codec, self, context) {
+            Some(handlers) => {
+                self.payload_descriptors = handlers;
+
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Decides whether the packet is sent to a Consumer and rewrites its payload for it. `None` if it
+    /// must be dropped.
+    pub(crate) fn process_payload(&mut self, context: &mut EncodingContext) -> Option<Processed> {
+        // NOTE: Taken out since they need the packet.
+        let handlers = std::mem::take(&mut self.payload_descriptors);
+        let processed = handlers.process(context, self);
+
+        self.payload_descriptors = handlers;
+
+        processed
+    }
+
+    /// Rewrites the payload as `process_payload()` did when it returned the encoder.
+    pub(crate) fn encode_payload(&mut self, encoder: &Encoder) {
+        let handlers = std::mem::take(&mut self.payload_descriptors);
+
+        handlers.encode(self, encoder);
+        self.payload_descriptors = handlers;
+    }
+
+    /// Empty until [`Self::parse_payload()`] is called.
+    pub(crate) fn payload_descriptors(&self) -> &PayloadDescriptorHandlers {
+        &self.payload_descriptors
+    }
+
+    /// Whether it starts a key frame.
+    pub(crate) fn is_key_frame(&self) -> bool {
+        self.payload_descriptors.is_key_frame()
+    }
+
+    pub(crate) fn spatial_layer(&self) -> u8 {
+        self.payload_descriptors.spatial_layer()
+    }
+
+    pub(crate) fn temporal_layer(&self) -> u8 {
+        self.payload_descriptors.temporal_layer()
+    }
+
+    /// See [`PayloadDescriptorHandlers::dependency_descriptor_max_length()`].
+    pub(crate) fn dependency_descriptor_max_length(&self) -> usize {
+        self.payload_descriptors.dependency_descriptor_max_length()
+    }
+
     pub(crate) fn dump(&self) -> fbs::PacketDump {
+        // Only known if the payload was parsed.
+        let has_layers = self.payload_descriptors.get(true).is_some();
+
         fbs::PacketDump {
             payload_type: self.payload_type(),
             sequence_number: self.sequence_number(),
@@ -869,9 +937,9 @@ impl Packet {
             rid: self.rid().map(str::to_owned),
             rrid: self.rrid().map(str::to_owned),
             wide_sequence_number: self.transport_wide_cc01(),
-            is_key_frame: false,
-            spatial_layer: None,
-            temporal_layer: None,
+            is_key_frame: self.is_key_frame(),
+            spatial_layer: has_layers.then(|| self.spatial_layer()),
+            temporal_layer: has_layers.then(|| self.temporal_layer()),
         }
     }
 }
@@ -879,6 +947,7 @@ impl Packet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rtc::rtp::codecs::EncodingContextParams;
     use RtpHeaderExtensionUriType::*;
 
     fn read_packet(name: &str) -> Packet {
@@ -947,6 +1016,52 @@ mod tests {
         assert!(packet.update_abs_send_time(0x12_3456));
         assert_eq!(packet.abs_send_time(), Some(0x12_3456));
         assert_consistent(&packet);
+    }
+
+    #[test]
+    fn payload_descriptors() {
+        let mut packet = Packet::new();
+
+        // VP8 key frame with temporal layer 1.
+        assert!(packet.set_payload(&[0x90, 0xE0, 0x80, 5, 9, 0x60, 0]));
+        assert!(!packet.dump().is_key_frame);
+        assert_eq!(packet.dump().spatial_layer, None);
+        assert!(packet.parse_payload(CodecKind::Vp8, &mut ParsingContext::default()));
+
+        let mut context = EncodingContext::new(
+            CodecKind::Vp8,
+            EncodingContextParams {
+                temporal_layers: 2,
+                ..Default::default()
+            },
+        );
+
+        context.sync_required();
+        context.set_target_temporal_layer(Some(1));
+
+        let original = packet.clone();
+        let encoder = packet.process_payload(&mut context).unwrap().encoder;
+        let mut retransmitted = original.clone();
+
+        assert_ne!(packet.payload(), original.payload());
+        retransmitted.encode_payload(&encoder.unwrap());
+        assert_eq!(retransmitted.payload(), packet.payload());
+
+        for packet in [packet, original, retransmitted] {
+            let dump = packet.dump();
+
+            assert!(dump.is_key_frame);
+            assert_eq!(
+                (dump.spatial_layer, dump.temporal_layer),
+                (Some(0), Some(1))
+            );
+        }
+
+        // The extended picture id is missing.
+        let mut packet = Packet::new();
+
+        assert!(packet.set_payload(&[0x80, 0x80]));
+        assert!(!packet.parse_payload(CodecKind::Vp8, &mut ParsingContext::default()));
     }
 
     #[test]
