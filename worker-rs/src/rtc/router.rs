@@ -422,6 +422,15 @@ impl Router {
         }
     }
 
+    /// Socket from which packets of the given PlainTransport are expected.
+    #[cfg(fuzzing)]
+    pub(crate) fn plain_socket_id_for_fuzzing(&self, key: TransportKey) -> crate::net::SocketId {
+        match &self.transports[key].kind {
+            TransportKind::Plain(plain) => plain.socket_id(),
+            _ => unreachable!("not a PlainTransport"),
+        }
+    }
+
     fn close_transport(&mut self, key: TransportKey, now_us: i64) {
         let transport = &mut self.transports[key];
 

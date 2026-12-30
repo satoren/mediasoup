@@ -52,7 +52,7 @@ impl Shared {
     }
 
     /// Messages sent through its channel are lost.
-    #[cfg(test)]
+    #[cfg(any(test, fuzzing))]
     pub(crate) fn new_for_tests() -> Self {
         let channel = ChannelSocket::from_pipe(
             std::fs::OpenOptions::new()

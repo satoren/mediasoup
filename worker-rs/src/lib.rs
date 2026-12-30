@@ -9,6 +9,8 @@ mod channel;
 mod clock;
 mod error;
 mod ffi;
+#[cfg(fuzzing)]
+pub mod fuzzing;
 mod logger;
 mod net;
 mod rtc;

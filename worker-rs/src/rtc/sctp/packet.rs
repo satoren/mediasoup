@@ -65,7 +65,8 @@ impl<'a> Packet<'a> {
     }
 
     pub(crate) fn has_valid_checksum(&self) -> bool {
-        self.checksum == compute_checksum(self.data.to_vec())
+        // The fuzzer could hardly guess it.
+        cfg!(fuzzing) || self.checksum == compute_checksum(self.data.to_vec())
     }
 }
 

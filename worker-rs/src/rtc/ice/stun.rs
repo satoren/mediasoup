@@ -112,7 +112,10 @@ impl<'a> StunPacket<'a> {
         };
 
         if let Some(fingerprint) = packet.attribute(FINGERPRINT) {
-            if get_u32(fingerprint.value, 0) != compute_fingerprint(&data[..fingerprint.offset]) {
+            // The fuzzer could hardly guess it.
+            if !cfg!(fuzzing)
+                && get_u32(fingerprint.value, 0) != compute_fingerprint(&data[..fingerprint.offset])
+            {
                 ms_warn_tag!(
                     Ice,
                     FUNC,
@@ -282,7 +285,8 @@ impl<'a> StunPacket<'a> {
         );
 
         // NOTE: It must take constant time. See GHSA-xvjj-6cm4-ppgq.
-        if bool::from(computed.ct_eq(message_integrity.value)) {
+        // The fuzzer could hardly guess it.
+        if cfg!(fuzzing) || bool::from(computed.ct_eq(message_integrity.value)) {
             AuthenticationResult::Ok
         } else {
             AuthenticationResult::Unauthorized

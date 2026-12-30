@@ -37,3 +37,10 @@ cargo test -p mediasoup-worker
 ```
 
 The integration tests of the Rust library and the tests of the Node library can also be run with this worker, as told in [Design](#design). The ones that use the RSA certificate in `tests/integration/data` are expected to fail.
+
+Parsers and the whole path of the packets through a Router are fuzzed with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which needs a nightly toolchain. The targets are in `fuzz/fuzz_targets`:
+
+```bash
+cd worker-rs/fuzz
+cargo +nightly fuzz run router
+```

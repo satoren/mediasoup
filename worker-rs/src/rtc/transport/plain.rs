@@ -151,6 +151,11 @@ impl PlainTransport {
         })
     }
 
+    #[cfg(fuzzing)]
+    pub(crate) fn socket_id(&self) -> crate::net::SocketId {
+        self.rtp.socket.socket_id()
+    }
+
     pub(crate) fn is_pipe(&self) -> bool {
         matches!(self.mode, Mode::Pipe { .. })
     }
