@@ -13,5 +13,6 @@ pub(crate) mod router;
 pub(crate) mod rtcp;
 pub(crate) mod rtp;
 pub(crate) mod sctp;
+pub(crate) mod seq_manager;
 pub(crate) mod srtp;
 pub(crate) mod web_rtc_server;
