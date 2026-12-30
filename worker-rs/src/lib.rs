@@ -9,9 +9,15 @@ mod channel;
 mod error;
 mod ffi;
 mod logger;
+// NOTE: Remove it once Transports use it.
+#[allow(dead_code)]
+mod net;
 mod rtc;
 mod settings;
 mod shared;
+// NOTE: Remove it once Transports use it.
+#[allow(dead_code)]
+mod timers;
 mod utils;
 mod worker;
 
