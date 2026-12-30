@@ -7,5 +7,5 @@ pub(crate) mod retransmission_buffer;
 pub(crate) mod rtp_rate_calculator;
 pub(crate) mod rtp_stream;
 pub(crate) mod rtp_stream_recv;
-pub(crate) mod rtx_stream_recv;
 pub(crate) mod rtp_stream_send;
+pub(crate) mod rtx_stream_recv;
