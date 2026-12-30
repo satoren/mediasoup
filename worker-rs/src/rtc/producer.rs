@@ -423,12 +423,19 @@ impl Producer {
             .min()
     }
 
+    /// Handles a single timer, so that its events reach the Consumers before the next one expires.
+    /// Otherwise, if all the streams become inactive at once, Consumers would find them all inactive
+    /// in the first event and would notify the same change once per stream.
     pub(crate) fn handle_timeout(&mut self, now_us: i64) {
-        for stream in self.active_streams_mut() {
-            stream.handle_timeout(now_us);
-        }
+        let stream = self
+            .active_streams_mut()
+            .filter_map(|stream| Some((stream.next_timeout()?, stream)))
+            .filter(|(timeout_us, _)| *timeout_us <= now_us)
+            .min_by_key(|(timeout_us, _)| *timeout_us);
 
-        if let Some(manager) = &mut self.key_frame_request_manager {
+        if let Some((_, stream)) = stream {
+            stream.handle_timeout(now_us);
+        } else if let Some(manager) = &mut self.key_frame_request_manager {
             manager.handle_timeout(now_us);
         }
 
