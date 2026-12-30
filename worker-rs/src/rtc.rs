@@ -29,4 +29,5 @@ pub(crate) mod seq_manager;
 pub(crate) mod srtp;
 pub(crate) mod stats;
 pub(crate) mod transport;
+pub(crate) mod transport_tuple;
 pub(crate) mod web_rtc_server;
