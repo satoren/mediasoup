@@ -317,6 +317,20 @@ fn data_chunk(tsn: u32, stream_id: u16, ssn: u16, payload: &[u8]) -> Chunk<'_> {
     })
 }
 
+/// Parameter of a RE-CONFIG chunk.
+fn reset_request(
+    request_seq: u32,
+    sender_last_assigned_tsn: u32,
+    stream_ids: &[u16],
+) -> Parameter<'static> {
+    Parameter::OutgoingSsnResetRequest(OutgoingSsnResetRequest {
+        request_seq,
+        response_seq: 0,
+        sender_last_assigned_tsn,
+        stream_ids: stream_ids.to_vec(),
+    })
+}
+
 fn init_chunk(initiate_tag: u32, number_of_outbound_streams: u16) -> InitChunk<'static> {
     InitChunk {
         initiate_tag,
@@ -398,6 +412,10 @@ fn simultaneous_connections() {
         assert_eq!(
             peer.events,
             [AssociationEvent::Connecting, AssociationEvent::Connected]
+        );
+        assert_eq!(
+            peer.metrics().peer_implementation,
+            SctpImplementation::Mediasoup
         );
     }
     test.send(1, PPID, 10);
@@ -1628,6 +1646,8 @@ fn unnegotiated_forward_tsn() {
     })]);
     assert!(test.a.has_error(ErrorKind::ProtocolViolation));
     assert_eq!(test.a.sent_chunk_types(), ["Abort"]);
+    // NOTE: Same as in C++, only the peer closes it.
+    assert_eq!(test.a.state(), AssociationState::Connected);
 }
 
 /// Xorshift generator, so that tests are reproducible.
@@ -2272,6 +2292,7 @@ fn invalid_re_configs() {
     for parameters in [
         vec![],
         vec![Parameter::ForwardTsnSupported],
+        vec![reset_request(1, 0, &[1]), reset_request(2, 0, &[2])],
         vec![sequence.clone(), sequence.clone()],
         vec![sequence.clone(), sequence.clone(), sequence],
     ] {
@@ -2541,4 +2562,260 @@ fn malicious_packets_do_not_panic() {
             }
         }
     }
+}
+
+#[test]
+fn shutdown_when_already_shutting_down() {
+    // Requested by the peer.
+    let mut test = Test::connected();
+
+    test.z.call(|z| z.shutdown(test.now_us));
+    test.z_to_a();
+    assert_eq!(test.a.sent_chunk_types(), ["ShutdownAck"]);
+    test.a.call(|a| a.shutdown(test.now_us));
+    assert!(test.a.packets.is_empty());
+
+    // Waiting for data to be acknowledged.
+    let mut test = Test::connected();
+
+    test.send(1, PPID, 2);
+    assert_eq!(test.a.sent_chunk_types(), ["IData"]);
+    for _ in 0..2 {
+        test.a.call(|a| a.shutdown(test.now_us));
+        assert_eq!(test.a.state(), AssociationState::ShuttingDown);
+        assert!(test.a.packets.is_empty());
+    }
+
+    // The peer restarts in the meantime.
+    let cookie = plain_cookie(0x5566_7788, 0x1122_3344, test.a_parameters().tie_tag).write(None);
+
+    test.inject_with_tag(0x5566_7788, &[Chunk::CookieEcho(&cookie)]);
+    assert_eq!(test.a.state(), AssociationState::ShuttingDown);
+
+    let packet = test.a.packets.pop_front().unwrap();
+
+    assert_eq!(
+        Packet::parse(&packet).unwrap().chunks,
+        [Chunk::OperationError(vec![
+            ErrorCause::CookieReceivedWhileShuttingDown
+        ])]
+    );
+}
+
+#[test]
+fn chunks_after_a_cookie_echo_that_matches_no_case() {
+    let mut test = Test::connected();
+    let tag = 0x1234_5678;
+    let cookie = plain_cookie(tag, test.a_parameters().remote_verification_tag, 1234).write(None);
+
+    test.inject_with_tag(
+        tag,
+        &[
+            Chunk::CookieEcho(&cookie),
+            Chunk::Abort {
+                t: false,
+                error_causes: vec![],
+            },
+        ],
+    );
+    assert_eq!(test.a.state(), AssociationState::Connected);
+    assert!(test.a.packets.is_empty());
+}
+
+#[test]
+fn retransmitted_message_that_is_too_large() {
+    let options = SctpOptions {
+        max_receive_message_size: 100,
+        ..test_options()
+    };
+    let mut test = Test::connected_with(test_options(), options);
+
+    test.send(1, 51, 200);
+    test.send(1, 52, 10);
+    test.a.packets.pop_front();
+    test.a_to_z();
+    assert_eq!(test.z.take_ppids(), []);
+    test.exchange_during(10_000 * MS);
+    assert_eq!(test.z.take_ppids(), [52]);
+}
+
+/// Streams can only be notified if their messages were rejected because of their own limit.
+#[test]
+fn notifications_after_rejected_messages() {
+    let is_low = |test: &Test, stream_id| {
+        let event = AssociationEvent::StreamBufferedAmountLow(stream_id);
+
+        test.a.events.contains(&event)
+    };
+    let count_total_low = |test: &Test| {
+        let events = test.a.events.iter();
+
+        events
+            .filter(|event| **event == AssociationEvent::TotalBufferedAmountLow)
+            .count()
+    };
+    let send = |test: &mut Test, stream_id, len| {
+        let message = Message::new(stream_id, PPID, vec![0; len]);
+
+        test.a
+            .call(|a| a.send_message(message, &Default::default(), test.now_us))
+    };
+
+    // Other stream fills the send buffer.
+    let options = SctpOptions {
+        max_send_buffer_size: 4000,
+        total_buffered_amount_low_threshold: 3000,
+        ..test_options()
+    };
+    let mut test = Test::with_options(options, test_options());
+
+    for _ in 0..4 {
+        assert_eq!(send(&mut test, 2, 1000), SendMessageStatus::Success);
+    }
+    assert_eq!(
+        send(&mut test, 1, 10),
+        SendMessageStatus::ErrorResourceExhaustion
+    );
+    assert_eq!(count_total_low(&test), 0);
+    test.connect();
+    assert_eq!(test.a.association.stream_buffered_amount(2), 0);
+    assert_eq!(count_total_low(&test), 1);
+    assert!(is_low(&test, 2) && !is_low(&test, 1));
+
+    // The stream reaches its limit.
+    let options = SctpOptions {
+        max_send_buffer_size: 4000,
+        per_stream_send_queue_limit: 1000,
+        default_stream_buffered_amount_low_threshold: 500,
+        ..test_options()
+    };
+    let mut test = Test::with_options(options, test_options());
+
+    for status in [
+        SendMessageStatus::Success,
+        SendMessageStatus::Success,
+        SendMessageStatus::ErrorResourceExhaustion,
+    ] {
+        assert_eq!(send(&mut test, 1, 600), status);
+    }
+    assert!(!is_low(&test, 1));
+    test.connect();
+    assert_eq!(test.a.association.stream_buffered_amount(1), 0);
+    assert!(is_low(&test, 1));
+    assert_eq!(count_total_low(&test), 0);
+}
+
+#[test]
+fn heartbeats_with_different_intervals() {
+    let options = |heartbeat_interval_us| SctpOptions {
+        heartbeat_interval_us,
+        ..test_options()
+    };
+    let mut test = Test::connected_with(options(1000 * MS), options(1100 * MS));
+
+    test.advance(1000 * MS);
+    assert_eq!(chunk_names(&test.a.packets[0]), "HeartbeatRequest");
+    assert!(test.z.packets.is_empty());
+    test.a_to_z();
+    test.z_to_a();
+    test.advance(100 * MS);
+    assert_eq!(chunk_names(&test.z.packets[0]), "HeartbeatRequest");
+    test.z_to_a();
+    assert_eq!(chunk_names(&test.a.packets[0]), "HeartbeatAck");
+}
+
+#[test]
+fn reset_request_bundled_with_other_chunks() {
+    let mut test = Test::connected();
+    let (tcb, mut ctx) = test.a.association.tcb(test.now_us).unwrap();
+
+    for stream_ids in [&[42][..], &[43, 44, 41], &[42, 40]] {
+        tcb.reset_streams(&mut ctx, stream_ids);
+    }
+
+    // There must be 32 bytes available: 4 of the chunk, 16 of the parameter, 10 with the streams
+    // and 2 of padding.
+    for (len, available_len, fits) in [(1132, 28, false), (1128, 32, true)] {
+        let mut packet = tcb.create_packet();
+
+        packet.add(&data_chunk(1, 1, 0, &vec![0; len]));
+        assert_eq!(packet.available_len(), available_len);
+        assert!(tcb.should_send_stream_reset_request(&ctx));
+        assert_eq!(tcb.add_stream_reset_request(&mut ctx, &mut packet), fits);
+
+        let packet = packet.build(/*write_checksum*/ true);
+        let chunks = Packet::parse(&packet).unwrap().chunks;
+
+        // All of them go in a single request.
+        match &chunks[1..] {
+            [Chunk::ReConfig(parameters)] if fits => {
+                let [Parameter::OutgoingSsnResetRequest(request)] = &parameters[..] else {
+                    panic!("{parameters:?}");
+                };
+
+                assert_eq!(request.stream_ids, [40, 41, 42, 43, 44]);
+            }
+            chunks => assert!(!fits && chunks.is_empty()),
+        }
+    }
+
+    assert!(!tcb.should_send_stream_reset_request(&ctx));
+}
+
+#[test]
+fn reset_performed_after_an_unknown_result() {
+    let mut test = reply_to_reset_request(Err(7));
+    let request_seq = test.a_parameters().local_initial_tsn;
+
+    assert!(test.a.has_error(ErrorKind::ParseFailed));
+    test.a.events.clear();
+    test.inject(&[Chunk::ReConfig(vec![Parameter::ReconfigurationResponse(
+        ReconfigurationResponse::new(request_seq, ReconfigurationResult::SuccessPerformed),
+    )])]);
+    assert_eq!(
+        test.a.events,
+        [AssociationEvent::StreamsResetPerformed(vec![42])]
+    );
+}
+
+#[test]
+fn deferred_reset_of_some_streams() {
+    let mut test = Test::connected_with(without_interleaving(), without_interleaving());
+    let first_tsn = test.a_parameters().remote_initial_tsn;
+    let tsn = |index| first_tsn.wrapping_add(index);
+
+    test.inject(&[Chunk::ReConfig(vec![reset_request(
+        tsn(0),
+        tsn(2),
+        &[1, 2],
+    )])]);
+    assert_eq!(test.a.sent_chunk_types(), ["ReConfig"]);
+    assert_eq!(test.a.events, []);
+
+    // The last three messages were sent after the reset, but the stream 3 is not affected.
+    test.inject(&[
+        data_chunk(tsn(0), 1, 0, &[1]),
+        data_chunk(tsn(1), 2, 0, &[2]),
+        data_chunk(tsn(2), 3, 0, &[3]),
+        data_chunk(tsn(3), 1, 0, &[4]),
+        data_chunk(tsn(4), 2, 0, &[5]),
+        data_chunk(tsn(5), 3, 1, &[6]),
+    ]);
+
+    let message = |stream_id, content| {
+        AssociationEvent::MessageReceived(Message::new(stream_id, 0, [content]))
+    };
+
+    assert_eq!(
+        test.a.take_events(),
+        [
+            message(1, 1),
+            message(2, 2),
+            message(3, 3),
+            message(3, 6),
+            AssociationEvent::InboundStreamsReset(vec![1, 2]),
+            message(1, 4),
+            message(2, 5),
+        ]
+    );
 }

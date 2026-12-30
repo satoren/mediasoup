@@ -1302,4 +1302,263 @@ mod tests {
         assert_eq!(test.retransmit(NOW_US, false, CHUNK_LEN), [12]);
         assert_eq!(test.states(), "FFFAAA");
     }
+
+    #[test]
+    fn sacks_predating_a_retransmission_are_not_miss_indications() {
+        let mut test = Test::new();
+        let has_packet_loss = |test: &mut Test, end, is_in_fast_recovery| {
+            test.sack_at(NOW_US, 9, &[(2, end)], is_in_fast_recovery)
+                .has_packet_loss
+        };
+
+        test.insert_many(21, ItemOptions::default());
+        assert!(!has_packet_loss(&mut test, 2, false));
+        assert!(!has_packet_loss(&mut test, 3, false));
+        assert!(has_packet_loss(&mut test, 4, false));
+        assert_eq!(test.retransmit(NOW_US, true, 1000), [10]);
+
+        // They may have been generated before the peer got the retransmission.
+        for end in 5..=21 {
+            assert!(!has_packet_loss(&mut test, end, true), "{end}");
+            assert!(!test.outstanding.has_data_to_be_fast_retransmitted());
+        }
+
+        test.insert_many(3, ItemOptions::default());
+        assert!(!has_packet_loss(&mut test, 22, true));
+        assert!(!has_packet_loss(&mut test, 23, true));
+        assert!(has_packet_loss(&mut test, 24, true));
+        assert_eq!(test.retransmit(NOW_US, true, 1000), [10]);
+    }
+
+    #[test]
+    fn several_gaps_in_fast_recovery() {
+        let mut test = Test::new();
+
+        test.insert_many(7, ItemOptions::default());
+        test.sack_at(NOW_US, 10, &[(2, 2), (4, 4), (6, 6)], false);
+        test.sack_at(NOW_US, 11, &[(1, 1), (3, 3), (5, 5)], true);
+        test.sack_at(NOW_US, 12, &[(2, 2), (4, 4)], true);
+        assert_eq!(test.states(), "RARA");
+    }
+
+    #[test]
+    fn sacks_out_of_bounds() {
+        let mut test = Test::new();
+
+        test.insert_many(5, ItemOptions::default());
+        test.sack(10, &[(1, 40000)]);
+        assert_eq!(test.states(), "AAAA");
+
+        let mut test = Test::new();
+
+        test.insert_many(7, ItemOptions::default());
+        test.sack(10, &[(2, 2), (4, 4), (6, 6)]);
+        assert_eq!(test.outstanding.unacked_items(), 3);
+        test.sack_at(NOW_US, 11, &[(1, 1), (1000, 60000)], true);
+        assert_eq!(test.outstanding.unacked_items(), 2);
+    }
+
+    #[test]
+    fn abandoned_lifecycle_ids_have_to_wait_for_the_cumulative_ack() {
+        // Lost because of 3 nacks or because of the T3-rtx timer.
+        for sacks in [&[2, 3, 4][..], &[4]] {
+            let mut test = Test::new();
+
+            for flags in ["B", "", "", "E"] {
+                test.insert(
+                    flags,
+                    ItemOptions {
+                        lifecycle_id: flags.contains('E').then_some(42),
+                        ..rtx_limit(0)
+                    },
+                );
+            }
+            for end in sacks {
+                assert_eq!(test.sack(9, &[(2, *end)]).abandoned_lifecycle_ids, []);
+            }
+            if sacks.len() == 1 {
+                assert_eq!(test.states(), "NAAA");
+                test.call(|outstanding, discard| outstanding.nack_all(NOW_US, discard));
+            }
+
+            assert_eq!(test.states(), "XXXX");
+            assert_eq!(test.queue.discarded, [(1, 0)]);
+            assert!(test.outstanding.should_send_forward_tsn());
+            assert_eq!(test.outstanding.create_forward_tsn().new_cumulative_tsn, 13);
+
+            let ack_info = test.sack(13, &[]);
+
+            assert!(!ack_info.has_packet_loss);
+            assert_eq!(ack_info.abandoned_lifecycle_ids, [42]);
+        }
+    }
+
+    #[test]
+    fn forward_tsn_until_next_stream_reset() {
+        let mut test = Test::new();
+
+        // Stream and SSN of the messages between each stream reset. The last one is reliable.
+        for (index, (stream_id, ssn)) in (0_u16..).zip([
+            (1, 42),
+            (1, 43),
+            (1, 44),
+            (2, 45),
+            (2, 46),
+            (3, 47),
+            (3, 48),
+        ]) {
+            if index == 3 || index == 5 {
+                test.outstanding.begin_reset_streams();
+            }
+
+            test.insert_data(
+                UserData {
+                    stream_id,
+                    ssn,
+                    payload: vec![0],
+                    is_beginning: true,
+                    is_end: true,
+                    ..Default::default()
+                },
+                ItemOptions {
+                    outgoing_message_id: index.into(),
+                    max_retransmissions: (index < 6).then_some(0),
+                    ..Default::default()
+                },
+            );
+        }
+
+        assert!(!test.outstanding.should_send_forward_tsn());
+        test.sack(11, &[]);
+        test.call(|outstanding, discard| outstanding.nack_all(NOW_US, discard));
+        assert_eq!(test.states(), "XXXXR");
+        assert_eq!(test.queue.discarded, [(1, 2), (2, 3), (2, 4), (3, 5)]);
+
+        for (cumulative_tsn_ack, new_cumulative_tsn, stream_id, ssn) in [
+            (11, 12, 1, 44),
+            (12, 14, 2, 46),
+            (13, 14, 2, 46),
+            (14, 15, 3, 47),
+        ] {
+            test.sack(cumulative_tsn_ack, &[]);
+            assert!(test.outstanding.should_send_forward_tsn());
+            assert_eq!(
+                test.outstanding.create_forward_tsn(),
+                ForwardTsnChunk {
+                    new_cumulative_tsn,
+                    skipped_streams: vec![SkippedStream {
+                        stream_id,
+                        ssn,
+                        ..Default::default()
+                    }],
+                }
+            );
+        }
+
+        test.sack(15, &[]);
+        assert!(!test.outstanding.should_send_forward_tsn());
+    }
+
+    #[test]
+    fn expiration_behind_other_chunks() {
+        const EXPIRES_AT_US: i64 = NOW_US + 50_000;
+
+        // The first message is reliable, and the second one has two fragments.
+        let new = || {
+            let mut test = Test::new();
+            let expiring = ItemOptions {
+                outgoing_message_id: 2,
+                ..expires_at(EXPIRES_AT_US)
+            };
+
+            test.insert("BE", ItemOptions::default());
+            test.insert("B", expiring);
+            test.insert("E", expiring);
+
+            test
+        };
+        let mut test = new();
+
+        test.call(|outstanding, discard| {
+            outstanding.nack_all(NOW_US, discard);
+        });
+        test.call(|outstanding, discard| {
+            outstanding.expire_outstanding_chunks(EXPIRES_AT_US, discard);
+        });
+        // A FORWARD-TSN could not go beyond the first one, so do not bother.
+        assert_eq!(test.states(), "RRR");
+        // But they are not retransmitted.
+        assert_eq!(test.retransmit(EXPIRES_AT_US, false, 1000), [10]);
+        assert_eq!(test.queue.discarded, [(1, 2)]);
+        assert_eq!(test.states(), "FXX");
+        assert!(!test.outstanding.should_send_forward_tsn());
+        test.sack(10, &[]);
+        assert!(test.outstanding.should_send_forward_tsn());
+        assert_eq!(test.outstanding.create_forward_tsn().new_cumulative_tsn, 12);
+
+        // Before the expiration.
+        let mut test = new();
+
+        test.call(|outstanding, discard| outstanding.nack_all(NOW_US, discard));
+        assert_eq!(
+            test.retransmit(EXPIRES_AT_US - 1000, false, 1000),
+            [10, 11, 12]
+        );
+
+        // Expired when nacked.
+        let mut test = new();
+
+        test.call(|outstanding, discard| outstanding.nack_all(EXPIRES_AT_US, discard));
+        assert_eq!(test.states(), "RXX");
+        assert_eq!(test.queue.discarded, [(1, 2)]);
+    }
+
+    #[test]
+    fn expiration_of_fast_retransmissions() {
+        const EXPIRES_AT_US: i64 = NOW_US + 50_000;
+
+        for (last_sack_us, max_len, expected) in [
+            (EXPIRES_AT_US, 1000, "RXAAA"),
+            (NOW_US + 30_000, CHUNK_LEN, "RRAAA"),
+        ] {
+            let mut test = Test::new();
+
+            for index in 0..5 {
+                test.insert(
+                    "BE",
+                    ItemOptions {
+                        outgoing_message_id: index,
+                        expires_at_us: (index == 1).then_some(EXPIRES_AT_US),
+                        ..Default::default()
+                    },
+                );
+            }
+
+            test.sack_at(NOW_US + 10_000, 9, &[(3, 3)], false);
+            test.sack_at(NOW_US + 20_000, 9, &[(3, 4)], false);
+            test.sack_at(last_sack_us, 9, &[(3, 5)], false);
+            assert_eq!(test.states(), expected);
+            assert_eq!(test.retransmit(last_sack_us, true, max_len), [10]);
+            assert_eq!(test.retransmit(EXPIRES_AT_US, false, 1000), []);
+            assert_eq!(test.queue.discarded, [(1, 1)]);
+            assert_eq!(test.states(), "FXAAA");
+        }
+    }
+
+    #[test]
+    fn expired_chunks_do_not_take_room() {
+        let mut test = Test::new();
+
+        test.insert("BE", expires_at(NOW_US + 1));
+        test.insert(
+            "BE",
+            ItemOptions {
+                outgoing_message_id: 1,
+                ..Default::default()
+            },
+        );
+        test.call(|outstanding, discard| outstanding.nack_all(NOW_US, discard));
+        assert_eq!(test.retransmit(NOW_US + 1, false, CHUNK_LEN), [11]);
+        assert_eq!(test.states(), "XF");
+    }
 }

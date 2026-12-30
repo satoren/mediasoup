@@ -223,7 +223,9 @@ impl StreamScheduler {
 impl Stream {
     fn calculate_finish_time(&self, len: usize, use_message_interleaving: bool) -> f64 {
         let delay = if use_message_interleaving {
-            len as f64 / f64::from(self.priority).max(1e-6)
+            // NOTE: Do not divide by the priority. The result may be slightly different, which matters
+            // to sort streams with the same finish time.
+            len as f64 * (1.0 / f64::from(self.priority).max(1e-6))
         } else {
             1.0
         };
@@ -235,6 +237,10 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rtc::sctp::options::{SctpOptions, SendMessageOptions};
+    use crate::rtc::sctp::tx::send_queue::SendQueue;
+    use crate::rtc::sctp::types::Message;
+    use crate::rtc::sctp::Events;
     use std::collections::VecDeque;
 
     const MTU: usize = 1000;
@@ -421,5 +427,117 @@ mod tests {
         test.add(1, &[(100, true); 2]);
         test.add(2, &[(100, true); 2]);
         assert_eq!(test.produce(9), [2, 2, 1, 1]);
+    }
+
+    /// Fragments sent by each of the streams with id 1, 2...
+    fn counts(test: &mut Test, count: usize) -> Vec<usize> {
+        let produced = test.produce(count);
+
+        (1..=4)
+            .map(|stream_id| produced.iter().filter(|&&id| id == stream_id).count())
+            .collect()
+    }
+
+    #[test]
+    fn distribution() {
+        // Priority and fragment length of each stream, and fragments sent by each one.
+        for (use_message_interleaving, streams, expected) in [
+            (false, &[(1, 4), (1, 4)][..], &[5, 5, 0, 0]),
+            (true, &[(100, 4), (200, 4)], &[5, 10, 0, 0]),
+            (
+                true,
+                &[(100, 4), (200, 4), (300, 4), (400, 4)],
+                &[5, 10, 15, 20],
+            ),
+            (true, &[(100, 8), (400, 4)], &[10, 80, 0, 0]),
+            (
+                true,
+                &[(100, 10), (200, 10), (200, 20), (400, 30)],
+                &[15, 30, 15, 20],
+            ),
+        ] {
+            let mut test = Test::new(use_message_interleaving);
+
+            for (stream_id, (priority, len)) in (1..).zip(streams) {
+                test.scheduler.set_priority(stream_id, *priority);
+                test.add(stream_id, &[(*len, true); 100]);
+            }
+
+            assert_eq!(counts(&mut test, expected.iter().sum()), expected);
+        }
+    }
+
+    #[test]
+    fn distribution_with_paused_and_added_streams() {
+        let mut test = Test::new(false);
+
+        test.add(1, &[(4, true); 100]);
+        test.add(2, &[(4, true); 100]);
+        assert_eq!(counts(&mut test, 10), [5, 5, 0, 0]);
+
+        test.scheduler.make_inactive(2);
+        test.add(3, &[(4, true); 100]);
+        test.add(4, &[(4, true); 100]);
+        assert_eq!(counts(&mut test, 15), [5, 0, 5, 5]);
+
+        test.activate(2);
+        assert_eq!(counts(&mut test, 20), [5, 5, 5, 5]);
+    }
+
+    #[test]
+    fn weighted_fair_queueing_with_different_lengths() {
+        for (streams, expected) in [
+            (
+                &[(2, [30, 30, 30]), (2, [70, 70, 70])][..],
+                &[1, 1, 2, 1, 2, 2][..],
+            ),
+            (
+                &[
+                    (125, [50, 20, 70]),
+                    (200, [50, 70, 20]),
+                    (500, [20, 50, 70]),
+                ],
+                &[3, 3, 2, 3, 1, 1, 2, 2, 1],
+            ),
+        ] {
+            let mut test = Test::new(true);
+
+            for (stream_id, (priority, lens)) in (1..).zip(streams) {
+                test.scheduler.set_priority(stream_id, *priority);
+                test.add(stream_id, &lens.map(|len| (len, true)));
+            }
+
+            assert_eq!(test.produce(9), expected);
+        }
+    }
+
+    /// The finish time depends on the next fragment rather than on the whole message.
+    #[test]
+    fn large_messages() {
+        for (max_payload_len, expected) in [(100, &[1, 2, 2, 1][..]), (200, &[2, 1])] {
+            let options = SctpOptions {
+                mtu: max_payload_len + COMMON_HEADER_LEN + I_DATA_HEADER_LEN,
+                default_stream_priority: 1,
+                ..Default::default()
+            };
+            let mut queue = SendQueue::new(&options);
+            let mut events = Events::new();
+
+            queue.enable_message_interleaving(true);
+
+            for (stream_id, len) in [(1, 200), (2, 150)] {
+                queue.add_message(
+                    0,
+                    Message::new(stream_id, 0, vec![0; len]),
+                    &SendMessageOptions::default(),
+                );
+            }
+
+            let produced = std::iter::from_fn(|| queue.produce(0, max_payload_len, &mut events))
+                .map(|data_to_send| data_to_send.data.stream_id)
+                .collect::<Vec<_>>();
+
+            assert_eq!(produced, expected);
+        }
     }
 }

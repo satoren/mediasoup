@@ -343,4 +343,142 @@ mod tests {
             message_len - 1
         );
     }
+
+    /// All permutations of the numbers from 0 to `len - 1`.
+    fn permutations(len: usize) -> Vec<Vec<usize>> {
+        if len == 0 {
+            return vec![vec![]];
+        }
+
+        permutations(len - 1)
+            .into_iter()
+            .flat_map(|permutation| {
+                (0..len).map(move |position| {
+                    let mut permutation = permutation.clone();
+
+                    permutation.insert(position, len - 1);
+
+                    permutation
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn all_permutations() {
+        for use_message_interleaving in [false, true] {
+            for permutation in permutations(4) {
+                // Fragments of a message.
+                let mut queue = ReassemblyQueue::new(MAX_LEN, use_message_interleaving);
+
+                for index in &permutation {
+                    assert!(!queue.has_messages());
+                    queue.add_data(
+                        10 + *index as u32,
+                        UserData {
+                            fsn: *index as u32,
+                            is_beginning: *index == 0,
+                            is_end: *index == 3,
+                            ..data(1, 0, &[*index as u8; 4])
+                        },
+                    );
+                }
+
+                let message = [[0; 4], [1; 4], [2; 4], [3; 4]];
+
+                assert_eq!(take_payloads(&mut queue), [message.concat()]);
+                assert_eq!(queue.queued_bytes(), 0);
+
+                // Ordered messages.
+                for index in &permutation {
+                    queue.add_data(
+                        14 + *index as u32,
+                        data(2, *index as u16, &[*index as u8; 4]),
+                    );
+                }
+                assert_eq!(take_payloads(&mut queue), message);
+                assert_eq!(queue.queued_bytes(), 0);
+            }
+        }
+
+        // Interleaved fragments of unordered messages in two streams.
+        let fragments = [(1, 0), (2, 0), (1, 1), (1, 2), (2, 1), (2, 2)];
+
+        for permutation in permutations(6) {
+            let mut queue = ReassemblyQueue::new(MAX_LEN, true);
+
+            for index in permutation {
+                let (stream_id, fsn) = fragments[index];
+
+                queue.add_data(
+                    10 + index as u32,
+                    UserData {
+                        fsn,
+                        is_beginning: fsn == 0,
+                        is_end: fsn == 2,
+                        is_unordered: true,
+                        ..data(stream_id, 0, &[fsn as u8; 2])
+                    },
+                );
+            }
+
+            let mut messages = std::iter::from_fn(|| queue.next_message()).collect::<Vec<_>>();
+
+            messages.sort_by_key(|message| message.stream_id);
+            assert_eq!(
+                messages,
+                [1, 2].map(|stream_id| Message::new(stream_id, 0, [0, 0, 1, 1, 2, 2]))
+            );
+            assert_eq!(queue.queued_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn retransmitted_fragment() {
+        let mut queue = ReassemblyQueue::new(MAX_LEN, false);
+        let mut add = |tsn: u32, payload: &[u8]| {
+            queue.add_data(
+                tsn,
+                UserData {
+                    is_beginning: tsn == 10,
+                    is_end: tsn == 20,
+                    ..data(1, 0, payload)
+                },
+            );
+
+            queue.queued_bytes()
+        };
+
+        for tsn in [10, 12, 13, 14, 15, 16, 17, 11, 18, 19] {
+            add(tsn, &[tsn as u8]);
+        }
+        assert_eq!(add(20, &[20, 21, 22]), 13);
+        assert_eq!(take_payloads(&mut queue), [(10..=22).collect::<Vec<_>>()]);
+    }
+
+    #[test]
+    fn forward_tsn_of_unordered_messages() {
+        let mut queue = ReassemblyQueue::new(MAX_LEN, false);
+        let add = |queue: &mut ReassemblyQueue, tsn: u32, ssn| {
+            queue.add_data(
+                tsn,
+                UserData {
+                    is_beginning: tsn == 10 || tsn == 14,
+                    is_end: tsn == 13 || tsn == 17,
+                    is_unordered: true,
+                    ..data(1, ssn, &[tsn as u8])
+                },
+            );
+        };
+
+        for tsn in [10, 12, 13, 14, 15, 17] {
+            add(&mut queue, tsn, u16::from(tsn >= 14));
+        }
+        assert_eq!(queue.queued_bytes(), 6);
+        queue.handle_forward_tsn(13, &[]);
+        assert_eq!(queue.queued_bytes(), 3);
+        add(&mut queue, 16, 1);
+        assert_eq!(queue.queued_bytes(), 4);
+        assert_eq!(take_payloads(&mut queue), [[14, 15, 16, 17]]);
+    }
 }

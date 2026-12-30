@@ -535,4 +535,114 @@ mod tests {
             assert_eq!(blocks.0, expected, "{tsn}");
         }
     }
+
+    #[test]
+    fn several_sacks() {
+        let mut tracker = new();
+
+        for (tsns, cumulative_tsn_ack, blocks, duplicates) in [
+            (&[11, 13, 14, 15][..], 11, &[(2, 4)][..], &[][..]),
+            // Duplicates are only reported in the next SACK.
+            (&[13, 14, 13, 16, 8], 11, &[(2, 5)], &[8, 13, 14]),
+            (&[12, 17, 18], 18, &[], &[]),
+            (&[12, 19, 20, 21], 21, &[], &[12]),
+            (&[], 21, &[], &[]),
+        ] {
+            observe(&mut tracker, tsns);
+            assert_eq!(
+                sack(&mut tracker),
+                (cumulative_tsn_ack, blocks.to_vec(), duplicates.to_vec())
+            );
+        }
+    }
+
+    #[test]
+    fn blocks_are_merged() {
+        let mut tracker = new();
+
+        for (tsn, blocks) in [
+            (22, &[(12, 12)][..]),
+            (30, &[(12, 12), (20, 20)]),
+            (24, &[(12, 12), (14, 14), (20, 20)]),
+            (28, &[(12, 12), (14, 14), (18, 18), (20, 20)]),
+            (26, &[(12, 12), (14, 14), (16, 16), (18, 18), (20, 20)]),
+            (29, &[(12, 12), (14, 14), (16, 16), (18, 20)]),
+            (23, &[(12, 14), (16, 16), (18, 20)]),
+            (27, &[(12, 14), (16, 20)]),
+            (25, &[(12, 20)]),
+            (20, &[(10, 10), (12, 20)]),
+            (32, &[(10, 10), (12, 20), (22, 22)]),
+            (21, &[(10, 20), (22, 22)]),
+            (31, &[(10, 22)]),
+        ] {
+            assert!(tracker.observe(0, tsn, false));
+            assert_eq!(sack(&mut tracker), (10, blocks.to_vec(), vec![]), "{tsn}");
+        }
+    }
+
+    #[test]
+    fn forward_tsn_removes_blocks() {
+        for (forward_tsn, cumulative_tsn_ack, blocks) in [
+            (8, 10, &[(2, 4), (10, 12), (20, 21)][..]),
+            (11, 14, &[(6, 8), (16, 17)]),
+            (12, 14, &[(6, 8), (16, 17)]),
+            (13, 14, &[(6, 8), (16, 17)]),
+            (14, 14, &[(6, 8), (16, 17)]),
+            (18, 18, &[(2, 4), (12, 13)]),
+            (19, 22, &[(8, 9)]),
+            (20, 22, &[(8, 9)]),
+            (21, 22, &[(8, 9)]),
+            (22, 22, &[(8, 9)]),
+            (40, 40, &[]),
+        ] {
+            let mut tracker = new();
+
+            observe(&mut tracker, &[12, 13, 14, 20, 21, 22, 30, 31]);
+            assert_eq!(
+                tracker.handle_forward_tsn(0, forward_tsn),
+                forward_tsn != 8,
+                "{forward_tsn}"
+            );
+            assert_eq!(
+                sack(&mut tracker),
+                (cumulative_tsn_ack, blocks.to_vec(), vec![]),
+                "{forward_tsn}"
+            );
+        }
+    }
+
+    #[test]
+    fn forward_tsn_and_duplicates_acknowledgement() {
+        let mut tracker = new();
+        let mut forward = |tsn| {
+            tracker.handle_forward_tsn(0, tsn);
+            tracker.observe_packet_end(0);
+
+            let is_delayed = tracker.delayed_ack_timer.is_running();
+
+            (tracker.should_send_ack(0, false), is_delayed)
+        };
+
+        // Same as with data, but there is nothing special with the first one.
+        assert_eq!(forward(12), (false, true));
+        assert_eq!(forward(13), (true, false));
+        // Old ones are acknowledged immediately.
+        assert_eq!(forward(13), (true, false));
+        assert_eq!(forward(10), (true, false));
+    }
+
+    #[test]
+    fn sack_length() {
+        let mut tracker = new();
+
+        for index in 0..25 {
+            let tsn = 12 + 2 * index;
+
+            assert!(tracker.observe(0, tsn, false));
+            assert!(!tracker.observe(0, tsn, false));
+        }
+        // 20 gap ack blocks and 20 duplicate TSNs.
+        assert_eq!(tracker.sack_len(), 176);
+        assert_eq!(sack(&mut tracker).1.len(), 20);
+    }
 }

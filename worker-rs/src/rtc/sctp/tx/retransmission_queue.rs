@@ -464,19 +464,24 @@ mod tests {
 
     impl Test {
         fn new() -> Self {
-            Self::with_options(&SctpOptions::default(), A_RWND, true)
+            Self::with_options(&options(), A_RWND, true)
         }
 
         fn with_options(options: &SctpOptions, a_rwnd: u32, use_partial_reliability: bool) -> Self {
+            let use_message_interleaving = options.enable_message_interleaving;
+            let mut send_queue = SendQueue::new(options);
+
+            send_queue.enable_message_interleaving(use_message_interleaving);
+
             Self {
                 queue: RetransmissionQueue::new(
                     options,
                     /*local_initial_tsn*/ 10,
                     a_rwnd,
                     use_partial_reliability,
-                    /*use_message_interleaving*/ false,
+                    use_message_interleaving,
                 ),
-                send_queue: SendQueue::new(options),
+                send_queue,
                 events: Events::new(),
                 now_us: 0,
             }
@@ -499,16 +504,37 @@ mod tests {
             }
         }
 
-        /// TSNs sent in the next packet.
-        fn send(&mut self) -> Vec<u32> {
-            self.queue
-                .should_send_forward_tsn(self.now_us, &mut self.send_queue, &mut self.events);
+        /// Sends just the first fragment of a new message.
+        fn send_first_fragment(&mut self, stream_id: u16, options: &SendMessageOptions) {
+            // Shorter than the previous ones, so that it goes before the end of them.
+            let len = 1000 - 100 * usize::from(stream_id);
+            let message = Message::new(stream_id, 53, vec![0; len]);
+
+            self.send_queue.add_message(self.now_us, message, options);
+
+            let max_len = data_chunk_len(self.queue.use_message_interleaving, 4);
+
+            assert_eq!(self.send_with_max_len(max_len).len(), 1);
+        }
+
+        fn send_with_max_len(&mut self, max_len: usize) -> Vec<u32> {
             tsns(&self.queue.take_chunks_to_send(
                 self.now_us,
-                PACKET_LEN,
+                max_len,
                 &mut self.send_queue,
                 &mut self.events,
             ))
+        }
+
+        fn should_send_forward_tsn(&mut self) -> bool {
+            self.queue
+                .should_send_forward_tsn(self.now_us, &mut self.send_queue, &mut self.events)
+        }
+
+        /// TSNs sent in the next packet.
+        fn send(&mut self) -> Vec<u32> {
+            self.should_send_forward_tsn();
+            self.send_with_max_len(PACKET_LEN)
         }
 
         /// TSNs sent in as many packets as allowed.
@@ -563,6 +589,13 @@ mod tests {
         }
     }
 
+    fn options() -> SctpOptions {
+        SctpOptions {
+            enable_message_interleaving: false,
+            ..Default::default()
+        }
+    }
+
     fn tsns(chunks: &[(u32, UserData)]) -> Vec<u32> {
         chunks.iter().map(|(tsn, _)| *tsn).collect()
     }
@@ -606,6 +639,7 @@ mod tests {
         assert!(test.sack(9, &[]).is_some());
         assert_eq!(test.sack(8, &[]), None);
         assert_eq!(test.sack(10, &[]), None);
+        assert_eq!(test.sack(9, &[(3, 4)]), None);
 
         test.add_many(8, 10);
         test.send();
@@ -615,6 +649,7 @@ mod tests {
             (10_u32.wrapping_add(1 << 31), &[]),
             (12, &[(3, 9)]),
             (9, &[(2, 65535)]),
+            (9, &[(11, 16)]),
         ] {
             assert_eq!(test.sack(cumulative_tsn_ack, blocks), None);
         }
@@ -701,8 +736,7 @@ mod tests {
         for (use_partial_reliability, max_retransmissions, retransmissions) in
             [(true, 0, 0), (true, 1, 1), (true, 3, 3), (false, 0, 5)]
         {
-            let mut test =
-                Test::with_options(&SctpOptions::default(), A_RWND, use_partial_reliability);
+            let mut test = Test::with_options(&options(), A_RWND, use_partial_reliability);
 
             test.add(10, Some(max_retransmissions));
             assert_eq!(test.send_all(), [10]);
@@ -750,7 +784,7 @@ mod tests {
         assert_eq!(test.queue.cwnd(), initial_cwnd);
 
         // Congestion avoidance: it grows by a MTU per window.
-        let mut test = Test::with_options(&SctpOptions::default(), 20 * MTU as u32, true);
+        let mut test = Test::with_options(&options(), 20 * MTU as u32, true);
         test.queue.ssthresh = 0;
         test.add_many(10, FULL_LEN);
         assert_eq!(test.send_all().len(), 10);
@@ -765,7 +799,7 @@ mod tests {
     #[test]
     fn receiver_window() {
         // There can always be one packet in flight.
-        let mut test = Test::with_options(&SctpOptions::default(), 0, true);
+        let mut test = Test::with_options(&options(), 0, true);
 
         test.add_many(3, FULL_LEN);
         assert_eq!(test.send_all(), [10]);
@@ -813,5 +847,264 @@ mod tests {
         ] {
             assert_eq!(send(max_len), payload_lens, "{max_len}");
         }
+    }
+
+    #[test]
+    fn fast_retransmit_several_chunks_at_once() {
+        let mut test = Test::new();
+
+        test.add_many(8, 4);
+        assert_eq!(test.send(), (10..18).collect::<Vec<_>>());
+
+        for (tsn, last_block) in [(18, (5, 6)), (19, (5, 7)), (20, (5, 8))] {
+            test.add(4, None);
+            assert_eq!(test.send(), [tsn]);
+            assert!(!test.queue.has_data_to_be_fast_retransmitted());
+            test.sack(12, &[(2, 3), last_block]);
+        }
+
+        assert_eq!(test.queue.unacked_items(), 0);
+        assert_eq!(test.fast_retransmit(), [13, 16]);
+        assert_eq!(test.queue.unacked_items(), 2);
+    }
+
+    #[test]
+    fn fast_retransmit_of_the_first_outstanding_chunk_restarts_the_timer() {
+        // If chunk 11 is not acked, 13 is not the first outstanding one.
+        for (cumulative_tsn_ack, start) in [(12, 2), (10, 4)] {
+            let mut test = Test::new();
+
+            test.add_many(7, 4);
+            assert_eq!(test.send(), (10..17).collect::<Vec<_>>());
+            test.sack(10, &[]);
+
+            let next_timeout = test.queue.t3_rtx_timer.next_timeout();
+
+            for end in 0..3 {
+                test.now_us += 100_000;
+
+                if start == 4 {
+                    test.sack(cumulative_tsn_ack, &[(2, 2), (4, 4 + end)]);
+                } else {
+                    test.sack(cumulative_tsn_ack, &[(2, 2 + end)]);
+                }
+            }
+
+            assert!(test.queue.has_data_to_be_fast_retransmitted());
+            assert_eq!(
+                test.fast_retransmit(),
+                if start == 4 { vec![11, 13] } else { vec![13] }
+            );
+            assert_ne!(test.queue.t3_rtx_timer.next_timeout(), next_timeout);
+            assert_eq!(
+                test.queue.t3_rtx_timer.next_timeout(),
+                Some(test.now_us + test.queue.rto().rto_us())
+            );
+        }
+    }
+
+    #[test]
+    fn loss_detected_while_in_fast_recovery() {
+        let mut test = Test::new();
+
+        test.add_many(8, 4);
+        assert_eq!(test.send().len(), 8);
+
+        for end in 2..=4 {
+            test.sack(9, &[(2, end)]);
+        }
+        assert_eq!(test.fast_retransmit(), [10]);
+        assert!(test.queue.fast_recovery_exit_tsn.is_some());
+
+        let cwnd = test.queue.cwnd();
+
+        assert!(cwnd < 10 * MTU);
+
+        // TSN 14 is lost too.
+        for end in 6..=8 {
+            test.sack(9, &[(2, 4), (6, end)]);
+        }
+        assert!(test.queue.fast_recovery_exit_tsn.is_some());
+        assert_eq!(test.fast_retransmit(), [14]);
+        assert_eq!(test.queue.cwnd(), cwnd);
+
+        // It ends once everything sent before it is acked.
+        test.sack(16, &[]);
+        assert!(test.queue.fast_recovery_exit_tsn.is_some());
+        test.sack(17, &[]);
+        assert!(test.queue.fast_recovery_exit_tsn.is_none());
+    }
+
+    #[test]
+    fn abandoned_after_being_nacked_nine_times() {
+        let mut test = Test::new();
+
+        test.add(4, Some(2));
+        test.add_many(3, 4);
+        assert_eq!(test.send(), [10, 11, 12, 13]);
+
+        for first_end in [2, 5, 8] {
+            for end in first_end..first_end + 3 {
+                assert!(!test.queue.has_data_to_be_fast_retransmitted());
+                assert!(!test.should_send_forward_tsn());
+                test.sack(9, &[(2, end)]);
+            }
+            if first_end < 8 {
+                assert_eq!(test.fast_retransmit(), [10]);
+                test.add_many(3, 4);
+                assert_eq!(test.send().len(), 3);
+            }
+        }
+
+        assert!(!test.queue.has_data_to_be_fast_retransmitted());
+        assert_eq!(test.send(), []);
+        assert!(test.should_send_forward_tsn());
+        assert_eq!(test.queue.create_forward_tsn().new_cumulative_tsn, 10);
+    }
+
+    #[test]
+    fn messages_that_expire_while_being_sent() {
+        let mut test = Test::new();
+        let lifetime = SendMessageOptions {
+            lifetime_us: Some(10_000),
+            ..Default::default()
+        };
+
+        // Two whole messages that are in flight, and a partially sent one.
+        for _ in 0..2 {
+            let message = Message::new(1, 53, vec![0; 4]);
+
+            test.send_queue.add_message(test.now_us, message, &lifetime);
+        }
+        assert_eq!(test.send(), [10, 11]);
+        test.send_first_fragment(1, &lifetime);
+        test.now_us += 100_000;
+        assert_eq!(test.send_with_max_len(DATA_HEADER_LEN + 8), []);
+
+        // Messages in flight are not affected. The other one has a sent fragment, an expired one and
+        // a placeholder.
+        assert_eq!(test.queue.unacked_items(), 2);
+        assert_eq!(test.queue.last_assigned_tsn(), 14);
+        assert!(!test.should_send_forward_tsn());
+        test.sack(11, &[]);
+        assert!(test.should_send_forward_tsn());
+        assert_eq!(test.queue.create_forward_tsn().new_cumulative_tsn, 14);
+        assert_eq!(test.send_queue.total_buffered_amount(), 0);
+    }
+
+    #[test]
+    fn forward_tsn_with_partially_sent_messages() {
+        for use_message_interleaving in [false, true] {
+            let options = SctpOptions {
+                enable_message_interleaving: use_message_interleaving,
+                ..Default::default()
+            };
+            let mut test = Test::with_options(&options, A_RWND, true);
+            let limit = |unordered| SendMessageOptions {
+                unordered,
+                max_retransmissions: Some(0),
+                ..Default::default()
+            };
+
+            if !use_message_interleaving {
+                test.send_first_fragment(1, &limit(false));
+                test.expire_t3_rtx_timer();
+                assert!(test.should_send_forward_tsn());
+
+                let forward_tsn = test.queue.create_forward_tsn();
+
+                // The end of the message has its own TSN.
+                assert_eq!(forward_tsn.new_cumulative_tsn, 11);
+                assert_eq!(forward_tsn.skipped_streams.len(), 1);
+                assert_eq!(test.send(), []);
+                continue;
+            }
+
+            for (stream_id, unordered) in [(1, false), (2, true), (3, false), (4, false)] {
+                test.send_first_fragment(stream_id, &limit(unordered));
+            }
+
+            test.sack(9, &[(4, 4)]);
+            test.expire_t3_rtx_timer();
+            assert!(test.should_send_forward_tsn());
+
+            let skipped = |test: &Test| {
+                let forward_tsn = test.queue.create_forward_tsn();
+
+                (
+                    forward_tsn.new_cumulative_tsn,
+                    forward_tsn
+                        .skipped_streams
+                        .iter()
+                        .map(|stream| (stream.unordered, stream.stream_id, stream.mid))
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let streams = vec![(false, 1, 0), (false, 3, 0), (true, 2, 0)];
+
+            assert_eq!(skipped(&test), (12, streams.clone()));
+            test.sack(12, &[]);
+            assert!(!test.should_send_forward_tsn());
+            test.sack(13, &[]);
+            assert!(test.should_send_forward_tsn());
+            // Those are the ends of the messages.
+            assert_eq!(skipped(&test), (16, streams));
+        }
+    }
+
+    #[test]
+    fn one_packet_in_flight_with_zero_window() {
+        let mut test = Test::new();
+
+        test.add_many(5, FULL_LEN);
+        assert_eq!(test.send_all(), [10, 11, 12, 13, 14]);
+        test.sack_with_window(9, &[(3, 3)], 0);
+        test.expire_t3_rtx_timer();
+        assert_eq!(test.send_all(), [10]);
+        test.sack_with_window(9, &[(3, 3)], 0);
+        assert_eq!(test.send_all(), []);
+        test.sack_with_window(10, &[(2, 2)], 0);
+        assert_eq!(test.send_all(), [11]);
+        test.sack_with_window(12, &[], 5 * 1188);
+        assert_eq!(test.send(), [13]);
+        assert_eq!(test.send(), [14]);
+        assert_eq!(test.send(), []);
+    }
+
+    #[test]
+    fn receiver_window_counts_payloads() {
+        let mut test = Test::new();
+
+        test.add_many(3, 4);
+        assert_eq!(test.queue.rwnd(), 100_000);
+        test.send();
+        assert_eq!(test.queue.rwnd(), 100_000 - 12);
+        test.sack_with_window(10, &[], 1000);
+        assert_eq!(test.queue.rwnd(), 1000 - 8);
+        test.sack_with_window(12, &[], 2000);
+        assert_eq!(test.queue.rwnd(), 2000);
+
+        // It never wraps around.
+        test.sack_with_window(12, &[], 0);
+        test.add_many(2, 4);
+        assert_eq!(test.send_with_max_len(20), [13]);
+        assert_eq!(test.queue.rwnd(), 0);
+        assert_eq!(test.send(), []);
+    }
+
+    #[test]
+    fn chunks_are_padded() {
+        let mut test = Test::new();
+
+        // Exactly the available length: 200 bytes with padding, and 976.
+        test.add(183, None);
+        test.add(957, None);
+        assert_eq!(test.send(), [10, 11]);
+        assert_eq!(test.send_queue.total_buffered_amount(), 0);
+
+        test.add(183, None);
+        test.add(961, None);
+        assert_eq!(test.send(), [12, 13]);
+        assert_eq!(test.send_queue.total_buffered_amount(), 1);
     }
 }
