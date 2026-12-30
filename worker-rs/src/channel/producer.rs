@@ -123,6 +123,7 @@ impl ChannelSocket {
                 match written {
                     Ok(written) => pending.extend_from_slice(&buffer[written..]),
                     // The other side is gone, which the reading side will notice.
+                    Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
                     Err(error) => ms_error_std!("Send", "write failed: {error}"),
                 }
             }

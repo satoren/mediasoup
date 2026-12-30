@@ -2,7 +2,7 @@
 
 Pure Rust implementation of the mediasoup worker. No C or C++ code is compiled: it depends on neither libuv, OpenSSL nor libsrtp.
 
-**It is a work in progress and cannot carry media yet.** The C++ worker in `worker/` is still the one used by the Node and Rust libraries, and it will be removed only once all their tests pass with this one.
+It implements everything that the C++ worker in `worker/` does, except what is listed in [Limitations](#limitations). The Node and Rust libraries still use the C++ one by default.
 
 ## Design
 
@@ -17,27 +17,16 @@ Pure Rust implementation of the mediasoup worker. No C or C++ code is compiled: 
   ```
 
 - Each Worker runs in a single thread with its own `mio` event loop. Entities are owned by their parent and found by id, there are no back pointers.
-- Requests that are not supported yet are rejected with an error, they are never silently accepted.
+- Protocols (ICE, DTLS, SRTP, SCTP, RTP streams, BWE...) do not perform any I/O nor read the clock. See [PORTING.md](PORTING.md) for the architecture.
+- Packets are copied once per Consumer rather than being modified and restored, so entities do not share mutable state.
 
-## Status
+## Limitations
 
-| Area | Status |
-| --- | --- |
-| Channel (pipes and callbacks), settings, logs, signals | Done (Unix only) |
-| `Worker` | Done |
-| Port manager and socket options | Done |
-| `Router` | Creation, closure and dump |
-| `WebRtcServer` | Listening, closure and dump. Nothing is read from its sockets |
-| Timers, UDP and TCP I/O | Pending |
-| RTP, RTCP, codecs, stream managers, NACK, RTX | Pending |
-| `DirectTransport`, `PlainTransport`, `PipeTransport` | Pending |
-| `Producer`, `Consumer`, RTP observers | Pending |
-| STUN and ICE | Pending |
-| SRTP and DTLS | Pending |
-| SCTP, `DataProducer`, `DataConsumer` | Pending |
-| BWE | Pending |
-| `WebRtcTransport` | Pending |
-| Windows | Pending |
+- **Only Unix platforms are supported.** Windows is pending.
+- **DTLS certificates must be ECDSA (P-256 or P-384)**, both the ones given in `dtlsCertificateFile` and the ones of the remote endpoints. The Worker does not start if a RSA one is given. This comes from the [dimpl](https://crates.io/crates/dimpl) crate, as well as the following ones:
+  - Just the ECDHE-ECDSA cipher suites with AES-GCM or ChaCha20-Poly1305 are available, and the Extended Master Secret extension is mandatory. Current browsers fulfil all this.
+  - `SRTP_AES128_CM_SHA1_32` is not negotiated in WebRtcTransports, although PlainTransports can use it.
+- Text dumps, `MS_RTC_LOGGER_RTP` and other compile time debugging options of the C++ worker do not exist.
 
 ## Development
 
@@ -46,3 +35,5 @@ cargo fmt -p mediasoup-worker -- --check
 cargo clippy -p mediasoup-worker --all-targets -- -D warnings
 cargo test -p mediasoup-worker
 ```
+
+The integration tests of the Rust library and the tests of the Node library can also be run with this worker, as told in [Design](#design). The ones that use the RSA certificate in `tests/integration/data` are expected to fail.

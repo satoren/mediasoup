@@ -23,7 +23,8 @@ const FIRST_TOKEN: usize = 16;
 
 /// Datagrams or reads handled before giving a chance to other sockets.
 const MAX_READS_AT_ONCE: usize = 32;
-const TCP_READ_LEN: usize = 65536;
+/// Enough for any datagram.
+const READ_BUFFER_LEN: usize = 65536;
 /// Data waiting to be sent is dropped beyond it.
 const MAX_QUEUED_LEN: usize = 4 * 1024 * 1024;
 /// Time given to a closed TCP connection to send what it has pending.
@@ -101,6 +102,7 @@ pub(crate) struct Net<O> {
     /// When to close each TCP connection unless [`Net::validate_tcp_connection()`] is called
     /// before, or unless what is pending is sent before if it is closing.
     deadlines: RefCell<Timers<SocketId>>,
+    read_buffer: RefCell<Vec<u8>>,
 }
 
 impl<O: Copy> Net<O> {
@@ -111,6 +113,7 @@ impl<O: Copy> Net<O> {
             next_id: Cell::new(FIRST_TOKEN),
             readable: RefCell::default(),
             deadlines: RefCell::default(),
+            read_buffer: RefCell::new(vec![0; READ_BUFFER_LEN]),
         }
     }
 
@@ -323,11 +326,11 @@ impl<O: Copy> Net<O> {
         udp: &Udp,
         callback: &mut impl FnMut(NetEvent<'_, O>),
     ) -> bool {
-        // Maximum length of a datagram.
-        let mut buffer = [0; 65536];
+        // NOTE: Nobody else uses it since the callback cannot read, same with TCP.
+        let buffer = &mut *self.read_buffer.borrow_mut();
 
         for _ in 0..MAX_READS_AT_ONCE {
-            match udp.socket.recv_from(&mut buffer) {
+            match udp.socket.recv_from(buffer) {
                 Ok((0, _)) => {}
                 Ok((len, remote_address)) => callback(NetEvent::Packet {
                     owner: entry.owner,
@@ -420,23 +423,16 @@ impl<O: Copy> Net<O> {
         callback: &mut impl FnMut(NetEvent<'_, O>),
     ) -> bool {
         for _ in 0..MAX_READS_AT_ONCE {
-            // NOTE: Nobody else uses it since the callback cannot read.
             let mut received = connection.received.borrow_mut();
-            let previous_len = received.len();
+            let buffer = &mut *self.read_buffer.borrow_mut();
 
-            received.resize(previous_len + TCP_READ_LEN, 0);
-
-            let result = (&connection.stream).read(&mut received[previous_len..]);
-
-            received.truncate(previous_len + result.as_ref().copied().unwrap_or(0));
-
-            match result {
+            match (&connection.stream).read(buffer) {
                 Ok(0) => {
                     self.fail_connection(id, callback);
 
                     return true;
                 }
-                Ok(_) => {}
+                Ok(len) => received.extend_from_slice(&buffer[..len]),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => return true,
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => {
