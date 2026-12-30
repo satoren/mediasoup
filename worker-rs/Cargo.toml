@@ -1,0 +1,36 @@
+[package]
+name = "mediasoup-worker"
+version = "0.1.0"
+description = "Pure Rust implementation of the mediasoup worker (work in progress)"
+edition = "2021"
+license = "ISC"
+repository = "https://github.com/versatica/mediasoup"
+publish = false
+
+[lib]
+name = "mediasoup_worker"
+
+[[bin]]
+name = "mediasoup-worker"
+path = "src/main.rs"
+
+[build-dependencies]
+planus-codegen = "1.3.0"
+planus-translation = "1.3.0"
+
+[dependencies]
+getrandom = "0.4.4"
+planus = "1.3.0"
+socket2 = "0.6.5"
+
+[dependencies.mio]
+features = ["net", "os-ext", "os-poll"]
+version = "1.2.5"
+
+[dependencies.serde]
+features = ["derive"]
+version = "1.0.229"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+signal-hook = "0.4.4"

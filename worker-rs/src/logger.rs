@@ -1,0 +1,52 @@
+//! Logging through the channel, or through stderr when the channel cannot be used.
+//!
+//! The first character of a log sent through the channel tells its level to the Node and Rust
+//! libraries.
+
+use crate::channel::ChannelSocket;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+thread_local! {
+    static CHANNEL: RefCell<Option<Rc<ChannelSocket>>> = const { RefCell::new(None) };
+}
+
+/// Sets the channel used by the Worker running in the current thread. `None` once it terminates.
+pub(crate) fn set_channel(channel: Option<Rc<ChannelSocket>>) {
+    CHANNEL.with(|current| *current.borrow_mut() = channel);
+}
+
+pub(crate) fn send(log: String) {
+    // NOTE: Do not hold the borrow while sending.
+    let channel = CHANNEL.with(|channel| channel.borrow().clone());
+
+    if let Some(channel) = channel {
+        channel.send_log(log);
+    }
+}
+
+macro_rules! ms_debug_tag {
+    ($tag:ident, $func:expr, $($arg:tt)+) => {
+        if $crate::settings::has_debug_tag($crate::settings::LogTag::$tag) {
+            $crate::logger::send(format!("D{}::{}() | {}", MS_CLASS, $func, format_args!($($arg)+)));
+        }
+    };
+}
+
+macro_rules! ms_error {
+    ($func:expr, $($arg:tt)+) => {
+        if $crate::settings::log_level() >= $crate::settings::LogLevel::Error {
+            $crate::logger::send(format!("E{}::{}() | {}", MS_CLASS, $func, format_args!($($arg)+)));
+        }
+    };
+}
+
+macro_rules! ms_error_std {
+    ($func:expr, $($arg:tt)+) => {
+        if $crate::settings::log_level() >= $crate::settings::LogLevel::Error {
+            eprintln!("{}::{}() | {}", MS_CLASS, $func, format_args!($($arg)+));
+        }
+    };
+}
+
+pub(crate) use {ms_debug_tag, ms_error, ms_error_std};

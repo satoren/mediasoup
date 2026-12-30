@@ -3,5 +3,13 @@ resolver = "2"
 members = [
     "rust",
     "rust/types",
+    "worker",
+    "worker-rs"
+]
+# NOTE: "worker-rs" is a work in progress and it only supports Unix for now, so it must be
+# explicitly selected with `-p mediasoup-worker`.
+default-members = [
+    "rust",
+    "rust/types",
     "worker"
 ]
