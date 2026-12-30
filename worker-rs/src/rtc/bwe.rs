@@ -1,1 +1,22 @@
 //! Bandwidth estimation.
+
+pub(crate) mod aimd_rate_control;
+pub(crate) mod alr_detector;
+pub(crate) mod bitrate_prober;
+pub(crate) mod delay_based_bwe;
+pub(crate) mod feedback_adapter;
+pub(crate) mod inter_arrival_delta;
+pub(crate) mod interval_budget;
+pub(crate) mod link_capacity_estimator;
+#[cfg(test)]
+mod link_simulator;
+pub(crate) mod loss_based_controller;
+pub(crate) mod probe_bitrate_estimator;
+pub(crate) mod probe_controller;
+pub(crate) mod probe_packet_generator;
+pub(crate) mod probing_scheduler;
+pub(crate) mod robust_throughput_estimator;
+pub(crate) mod send_packet_history;
+pub(crate) mod target_rate_controller;
+pub(crate) mod trendline_estimator;
+pub(crate) mod types;

@@ -1,0 +1,665 @@
+//! When to probe and at what bitrate.
+
+use super::types::{apply_bitrate_factor, ProbeClusterConfig, BITRATE_INFINITE};
+use crate::logger::ms_debug_tag;
+
+const MS_CLASS: &str = "RTC::BWE::ProbeController";
+
+const MAX_WAITING_TIME_FOR_PROBING_RESULT_US: i64 = 1_000_000;
+/// Highest bitrate to probe if the application sets no maximum.
+const DEFAULT_MAX_PROBING_BITRATE: i64 = 10_000_000;
+/// Fraction of the previous estimate below which there is a large drop.
+const BITRATE_DROP_THRESHOLD: f64 = 0.66;
+/// How long a large drop is worth being checked.
+const BITRATE_DROP_TIMEOUT_US: i64 = 5_000_000;
+/// Fraction of the bitrate before the drop that is probed.
+const PROBE_FRACTION_AFTER_DROP: f64 = 0.85;
+const ALR_ENDED_TIMEOUT_US: i64 = 3_000_000;
+/// Minimum time between probes due to large drops.
+const MIN_TIME_BETWEEN_ALR_PROBES_US: i64 = 5_000_000;
+const PROBE_UNCERTAINTY: f64 = 0.05;
+
+/// What does not let the estimate grow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BandwidthLimitedCause {
+    LossLimitedBweIncreasing,
+    LossLimitedBwe,
+    DelayBasedLimited,
+    DelayBasedLimitedDelayIncreased,
+    RttBasedBackOffHighRtt,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProbeControllerOptions {
+    /// Factors applied to the start bitrate in the initial bursts.
+    pub(crate) first_exponential_probe_scale: f64,
+    pub(crate) second_exponential_probe_scale: Option<f64>,
+    /// Factor applied to the measured bitrate in the bursts that follow a good one.
+    pub(crate) further_exponential_probe_scale: f64,
+    /// Fraction of the probed bitrate that must be measured to send another burst.
+    pub(crate) further_probe_threshold: f64,
+    /// Do not send more bursts once the estimate is higher than what the application wants.
+    pub(crate) abort_further_probe_if_max_lower_than_current: bool,
+    /// Period and properties of the repeated initial bursts.
+    pub(crate) repeated_initial_probing_time_period_us: i64,
+    pub(crate) initial_probe_duration_us: i64,
+    pub(crate) initial_min_probe_delta_us: i64,
+    /// Bursts while the sender does not fill the link.
+    pub(crate) enable_periodic_alr_probing: bool,
+    pub(crate) alr_probing_interval_us: i64,
+    pub(crate) alr_probe_scale: f64,
+    /// Bursts while the capacity of the link is known. The interval enables all of this.
+    pub(crate) network_state_estimate_probing_interval_us: Option<i64>,
+    pub(crate) probe_if_estimate_lower_than_network_state_estimate_ratio: f64,
+    pub(crate) estimate_lower_than_network_state_estimate_probing_interval_us: Option<i64>,
+    pub(crate) network_state_probe_scale: f64,
+    pub(crate) network_state_probe_duration_us: i64,
+    pub(crate) network_state_min_probe_delta_us: i64,
+    /// Bursts when the application wants to send more.
+    pub(crate) probe_on_max_allocated_bitrate_change: bool,
+    pub(crate) probe_on_max_allocated_bitrate_change_without_alr: bool,
+    pub(crate) first_allocation_probe_scale: Option<f64>,
+    pub(crate) second_allocation_probe_scale: Option<f64>,
+    pub(crate) allocation_probe_limit_by_current_scale: f64,
+    /// Properties of the bursts.
+    pub(crate) min_probe_packets_sent: i64,
+    pub(crate) min_probe_duration_us: i64,
+    pub(crate) min_probe_delta_us: i64,
+    /// Factor applied to the estimate to limit the bursts while it is limited by losses.
+    pub(crate) loss_limited_probe_scale: f64,
+    /// Skip bursts if the estimate is higher than this fraction of the maximum. 0 to disable it.
+    pub(crate) skip_if_estimate_larger_than_fraction_of_max: f64,
+    pub(crate) skip_probe_max_allocated_scale: f64,
+    /// Whether large drops are checked even if the sender fills the link.
+    pub(crate) rapid_recovery_experiment: bool,
+}
+
+impl Default for ProbeControllerOptions {
+    fn default() -> Self {
+        Self {
+            first_exponential_probe_scale: 3.0,
+            second_exponential_probe_scale: Some(6.0),
+            further_exponential_probe_scale: 2.0,
+            further_probe_threshold: 0.7,
+            abort_further_probe_if_max_lower_than_current: false,
+            repeated_initial_probing_time_period_us: 5_000_000,
+            initial_probe_duration_us: 100_000,
+            initial_min_probe_delta_us: 20_000,
+            enable_periodic_alr_probing: false,
+            alr_probing_interval_us: 5_000_000,
+            alr_probe_scale: 2.0,
+            network_state_estimate_probing_interval_us: None,
+            probe_if_estimate_lower_than_network_state_estimate_ratio: 0.0,
+            estimate_lower_than_network_state_estimate_probing_interval_us: Some(3_000_000),
+            network_state_probe_scale: 1.0,
+            network_state_probe_duration_us: 15_000,
+            network_state_min_probe_delta_us: 20_000,
+            probe_on_max_allocated_bitrate_change: true,
+            probe_on_max_allocated_bitrate_change_without_alr: true,
+            first_allocation_probe_scale: Some(1.0),
+            second_allocation_probe_scale: Some(2.0),
+            allocation_probe_limit_by_current_scale: 2.0,
+            min_probe_packets_sent: 5,
+            min_probe_duration_us: 15_000,
+            min_probe_delta_us: 2000,
+            loss_limited_probe_scale: 1.5,
+            skip_if_estimate_larger_than_fraction_of_max: 0.0,
+            skip_probe_max_allocated_scale: 1.0,
+            rapid_recovery_experiment: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Init,
+    /// The result of a burst decides whether another one follows.
+    WaitingForProbingResult,
+    ProbingComplete,
+}
+
+/// Probing is the only way to discover capacity that is not used. Every method returns the bursts to
+/// be sent.
+#[derive(Debug, Clone)]
+pub(crate) struct ProbeController {
+    options: ProbeControllerOptions,
+    state: State,
+    network_available: bool,
+    repeated_initial_probing_enabled: bool,
+    bandwidth_limited_cause: BandwidthLimitedCause,
+    last_allowed_repeated_initial_probe_us: Option<i64>,
+    /// [`BITRATE_INFINITE`] if no burst follows.
+    min_bitrate_to_probe_further: i64,
+    last_probing_initiated_us: Option<i64>,
+    estimated_bitrate: i64,
+    link_capacity_upper_bound: Option<i64>,
+    start_bitrate: i64,
+    max_bitrate: i64,
+    last_bwe_drop_probing_us: Option<i64>,
+    alr_start_us: Option<i64>,
+    alr_ended_us: Option<i64>,
+    last_large_drop_us: Option<i64>,
+    bitrate_before_last_large_drop: i64,
+    /// What the application wants to send.
+    max_total_allocated_bitrate: i64,
+    next_probe_cluster_id: i64,
+}
+
+impl Default for ProbeController {
+    fn default() -> Self {
+        Self::new(ProbeControllerOptions::default())
+    }
+}
+
+impl ProbeController {
+    pub(crate) fn new(options: ProbeControllerOptions) -> Self {
+        Self {
+            options,
+            state: State::Init,
+            network_available: false,
+            repeated_initial_probing_enabled: false,
+            bandwidth_limited_cause: BandwidthLimitedCause::DelayBasedLimited,
+            last_allowed_repeated_initial_probe_us: None,
+            min_bitrate_to_probe_further: BITRATE_INFINITE,
+            last_probing_initiated_us: None,
+            estimated_bitrate: 0,
+            link_capacity_upper_bound: None,
+            start_bitrate: 0,
+            max_bitrate: DEFAULT_MAX_PROBING_BITRATE,
+            last_bwe_drop_probing_us: None,
+            alr_start_us: None,
+            alr_ended_us: None,
+            last_large_drop_us: None,
+            bitrate_before_last_large_drop: 0,
+            max_total_allocated_bitrate: 0,
+            next_probe_cluster_id: 1,
+        }
+    }
+
+    /// `start_bitrate` may be 0 to keep the current one, and `max_bitrate` may be
+    /// [`BITRATE_INFINITE`].
+    #[must_use]
+    pub(crate) fn set_bitrates(
+        &mut self,
+        min_bitrate: i64,
+        start_bitrate: i64,
+        max_bitrate: i64,
+        now_us: i64,
+    ) -> Vec<ProbeClusterConfig> {
+        if start_bitrate > 0 {
+            self.start_bitrate = start_bitrate;
+            self.estimated_bitrate = start_bitrate;
+        } else if self.start_bitrate == 0 {
+            self.start_bitrate = min_bitrate;
+        }
+
+        let old_max_bitrate = self.max_bitrate;
+
+        self.max_bitrate = if max_bitrate == BITRATE_INFINITE {
+            DEFAULT_MAX_PROBING_BITRATE
+        } else {
+            max_bitrate
+        };
+
+        match self.state {
+            State::Init if self.network_available => self.initiate_exponential_probing(now_us),
+            // There is new room to be discovered.
+            State::ProbingComplete
+                if self.estimated_bitrate != 0
+                    && old_max_bitrate < self.max_bitrate
+                    && self.estimated_bitrate < self.max_bitrate =>
+            {
+                self.initiate_probing(&[self.max_bitrate], /*probe_further*/ false, now_us)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Total bitrate that the application wants to send.
+    #[must_use]
+    pub(crate) fn on_max_total_allocated_bitrate(
+        &mut self,
+        max_total_allocated_bitrate: i64,
+        now_us: i64,
+    ) -> Vec<ProbeClusterConfig> {
+        let may_probe = self.options.probe_on_max_allocated_bitrate_change
+            && self.state == State::ProbingComplete
+            && max_total_allocated_bitrate > self.max_total_allocated_bitrate
+            && self.estimated_bitrate < self.max_bitrate
+            && self.estimated_bitrate < max_total_allocated_bitrate
+            && (self.alr_start_us.is_some()
+                || self
+                    .options
+                    .probe_on_max_allocated_bitrate_change_without_alr);
+
+        self.max_total_allocated_bitrate = max_total_allocated_bitrate;
+
+        if !may_probe {
+            // There is something to send, so do not repeat the initial bursts.
+            if max_total_allocated_bitrate != 0 {
+                self.last_allowed_repeated_initial_probe_us = Some(now_us);
+            }
+
+            return Vec::new();
+        }
+
+        let Some(first_scale) = self.options.first_allocation_probe_scale else {
+            return Vec::new();
+        };
+        let current_bwe_limit = apply_bitrate_factor(
+            self.estimated_bitrate,
+            self.options.allocation_probe_limit_by_current_scale,
+        );
+        let first_bitrate = apply_bitrate_factor(max_total_allocated_bitrate, first_scale);
+        let mut limited_by_current_bwe = current_bwe_limit < first_bitrate;
+        let first_bitrate = first_bitrate.min(current_bwe_limit);
+        let mut bitrates = vec![first_bitrate];
+
+        if let (false, Some(second_scale)) = (
+            limited_by_current_bwe,
+            self.options.second_allocation_probe_scale,
+        ) {
+            let second_bitrate = apply_bitrate_factor(max_total_allocated_bitrate, second_scale);
+
+            limited_by_current_bwe = current_bwe_limit < second_bitrate;
+
+            let second_bitrate = second_bitrate.min(current_bwe_limit);
+
+            if second_bitrate > first_bitrate {
+                bitrates.push(second_bitrate);
+            }
+        }
+
+        self.initiate_probing(
+            &bitrates,
+            /*probe_further*/ limited_by_current_bwe,
+            now_us,
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn on_network_availability(
+        &mut self,
+        network_available: bool,
+        now_us: i64,
+    ) -> Vec<ProbeClusterConfig> {
+        self.network_available = network_available;
+
+        if !network_available && self.state == State::WaitingForProbingResult {
+            self.update_state(State::ProbingComplete);
+        }
+
+        if network_available && self.state == State::Init && self.start_bitrate != 0 {
+            return self.initiate_exponential_probing(now_us);
+        }
+
+        Vec::new()
+    }
+
+    #[must_use]
+    pub(crate) fn set_estimated_bitrate(
+        &mut self,
+        bitrate: i64,
+        bandwidth_limited_cause: BandwidthLimitedCause,
+        now_us: i64,
+    ) -> Vec<ProbeClusterConfig> {
+        self.bandwidth_limited_cause = bandwidth_limited_cause;
+
+        if bitrate < apply_bitrate_factor(self.estimated_bitrate, BITRATE_DROP_THRESHOLD) {
+            self.last_large_drop_us = Some(now_us);
+            self.bitrate_before_last_large_drop = self.estimated_bitrate;
+        }
+
+        self.estimated_bitrate = bitrate;
+
+        if self.state != State::WaitingForProbingResult {
+            return Vec::new();
+        }
+
+        if self.options.abort_further_probe_if_max_lower_than_current
+            && (bitrate > self.max_bitrate
+                || (self.max_total_allocated_bitrate != 0
+                    && bitrate > apply_bitrate_factor(self.max_total_allocated_bitrate, 2.0)))
+        {
+            self.min_bitrate_to_probe_further = BITRATE_INFINITE;
+        }
+
+        let network_state_limit = self
+            .network_state_bound()
+            .map_or(BITRATE_INFINITE, |bound| {
+                apply_bitrate_factor(bound, self.options.further_probe_threshold)
+            });
+
+        if bitrate > self.min_bitrate_to_probe_further && bitrate <= network_state_limit {
+            let bitrate =
+                apply_bitrate_factor(bitrate, self.options.further_exponential_probe_scale);
+
+            return self.initiate_probing(&[bitrate], /*probe_further*/ true, now_us);
+        }
+
+        Vec::new()
+    }
+
+    /// Repeats the initial bursts for a while until there is something to send.
+    pub(crate) fn enable_repeated_initial_probing(&mut self, enable: bool) {
+        self.repeated_initial_probing_enabled = enable;
+    }
+
+    pub(crate) fn set_alr_start_us(&mut self, alr_start_us: Option<i64>) {
+        self.alr_start_us = alr_start_us;
+    }
+
+    pub(crate) fn set_alr_ended_us(&mut self, alr_ended_us: i64) {
+        self.alr_ended_us = Some(alr_ended_us);
+    }
+
+    /// To be used once the estimate is back to normal after a large drop, to check whether it was
+    /// real.
+    #[must_use]
+    pub(crate) fn request_probe(&mut self, now_us: i64) -> Vec<ProbeClusterConfig> {
+        let within = |since_us: Option<i64>, limit_us: i64| {
+            since_us.is_some_and(|since_us| now_us - since_us < limit_us)
+        };
+
+        if (self.alr_start_us.is_none()
+            && !within(self.alr_ended_us, ALR_ENDED_TIMEOUT_US)
+            && !self.options.rapid_recovery_experiment)
+            || self.state != State::ProbingComplete
+        {
+            return Vec::new();
+        }
+
+        let suggested_probe = apply_bitrate_factor(
+            self.bitrate_before_last_large_drop,
+            PROBE_FRACTION_AFTER_DROP,
+        );
+        let min_expected_result = apply_bitrate_factor(suggested_probe, 1.0 - PROBE_UNCERTAINTY);
+
+        if min_expected_result > self.estimated_bitrate
+            && within(self.last_large_drop_us, BITRATE_DROP_TIMEOUT_US)
+            && !within(
+                self.last_bwe_drop_probing_us,
+                MIN_TIME_BETWEEN_ALR_PROBES_US + 1,
+            )
+        {
+            self.last_bwe_drop_probing_us = Some(now_us);
+
+            return self.initiate_probing(&[suggested_probe], /*probe_further*/ false, now_us);
+        }
+
+        Vec::new()
+    }
+
+    /// Capacity of the link measured by other means. `None` if unknown.
+    pub(crate) fn set_link_capacity_upper_bound(&mut self, upper_bound: Option<i64>) {
+        self.link_capacity_upper_bound = upper_bound;
+    }
+
+    /// Resets everything but the settings.
+    pub(crate) fn reset(&mut self, now_us: i64) {
+        self.bandwidth_limited_cause = BandwidthLimitedCause::DelayBasedLimited;
+        self.state = State::Init;
+        self.min_bitrate_to_probe_further = BITRATE_INFINITE;
+        self.last_probing_initiated_us = None;
+        self.estimated_bitrate = 0;
+        self.link_capacity_upper_bound = None;
+        self.start_bitrate = 0;
+        self.max_bitrate = DEFAULT_MAX_PROBING_BITRATE;
+        self.alr_ended_us = None;
+        self.last_bwe_drop_probing_us = Some(now_us);
+        self.last_large_drop_us = Some(now_us);
+        self.bitrate_before_last_large_drop = 0;
+    }
+
+    /// To be called periodically.
+    #[must_use]
+    pub(crate) fn process(&mut self, now_us: i64) -> Vec<ProbeClusterConfig> {
+        if self.state == State::WaitingForProbingResult
+            && self
+                .last_probing_initiated_us
+                .is_none_or(|last_us| now_us - last_us > MAX_WAITING_TIME_FOR_PROBING_RESULT_US)
+        {
+            self.update_state(State::ProbingComplete);
+        }
+
+        if self.estimated_bitrate == 0 || self.state != State::ProbingComplete {
+            return Vec::new();
+        }
+
+        let scale = if self.is_time_for_next_repeated_initial_probe(now_us) {
+            self.options.first_exponential_probe_scale
+        } else if self.is_time_for_alr_probe(now_us) || self.is_time_for_network_state_probe(now_us)
+        {
+            self.options.alr_probe_scale
+        } else {
+            return Vec::new();
+        };
+        let bitrate = apply_bitrate_factor(self.estimated_bitrate, scale);
+
+        self.initiate_probing(&[bitrate], /*probe_further*/ true, now_us)
+    }
+
+    fn update_state(&mut self, state: State) {
+        self.state = state;
+
+        if state == State::ProbingComplete {
+            self.min_bitrate_to_probe_further = BITRATE_INFINITE;
+        }
+    }
+
+    /// Capacity of the link, if it must be used for probing.
+    fn network_state_bound(&self) -> Option<i64> {
+        self.options
+            .network_state_estimate_probing_interval_us
+            .and(self.link_capacity_upper_bound)
+    }
+
+    fn initiate_exponential_probing(&mut self, now_us: i64) -> Vec<ProbeClusterConfig> {
+        let mut bitrates = vec![apply_bitrate_factor(
+            self.start_bitrate,
+            self.options.first_exponential_probe_scale,
+        )];
+
+        if let Some(scale) = self
+            .options
+            .second_exponential_probe_scale
+            .filter(|scale| *scale > 0.0)
+        {
+            bitrates.push(apply_bitrate_factor(self.start_bitrate, scale));
+        }
+
+        if self.repeated_initial_probing_enabled && self.max_total_allocated_bitrate == 0 {
+            self.last_allowed_repeated_initial_probe_us =
+                Some(now_us + self.options.repeated_initial_probing_time_period_us);
+        }
+
+        self.initiate_probing(&bitrates, /*probe_further*/ true, now_us)
+    }
+
+    /// Creates bursts with the given bitrates, unless something that does not depend on the capacity
+    /// of the link limits the estimate.
+    fn initiate_probing(
+        &mut self,
+        bitrates: &[i64],
+        mut probe_further: bool,
+        now_us: i64,
+    ) -> Vec<ProbeClusterConfig> {
+        let skip_fraction = self.options.skip_if_estimate_larger_than_fraction_of_max;
+
+        if skip_fraction > 0.0 {
+            let max_probe_bitrate = if self.max_total_allocated_bitrate == 0 {
+                self.max_bitrate
+            } else {
+                apply_bitrate_factor(
+                    self.max_total_allocated_bitrate,
+                    self.options.skip_probe_max_allocated_scale,
+                )
+                .min(self.max_bitrate)
+            };
+            let estimate = self
+                .link_capacity_upper_bound
+                .unwrap_or(BITRATE_INFINITE)
+                .min(self.estimated_bitrate);
+
+            if estimate > apply_bitrate_factor(max_probe_bitrate, skip_fraction) {
+                self.update_state(State::ProbingComplete);
+
+                return Vec::new();
+            }
+        }
+
+        let mut max_probe_bitrate = self.max_bitrate;
+
+        // Bursts are usually received slightly below the target bitrate.
+        if self.max_total_allocated_bitrate > 0 {
+            max_probe_bitrate =
+                max_probe_bitrate.min(apply_bitrate_factor(self.max_total_allocated_bitrate, 2.0));
+        }
+
+        match self.bandwidth_limited_cause {
+            BandwidthLimitedCause::RttBasedBackOffHighRtt
+            | BandwidthLimitedCause::DelayBasedLimitedDelayIncreased
+            | BandwidthLimitedCause::LossLimitedBwe => {
+                ms_debug_tag!(
+                    Bwe,
+                    "InitiateProbing",
+                    "not probing while the estimate is limited"
+                );
+
+                return Vec::new();
+            }
+            BandwidthLimitedCause::LossLimitedBweIncreasing => {
+                max_probe_bitrate = max_probe_bitrate.min(apply_bitrate_factor(
+                    self.estimated_bitrate,
+                    self.options.loss_limited_probe_scale,
+                ));
+            }
+            BandwidthLimitedCause::DelayBasedLimited => {}
+        }
+
+        if let Some(bound) = self.network_state_bound() {
+            if bound == 0 {
+                return Vec::new();
+            }
+
+            max_probe_bitrate = max_probe_bitrate.min(
+                apply_bitrate_factor(bound, self.options.network_state_probe_scale)
+                    .max(self.estimated_bitrate),
+            );
+        }
+
+        let mut clusters = Vec::with_capacity(bitrates.len());
+
+        for bitrate in bitrates {
+            // There is no estimate yet.
+            if *bitrate == 0 {
+                continue;
+            }
+
+            if *bitrate >= max_probe_bitrate {
+                probe_further = false;
+            }
+
+            clusters.push(self.create_probe_cluster((*bitrate).min(max_probe_bitrate), now_us));
+        }
+
+        self.last_probing_initiated_us = Some(now_us);
+
+        match clusters.last() {
+            Some(last) if probe_further => {
+                self.min_bitrate_to_probe_further =
+                    apply_bitrate_factor(last.target_bitrate, self.options.further_probe_threshold);
+                self.update_state(State::WaitingForProbingResult);
+            }
+            _ => self.update_state(State::ProbingComplete),
+        }
+
+        clusters
+    }
+
+    fn is_time_for_alr_probe(&self, now_us: i64) -> bool {
+        self.options.enable_periodic_alr_probing
+            && self.alr_start_us.is_some_and(|alr_start_us| {
+                let since_us =
+                    alr_start_us.max(self.last_probing_initiated_us.unwrap_or(alr_start_us));
+
+                now_us >= since_us + self.options.alr_probing_interval_us
+            })
+    }
+
+    fn is_time_for_network_state_probe(&self, now_us: i64) -> bool {
+        let Some(bound) = self.link_capacity_upper_bound else {
+            return false;
+        };
+        let elapsed = |interval_us: i64| {
+            self.last_probing_initiated_us
+                .is_none_or(|last_us| now_us >= last_us + interval_us)
+        };
+        let is_low = self.bandwidth_limited_cause == BandwidthLimitedCause::DelayBasedLimited
+            && self.estimated_bitrate
+                < apply_bitrate_factor(
+                    bound,
+                    self.options
+                        .probe_if_estimate_lower_than_network_state_estimate_ratio,
+                );
+
+        if let (true, Some(interval_us)) = (
+            is_low,
+            self.options
+                .estimate_lower_than_network_state_estimate_probing_interval_us,
+        ) {
+            return elapsed(interval_us);
+        }
+
+        self.estimated_bitrate < bound
+            && self
+                .options
+                .network_state_estimate_probing_interval_us
+                .is_some_and(elapsed)
+    }
+
+    fn is_time_for_next_repeated_initial_probe(&self, now_us: i64) -> bool {
+        self.state != State::WaitingForProbingResult
+            && self.is_repeating_initial_probes(now_us)
+            && self
+                .last_probing_initiated_us
+                .is_none_or(|last_us| now_us >= last_us + MAX_WAITING_TIME_FOR_PROBING_RESULT_US)
+    }
+
+    fn is_repeating_initial_probes(&self, now_us: i64) -> bool {
+        self.last_allowed_repeated_initial_probe_us
+            .is_some_and(|last_us| now_us < last_us)
+    }
+
+    fn create_probe_cluster(&mut self, bitrate: i64, now_us: i64) -> ProbeClusterConfig {
+        let options = &self.options;
+        let (target_duration_us, min_probe_delta_us) = if self
+            .network_state_bound()
+            .is_some_and(|bound| bound >= bitrate)
+        {
+            (
+                options.network_state_probe_duration_us,
+                options.network_state_min_probe_delta_us,
+            )
+        } else if self.is_repeating_initial_probes(now_us) {
+            (
+                options.initial_probe_duration_us,
+                options.initial_min_probe_delta_us,
+            )
+        } else {
+            (options.min_probe_duration_us, options.min_probe_delta_us)
+        };
+        let id = self.next_probe_cluster_id;
+
+        self.next_probe_cluster_id += 1;
+
+        ProbeClusterConfig {
+            id,
+            at_us: now_us,
+            target_bitrate: bitrate,
+            target_duration_us,
+            min_probe_delta_us,
+            target_probe_count: self.options.min_probe_packets_sent,
+        }
+    }
+}
