@@ -1,17 +1,21 @@
 //! What all kinds of Transports have in common.
 
+mod bwe;
 mod media;
 mod plain;
 mod sctp;
 mod srtp_endpoint;
+mod web_rtc;
 
 use crate::channel::Registration;
 use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};
 use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
-use crate::fbs::rtc::transport_types::TraceEventType;
+use crate::fbs::rtc::transport_types::{TraceDirection, TraceEventType};
 use crate::logger::ms_warn_tag;
 use crate::net::{PacketSource, SocketId};
+use crate::rtc::bwe::probe_packet_generator::ProbePacket;
+use crate::rtc::bwe::sender_transport_congestion_controller::PacketToBeSent;
 use crate::rtc::consumer::Consumer;
 use crate::rtc::data_consumer::{DataConsumer, SctpStreamInfo};
 use crate::rtc::data_message::DataMessage;
@@ -19,18 +23,22 @@ use crate::rtc::keys::{ConsumerKey, DataConsumerKey, DataProducerKey, ProducerKe
 use crate::rtc::rate_calculator::{RateCalculator, DEFAULT_WINDOW_US};
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
-use crate::rtc::rtp::parameters::ExtensionMapping;
+use crate::rtc::rtp::parameters::{ExtensionMapping, MediaKind};
 use crate::rtc::rtp_listener::RtpListener;
 use crate::rtc::sctp::SendMessageStatus as SctpSendMessageStatus;
 use crate::rtc::stats::Stats;
 use crate::rtc::subchannels_codec;
+use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::Shared;
 use std::collections::HashMap;
+use std::mem;
 use std::rc::Rc;
 
+pub(crate) use bwe::{Bwe, TransportState};
 pub(crate) use media::Media;
 pub(crate) use plain::PlainTransport;
 pub(crate) use sctp::Sctp;
+pub(crate) use web_rtc::WebRtcTransport;
 
 use sctp::SctpSecurity;
 
@@ -41,7 +49,9 @@ const MS_CLASS: &str = "RTC::Transport";
 pub(crate) enum TransportEvent {
     /// Received data of any kind, for the statistics.
     PacketReceived(usize),
+    PacketSent(usize),
     Connected,
+    Disconnected,
     /// The bytes that packets carry on top of their own length may have changed.
     PacketOverheadChanged,
     Rtp(Packet),
@@ -85,6 +95,7 @@ pub(crate) enum TransportKind {
     Direct,
     /// It is also a PipeTransport.
     Plain(Box<PlainTransport>),
+    WebRtc(Box<WebRtcTransport>),
 }
 
 /// NOTE: The Router owns the Producers, Consumers, DataProducers and DataConsumers of its
@@ -101,9 +112,11 @@ pub(crate) struct Transport {
     pub(crate) kind: TransportKind,
     pub(crate) media: Media,
     pub(crate) sctp: Option<Sctp>,
+    pub(crate) bwe: Bwe,
     registration: Registration,
     shared: Rc<Shared>,
     trace_events: Vec<TraceEventType>,
+    events: Vec<TransportEvent>,
     traffic: Traffic,
 }
 
@@ -138,12 +151,24 @@ impl Transport {
                         0
                     },
                 },
+                // It goes over DTLS.
+                TransportKind::WebRtc(_) => SctpSecurity {
+                    require_authenticated_cookie: false,
+                    max_message_overhead: 0,
+                },
             };
 
             Some(Sctp::new(options, security)?)
         } else {
             None
         };
+
+        let congestion_control_supported = match &kind {
+            TransportKind::Direct => false,
+            TransportKind::Plain(plain) => !plain.is_pipe(),
+            TransportKind::WebRtc(_) => true,
+        };
+        let bwe = Bwe::new(options, congestion_control_supported)?;
 
         Ok(Self {
             producers: Vec::new(),
@@ -157,9 +182,11 @@ impl Transport {
             kind,
             media: Media::new(),
             sctp,
+            bwe,
             registration,
             shared: Rc::clone(shared),
             trace_events: Vec::new(),
+            events: Vec::new(),
             traffic: Traffic {
                 packets_received: 0,
                 packets_sent: 0,
@@ -189,6 +216,7 @@ impl Transport {
         match &self.kind {
             TransportKind::Direct => true,
             TransportKind::Plain(plain) => plain.is_connected(),
+            TransportKind::WebRtc(web_rtc) => web_rtc.is_connected(),
         }
     }
 
@@ -274,6 +302,7 @@ impl Transport {
                 fbs::DirectTransportDump { base },
             )),
             TransportKind::Plain(plain) => plain.dump(base),
+            TransportKind::WebRtc(web_rtc) => web_rtc.dump(base),
         }
     }
 
@@ -294,6 +323,7 @@ impl Transport {
         let mut others = Vec::new();
 
         self.media.fill_stats(&mut transport_stats, now_us);
+        self.bwe.fill_stats(&mut transport_stats);
 
         if let Some(sctp) = &self.sctp {
             transport_stats.sctp_state = sctp.stream_info(None).state;
@@ -311,6 +341,10 @@ impl Transport {
                         .into_iter()
                         .map(|stats| Stats::TransportTupleStats(Box::new(stats))),
                 );
+            }
+            TransportKind::WebRtc(web_rtc) => {
+                web_rtc.fill_stats(&mut transport_stats);
+                others.extend(web_rtc.stats(timestamp, &id));
             }
         }
 
@@ -341,6 +375,7 @@ impl Transport {
         match &self.kind {
             TransportKind::Direct => 0,
             TransportKind::Plain(plain) => plain.rtp_trailer_len(),
+            TransportKind::WebRtc(web_rtc) => web_rtc.rtp_trailer_len(),
         }
     }
 
@@ -348,6 +383,7 @@ impl Transport {
         match &mut self.kind {
             TransportKind::Direct => {}
             TransportKind::Plain(plain) => plain.recv_stream_closed(ssrc),
+            TransportKind::WebRtc(web_rtc) => web_rtc.recv_stream_closed(ssrc),
         }
     }
 
@@ -355,6 +391,7 @@ impl Transport {
         match &mut self.kind {
             TransportKind::Direct => {}
             TransportKind::Plain(plain) => plain.send_stream_closed(ssrc),
+            TransportKind::WebRtc(web_rtc) => web_rtc.send_stream_closed(ssrc),
         }
     }
 
@@ -362,24 +399,149 @@ impl Transport {
         [
             self.media.next_rtcp_at_us,
             self.media.rtt_calculator.next_timeout(),
+            self.bwe.next_timeout(),
             self.sctp
                 .as_ref()
                 .and_then(|sctp| sctp.association.next_timeout()),
+            match &self.kind {
+                TransportKind::WebRtc(web_rtc) => web_rtc.next_timeout(),
+                _ => None,
+            },
         ]
         .into_iter()
         .flatten()
         .min()
     }
 
+    /// Bytes that RTP packets carry on top of their own length.
+    fn packet_overhead(&self) -> usize {
+        match &self.kind {
+            TransportKind::Direct => 0,
+            TransportKind::Plain(plain) => plain.packet_overhead(),
+            TransportKind::WebRtc(web_rtc) => web_rtc.packet_overhead(),
+        }
+    }
+
+    pub(crate) fn packet_overhead_changed(&mut self) {
+        let packet_overhead = self.packet_overhead();
+
+        if let Some(sender) = &mut self.bwe.sender {
+            sender.controller.set_packet_overhead(packet_overhead);
+        }
+    }
+
+    pub(crate) fn state_for_bwe(&self) -> TransportState {
+        TransportState {
+            connected: self.is_connected(),
+            has_consumers: !self.consumers.is_empty(),
+            packet_overhead: self.packet_overhead(),
+            rtcp_ssrc: self.media.rtcp_ssrc,
+        }
+    }
+
     /// Feedback about what we send.
-    pub(crate) fn receive_bwe_feedback(&mut self, _packet: &rtcp::Packet, _now_us: i64) {}
+    pub(crate) fn receive_bwe_feedback(&mut self, packet: &rtcp::Packet, now_us: i64) {
+        let supports_transport_cc = self.bwe.supports_transport_cc_feedback();
+        let supports_remb = self.bwe.supports_remb_feedback();
+        let Some(sender) = &mut self.bwe.sender else {
+            return;
+        };
+
+        match packet {
+            rtcp::Packet::TransportWideCc(feedback) if supports_transport_cc => {
+                sender
+                    .controller
+                    .handle_transport_wide_cc_feedback(feedback, now_us);
+            }
+            rtcp::Packet::Remb(remb) if supports_remb => {
+                sender.controller.handle_remb(remb.bitrate);
+            }
+            _ => {}
+        }
+    }
+
+    /// Sends a packet of a probing burst.
+    pub(crate) fn send_probe_packet(
+        &mut self,
+        description: ProbePacket,
+        extensions: PacketToBeSent,
+        now_us: i64,
+    ) {
+        let Some(packet) = bwe::create_probe_packet(description, extensions) else {
+            return;
+        };
+
+        if let Some(sender) = &mut self.bwe.sender {
+            // NOTE: They are always sent, no matter whether they count in its statistics.
+            let _ = sender
+                .probator
+                .receive_packet(&packet, &packet, /*encoder*/ None, now_us);
+        }
+
+        if self.trace_events.contains(&TraceEventType::Probation) {
+            self.trace(
+                TraceEventType::Probation,
+                fbs::TransportTraceInfo::TransportProbationTraceInfo(Box::new(
+                    fbs::TransportProbationTraceInfo {
+                        rtp_packet: Box::new(packet.dump()),
+                    },
+                )),
+            );
+        }
+
+        let len = packet.len();
+        let payload_len = packet.payload_len();
+        let data = packet.data().to_vec();
+        let outcome = match &mut self.kind {
+            TransportKind::Direct => SendOutcome::NotConnected,
+            TransportKind::Plain(plain) => plain.send_rtp(data),
+            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(data),
+        };
+
+        self.account_outcome(outcome, now_us);
+        self.bwe
+            .packet_sent(extensions.sequence_number, len, outcome, now_us);
+        self.media
+            .sent_probation
+            .update(len + self.rtp_trailer_len(), payload_len, now_us);
+    }
+
+    pub(crate) fn trace_bwe(&self) {
+        let (Some(sender), true) = (
+            &self.bwe.sender,
+            self.trace_events.contains(&TraceEventType::Bwe),
+        ) else {
+            return;
+        };
+
+        self.trace(
+            TraceEventType::Bwe,
+            fbs::TransportTraceInfo::TransportBweTraceInfo(Box::new(fbs::TransportBweTraceInfo {
+                desired_bitrate: to_bitrate(Some(self.bwe.outgoing_desired_bitrate)),
+                min_bitrate: to_bitrate(Some(self.bwe.min_outgoing_bitrate)),
+                max_bitrate: to_bitrate(Some(self.bwe.max_outgoing_bitrate)),
+                available_bitrate: to_bitrate(Some(sender.controller.available_bitrate())),
+            })),
+        );
+    }
+
+    fn trace(&self, type_: TraceEventType, info: fbs::TransportTraceInfo) {
+        self.notify(ChannelNotificationBody::TransportTrace(Box::new(
+            fbs::TransportTraceNotification {
+                type_,
+                timestamp: self.shared.clock.epoch_ms().unsigned_abs(),
+                direction: TraceDirection::DirectionOut,
+                info: Some(info),
+            },
+        )));
+    }
 
     pub(crate) fn data_received(&mut self, len: usize, now_us: i64) {
         self.traffic.packets_received += 1;
         self.traffic.received.update(len, now_us);
     }
 
-    fn data_sent(&mut self, len: usize, now_us: i64) {
+    pub(crate) fn data_sent(&mut self, len: usize, now_us: i64) {
         self.traffic.packets_sent += 1;
         self.traffic.sent.update(len, now_us);
     }
@@ -392,35 +554,57 @@ impl Transport {
     }
 
     /// Handles a request which is specific of the kind of Transport.
+    ///
+    /// What happens in this and in the following methods must be taken with [`Self::take_events()`].
     pub(crate) fn connect(
         &mut self,
         body: ConnectRequest<'_>,
-        events: &mut Vec<TransportEvent>,
+        now_us: i64,
     ) -> Result<ChannelRequestResponseBody> {
         match (&mut self.kind, body) {
             (TransportKind::Plain(plain), ConnectRequest::Plain(body)) => {
-                plain.connect_plain(body, events)
+                plain.connect_plain(body, &mut self.events)
             }
             (TransportKind::Plain(plain), ConnectRequest::Pipe(body)) => {
-                plain.connect_pipe(body, events)
+                plain.connect_pipe(body, &mut self.events)
+            }
+            (TransportKind::WebRtc(web_rtc), ConnectRequest::WebRtc(body)) => {
+                web_rtc.connect(body, now_us)
+            }
+            (TransportKind::WebRtc(web_rtc), ConnectRequest::RestartIce) => {
+                Ok(web_rtc.restart_ice(now_us))
             }
             _ => Err(ms_new_error!("HandleRequest", "unknown method")),
         }
     }
 
-    pub(crate) fn handle_packet(
-        &mut self,
-        source: &PacketSource,
-        data: &[u8],
-        events: &mut Vec<TransportEvent>,
-    ) {
+    pub(crate) fn handle_packet(&mut self, source: &PacketSource, data: &[u8], now_us: i64) {
         match &mut self.kind {
             TransportKind::Direct => {}
-            TransportKind::Plain(plain) => plain.handle_packet(source, data, events),
+            TransportKind::Plain(plain) => plain.handle_packet(source, data, &mut self.events),
+            TransportKind::WebRtc(web_rtc) => web_rtc.handle_packet(source, data, now_us),
         }
     }
 
-    pub(crate) fn handle_connection_closed(&mut self, _socket_id: SocketId) {}
+    pub(crate) fn handle_connection_closed(&mut self, socket_id: SocketId, now_us: i64) {
+        if let TransportKind::WebRtc(web_rtc) = &mut self.kind {
+            web_rtc.handle_connection_closed(socket_id, now_us);
+        }
+    }
+
+    /// Only for what is specific of the kind of Transport.
+    pub(crate) fn handle_connection_timeout(&mut self, now_us: i64) {
+        if let TransportKind::WebRtc(web_rtc) = &mut self.kind {
+            web_rtc.handle_timeout(now_us);
+        }
+    }
+
+    pub(crate) fn take_events(&mut self) -> Vec<TransportEvent> {
+        match &mut self.kind {
+            TransportKind::WebRtc(web_rtc) => web_rtc.take_events(),
+            _ => mem::take(&mut self.events),
+        }
+    }
 
     /// Sends a RTCP packet, which must be a compound one unless reduced-size RTCP is supported.
     pub(crate) fn send_rtcp(&mut self, data: Vec<u8>, now_us: i64) {
@@ -438,6 +622,7 @@ impl Transport {
                 SendOutcome::Sent(len)
             }
             TransportKind::Plain(plain) => plain.send_rtcp(data),
+            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtcp(data),
         };
 
         self.account_outcome(outcome, now_us);
@@ -447,11 +632,15 @@ impl Transport {
     pub(crate) fn send_consumer_packet(
         &mut self,
         consumer: &Consumer,
-        packet: Packet,
+        mut packet: Packet,
         is_retransmission: bool,
         now_us: i64,
     ) -> SendOutcome {
-        let len = packet.len() + self.rtp_trailer_len();
+        let sequence_number =
+            self.bwe
+                .prepare_packet(&mut packet, consumer.kind == MediaKind::Audio, now_us);
+        let packet_len = packet.len();
+        let len = packet_len + self.rtp_trailer_len();
         let payload_len = packet.payload_len();
         let outcome = match &mut self.kind {
             TransportKind::Direct => {
@@ -465,9 +654,12 @@ impl Transport {
                 SendOutcome::Sent(len)
             }
             TransportKind::Plain(plain) => plain.send_rtp(packet.into_data()),
+            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(packet.into_data()),
         };
 
         self.account_outcome(outcome, now_us);
+        self.bwe
+            .packet_sent(sequence_number, packet_len, outcome, now_us);
 
         let calculator = if is_retransmission {
             &mut self.media.sent_rtx
@@ -494,12 +686,18 @@ impl Transport {
         {
             self.send_sctp(&data, now_us);
         }
+
+        if let TransportKind::WebRtc(web_rtc) = &mut self.kind {
+            web_rtc.close(now_us);
+        }
     }
 
     pub(crate) fn send_sctp(&mut self, data: &[u8], now_us: i64) {
         let outcome = match &mut self.kind {
             TransportKind::Direct => SendOutcome::NotConnected,
             TransportKind::Plain(plain) => plain.send_sctp(data),
+            // NOTE: It tells what it sends by means of events.
+            TransportKind::WebRtc(web_rtc) => return web_rtc.send_sctp(data, now_us),
         };
 
         self.account_outcome(outcome, now_us);
@@ -568,6 +766,20 @@ impl Transport {
 pub(crate) enum ConnectRequest<'a> {
     Plain(fbs::PlainTransportConnectRequestRef<'a>),
     Pipe(fbs::PipeTransportConnectRequestRef<'a>),
+    WebRtc(fbs::WebRtcTransportConnectRequestRef<'a>),
+    /// It is not really a connect request.
+    RestartIce,
+}
+
+fn send(shared: &Shared, tuple: &TransportTuple, data: &[u8]) -> SendOutcome {
+    if shared
+        .net
+        .send(tuple.socket_id(), tuple.remote_address(), data)
+    {
+        SendOutcome::Sent(data.len())
+    } else {
+        SendOutcome::SocketFailed(data.len())
+    }
 }
 
 fn to_bitrate(rate: Option<i64>) -> u64 {

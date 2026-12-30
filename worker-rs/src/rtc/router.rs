@@ -24,6 +24,7 @@ use crate::rtc::rtp_observer::RtpObserver;
 use crate::rtc::stats::stats_response;
 use crate::rtc::transport::{
     ConnectRequest, EntityIds, PlainTransport, Transport, TransportEvent, TransportKind,
+    WebRtcTransport,
 };
 use crate::shared::{Shared, SocketOwner};
 use media::trace_events;
@@ -43,6 +44,8 @@ enum Work {
     FlushSctp(TransportKey),
     /// Distribute the available bitrate among its Consumers.
     DistributeBitrate(TransportKey),
+    /// Handle the events of its bandwidth estimation.
+    FlushBwe(TransportKey),
 }
 
 /// Owns all its entities, since it moves media and data from the Transport of a Producer to those
@@ -134,11 +137,20 @@ impl Router {
                 })?;
                 request.accept();
             }
-            ChannelRequestBodyRef::RouterCreateWebRtcTransport(_) => {
-                return Err(ms_new_error!(
-                    FUNC,
-                    "method '{method}' not supported by the Rust worker yet"
-                ));
+            ChannelRequestBodyRef::RouterCreateWebRtcTransport(body) => {
+                let (id, options) = (body.transport_id()?, body.options()?);
+                let shared = Rc::clone(&self.shared);
+                let router_key = self.key;
+                let key = self.create_transport(method, id, options.base()?, |owner| {
+                    let SocketOwner::Transport(_, key) = owner else {
+                        unreachable!("Transports own their sockets");
+                    };
+
+                    WebRtcTransport::new(&shared, id, (router_key, key), options, now_us)
+                        .map(|web_rtc| TransportKind::WebRtc(Box::new(web_rtc)))
+                })?;
+
+                request.accept_with(self.dump_transport(key));
             }
             ChannelRequestBodyRef::RouterCloseTransport(body) => {
                 let id = body.transport_id()?;
@@ -262,11 +274,20 @@ impl Router {
                 }
                 Work::FlushSctp(key) => {
                     self.flush_sctp(key, now_us);
-                    self.schedule_transport(key);
+
+                    if self.transports.contains_key(key) {
+                        self.handle_transport_events(key, now_us);
+                    }
                 }
                 Work::DistributeBitrate(key) => {
                     if self.transports.contains_key(key) {
                         self.distribute_bitrate(key, now_us);
+                        self.flush_transport(key, now_us);
+                    }
+                }
+                Work::FlushBwe(key) => {
+                    if self.transports.contains_key(key) {
+                        self.flush_transport(key, now_us);
                     }
                 }
             }
@@ -384,6 +405,25 @@ impl Router {
         Ok(key)
     }
 
+    /// To be called when its WebRtcServer is being closed.
+    pub(crate) fn listen_server_closed(&mut self, key: TransportKey) {
+        let now_us = self.shared.clock.now_us();
+
+        if self.transports.contains_key(key) {
+            self.close_transport(key, now_us);
+            self.settle(now_us);
+        }
+    }
+
+    /// It cannot be used once closed.
+    pub(crate) fn close(&mut self) {
+        let now_us = self.shared.clock.now_us();
+
+        for transport in self.transports.values_mut() {
+            transport.close(now_us);
+        }
+    }
+
     fn close_transport(&mut self, key: TransportKey, now_us: i64) {
         let transport = &mut self.transports[key];
 
@@ -449,11 +489,11 @@ impl Router {
         request: &ChannelRequest<'_>,
         body: ConnectRequest<'_>,
     ) -> Result<()> {
-        let mut events = Vec::new();
-        let response = self.transports[key].connect(body, &mut events)?;
+        let now_us = self.shared.clock.now_us();
+        let response = self.transports[key].connect(body, now_us)?;
 
         request.accept_with(response);
-        self.handle_transport_events(key, events, self.shared.clock.now_us());
+        self.handle_transport_events(key, now_us);
 
         Ok(())
     }
@@ -469,18 +509,17 @@ impl Router {
         let Some(transport) = self.transports.get_mut(key) else {
             return;
         };
-        let mut events = Vec::new();
 
         match event {
             NetEvent::Packet { source, data, .. } => {
-                transport.handle_packet(&source, data, &mut events);
+                transport.handle_packet(&source, data, now_us);
             }
             NetEvent::TcpConnectionClosed { socket_id, .. } => {
-                transport.handle_connection_closed(socket_id);
+                transport.handle_connection_closed(socket_id, now_us);
             }
         }
 
-        self.handle_transport_events(key, events, now_us);
+        self.handle_transport_events(key, now_us);
         self.settle(now_us);
     }
 
@@ -489,12 +528,22 @@ impl Router {
             return;
         };
 
+        transport.handle_connection_timeout(now_us);
+
         if let Some(sctp) = &mut transport.sctp {
             sctp.association.handle_timeout(now_us);
             self.flush_sctp(key, now_us);
         }
 
+        self.handle_transport_events(key, now_us);
+
         self.handle_media_timeout(key, now_us);
+        self.transports[key].bwe.handle_timeout(now_us);
+        self.flush_transport(key, now_us);
+    }
+
+    fn flush_transport(&mut self, key: TransportKey, now_us: i64) {
+        self.flush_bwe(key, now_us);
         self.schedule_transport(key);
     }
 
@@ -532,18 +581,14 @@ impl Router {
 
         self.transports[key].data_received(data.len(), now_us);
         self.receive_rtcp_packets(key, packet, now_us);
-        self.schedule_transport(key);
+        self.flush_transport(key, now_us);
     }
 
-    fn distribute_bitrate(&mut self, _key: TransportKey, _now_us: i64) {}
+    fn handle_transport_events(&mut self, key: TransportKey, now_us: i64) {
+        // NOTE: Handling them may generate others.
+        let mut events = VecDeque::from(self.transports[key].take_events());
 
-    fn handle_transport_events(
-        &mut self,
-        key: TransportKey,
-        events: Vec<TransportEvent>,
-        now_us: i64,
-    ) {
-        for event in events {
+        while let Some(event) = events.pop_front() {
             match event {
                 TransportEvent::PacketReceived(len) => {
                     self.transports[key].data_received(len, now_us);
@@ -552,7 +597,13 @@ impl Router {
                     self.transport_connected_changed(key, true, now_us);
                     self.may_connect_sctp(key, now_us);
                 }
-                TransportEvent::PacketOverheadChanged => {}
+                TransportEvent::Disconnected => {
+                    self.transport_connected_changed(key, false, now_us);
+                }
+                TransportEvent::PacketSent(len) => self.transports[key].data_sent(len, now_us),
+                TransportEvent::PacketOverheadChanged => {
+                    self.transports[key].packet_overhead_changed();
+                }
                 TransportEvent::Rtp(packet) => self.receive_rtp_packet(key, packet, now_us),
                 TransportEvent::RtpDecryptionFailed { ssrc } => {
                     self.receive_rtp_packet_failed_decryption(key, ssrc);
@@ -560,9 +611,11 @@ impl Router {
                 TransportEvent::Rtcp(packet) => self.receive_rtcp_packets(key, packet, now_us),
                 TransportEvent::Sctp(data) => self.receive_sctp(key, &data, now_us),
             }
+
+            events.extend(self.transports[key].take_events());
         }
 
-        self.schedule_transport(key);
+        self.flush_transport(key, now_us);
     }
 
     fn handle_transport_request(
@@ -585,6 +638,33 @@ impl Router {
             }
             ChannelRequestBodyRef::PipeTransportConnect(body) => {
                 self.connect_transport(key, request, ConnectRequest::Pipe(body))?;
+            }
+            ChannelRequestBodyRef::WebRtcTransportConnect(body) => {
+                self.connect_transport(key, request, ConnectRequest::WebRtc(body))?;
+            }
+            ChannelRequestBodyRef::WebRtcTransportRestartIce(_) => {
+                self.connect_transport(key, request, ConnectRequest::RestartIce)?;
+            }
+            ChannelRequestBodyRef::TransportSetMaxIncomingBitrate(body) => {
+                self.transports[key]
+                    .bwe
+                    .set_max_incoming_bitrate(body.max_incoming_bitrate()?, now_us);
+                self.flush_transport(key, now_us);
+                request.accept();
+            }
+            ChannelRequestBodyRef::TransportSetMaxOutgoingBitrate(body) => {
+                self.transports[key]
+                    .bwe
+                    .set_max_outgoing_bitrate(body.max_outgoing_bitrate()?, now_us);
+                self.flush_transport(key, now_us);
+                request.accept();
+            }
+            ChannelRequestBodyRef::TransportSetMinOutgoingBitrate(body) => {
+                self.transports[key]
+                    .bwe
+                    .set_min_outgoing_bitrate(body.min_outgoing_bitrate()?, now_us);
+                self.flush_transport(key, now_us);
+                request.accept();
             }
             ChannelRequestBodyRef::TransportEnableTraceEvent(body) => {
                 self.transports[key].set_trace_events(trace_events(body.events()?.iter())?);

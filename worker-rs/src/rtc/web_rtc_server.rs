@@ -3,19 +3,18 @@ use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
 use crate::rtc::keys::WebRtcServerKey;
-use crate::rtc::listen_socket::{ListenInfo, ListenSocket};
 use crate::rtc::port_manager::Protocol;
+use crate::rtc::web_rtc_listener::WebRtcListener;
 use crate::shared::{Shared, SocketOwner};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::WebRtcServer";
 
-const MAX_LISTEN_INFOS: usize = 100;
-
-/// NOTE: WebRtcTransports have not been ported yet, so it just listens.
+/// Listens on behalf of the WebRtcTransports created with it, which must be closed before it.
 pub(crate) struct WebRtcServer {
     registration: Registration,
-    sockets: Vec<ListenSocket>,
+    shared: Rc<Shared>,
+    pub(crate) listener: Rc<WebRtcListener>,
 }
 
 impl WebRtcServer {
@@ -25,33 +24,29 @@ impl WebRtcServer {
         id: &str,
         listen_infos: planus::Vector<'_, planus::Result<fbs::transport_types::ListenInfoRef<'_>>>,
     ) -> Result<Self> {
-        const FUNC: &str = "WebRtcServer";
-
         if listen_infos.is_empty() {
-            return Err(ms_new_type_error!(FUNC, "wrong listenInfos (empty array)"));
-        }
-
-        if listen_infos.len() > MAX_LISTEN_INFOS {
             return Err(ms_new_type_error!(
-                FUNC,
-                "too many listenInfos [max:{MAX_LISTEN_INFOS}]"
+                "WebRtcServer",
+                "wrong listenInfos (empty array)"
             ));
         }
 
-        let sockets = listen_infos
-            .iter()
-            .map(|info| {
-                ListenSocket::new(
-                    shared,
-                    &ListenInfo::from_fbs(info?)?,
-                    SocketOwner::WebRtcServer(key),
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let listener = Rc::new(WebRtcListener::new(
+            shared,
+            listen_infos,
+            SocketOwner::WebRtcServer(key),
+        )?);
+        let registration = Registration::new(shared, id, HandlerId::WebRtcServer(key))?;
+
+        shared
+            .web_rtc_listeners
+            .borrow_mut()
+            .insert(id.to_owned(), Rc::clone(&listener));
 
         Ok(Self {
-            registration: Registration::new(shared, id, HandlerId::WebRtcServer(key))?,
-            sockets,
+            registration,
+            shared: Rc::clone(shared),
+            listener,
         })
     }
 
@@ -78,8 +73,8 @@ impl WebRtcServer {
 
     fn dump(&self) -> fbs::WebRtcServerDump {
         let dump_sockets = |protocol| {
-            self.sockets
-                .iter()
+            self.listener
+                .sockets()
                 .filter(|socket| socket.protocol() == protocol)
                 .map(|socket| fbs::WebRtcServerIpPort {
                     ip: socket.local_ip().to_string(),
@@ -92,8 +87,14 @@ impl WebRtcServer {
             id: self.id().to_owned(),
             udp_sockets: dump_sockets(Protocol::Udp),
             tcp_servers: dump_sockets(Protocol::Tcp),
-            web_rtc_transport_ids: Vec::new(),
-            local_ice_username_fragments: Vec::new(),
+            web_rtc_transport_ids: self.listener.transport_ids(),
+            local_ice_username_fragments: self.listener.local_username_fragments_to_fbs(),
         }
+    }
+}
+
+impl Drop for WebRtcServer {
+    fn drop(&mut self) {
+        self.shared.web_rtc_listeners.borrow_mut().remove(self.id());
     }
 }

@@ -9,6 +9,7 @@ use crate::fbs::channel::{
 };
 use crate::logger::{ms_error, ms_error_std};
 use crate::net::NetEvent;
+use crate::rtc::dtls::DtlsContext;
 use crate::rtc::keys::{RouterKey, WebRtcServerKey};
 use crate::rtc::router::Router;
 use crate::rtc::web_rtc_server::WebRtcServer;
@@ -53,9 +54,15 @@ pub(crate) fn run(
         None
     };
 
+    let dtls_context = match settings::dtls_files() {
+        Some((certificate, private_key)) => DtlsContext::from_files(&certificate, &private_key),
+        None => DtlsContext::generate(),
+    }
+    .map_err(|error| io::Error::other(error.to_string()))?;
     let mut worker = Worker::new(Rc::new(Shared::new(
         Rc::clone(channel),
         poll.registry().try_clone()?,
+        dtls_context,
     )));
 
     // Tell the other side that we are running.
@@ -156,7 +163,10 @@ impl Worker {
 
         // NOTE: Routers must be closed before the WebRtcServers that they use, and everything must
         // be closed before the channel since that may emit notifications.
-        self.routers.clear();
+        for (_, mut router) in self.routers.drain() {
+            router.close();
+        }
+
         self.web_rtc_servers.clear();
         self.shared.channel.close();
     }
@@ -221,8 +231,25 @@ impl Worker {
                     router.handle_net_event(transport, event, now_us);
                 }
             }
-            // NOTE: There are no WebRtcTransports yet.
-            SocketOwner::WebRtcServer(_) => {}
+            SocketOwner::WebRtcServer(server) => {
+                let Some(server) = self.web_rtc_servers.get(server) else {
+                    return;
+                };
+                let transport = match &event {
+                    NetEvent::Packet { source, data, .. } => {
+                        server.listener.transport_for_packet(source, data)
+                    }
+                    NetEvent::TcpConnectionClosed { socket_id, .. } => {
+                        server.listener.transport_for_connection(*socket_id)
+                    }
+                };
+
+                if let Some((router, transport)) = transport {
+                    if let Some(router) = self.routers.get_mut(router) {
+                        router.handle_net_event(transport, event, now_us);
+                    }
+                }
+            }
         }
     }
 
@@ -299,7 +326,9 @@ impl Worker {
                         )
                     })?;
 
-                self.routers.remove(key);
+                if let Some(mut router) = self.routers.remove(key) {
+                    router.close();
+                }
 
                 request.accept();
             }
@@ -335,6 +364,14 @@ impl Worker {
                             "WebRtcServer not found [method:{method}]"
                         )
                     })?;
+
+                // NOTE: Its WebRtcTransports must be closed first since they may need to send DTLS
+                // alerts through its sockets.
+                for (router, transport) in self.web_rtc_servers[key].listener.transports() {
+                    if let Some(router) = self.routers.get_mut(router) {
+                        router.listen_server_closed(transport);
+                    }
+                }
 
                 self.web_rtc_servers.remove(key);
                 request.accept();

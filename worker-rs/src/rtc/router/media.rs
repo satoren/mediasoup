@@ -6,6 +6,8 @@ use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Erro
 use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::rtc::bwe::bitrate_allocator::AllocationCandidate;
+use crate::rtc::bwe::sender_transport_congestion_controller::SenderTransportCongestionControllerEvent;
 use crate::rtc::consts::{BWE_PROBE_RTP_SSRC, INCOMING_RTP_PACKET_MAX_SIZE};
 use crate::rtc::consumer::{Consumer, ConsumerEvent};
 use crate::rtc::keys::{ConsumerKey, ProducerKey, TransportKey};
@@ -109,6 +111,16 @@ impl Router {
             .update_source(producer.extension_mapping.id(Uri::AbsCaptureTime) != 0);
         transport.producers.push(key);
 
+        let state = transport.state_for_bwe();
+
+        transport.bwe.producer_added(
+            producer.supports_transport_cc(),
+            producer.supports_remb(),
+            state,
+            self.shared.clock.now_us(),
+        );
+        self.pending_work.push_back(Work::FlushBwe(transport_key));
+
         Ok(key)
     }
 
@@ -142,6 +154,10 @@ impl Router {
 
         for ssrc in producer.received_ssrcs() {
             transport.recv_stream_closed(ssrc);
+
+            if let Some(receiver) = &mut transport.bwe.receiver {
+                receiver.remove_stream(ssrc);
+            }
         }
 
         let cname = &producer.rtp_parameters.rtcp.cname;
@@ -211,6 +227,9 @@ impl Router {
         }
 
         transport.consumers.push(key);
+        transport
+            .bwe
+            .consumer_added(consumer.supports_transport_cc(), consumer.supports_remb());
         self.producers[producer_key].consumers.push(key);
 
         Ok(key)
@@ -218,6 +237,12 @@ impl Router {
 
     /// Tells a just created Consumer the state of its Transport.
     pub(super) fn may_connect_consumer(&mut self, key: ConsumerKey, now_us: i64) {
+        let transport_key = self.consumers[key].transport;
+
+        self.may_create_bwe_sender(transport_key, now_us);
+        self.pending_work
+            .push_back(Work::DistributeBitrate(transport_key));
+
         if self.transports[self.consumers[key].transport].is_connected() {
             self.with_consumer(key, now_us, |consumer, producer| {
                 consumer.set_transport_connected(producer, true, now_us);
@@ -546,18 +571,30 @@ impl Router {
         connected: bool,
         now_us: i64,
     ) {
+        if connected {
+            // NOTE: Consumers are about to ask for bitrate.
+            self.may_create_bwe_sender(key, now_us);
+
+            let transport = &mut self.transports[key];
+            let state = transport.state_for_bwe();
+
+            transport.bwe.may_create_receiver(state, now_us);
+        }
+
         for consumer_key in self.transports[key].consumers.clone() {
             self.with_consumer(consumer_key, now_us, |consumer, producer| {
                 consumer.set_transport_connected(producer, connected, now_us);
             });
         }
 
-        let media = &mut self.transports[key].media;
+        let transport = &mut self.transports[key];
 
         if connected {
-            media.schedule_first_rtcp(now_us);
+            transport.media.schedule_first_rtcp(now_us);
+            self.pending_work.push_back(Work::DistributeBitrate(key));
         } else {
-            media.next_rtcp_at_us = None;
+            transport.media.next_rtcp_at_us = None;
+            transport.bwe.disconnected(now_us);
         }
     }
 
@@ -616,7 +653,15 @@ impl Router {
 
         packet.set_extension_mapping(transport.recv_extension_mapping);
 
-        let Some(key) = transport.rtp_listener.producer_for_packet(&packet) else {
+        let key = transport.rtp_listener.producer_for_packet(&packet);
+
+        // NOTE: Its arrival must be reported even if there is no Producer, since otherwise the remote
+        // side would think that the link lost it.
+        transport
+            .bwe
+            .receive_rtp_packet(&packet, key.map(|key| self.producers[key].kind), now_us);
+
+        let Some(key) = key else {
             ms_warn_tag!(
                 Rtp,
                 "ReceiveRtpPacket",
@@ -839,7 +884,19 @@ impl Router {
                     self.add_rtt(key, rtt_us, now_us);
                 }
             } else if block.ssrc == BWE_PROBE_RTP_SSRC {
-                // NOTE: There is no probation yet.
+                let ntp_offset_us = self.shared.clock.ntp_offset_us();
+
+                if let Some(sender) = &mut self.transports[key].bwe.sender {
+                    let result = sender
+                        .probator
+                        .receive_report_block(block, now_us, ntp_offset_us);
+
+                    totals.add(result.loss);
+
+                    if let Some(rtt_us) = result.rtt_us {
+                        self.add_rtt(key, rtt_us, now_us);
+                    }
+                }
             } else if let Some(consumer) = media.rtx_ssrc_consumers.get(&block.ssrc).copied() {
                 totals.add(self.consumers[consumer].receive_rtx_report_block(block));
             } else {
@@ -850,6 +907,14 @@ impl Router {
                     block.ssrc
                 );
             }
+        }
+
+        if let Some(sender) = &mut self.transports[key].bwe.sender {
+            sender.controller.handle_receiver_report(
+                totals.lost_packets,
+                totals.expected_packets,
+                now_us,
+            );
         }
     }
 
@@ -909,6 +974,17 @@ impl Router {
         for producer in &self.transports[key].producers {
             self.producers[*producer].update_rtt(update.max_rtt_ms * 1000);
         }
+
+        let bwe = &mut self.transports[key].bwe;
+        let rtt_us = update.avg_rtt_ms * 1000;
+
+        if let Some(sender) = &mut bwe.sender {
+            sender.controller.on_rtt_update(rtt_us);
+        }
+
+        if let Some(receiver) = &mut bwe.receiver {
+            receiver.on_rtt_update(rtt_us);
+        }
     }
 
     pub(super) fn handle_media_timeout(&mut self, key: TransportKey, now_us: i64) {
@@ -949,6 +1025,19 @@ impl Router {
             }
         }
 
+        if let Some(sender) = &mut transport.bwe.sender {
+            let probator = &mut sender.probator;
+
+            if probator.has_sender_report(now_us) {
+                if let Some(report) =
+                    probator.sender_report(now_us, self.shared.clock.ntp_offset_us())
+                {
+                    builder.add_sender_report(report, probator.cname());
+                    empty = false;
+                }
+            }
+        }
+
         for producer_key in &transport.producers {
             let producer = &mut self.producers[*producer_key];
 
@@ -983,6 +1072,135 @@ impl Router {
 
         for packet in reports.packets {
             transport.send_rtcp(packet.to_vec(), now_us);
+        }
+    }
+}
+
+/// Bandwidth estimation.
+impl Router {
+    fn may_create_bwe_sender(&mut self, key: TransportKey, now_us: i64) {
+        let transport = &mut self.transports[key];
+        let state = transport.state_for_bwe();
+
+        transport.bwe.may_create_or_update_sender(state, now_us);
+
+        // From now on they ask for bitrate instead of helping themselves.
+        if transport.bwe.sender.is_some() {
+            for consumer in &transport.consumers {
+                self.consumers[*consumer].set_bwe_managed();
+            }
+        }
+    }
+
+    /// Sends the packets of the controllers and applies the bitrate they come up with.
+    pub(super) fn flush_bwe(&mut self, key: TransportKey, now_us: i64) {
+        loop {
+            let transport = &mut self.transports[key];
+
+            if let Some(packet) = transport
+                .bwe
+                .receiver
+                .as_mut()
+                .and_then(|receiver| receiver.poll_event())
+            {
+                let mut compound = rtcp::CompoundPacket::default();
+
+                compound.push(packet);
+                transport.send_rtcp(compound.to_vec(), now_us);
+
+                continue;
+            }
+
+            let Some(event) = transport
+                .bwe
+                .sender
+                .as_mut()
+                .and_then(|sender| sender.controller.poll_event())
+            else {
+                break;
+            };
+
+            match event {
+                SenderTransportCongestionControllerEvent::TargetBitrate(bitrate) => {
+                    ms_debug_tag!(
+                        Bwe,
+                        "OnTargetBitrate",
+                        "outgoing available bitrate [targetBitrate:{bitrate}]"
+                    );
+                    self.distribute_bitrate(key, now_us);
+                    self.transports[key].trace_bwe();
+                }
+                SenderTransportCongestionControllerEvent::SendProbePacket {
+                    packet,
+                    extensions,
+                } => {
+                    transport.send_probe_packet(packet, extensions, now_us);
+                }
+            }
+        }
+    }
+
+    /// Distributes the available bitrate among the Consumers of a Transport.
+    pub(super) fn distribute_bitrate(&mut self, key: TransportKey, now_us: i64) {
+        let transport = &mut self.transports[key];
+        let Some(sender) = &transport.bwe.sender else {
+            return;
+        };
+        let options: Vec<_> = transport
+            .consumers
+            .iter()
+            .map(|key| {
+                let consumer = &self.consumers[*key];
+                let options = consumer.bitrate_options(&self.producers[consumer.producer], now_us);
+                let bitrates: Vec<_> = options
+                    .options
+                    .iter()
+                    .map(|option| option.bitrate)
+                    .collect();
+
+                (*key, options, bitrates)
+            })
+            .collect();
+        let candidates: Vec<_> = options
+            .iter()
+            .map(|(key, options, bitrates)| AllocationCandidate {
+                id: self.consumers[*key].id(),
+                weight: self.consumers[*key].bitrate_weight(),
+                options: bitrates,
+                current_option: options.current_option,
+            })
+            .collect();
+        let changes = transport
+            .bwe
+            .allocator
+            .distribute(sender.controller.available_bitrate(), &candidates);
+
+        for (candidate, option) in changes {
+            let (consumer, options, _) = &options[candidate];
+            let option = options.options[option];
+
+            self.with_consumer(*consumer, now_us, |consumer, producer| {
+                consumer.set_bitrate_option(producer, option, now_us);
+            });
+        }
+
+        let desired_bitrate = self.transports[key]
+            .consumers
+            .iter()
+            .map(|key| {
+                let consumer = &self.consumers[*key];
+
+                consumer.desired_bitrate(&self.producers[consumer.producer], now_us)
+            })
+            .sum();
+        let bwe = &mut self.transports[key].bwe;
+
+        bwe.outgoing_desired_bitrate = desired_bitrate;
+
+        if let Some(sender) = &mut bwe.sender {
+            sender
+                .controller
+                .set_desired_bitrate(desired_bitrate, now_us);
         }
     }
 }

@@ -1,7 +1,11 @@
 //! SRTP of the Transports whose keys are exchanged through the channel.
 
+use super::TransportEvent;
 use crate::error::{ms_new_type_error, Result};
 use crate::fbs::rtc::srtp::types as fbs;
+use crate::logger::ms_warn_tag;
+use crate::rtc::rtcp;
+use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
 use crate::utils::crypto;
 use base64ct::{Base64, Encoding};
@@ -134,8 +138,76 @@ pub(crate) fn encrypt_rtcp(session: &mut SrtpSession, data: &mut Vec<u8>) -> boo
     }
 }
 
+/// Decrypts, if there is a session, and parses a received RTP packet.
+pub(crate) fn receive_rtp(
+    session: Option<&mut SrtpSession>,
+    data: &[u8],
+    events: &mut Vec<TransportEvent>,
+) -> Option<Packet> {
+    const FUNC: &str = "OnRtpDataReceived";
+
+    let mut data = data.to_vec();
+
+    if session.is_some_and(|session| !decrypt_srtp(session, &mut data)) {
+        match Packet::parse(data) {
+            Some(packet) => {
+                ms_warn_tag!(
+                    Srtp,
+                    FUNC,
+                    "DecryptSrtp() failed [ssrc:{}, payloadType:{}, seq:{}]",
+                    packet.ssrc(),
+                    packet.payload_type(),
+                    packet.sequence_number()
+                );
+                events.push(TransportEvent::RtpDecryptionFailed {
+                    ssrc: packet.ssrc(),
+                });
+            }
+            None => ms_warn_tag!(
+                Srtp,
+                FUNC,
+                "DecryptSrtp() failed due to an invalid RTP packet"
+            ),
+        }
+
+        return None;
+    }
+
+    let packet = Packet::parse(data);
+
+    if packet.is_none() {
+        ms_warn_tag!(Rtp, FUNC, "received data is not a valid RTP packet");
+    }
+
+    packet
+}
+
+/// Same with a RTCP packet.
+pub(crate) fn receive_rtcp(
+    session: Option<&mut SrtpSession>,
+    data: &[u8],
+) -> Option<rtcp::CompoundPacket> {
+    let mut data = data.to_vec();
+
+    if session.is_some_and(|session| !decrypt_srtcp(session, &mut data)) {
+        return None;
+    }
+
+    let packet = rtcp::CompoundPacket::parse(&data);
+
+    if packet.is_none() {
+        ms_warn_tag!(
+            Rtcp,
+            "OnRtcpDataReceived",
+            "received data is not a valid RTCP compound or single packet"
+        );
+    }
+
+    packet
+}
+
 /// Decrypts a SRTP packet in place.
-pub(crate) fn decrypt_srtp(session: &mut SrtpSession, data: &mut Vec<u8>) -> bool {
+fn decrypt_srtp(session: &mut SrtpSession, data: &mut Vec<u8>) -> bool {
     match session.decrypt_srtp(data).map(|packet| packet.len()) {
         Some(len) => {
             data.truncate(len);
@@ -147,7 +219,7 @@ pub(crate) fn decrypt_srtp(session: &mut SrtpSession, data: &mut Vec<u8>) -> boo
 }
 
 /// Decrypts a SRTCP packet in place.
-pub(crate) fn decrypt_srtcp(session: &mut SrtpSession, data: &mut Vec<u8>) -> bool {
+fn decrypt_srtcp(session: &mut SrtpSession, data: &mut Vec<u8>) -> bool {
     match session.decrypt_srtcp(data).map(|packet| packet.len()) {
         Some(len) => {
             data.truncate(len);

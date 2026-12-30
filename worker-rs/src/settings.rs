@@ -117,6 +117,18 @@ pub(crate) fn has_warn_tag(tag: LogTag) -> bool {
     log_level() >= LogLevel::Warn && LOG_TAGS_MASK.get() & tag.bit() != 0
 }
 
+/// Files of the DTLS certificate and its private key, or `None` if a certificate must be generated.
+pub(crate) fn dtls_files() -> Option<(String, String)> {
+    CONFIGURATION.with_borrow(|config| {
+        (!config.dtls_certificate_file.is_empty()).then(|| {
+            (
+                config.dtls_certificate_file.clone(),
+                config.dtls_private_key_file.clone(),
+            )
+        })
+    })
+}
+
 pub(crate) fn rtc_port_range() -> (u16, u16) {
     CONFIGURATION.with_borrow(|config| (config.rtc_min_port, config.rtc_max_port))
 }

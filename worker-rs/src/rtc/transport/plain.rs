@@ -1,7 +1,7 @@
 //! PlainTransport and PipeTransport, which talk with a known remote address.
 
-use super::srtp_endpoint::{decrypt_srtcp, decrypt_srtp, encrypt_rtcp, encrypt_rtp, SrtpEndpoint};
-use super::{SendOutcome, TransportEvent};
+use super::srtp_endpoint::{encrypt_rtcp, encrypt_rtp, receive_rtcp, receive_rtp, SrtpEndpoint};
+use super::{send, SendOutcome, TransportEvent};
 use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
@@ -432,42 +432,14 @@ impl PlainTransport {
             return;
         }
 
-        let mut data = data.to_vec();
-
-        if let Some(srtp) = &mut self.srtp {
-            let Some(session) = srtp.recv_session() else {
-                return;
-            };
-
-            if !decrypt_srtp(session, &mut data) {
-                match Packet::parse(data) {
-                    Some(packet) => {
-                        ms_warn_tag!(
-                            Srtp,
-                            FUNC,
-                            "DecryptSrtp() failed [ssrc:{}, payloadType:{}, seq:{}]",
-                            packet.ssrc(),
-                            packet.payload_type(),
-                            packet.sequence_number()
-                        );
-                        events.push(TransportEvent::RtpDecryptionFailed {
-                            ssrc: packet.ssrc(),
-                        });
-                    }
-                    None => ms_warn_tag!(
-                        Srtp,
-                        FUNC,
-                        "DecryptSrtp() failed due to an invalid RTP packet"
-                    ),
-                }
-
-                return;
-            }
-        }
-
-        let Some(packet) = Packet::parse(data) else {
-            ms_warn_tag!(Rtp, FUNC, "received data is not a valid RTP packet");
-
+        let session = match &mut self.srtp {
+            Some(srtp) => match srtp.recv_session() {
+                Some(session) => Some(session),
+                None => return,
+            },
+            None => None,
+        };
+        let Some(packet) = receive_rtp(session, data, events) else {
             return;
         };
 
@@ -505,24 +477,14 @@ impl PlainTransport {
             return;
         }
 
-        let mut data = data.to_vec();
-
-        if let Some(srtp) = &mut self.srtp {
-            if !srtp
-                .recv_session()
-                .is_some_and(|session| decrypt_srtcp(session, &mut data))
-            {
-                return;
-            }
-        }
-
-        let Some(packet) = rtcp::CompoundPacket::parse(&data) else {
-            ms_warn_tag!(
-                Rtcp,
-                FUNC,
-                "received data is not a valid RTCP compound or single packet"
-            );
-
+        let session = match &mut self.srtp {
+            Some(srtp) => match srtp.recv_session() {
+                Some(session) => Some(session),
+                None => return,
+            },
+            None => None,
+        };
+        let Some(packet) = receive_rtcp(session, data) else {
             return;
         };
 
@@ -659,17 +621,6 @@ impl PlainTransport {
         if let Some(session) = self.srtp.as_mut().and_then(SrtpEndpoint::send_session) {
             session.remove_stream(ssrc);
         }
-    }
-}
-
-fn send(shared: &Shared, tuple: &TransportTuple, data: &[u8]) -> SendOutcome {
-    if shared
-        .net
-        .send(tuple.socket_id(), tuple.remote_address(), data)
-    {
-        SendOutcome::Sent(data.len())
-    } else {
-        SendOutcome::SocketFailed(data.len())
     }
 }
 
