@@ -322,6 +322,14 @@ pub(crate) struct RtpEncodingParameters {
 }
 
 impl RtpEncodingParameters {
+    /// `default_payload_type` is the one used if there is none.
+    pub(crate) fn from_fbs_ref(
+        data: fbs::RtpEncodingParametersRef<'_>,
+        default_payload_type: u8,
+    ) -> Result<Self> {
+        Self::from_fbs(data.try_into()?, default_payload_type)
+    }
+
     fn from_fbs(data: fbs::RtpEncodingParameters, default_payload_type: u8) -> Result<Self> {
         Ok(Self {
             ssrc: data.ssrc,
@@ -339,7 +347,7 @@ impl RtpEncodingParameters {
         })
     }
 
-    fn to_fbs(&self) -> fbs::RtpEncodingParameters {
+    pub(crate) fn to_fbs(&self) -> fbs::RtpEncodingParameters {
         fbs::RtpEncodingParameters {
             ssrc: self.ssrc,
             rid: non_empty(&self.rid),
@@ -360,6 +368,12 @@ pub(crate) struct ScalabilityMode {
     pub(crate) spatial_layers: u8,
     pub(crate) temporal_layers: u8,
     pub(crate) ksvc: bool,
+}
+
+impl ScalabilityMode {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl Default for ScalabilityMode {

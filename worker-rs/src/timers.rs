@@ -4,21 +4,26 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::Hash;
 
+#[derive(Debug, Clone, Copy)]
+struct Deadline {
+    deadline_us: i64,
+    /// Time of its valid entry in the queue, which is not later than the deadline. It avoids queueing
+    /// deadlines that are continuously postponed.
+    queued_us: i64,
+}
+
 /// Deadlines of a set of targets, at most one of each.
 ///
 /// Targets are told when the time comes and then they must be scheduled again with whatever they
 /// wait for next.
 #[derive(Debug)]
 pub(crate) struct Timers<T> {
-    deadlines: HashMap<T, i64>,
-    /// It may have entries not longer valid, which are those that do not match `deadlines`.
+    deadlines: HashMap<T, Deadline>,
+    /// It may have entries no longer valid, which are those that do not match `deadlines`.
     queue: BinaryHeap<Reverse<(i64, T)>>,
 }
 
-impl<T> Default for Timers<T>
-where
-    T: Copy + Eq + Hash + Ord,
-{
+impl<T: Ord> Default for Timers<T> {
     fn default() -> Self {
         Self {
             deadlines: HashMap::new(),
@@ -39,27 +44,51 @@ where
             return;
         };
 
-        if self.deadlines.insert(target, deadline_us) != Some(deadline_us) {
-            self.queue.push(Reverse((deadline_us, target)));
+        match self.deadlines.get_mut(&target) {
+            Some(deadline) if deadline.queued_us <= deadline_us => {
+                deadline.deadline_us = deadline_us;
+            }
+            _ => self.enqueue(target, deadline_us),
         }
 
-        // Deadlines that are continuously moved must not make it grow forever.
+        // Entries no longer valid must not accumulate.
         if self.queue.len() > 64 + self.deadlines.len() * 4 {
             self.queue = self
                 .deadlines
                 .iter()
-                .map(|(target, deadline_us)| Reverse((*deadline_us, *target)))
+                .map(|(target, deadline)| Reverse((deadline.queued_us, *target)))
                 .collect();
         }
     }
 
-    pub(crate) fn next_deadline(&mut self) -> Option<i64> {
-        while let Some(Reverse((deadline_us, target))) = self.queue.peek() {
-            if self.deadlines.get(target) == Some(deadline_us) {
-                return Some(*deadline_us);
-            }
+    fn enqueue(&mut self, target: T, deadline_us: i64) {
+        self.deadlines.insert(
+            target,
+            Deadline {
+                deadline_us,
+                queued_us: deadline_us,
+            },
+        );
+        self.queue.push(Reverse((deadline_us, target)));
+    }
 
-            self.queue.pop();
+    pub(crate) fn next_deadline(&mut self) -> Option<i64> {
+        while let Some(Reverse((queued_us, target))) = self.queue.peek().copied() {
+            match self.deadlines.get(&target) {
+                Some(deadline) if deadline.queued_us == queued_us => {
+                    if deadline.deadline_us == queued_us {
+                        return Some(queued_us);
+                    }
+
+                    let deadline_us = deadline.deadline_us;
+
+                    self.queue.pop();
+                    self.enqueue(target, deadline_us);
+                }
+                _ => {
+                    self.queue.pop();
+                }
+            }
         }
 
         None
@@ -107,15 +136,29 @@ mod tests {
     }
 
     #[test]
+    fn removed_targets_can_be_scheduled_again() {
+        let mut timers = Timers::default();
+
+        timers.schedule('a', Some(10));
+        timers.schedule('a', None);
+        timers.schedule('a', Some(20));
+        assert_eq!(timers.next_deadline(), Some(20));
+        assert_eq!(timers.pop_expired(20), Some('a'));
+        assert_eq!(timers.pop_expired(20), None);
+    }
+
+    #[test]
     fn it_does_not_grow_when_deadlines_are_moved() {
         let mut timers = Timers::default();
 
         for deadline_us in 0..10000 {
             timers.schedule('a', Some(deadline_us));
+            timers.schedule('b', Some(10000 - deadline_us));
         }
 
         assert!(timers.queue.len() < 100);
-        assert_eq!(timers.next_deadline(), Some(9999));
+        assert_eq!(timers.pop_expired(9999), Some('b'));
+        assert_eq!(timers.pop_expired(9998), None);
         assert_eq!(timers.pop_expired(9999), Some('a'));
         assert_eq!(timers.pop_expired(9999), None);
     }
