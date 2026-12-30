@@ -245,9 +245,8 @@ impl PayloadDescriptor {
 
 #[cfg(test)]
 mod tests {
-    use super::super::dependency_descriptor::tests::L1T2_KEY_FRAME;
     use super::super::dependency_descriptor::DependencyDescriptor;
-    use super::super::test_utils::TestPacket;
+    use super::super::test_utils::{TestPacket, L1T2_KEY_FRAME};
     use super::super::{process_rtp_packet, CodecKind, EncodingContextParams, ParsingContext};
     use super::*;
 
