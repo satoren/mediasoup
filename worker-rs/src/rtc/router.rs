@@ -72,7 +72,8 @@ impl Router {
                 let (id, options) = (body.transport_id()?, body.options()?);
                 let shared = Rc::clone(&self.shared);
                 let key = self.create_transport(method, id, options.base()?, |owner| {
-                    PlainTransport::new_plain(&shared, id, owner, options).map(TransportKind::Plain)
+                    PlainTransport::new_plain(&shared, id, owner, options)
+                        .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
 
                 request.accept_with(self.dump_transport(key));
@@ -81,7 +82,8 @@ impl Router {
                 let (id, options) = (body.transport_id()?, body.options()?);
                 let shared = Rc::clone(&self.shared);
                 let key = self.create_transport(method, id, options.base()?, |owner| {
-                    PlainTransport::new_pipe(&shared, id, owner, options).map(TransportKind::Plain)
+                    PlainTransport::new_pipe(&shared, id, owner, options)
+                        .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
 
                 request.accept_with(self.dump_transport(key));

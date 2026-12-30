@@ -34,8 +34,7 @@ impl PayloadDescriptor {
 
 #[cfg(test)]
 mod tests {
-    use super::super::dependency_descriptor::tests::L3T3_KEY_KEY_FRAME;
-    use super::super::test_utils::TestPacket;
+    use super::super::test_utils::{TestPacket, L3T3_KEY_KEY_FRAME};
     use super::super::{
         process_rtp_packet, CodecKind, EncodingContext, EncodingContextParams, ParsingContext,
     };

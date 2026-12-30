@@ -200,9 +200,8 @@ impl DependencyDescriptorPayloadDescriptor {
 
 #[cfg(test)]
 mod tests {
-    use super::super::dependency_descriptor::tests::L3T3_KEY_KEY_FRAME;
     use super::super::dependency_descriptor::Context;
-    use super::super::test_utils::TestPacket;
+    use super::super::test_utils::{TestPacket, L3T3_KEY_KEY_FRAME};
     use super::super::{CodecKind, EncodingContextParams, PayloadDescriptorHandler};
     use super::*;
 

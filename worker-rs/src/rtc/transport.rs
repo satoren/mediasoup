@@ -73,7 +73,7 @@ pub(crate) enum TransportKind {
     /// Its remote side is the one that owns the Worker, and it is always connected.
     Direct,
     /// It is also a PipeTransport.
-    Plain(PlainTransport),
+    Plain(Box<PlainTransport>),
 }
 
 /// NOTE: The Router owns the Producers, Consumers, DataProducers and DataConsumers of its
