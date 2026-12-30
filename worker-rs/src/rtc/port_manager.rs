@@ -10,7 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 
 const MS_CLASS: &str = "RTC::PortManager";
 
-const TCP_LISTEN_BACKLOG: i32 = 256;
+const TCP_LISTEN_BACKLOG: i32 = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Protocol {

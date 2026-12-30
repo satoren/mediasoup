@@ -6,12 +6,16 @@
 compile_error!("only Unix platforms are supported for now");
 
 mod channel;
+mod clock;
 mod error;
 mod ffi;
 mod logger;
+mod net;
 mod rtc;
 mod settings;
 mod shared;
+#[allow(dead_code)]
+mod timers;
 mod utils;
 mod worker;
 

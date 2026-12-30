@@ -8,16 +8,20 @@ use crate::fbs::channel::{
     ChannelRequestResponseBody, ChannelSocketMessageBodyRef, ChannelSocketMessageRef,
 };
 use crate::logger::{ms_error, ms_error_std};
+use crate::net::NetEvent;
+use crate::rtc::keys::{RouterKey, WebRtcServerKey};
 use crate::rtc::router::Router;
 use crate::rtc::web_rtc_server::WebRtcServer;
 use crate::settings;
-use crate::shared::Shared;
+use crate::shared::{Shared, SocketOwner};
+use mio::event::Event;
 use mio::net::UnixStream;
 use mio::{Events, Interest, Poll, Token};
 use planus::ReadAsRoot;
 use signal_hook::consts::{SIGALRM, SIGHUP, SIGINT, SIGPIPE, SIGTERM, SIGUSR1, SIGUSR2};
-use std::collections::HashMap;
+use slotmap::SlotMap;
 use std::rc::Rc;
+use std::time::Duration;
 use std::{io, mem, process};
 
 const MS_CLASS: &str = "Worker";
@@ -49,7 +53,10 @@ pub(crate) fn run(
         None
     };
 
-    let mut worker = Worker::new(Rc::new(Shared::new(Rc::clone(channel))));
+    let mut worker = Worker::new(Rc::new(Shared::new(
+        Rc::clone(channel),
+        poll.registry().try_clone()?,
+    )));
 
     // Tell the other side that we are running.
     channel.notify(
@@ -58,11 +65,13 @@ pub(crate) fn run(
     );
 
     while !worker.closed {
-        match poll.poll(&mut events, None) {
+        match poll.poll(&mut events, worker.poll_timeout()) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
+
+        worker.handle_timeout();
 
         for event in &events {
             match event.token() {
@@ -82,7 +91,7 @@ pub(crate) fn run(
                 }
                 CHANNEL_PRODUCER_TOKEN => channel.flush(),
                 SIGNAL_TOKEN => worker.close(),
-                token => unreachable!("unexpected {token:?}"),
+                _ => worker.handle_net_event(event),
             }
 
             if worker.closed {
@@ -125,8 +134,8 @@ fn register_closing_signals(poll: &Poll) -> io::Result<UnixStream> {
 
 struct Worker {
     shared: Rc<Shared>,
-    routers: HashMap<String, Router>,
-    web_rtc_servers: HashMap<String, WebRtcServer>,
+    routers: SlotMap<RouterKey, Router>,
+    web_rtc_servers: SlotMap<WebRtcServerKey, WebRtcServer>,
     closed: bool,
 }
 
@@ -134,8 +143,8 @@ impl Worker {
     fn new(shared: Rc<Shared>) -> Self {
         Self {
             shared,
-            routers: HashMap::new(),
-            web_rtc_servers: HashMap::new(),
+            routers: SlotMap::default(),
+            web_rtc_servers: SlotMap::default(),
             closed: false,
         }
     }
@@ -151,6 +160,42 @@ impl Worker {
         self.web_rtc_servers.clear();
         self.shared.channel.close();
     }
+
+    /// Time to wait for events.
+    fn poll_timeout(&self) -> Option<Duration> {
+        if self.shared.net.has_pending_reads() {
+            return Some(Duration::ZERO);
+        }
+
+        let deadline_us = self.shared.net.next_timeout()?;
+        let timeout_us = deadline_us - self.shared.clock.now_us();
+
+        Some(Duration::from_micros(timeout_us.max(0) as u64))
+    }
+
+    fn handle_timeout(&mut self) {
+        let shared = Rc::clone(&self.shared);
+        let now_us = shared.clock.now_us();
+
+        shared
+            .net
+            .handle_timeout(now_us, |event| self.handle_packet(event, now_us));
+        shared
+            .net
+            .handle_pending_reads(now_us, |event| self.handle_packet(event, now_us));
+    }
+
+    fn handle_net_event(&mut self, event: &Event) {
+        let shared = Rc::clone(&self.shared);
+        let now_us = shared.clock.now_us();
+
+        shared
+            .net
+            .handle_event(event, now_us, |event| self.handle_packet(event, now_us));
+    }
+
+    /// NOTE: No Transport uses sockets yet.
+    fn handle_packet(&mut self, _event: NetEvent<'_, SocketOwner>, _now_us: i64) {}
 
     fn handle_message(&mut self, message: &[u8]) {
         const FUNC: &str = "HandleMessage";
@@ -200,57 +245,69 @@ impl Worker {
             ChannelRequestBodyRef::WorkerCreateRouter(body) => {
                 let router_id = body.router_id()?;
 
-                if self.routers.contains_key(router_id) {
+                if self.routers.values().any(|router| router.id() == router_id) {
                     return Err(ms_new_error!(
                         "CheckNoRouter",
                         "a Router with same routerId already exists [method:{method}]"
                     ));
                 }
 
-                let router = Router::new(&self.shared, router_id)?;
-
-                self.routers.insert(router_id.to_owned(), router);
+                self.routers
+                    .try_insert_with_key(|key| Router::new(&self.shared, key, router_id))?;
                 request.accept();
             }
             ChannelRequestBodyRef::WorkerCloseRouter(body) => {
-                if self.routers.remove(body.router_id()?).is_none() {
-                    return Err(ms_new_not_found_error!(
-                        "AssertAndGetRouterById",
-                        "Router not found [method:{method}]"
-                    ));
-                }
+                let router_id = body.router_id()?;
+                let key = self
+                    .routers
+                    .iter()
+                    .find(|(_, router)| router.id() == router_id)
+                    .map(|(key, _)| key)
+                    .ok_or_else(|| {
+                        ms_new_not_found_error!(
+                            "AssertAndGetRouterById",
+                            "Router not found [method:{method}]"
+                        )
+                    })?;
+
+                self.routers.remove(key);
 
                 request.accept();
             }
             ChannelRequestBodyRef::WorkerCreateWebRtcServer(body) => {
                 let web_rtc_server_id = body.web_rtc_server_id()?;
 
-                if self.web_rtc_servers.contains_key(web_rtc_server_id) {
+                if self
+                    .web_rtc_servers
+                    .values()
+                    .any(|server| server.id() == web_rtc_server_id)
+                {
                     return Err(ms_new_error!(
                         "CheckNoWebRtcServer",
                         "a WebRtcServer with same webRtcServerId already exists [method:{method}]"
                     ));
                 }
 
-                let web_rtc_server =
-                    WebRtcServer::new(&self.shared, web_rtc_server_id, body.listen_infos()?)?;
-
-                self.web_rtc_servers
-                    .insert(web_rtc_server_id.to_owned(), web_rtc_server);
+                self.web_rtc_servers.try_insert_with_key(|key| {
+                    WebRtcServer::new(&self.shared, key, web_rtc_server_id, body.listen_infos()?)
+                })?;
                 request.accept();
             }
             ChannelRequestBodyRef::WorkerCloseWebRtcServer(body) => {
-                if self
+                let web_rtc_server_id = body.web_rtc_server_id()?;
+                let key = self
                     .web_rtc_servers
-                    .remove(body.web_rtc_server_id()?)
-                    .is_none()
-                {
-                    return Err(ms_new_not_found_error!(
-                        "AssertAndGetWebRtcServerById",
-                        "WebRtcServer not found [method:{method}]"
-                    ));
-                }
+                    .iter()
+                    .find(|(_, server)| server.id() == web_rtc_server_id)
+                    .map(|(key, _)| key)
+                    .ok_or_else(|| {
+                        ms_new_not_found_error!(
+                            "AssertAndGetWebRtcServerById",
+                            "WebRtcServer not found [method:{method}]"
+                        )
+                    })?;
 
+                self.web_rtc_servers.remove(key);
                 request.accept();
             }
             // Any other request must be delivered to the corresponding handler.
@@ -263,22 +320,20 @@ impl Worker {
                     )
                 };
 
+                // NOTE: Entities are unregistered when dropped, so the registered ones exist.
                 match self
                     .shared
                     .registrator
-                    .request_handler(handler_id)
+                    .handler(handler_id)
                     .ok_or_else(not_found)?
                 {
-                    HandlerId::Router(id) => self
-                        .routers
-                        .get_mut(&id)
-                        .ok_or_else(not_found)?
-                        .handle_request(request)?,
-                    HandlerId::WebRtcServer(id) => self
-                        .web_rtc_servers
-                        .get_mut(&id)
-                        .ok_or_else(not_found)?
-                        .handle_request(request)?,
+                    HandlerId::WebRtcServer(key) => {
+                        self.web_rtc_servers[key].handle_request(request)?;
+                    }
+                    HandlerId::Router(key) => self.routers[key].handle_request(request)?,
+                    HandlerId::RouterEntity(key, entity) => {
+                        self.routers[key].handle_entity_request(entity, request)?;
+                    }
                 }
             }
         }
@@ -296,20 +351,35 @@ impl Worker {
 
                 Ok(())
             }
-            // No entity handling notifications has been ported yet.
-            _ => Err(ms_new_not_found_error!(
-                "HandleNotification",
-                "Channel notification handler with ID {} not found",
-                notification.handler_id()?
-            )),
+            body => {
+                let handler_id = notification.handler_id()?;
+
+                match self.shared.registrator.handler(handler_id) {
+                    Some(HandlerId::RouterEntity(key, entity)) => {
+                        self.routers[key].handle_entity_notification(entity, body)
+                    }
+                    _ => Err(ms_new_not_found_error!(
+                        "HandleNotification",
+                        "Channel notification handler with ID {handler_id} not found"
+                    )),
+                }
+            }
         }
     }
 
     fn dump(&self) -> fbs::WorkerDump {
         fbs::WorkerDump {
             pid: process::id(),
-            router_ids: self.routers.keys().cloned().collect(),
-            web_rtc_server_ids: self.web_rtc_servers.keys().cloned().collect(),
+            router_ids: self
+                .routers
+                .values()
+                .map(|router| router.id().to_owned())
+                .collect(),
+            web_rtc_server_ids: self
+                .web_rtc_servers
+                .values()
+                .map(|server| server.id().to_owned())
+                .collect(),
             channel_message_handlers: Box::new(self.shared.registrator.dump()),
         }
     }

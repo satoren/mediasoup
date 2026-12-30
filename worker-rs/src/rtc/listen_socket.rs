@@ -1,11 +1,11 @@
 use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::fbs::rtc::transport_types as fbs;
 use crate::logger::ms_debug_tag;
+use crate::net::SocketId;
 use crate::rtc::port_manager::{PortManager, PortRangeKey, Protocol, SocketFlags};
 use crate::settings;
-use crate::shared::Shared;
+use crate::shared::{Shared, SocketOwner};
 use crate::utils::ip::parse_ip;
-use socket2::Socket;
 use std::io;
 use std::net::IpAddr;
 use std::rc::Rc;
@@ -22,6 +22,9 @@ pub(crate) struct ListenInfo {
     flags: SocketFlags,
     send_buffer_size: u32,
     recv_buffer_size: u32,
+    pub(crate) announced_address: Option<String>,
+    pub(crate) expose_internal_ip: bool,
+    tcp_validation_timeout_ms: u32,
 }
 
 impl ListenInfo {
@@ -43,16 +46,17 @@ impl ListenInfo {
             },
             send_buffer_size: info.send_buffer_size()?,
             recv_buffer_size: info.recv_buffer_size()?,
+            announced_address: info.announced_address()?.map(str::to_owned),
+            expose_internal_ip: info.expose_internal_ip()?,
+            tcp_validation_timeout_ms: info.tcp_validation_timeout_ms()?,
         })
     }
 }
 
-/// UDP socket or TCP server.
-///
-/// NOTE: It just holds the port for now, nothing is read from it.
+/// UDP socket or TCP server, which is closed when dropped.
 pub(crate) struct ListenSocket {
-    // NOTE: It must be closed before its port is released, so it is taken when dropping.
-    socket: Option<Socket>,
+    /// `None` until it is given to the event loop.
+    socket_id: Option<SocketId>,
     protocol: Protocol,
     local_ip: IpAddr,
     local_port: u16,
@@ -61,7 +65,7 @@ pub(crate) struct ListenSocket {
 }
 
 impl ListenSocket {
-    pub(crate) fn new(shared: &Rc<Shared>, info: &ListenInfo) -> Result<Self> {
+    pub(crate) fn new(shared: &Rc<Shared>, info: &ListenInfo, owner: SocketOwner) -> Result<Self> {
         const FUNC: &str = "ListenSocket";
 
         let ListenInfo {
@@ -89,15 +93,14 @@ impl ListenSocket {
             None => (PortManager::bind(protocol, ip, port, flags)?, None, port),
         };
         // From now on, the port is released in case of failure.
-        let this = Self {
-            socket: Some(socket),
+        let mut this = Self {
+            socket_id: None,
             protocol,
             local_ip: ip,
             local_port,
             port_range_key,
             shared: Rc::clone(shared),
         };
-        let socket = this.socket.as_ref().expect("socket was just set");
         let socket_error =
             |error: io::Error| ms_new_error!(FUNC, "cannot get or set socket buffer size: {error}");
 
@@ -121,7 +124,23 @@ impl ListenSocket {
             socket.recv_buffer_size().map_err(socket_error)?
         );
 
+        this.socket_id = Some(
+            match protocol {
+                Protocol::Udp => shared.net.add_udp_socket(socket, owner),
+                Protocol::Tcp => shared.net.add_tcp_server(
+                    socket,
+                    owner,
+                    i64::from(info.tcp_validation_timeout_ms) * 1000,
+                ),
+            }
+            .map_err(|error| ms_new_error!(FUNC, "cannot listen: {error}"))?,
+        );
+
         Ok(this)
+    }
+
+    pub(crate) fn socket_id(&self) -> SocketId {
+        self.socket_id.expect("it is always set once created")
     }
 
     pub(crate) fn protocol(&self) -> Protocol {
@@ -139,7 +158,10 @@ impl ListenSocket {
 
 impl Drop for ListenSocket {
     fn drop(&mut self) {
-        self.socket.take();
+        // NOTE: It must be closed before its port is released.
+        if let Some(socket_id) = self.socket_id {
+            self.shared.net.close(socket_id, self.shared.clock.now_us());
+        }
 
         if let Some(key) = &self.port_range_key {
             self.shared

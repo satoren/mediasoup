@@ -463,8 +463,8 @@ impl IceServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::SocketId;
     use crate::rtc::port_manager::Protocol;
-    use crate::rtc::transport_tuple::SocketId;
 
     const UFRAG: &str = "serverufrag";
     const PASSWORD: &str = "serverpassword";

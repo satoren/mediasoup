@@ -1,14 +1,11 @@
 use crate::fbs::rtc as fbs;
+use crate::net::SocketId;
 use crate::rtc::consts;
 use crate::rtc::port_manager::Protocol;
 use crate::utils::crypto;
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
-
-/// Tells the event loop which UDP socket or TCP connection a [`TransportTuple`] goes through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct SocketId(pub(crate) usize);
 
 /// Both endpoints of the UDP or TCP flow a packet was received from or must be sent to.
 ///
