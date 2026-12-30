@@ -6,16 +6,17 @@ use crate::fbs::channel::{
     ChannelNotificationBodyRef, ChannelRequestBodyRef, ChannelRequestResponseBody,
 };
 use crate::fbs::rtc as fbs;
+use crate::net::NetEvent;
 use crate::rtc::data_consumer::DataConsumer;
 use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::data_producer::DataProducer;
 use crate::rtc::keys::{DataConsumerKey, DataProducerKey, RouterKey, TransportKey};
 use crate::rtc::stats::stats_response;
-use crate::rtc::transport::direct::DirectTransport;
 use crate::rtc::transport::{
-    entity_not_found, EntityIds, SendMessageStatus, Transport, TransportKind,
+    entity_not_found, ConnectRequest, EntityIds, PlainTransport, SendMessageStatus, Transport,
+    TransportEvent, TransportKind,
 };
-use crate::shared::Shared;
+use crate::shared::{Shared, SocketOwner};
 use slotmap::SlotMap;
 use std::rc::Rc;
 
@@ -62,14 +63,30 @@ impl Router {
             ChannelRequestBodyRef::RouterCreateDirectTransport(body) => {
                 let base = body.options()?.base()?;
                 let key = self.create_transport(method, body.transport_id()?, base, |_| {
-                    Ok(TransportKind::Direct(DirectTransport))
+                    Ok(TransportKind::Direct)
+                })?;
+
+                request.accept_with(self.dump_transport(key));
+            }
+            ChannelRequestBodyRef::RouterCreatePlainTransport(body) => {
+                let (id, options) = (body.transport_id()?, body.options()?);
+                let shared = Rc::clone(&self.shared);
+                let key = self.create_transport(method, id, options.base()?, |owner| {
+                    PlainTransport::new_plain(&shared, id, owner, options).map(TransportKind::Plain)
+                })?;
+
+                request.accept_with(self.dump_transport(key));
+            }
+            ChannelRequestBodyRef::RouterCreatePipeTransport(body) => {
+                let (id, options) = (body.transport_id()?, body.options()?);
+                let shared = Rc::clone(&self.shared);
+                let key = self.create_transport(method, id, options.base()?, |owner| {
+                    PlainTransport::new_pipe(&shared, id, owner, options).map(TransportKind::Plain)
                 })?;
 
                 request.accept_with(self.dump_transport(key));
             }
             ChannelRequestBodyRef::RouterCreateWebRtcTransport(_)
-            | ChannelRequestBodyRef::RouterCreatePlainTransport(_)
-            | ChannelRequestBodyRef::RouterCreatePipeTransport(_)
             | ChannelRequestBodyRef::RouterCreateActiveSpeakerObserver(_)
             | ChannelRequestBodyRef::RouterCreateAudioLevelObserver(_) => {
                 return Err(ms_new_error!(
@@ -136,9 +153,10 @@ impl Router {
                 let transport = producer.transport;
                 let (message, filter) = producer.message_to_send(body)?;
                 let len = message.payload.len();
+                let now_us = self.shared.clock.now_us();
 
-                self.receive_message(key, message, &filter);
-                self.transports[transport].data_received(len);
+                self.receive_message(key, message, &filter, now_us);
+                self.transports[transport].data_received(len, now_us);
 
                 Ok(())
             }
@@ -189,7 +207,7 @@ impl Router {
         method: &str,
         id: &str,
         options: fbs::TransportOptionsRef<'_>,
-        create_kind: impl FnOnce(TransportKey) -> Result<TransportKind>,
+        create_kind: impl FnOnce(SocketOwner) -> Result<TransportKind>,
     ) -> Result<TransportKey> {
         if self
             .transports
@@ -205,7 +223,7 @@ impl Router {
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
 
         self.transports.try_insert_with_key(|key| {
-            let kind = create_kind(key)?;
+            let kind = create_kind(SocketOwner::Transport(router_key, key))?;
             let registration = Registration::new(
                 &shared,
                 id,
@@ -240,26 +258,84 @@ impl Router {
     fn dump_transport(&self, key: TransportKey) -> ChannelRequestResponseBody {
         let transport = &self.transports[key];
 
-        transport.dump(EntityIds {
-            data_producers: transport
-                .data_producers
-                .iter()
-                .map(|key| &self.data_producers[*key])
-                .map(|producer| {
-                    (
-                        producer.id().to_owned(),
-                        producer
-                            .stream_parameters
-                            .map(|parameters| parameters.stream_id),
-                    )
-                })
-                .collect(),
-            data_consumers: transport
-                .data_consumers
-                .iter()
-                .map(|key| self.data_consumers[*key].id().to_owned())
-                .collect(),
-        })
+        transport.dump(
+            EntityIds {
+                data_producers: transport
+                    .data_producers
+                    .iter()
+                    .map(|key| self.data_producers[*key].id().to_owned())
+                    .collect(),
+                data_consumers: transport
+                    .data_consumers
+                    .iter()
+                    .map(|key| self.data_consumers[*key].id().to_owned())
+                    .collect(),
+                ..EntityIds::default()
+            },
+            |_| unreachable!("there are no Producers yet"),
+        )
+    }
+
+    fn connect_transport(
+        &mut self,
+        key: TransportKey,
+        request: &ChannelRequest<'_>,
+        body: ConnectRequest<'_>,
+    ) -> Result<()> {
+        let mut events = Vec::new();
+        let response = self.transports[key].connect(body, &mut events)?;
+
+        request.accept_with(response);
+        self.handle_transport_events(key, events, self.shared.clock.now_us());
+
+        Ok(())
+    }
+
+    /// Handles something received through a socket of a Transport.
+    pub(crate) fn handle_net_event(
+        &mut self,
+        key: TransportKey,
+        event: NetEvent<'_, SocketOwner>,
+        now_us: i64,
+    ) {
+        // It may have been closed by a previous event.
+        let Some(transport) = self.transports.get_mut(key) else {
+            return;
+        };
+        let mut events = Vec::new();
+
+        match event {
+            NetEvent::Packet { source, data, .. } => {
+                transport.handle_packet(&source, data, &mut events);
+            }
+            NetEvent::TcpConnectionClosed { socket_id, .. } => {
+                transport.handle_connection_closed(socket_id);
+            }
+        }
+
+        self.handle_transport_events(key, events, now_us);
+    }
+
+    fn handle_transport_events(
+        &mut self,
+        key: TransportKey,
+        events: Vec<TransportEvent>,
+        now_us: i64,
+    ) {
+        for event in events {
+            match event {
+                TransportEvent::PacketReceived(len) => {
+                    self.transports[key].data_received(len, now_us);
+                }
+                // NOTE: There are no Producers, Consumers nor SCTP yet.
+                TransportEvent::Connected
+                | TransportEvent::PacketOverheadChanged
+                | TransportEvent::Rtp(_)
+                | TransportEvent::RtpDecryptionFailed { .. }
+                | TransportEvent::Rtcp(_)
+                | TransportEvent::Sctp(_) => {}
+            }
+        }
     }
 
     fn handle_transport_request(
@@ -274,7 +350,15 @@ impl Router {
                 request.accept_with(self.dump_transport(key));
             }
             ChannelRequestBodyRef::TransportGetStats(_) => {
-                request.accept_with(stats_response(self.transports[key].stats()));
+                let now_us = self.shared.clock.now_us();
+
+                request.accept_with(stats_response(self.transports[key].stats(now_us)));
+            }
+            ChannelRequestBodyRef::PlainTransportConnect(body) => {
+                self.connect_transport(key, request, ConnectRequest::Plain(body))?;
+            }
+            ChannelRequestBodyRef::PipeTransportConnect(body) => {
+                self.connect_transport(key, request, ConnectRequest::Pipe(body))?;
             }
             ChannelRequestBodyRef::TransportEnableTraceEvent(body) => {
                 let events = body
@@ -578,7 +662,15 @@ impl Router {
                     payload: payload.to_vec(),
                 };
 
-                match send_message(consumer, transport, message, &MessageFilter::default()) {
+                let now_us = self.shared.clock.now_us();
+
+                match send_message(
+                    consumer,
+                    transport,
+                    message,
+                    &MessageFilter::default(),
+                    now_us,
+                ) {
                     SendMessageStatus::Sent => {
                         let stream = transport.sctp_stream_info(consumer.stream_id());
 
@@ -639,6 +731,7 @@ impl Router {
         key: DataProducerKey,
         message: DataMessage,
         filter: &MessageFilter,
+        now_us: i64,
     ) {
         let producer = &mut self.data_producers[key];
 
@@ -658,7 +751,7 @@ impl Router {
                 let consumer = &mut self.data_consumers[pending_key];
                 let transport = &mut self.transports[consumer.transport];
 
-                send_message(consumer, transport, message.clone(), filter);
+                send_message(consumer, transport, message.clone(), filter, now_us);
             }
         }
 
@@ -666,7 +759,7 @@ impl Router {
             let consumer = &mut self.data_consumers[pending_key];
             let transport = &mut self.transports[consumer.transport];
 
-            send_message(consumer, transport, message, filter);
+            send_message(consumer, transport, message, filter, now_us);
         }
     }
 }
@@ -676,11 +769,12 @@ fn send_message(
     transport: &mut Transport,
     message: DataMessage,
     filter: &MessageFilter,
+    now_us: i64,
 ) -> SendMessageStatus {
     let Some(message) = consumer.prepare_message(message, filter) else {
         return SendMessageStatus::Failed;
     };
-    let status = transport.send_message(consumer.id(), message);
+    let status = transport.send_message(consumer.id(), message, now_us);
 
     if status == SendMessageStatus::SendBufferFull {
         consumer.sctp_send_buffer_full();

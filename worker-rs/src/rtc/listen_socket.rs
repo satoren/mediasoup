@@ -51,6 +51,10 @@ impl ListenInfo {
             tcp_validation_timeout_ms: info.tcp_validation_timeout_ms()?,
         })
     }
+
+    pub(crate) fn protocol(&self) -> Protocol {
+        self.protocol
+    }
 }
 
 /// UDP socket or TCP server, which is closed when dropped.

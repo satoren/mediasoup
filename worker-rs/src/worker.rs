@@ -194,8 +194,19 @@ impl Worker {
             .handle_event(event, now_us, |event| self.handle_packet(event, now_us));
     }
 
-    /// NOTE: No Transport uses sockets yet.
-    fn handle_packet(&mut self, _event: NetEvent<'_, SocketOwner>, _now_us: i64) {}
+    fn handle_packet(&mut self, event: NetEvent<'_, SocketOwner>, now_us: i64) {
+        let (NetEvent::Packet { owner, .. } | NetEvent::TcpConnectionClosed { owner, .. }) = event;
+
+        match owner {
+            SocketOwner::Transport(router, transport) => {
+                if let Some(router) = self.routers.get_mut(router) {
+                    router.handle_net_event(transport, event, now_us);
+                }
+            }
+            // NOTE: There are no WebRtcTransports yet.
+            SocketOwner::WebRtcServer(_) => {}
+        }
+    }
 
     fn handle_message(&mut self, message: &[u8]) {
         const FUNC: &str = "HandleMessage";

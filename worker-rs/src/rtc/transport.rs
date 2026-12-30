@@ -1,22 +1,55 @@
 //! What all kinds of Transports have in common.
 
-pub(crate) mod direct;
+mod plain;
+mod srtp_endpoint;
 
 use crate::channel::Registration;
-use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Result};
+use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};
 use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
 use crate::fbs::rtc::transport_types::TraceEventType;
+use crate::net::{PacketSource, SocketId};
 use crate::rtc::data_consumer::SctpStreamInfo;
 use crate::rtc::data_message::DataMessage;
-use crate::rtc::keys::{DataConsumerKey, DataProducerKey, ProducerKey};
+use crate::rtc::keys::{ConsumerKey, DataConsumerKey, DataProducerKey, ProducerKey};
+use crate::rtc::rate_calculator::{RateCalculator, DEFAULT_WINDOW_US};
+use crate::rtc::rtcp;
+use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::parameters::ExtensionMapping;
+use crate::rtc::rtp_listener::RtpListener;
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
-use direct::DirectTransport;
 use std::rc::Rc;
 
+pub(crate) use plain::PlainTransport;
+
 const MS_CLASS: &str = "RTC::Transport";
+
+/// Something that happened in the connection with the remote side.
+#[derive(Debug)]
+pub(crate) enum TransportEvent {
+    /// Received data of any kind, for the statistics.
+    PacketReceived(usize),
+    Connected,
+    /// The bytes that packets carry on top of their own length may have changed.
+    PacketOverheadChanged,
+    Rtp(Packet),
+    RtpDecryptionFailed {
+        ssrc: u32,
+    },
+    Rtcp(rtcp::CompoundPacket),
+    Sctp(Vec<u8>),
+}
+
+/// What happened with a packet given to be sent, along with its length once protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SendOutcome {
+    Sent(usize),
+    /// The socket dropped it.
+    SocketFailed(usize),
+    NotConnected,
+    EncryptionFailed,
+}
 
 /// Result of sending a message through a Transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,38 +62,44 @@ pub(crate) enum SendMessageStatus {
 /// Ids of the entities of a Transport, for its dump.
 #[derive(Debug, Default)]
 pub(crate) struct EntityIds {
-    pub(crate) data_producers: Vec<(String, Option<u16>)>,
+    pub(crate) producers: Vec<String>,
+    pub(crate) consumers: Vec<String>,
+    pub(crate) data_producers: Vec<String>,
     pub(crate) data_consumers: Vec<String>,
 }
 
 /// What is specific of each kind of Transport: how it talks with the remote side.
 pub(crate) enum TransportKind {
-    Direct(DirectTransport),
+    /// Its remote side is the one that owns the Worker, and it is always connected.
+    Direct,
+    /// It is also a PipeTransport.
+    Plain(PlainTransport),
 }
 
 /// NOTE: The Router owns the Producers, Consumers, DataProducers and DataConsumers of its
 /// Transports, which just know their keys.
 pub(crate) struct Transport {
     pub(crate) producers: Vec<ProducerKey>,
+    pub(crate) consumers: Vec<ConsumerKey>,
     pub(crate) data_producers: Vec<DataProducerKey>,
     pub(crate) data_consumers: Vec<DataConsumerKey>,
+    pub(crate) rtp_listener: RtpListener,
+    pub(crate) recv_extension_mapping: ExtensionMapping,
     pub(crate) max_send_message_size: usize,
     pub(crate) max_receive_message_size: usize,
+    pub(crate) kind: TransportKind,
     registration: Registration,
     shared: Rc<Shared>,
-    kind: TransportKind,
-    recv_extension_mapping: ExtensionMapping,
     trace_events: Vec<TraceEventType>,
     traffic: Traffic,
 }
 
 /// Everything sent and received, even if it is not media.
-#[derive(Debug, Default)]
 struct Traffic {
     packets_received: u64,
     packets_sent: u64,
-    bytes_received: u64,
-    bytes_sent: u64,
+    received: RateCalculator,
+    sent: RateCalculator,
 }
 
 impl Transport {
@@ -88,16 +127,23 @@ impl Transport {
 
         Ok(Self {
             producers: Vec::new(),
+            consumers: Vec::new(),
             data_producers: Vec::new(),
             data_consumers: Vec::new(),
+            rtp_listener: RtpListener::default(),
+            recv_extension_mapping: ExtensionMapping::default(),
             max_send_message_size: options.max_send_message_size()? as usize,
             max_receive_message_size: options.max_receive_message_size()? as usize,
+            kind,
             registration,
             shared: Rc::clone(shared),
-            kind,
-            recv_extension_mapping: ExtensionMapping::default(),
             trace_events: Vec::new(),
-            traffic: Traffic::default(),
+            traffic: Traffic {
+                packets_received: 0,
+                packets_sent: 0,
+                received: RateCalculator::with_window(DEFAULT_WINDOW_US),
+                sent: RateCalculator::with_window(DEFAULT_WINDOW_US),
+            },
         })
     }
 
@@ -105,12 +151,23 @@ impl Transport {
         self.registration.id()
     }
 
+    fn stats_id(&self) -> String {
+        format!("transport-{}", self.id())
+    }
+
     pub(crate) fn is_direct(&self) -> bool {
-        matches!(self.kind, TransportKind::Direct(_))
+        matches!(self.kind, TransportKind::Direct)
     }
 
     pub(crate) fn is_pipe(&self) -> bool {
-        false
+        matches!(&self.kind, TransportKind::Plain(plain) if plain.is_pipe())
+    }
+
+    pub(crate) fn is_connected(&self) -> bool {
+        match &self.kind {
+            TransportKind::Direct => true,
+            TransportKind::Plain(plain) => plain.is_connected(),
+        }
     }
 
     pub(crate) fn assert_supports_data(&self, action: &str) -> Result<()> {
@@ -149,32 +206,23 @@ impl Transport {
         self.trace_events = events;
     }
 
-    pub(crate) fn dump(&self, ids: EntityIds) -> ChannelRequestResponseBody {
-        let base = Box::new(self.dump_base(ids));
-
-        match &self.kind {
-            TransportKind::Direct(_) => ChannelRequestResponseBody::DirectTransportDump(Box::new(
-                fbs::DirectTransportDump { base },
-            )),
-        }
-    }
-
-    fn dump_base(&self, ids: EntityIds) -> fbs::TransportBaseDump {
-        fbs::TransportBaseDump {
+    /// `producer_id` translates the keys in the RTP listener.
+    pub(crate) fn dump(
+        &self,
+        ids: EntityIds,
+        producer_id: impl Fn(ProducerKey) -> String,
+    ) -> ChannelRequestResponseBody {
+        let base = Box::new(fbs::TransportBaseDump {
             id: self.id().to_owned(),
             direct: self.is_direct(),
-            producer_ids: Vec::new(),
-            consumer_ids: Vec::new(),
+            producer_ids: ids.producers,
+            consumer_ids: ids.consumers,
             map_ssrc_consumer_id: Vec::new(),
             map_rtx_ssrc_consumer_id: Vec::new(),
-            data_producer_ids: ids.data_producers.into_iter().map(|(id, _)| id).collect(),
+            data_producer_ids: ids.data_producers,
             data_consumer_ids: ids.data_consumers,
             recv_rtp_extension_mapping: Box::new(self.recv_extension_mapping.to_fbs()),
-            rtp_listener: Box::new(fbs::RtpListenerDump {
-                ssrc_table: Vec::new(),
-                mid_table: Vec::new(),
-                rid_table: Vec::new(),
-            }),
+            rtp_listener: Box::new(self.rtp_listener.dump(producer_id)),
             max_send_message_size: self.max_send_message_size as u32,
             max_receive_message_size: self.max_receive_message_size as u32,
             sctp_parameters: None,
@@ -182,33 +230,124 @@ impl Transport {
             sctp_negotiated_capabilities: None,
             sctp_listener: None,
             trace_event_types: self.trace_events.clone(),
+        });
+
+        match &self.kind {
+            TransportKind::Direct => ChannelRequestResponseBody::DirectTransportDump(Box::new(
+                fbs::DirectTransportDump { base },
+            )),
+            TransportKind::Plain(plain) => plain.dump(base),
         }
     }
 
-    pub(crate) fn stats(&self) -> Vec<Stats> {
-        vec![Stats::TransportStats(Box::new(fbs::TransportStats {
-            id: format!("transport-{}", self.id()),
-            timestamp: self.shared.clock.epoch_ms(),
+    pub(crate) fn stats(&mut self, now_us: i64) -> Vec<Stats> {
+        let timestamp = self.shared.clock.epoch_ms();
+        let id = self.stats_id();
+        let mut transport_stats = fbs::TransportStats {
+            id: id.clone(),
+            timestamp,
             packets_received: self.traffic.packets_received,
             packets_sent: self.traffic.packets_sent,
-            bytes_received: self.traffic.bytes_received,
-            bytes_sent: self.traffic.bytes_sent,
+            bytes_received: self.traffic.received.bytes(),
+            bytes_sent: self.traffic.sent.bytes(),
+            recv_bitrate: to_bitrate(self.traffic.received.rate(now_us)),
+            send_bitrate: to_bitrate(self.traffic.sent.rate(now_us)),
             ..Default::default()
-        }))]
+        };
+        let mut others = Vec::new();
+
+        match &self.kind {
+            TransportKind::Direct => {}
+            TransportKind::Plain(plain) => {
+                transport_stats.srtp_cipher = plain
+                    .crypto_suite_in_use()
+                    .map(|crypto_suite| crypto_suite.protection_profile().to_owned());
+                others.extend(
+                    plain
+                        .tuple_stats(timestamp, &id)
+                        .into_iter()
+                        .map(|stats| Stats::TransportTupleStats(Box::new(stats))),
+                );
+            }
+        }
+
+        let mut stats = vec![Stats::TransportStats(Box::new(transport_stats))];
+
+        stats.append(&mut others);
+        stats
     }
 
     pub(crate) fn sctp_stream_info(&self, _stream_id: Option<u16>) -> SctpStreamInfo {
         SctpStreamInfo::default()
     }
 
-    pub(crate) fn data_received(&mut self, len: usize) {
+    pub(crate) fn data_received(&mut self, len: usize, now_us: i64) {
         self.traffic.packets_received += 1;
-        self.traffic.bytes_received += len as u64;
+        self.traffic.received.update(len, now_us);
     }
 
-    fn data_sent(&mut self, len: usize) {
+    fn data_sent(&mut self, len: usize, now_us: i64) {
         self.traffic.packets_sent += 1;
-        self.traffic.bytes_sent += len as u64;
+        self.traffic.sent.update(len, now_us);
+    }
+
+    fn account_outcome(&mut self, outcome: SendOutcome, now_us: i64) {
+        // NOTE: As in C++, what the socket fails to send is also taken into account.
+        if let SendOutcome::Sent(len) | SendOutcome::SocketFailed(len) = outcome {
+            self.data_sent(len, now_us);
+        }
+    }
+
+    /// Handles a request which is specific of the kind of Transport.
+    pub(crate) fn connect(
+        &mut self,
+        body: ConnectRequest<'_>,
+        events: &mut Vec<TransportEvent>,
+    ) -> Result<ChannelRequestResponseBody> {
+        match (&mut self.kind, body) {
+            (TransportKind::Plain(plain), ConnectRequest::Plain(body)) => {
+                plain.connect_plain(body, events)
+            }
+            (TransportKind::Plain(plain), ConnectRequest::Pipe(body)) => {
+                plain.connect_pipe(body, events)
+            }
+            _ => Err(ms_new_error!("HandleRequest", "unknown method")),
+        }
+    }
+
+    pub(crate) fn handle_packet(
+        &mut self,
+        source: &PacketSource,
+        data: &[u8],
+        events: &mut Vec<TransportEvent>,
+    ) {
+        match &mut self.kind {
+            TransportKind::Direct => {}
+            TransportKind::Plain(plain) => plain.handle_packet(source, data, events),
+        }
+    }
+
+    pub(crate) fn handle_connection_closed(&mut self, _socket_id: SocketId) {}
+
+    /// Sends a RTCP packet, which must be a compound one unless reduced-size RTCP is supported.
+    pub(crate) fn send_rtcp(&mut self, data: Vec<u8>, now_us: i64) {
+        let outcome = match &mut self.kind {
+            TransportKind::Direct => {
+                let len = data.len();
+
+                self.shared.channel.notify(
+                    self.registration.id().to_owned(),
+                    ChannelNotificationBody::DirectTransportRtcp(Box::new(
+                        fbs::DirectTransportRtcpNotification { data },
+                    )),
+                );
+
+                SendOutcome::Sent(len)
+            }
+            TransportKind::Plain(plain) => plain.send_rtcp(data),
+        };
+
+        self.account_outcome(outcome, now_us);
     }
 
     /// Sends a message to the remote side of a DataConsumer.
@@ -216,9 +355,10 @@ impl Transport {
         &mut self,
         data_consumer_id: &str,
         message: DataMessage,
+        now_us: i64,
     ) -> SendMessageStatus {
         match &self.kind {
-            TransportKind::Direct(_) => {
+            TransportKind::Direct => {
                 let len = message.payload.len();
 
                 self.shared.channel.notify(
@@ -230,16 +370,35 @@ impl Transport {
                         },
                     )),
                 );
-                self.data_sent(len);
+                self.data_sent(len, now_us);
 
                 SendMessageStatus::Sent
             }
+            TransportKind::Plain(_) => SendMessageStatus::Failed,
         }
     }
 }
 
+/// Request that establishes the connection with the remote side.
+pub(crate) enum ConnectRequest<'a> {
+    Plain(fbs::PlainTransportConnectRequestRef<'a>),
+    Pipe(fbs::PipeTransportConnectRequestRef<'a>),
+}
+
+fn to_bitrate(rate: Option<i64>) -> u64 {
+    rate.and_then(|rate| u64::try_from(rate).ok()).unwrap_or(0)
+}
+
+/// Whether it may be a SCTP packet. Other kinds of packets must be checked before.
+fn is_sctp(data: &[u8]) -> bool {
+    /// Common header and the shortest chunk.
+    const MIN_LEN: usize = 12;
+
+    data.len() >= MIN_LEN && data.len().is_multiple_of(4)
+}
+
 /// Error of a request sent to an entity which is not in the Transport.
-pub(crate) fn entity_not_found(entity: &str, method: &str) -> crate::error::Error {
+pub(crate) fn entity_not_found(entity: &str, method: &str) -> Error {
     ms_new_not_found_error!(
         &format!("AssertAndGet{entity}ById"),
         "{entity} not found [method:{method}]"

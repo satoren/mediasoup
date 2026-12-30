@@ -2,9 +2,6 @@
 //!
 //! Packets sent and received over TCP are framed as in RFC 4571.
 
-// NOTE: Remove it once Transports use it.
-#![allow(dead_code)]
-
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::TCP_FRAMING_SIZE;
 use crate::rtc::port_manager::Protocol;
@@ -117,10 +114,6 @@ impl<O: Copy> Net<O> {
         }
     }
 
-    pub(crate) fn owns_token(token: Token) -> bool {
-        token.0 >= FIRST_TOKEN
-    }
-
     /// Takes a non-blocking UDP socket already bound.
     pub(crate) fn add_udp_socket(&self, socket: Socket, owner: O) -> io::Result<SocketId> {
         let mut socket = UdpSocket::from_std(socket.into());
@@ -171,6 +164,7 @@ impl<O: Copy> Net<O> {
         Ok(id)
     }
 
+    #[cfg(test)]
     pub(crate) fn local_address(&self, id: SocketId) -> Option<SocketAddr> {
         self.entry(id).map(|entry| entry.local_address)
     }
@@ -210,6 +204,8 @@ impl<O: Copy> Net<O> {
         }
     }
 
+    // NOTE: Remove it once WebRtcTransport uses it.
+    #[allow(dead_code)]
     pub(crate) fn validate_tcp_connection(&self, id: SocketId) {
         if let Some(entry) = self.entry(id) {
             if let Kind::TcpConnection(connection) = &entry.kind {
