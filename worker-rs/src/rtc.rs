@@ -12,6 +12,7 @@ pub(crate) mod key_frame_request_manager;
 pub(crate) mod listen_socket;
 pub(crate) mod nack_generator;
 pub(crate) mod port_manager;
+pub(crate) mod producer_stream_manager;
 pub(crate) mod router;
 pub(crate) mod rtcp;
 pub(crate) mod rtp;
