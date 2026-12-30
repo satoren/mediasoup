@@ -229,9 +229,10 @@ mod tests {
     use std::net::Ipv4Addr;
 
     // NOTE: Another process could be using any port, so take a block of them that is known to be
-    // free by binding on all of them first. Each test uses its own IP.
-    fn free_range(ip: IpAddr, len: u16) -> (u16, u16) {
-        (20000..60000)
+    // free by binding on all of them first. Each test starts at its own port, since 127.0.0.1 is the
+    // only loopback address in macOS.
+    fn free_range(ip: IpAddr, first: u16, len: u16) -> (u16, u16) {
+        (first..first + 10000)
             .step_by(usize::from(len))
             .find(|min| {
                 let sockets = (*min..min + len)
@@ -246,8 +247,8 @@ mod tests {
 
     #[test]
     fn all_ports_of_a_range_are_used_and_released() {
-        let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
-        let range = free_range(ip, 4);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let range = free_range(ip, 20000, 4);
         let mut manager = PortManager::default();
         let bind = |manager: &mut PortManager| {
             manager.bind_in_range(Protocol::Udp, ip, range, SocketFlags::default())
@@ -278,8 +279,8 @@ mod tests {
 
     #[test]
     fn ports_used_by_others_are_skipped() {
-        let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3));
-        let range = free_range(ip, 2);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let range = free_range(ip, 30000, 2);
         let _other = PortManager::bind(Protocol::Udp, ip, range.0, SocketFlags::default()).unwrap();
         let mut manager = PortManager::default();
         let (_socket, _, port) = manager
@@ -318,8 +319,8 @@ mod tests {
 
     #[test]
     fn udp_reuse_port_allows_binding_twice() {
-        let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 4));
-        let (port, _) = free_range(ip, 1);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let (port, _) = free_range(ip, 40000, 1);
         let flags = SocketFlags {
             udp_reuse_port: true,
             ..SocketFlags::default()
