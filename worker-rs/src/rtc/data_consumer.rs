@@ -5,8 +5,9 @@ use crate::fbs::rtc as fbs;
 use crate::fbs::rtc::data_consumer_types::Type;
 use crate::fbs::rtc::sctp::types::SctpState;
 use crate::logger::ms_warn_tag;
-use crate::rtc::data_message::{DataMessage, MessageFilter, SctpStreamParameters};
+use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataProducerKey, TransportKey};
+use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
 use std::collections::BTreeSet;
@@ -207,7 +208,7 @@ impl DataConsumer {
     /// Takes a message into account. Returns the one to be sent or `None` if it is discarded.
     pub(crate) fn prepare_message(
         &mut self,
-        message: DataMessage,
+        mut message: DataMessage,
         filter: &MessageFilter,
     ) -> Option<DataMessage> {
         if !self.is_active() {
@@ -228,8 +229,20 @@ impl DataConsumer {
             return None;
         }
 
-        // Subchannels are not encoded yet since there are no PipeTransports.
-        debug_assert!(!self.pipe, "piping is not supported yet [{filter:?}]");
+        // The PipeTransport at the other side will apply the subchannels to its own DataConsumers.
+        if self.pipe {
+            let mut filter = filter.clone();
+
+            // Without those that this one does not carry. Otherwise the message would be delivered to
+            // whoever is subscribed to them.
+            if !self.subchannels.is_empty() {
+                filter
+                    .subchannels
+                    .retain(|subchannel| self.subchannels.contains(subchannel));
+            }
+
+            filter.encode(&mut message.payload);
+        }
 
         self.messages_sent += 1;
         self.bytes_sent += len as u64;

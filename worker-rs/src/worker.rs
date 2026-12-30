@@ -167,7 +167,13 @@ impl Worker {
             return Some(Duration::ZERO);
         }
 
-        let deadline_us = self.shared.net.next_timeout()?;
+        let deadline_us = [
+            self.shared.net.next_timeout(),
+            self.shared.timers.borrow_mut().next_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()?;
         let timeout_us = deadline_us - self.shared.clock.now_us();
 
         Some(Duration::from_micros(timeout_us.max(0) as u64))
@@ -183,6 +189,18 @@ impl Worker {
         shared
             .net
             .handle_pending_reads(now_us, |event| self.handle_packet(event, now_us));
+
+        loop {
+            // NOTE: Do not hold the borrow while handling it.
+            let expired = shared.timers.borrow_mut().pop_expired(now_us);
+            let Some((router, entity)) = expired else {
+                break;
+            };
+
+            if let Some(router) = self.routers.get_mut(router) {
+                router.handle_entity_timeout(entity, now_us);
+            }
+        }
     }
 
     fn handle_net_event(&mut self, event: &Event) {

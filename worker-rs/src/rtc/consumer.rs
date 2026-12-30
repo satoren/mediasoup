@@ -1003,10 +1003,9 @@ impl Consumer {
         let Some(index) = self.stream_index(block.ssrc) else {
             return ReceiverReportResult::default();
         };
-        let result =
-            self.streams[index]
-                .stream
-                .receive_report_block(block, now_us, ntp_offset_us);
+        let result = self.streams[index]
+            .stream
+            .receive_report_block(block, now_us, ntp_offset_us);
 
         if result.score_change.is_some() {
             self.notify_score(producer);
@@ -1027,12 +1026,13 @@ impl Consumer {
         is_rtcp_due(self.kind, self.last_rtcp_sent_at_us, now_us)
     }
 
-    /// Adds the Sender Reports about its streams.
+    /// Adds the Sender Reports about its streams. Returns whether there was any.
     pub(crate) fn add_sender_reports(
         &mut self,
         builder: &mut rtcp::CompoundReportBuilder,
         now_us: i64,
-    ) {
+    ) -> bool {
+        let mut added = false;
         let ntp_offset_us = self.shared.clock.ntp_offset_us();
 
         self.last_rtcp_sent_at_us = now_us;
@@ -1041,9 +1041,12 @@ impl Consumer {
             if stream.stream.has_sender_report(now_us) {
                 if let Some(report) = stream.stream.sender_report(now_us, ntp_offset_us) {
                     builder.add_sender_report(report, stream.stream.cname());
+                    added = true;
                 }
             }
         }
+
+        added
     }
 
     fn notify_score(&self, producer: &Producer) {
@@ -1264,7 +1267,10 @@ fn preferred_layers(
     Ok(match layers {
         Some(layers) => VideoLayers::new(
             layers.spatial_layer()?.min(max_spatial),
-            layers.temporal_layer()?.unwrap_or(max_temporal).min(max_temporal),
+            layers
+                .temporal_layer()?
+                .unwrap_or(max_temporal)
+                .min(max_temporal),
         ),
         None => VideoLayers::new(max_spatial, max_temporal),
     })

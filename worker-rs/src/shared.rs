@@ -1,7 +1,7 @@
+use crate::channel::RouterEntity;
 use crate::channel::{ChannelMessageRegistrator, ChannelSocket};
 use crate::clock::Clock;
 use crate::net::Net;
-use crate::channel::RouterEntity;
 use crate::rtc::keys::{RouterKey, TransportKey, WebRtcServerKey};
 use crate::rtc::port_manager::PortManager;
 use crate::timers::Timers;

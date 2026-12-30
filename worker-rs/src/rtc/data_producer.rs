@@ -3,8 +3,9 @@ use crate::error::{ms_new_type_error, Result};
 use crate::fbs::rtc as fbs;
 use crate::fbs::rtc::data_producer_types::Type;
 use crate::fbs::rtc::sctp::types::SctpState;
-use crate::rtc::data_message::{DataMessage, MessageFilter, SctpStreamParameters};
+use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataConsumerKey, TransportKey};
+use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
 
 const MS_CLASS: &str = "RTC::DataProducer";

@@ -1,7 +1,5 @@
 use crate::fbs::rtc as fbs;
-use crate::rtc::consts::{
-    MAX_NUMBER_OF_RTCP_RECEIVER_REFERENCE_TIMES, MAX_VIDEO_RTCP_INTERVAL_US,
-};
+use crate::rtc::consts::{MAX_NUMBER_OF_RTCP_RECEIVER_REFERENCE_TIMES, MAX_VIDEO_RTCP_INTERVAL_US};
 use crate::rtc::keys::ConsumerKey;
 use crate::rtc::remote_capture_time_estimator::RemoteCaptureTimeEstimator;
 use crate::rtc::rtcp;
@@ -109,20 +107,28 @@ impl Media {
     }
 
     pub(super) fn fill_stats(&mut self, stats: &mut fbs::TransportStats, now_us: i64) {
-        let mut take = |calculator: &mut RtpRateCalculator| {
+        let take = |calculator: &mut RtpRateCalculator| {
             (
                 calculator.bytes(),
                 super::to_bitrate(calculator.bitrate(now_us)),
             )
         };
 
-        (stats.rtp_bytes_received, stats.rtp_recv_bitrate) = take(&mut self.received);
-        (stats.rtp_bytes_sent, stats.rtp_send_bitrate) = take(&mut self.sent);
-        (stats.rtx_bytes_received, stats.rtx_recv_bitrate) = take(&mut self.received_rtx);
-        (stats.rtx_bytes_sent, stats.rtx_send_bitrate) = take(&mut self.sent_rtx);
-        (stats.probation_bytes_sent, stats.probation_send_bitrate) =
-            take(&mut self.sent_probation);
-        stats.current_round_trip_time = self
+        (stats.rtp_bytes_received, stats.recv_rtp_bitrate) = take(&mut self.received);
+        (stats.rtp_bytes_sent, stats.send_rtp_bitrate) = take(&mut self.sent);
+        (
+            stats.retransmitted_rtp_bytes_received,
+            stats.recv_retransmitted_rtp_bitrate,
+        ) = take(&mut self.received_rtx);
+        (
+            stats.retransmitted_rtp_bytes_sent,
+            stats.send_retransmitted_rtp_bitrate,
+        ) = take(&mut self.sent_rtx);
+        (
+            stats.probation_rtp_bytes_sent,
+            stats.send_probation_rtp_bitrate,
+        ) = take(&mut self.sent_probation);
+        stats.round_trip_time = self
             .rtt_calculator
             .last_rtt_ms()
             .map(|rtt_ms| rtt_ms as f64 / 1000.0);

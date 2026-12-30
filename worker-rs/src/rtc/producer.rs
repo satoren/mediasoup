@@ -682,10 +682,7 @@ impl Producer {
             return;
         }
 
-        let ssrc = self
-            .streams
-            .stream(mapped_ssrc)
-            .map(|stream| stream.ssrc());
+        let ssrc = self.streams.stream(mapped_ssrc).map(|stream| stream.ssrc());
         let (Some(manager), Some(ssrc)) = (&mut self.key_frame_request_manager, ssrc) else {
             return;
         };
@@ -803,11 +800,7 @@ impl Producer {
 
         let ssrc = packet.ssrc();
 
-        if let Some(index) = self
-            .ssrcs
-            .get(&ssrc)
-            .or_else(|| self.rtx_ssrcs.get(&ssrc))
-        {
+        if let Some(index) = self.ssrcs.get(&ssrc).or_else(|| self.rtx_ssrcs.get(&ssrc)) {
             return Some(*index);
         }
 
@@ -830,8 +823,7 @@ impl Producer {
             .enumerate()
             .find(|(index, encoding)| {
                 (encoding.ssrc == Some(ssrc) && is_media(*index))
-                    || (encoding.rtx_ssrc.filter(|ssrc| *ssrc != 0) == Some(ssrc)
-                        && is_rtx(*index))
+                    || (encoding.rtx_ssrc.filter(|ssrc| *ssrc != 0) == Some(ssrc) && is_rtx(*index))
             })
             .map(|(index, _)| index);
         let index = match (found, packet.rid()) {
@@ -913,8 +905,8 @@ impl Producer {
         params.temporal_layers = mode.temporal_layers;
         params.ksvc = mode.ksvc;
 
-        let use_inactivity_check = self.type_ == RtpParametersType::Simulcast
-            && self.rtp_parameters.encodings.len() > 1;
+        let use_inactivity_check =
+            self.type_ == RtpParametersType::Simulcast && self.rtp_parameters.encodings.len() > 1;
         let mut stream =
             RtpStreamRecv::new(params, SEND_NACK_DELAY_US, use_inactivity_check, now_us);
 
@@ -1182,12 +1174,18 @@ fn local_capture_us(
     timestamp: u32,
     now_us: i64,
 ) -> Option<i64> {
-    estimator.local_capture_us(stream.has_abs_capture_time(), now_us, |source| match source {
-        CaptureTimeSource::AbsCaptureTime => {
-            stream.remote_capture_at_us_from_abs_capture_time(timestamp)
-        }
-        CaptureTimeSource::SenderReport => stream.remote_capture_at_us_from_sender_report(timestamp),
-    })
+    estimator.local_capture_us(
+        stream.has_abs_capture_time(),
+        now_us,
+        |source| match source {
+            CaptureTimeSource::AbsCaptureTime => {
+                stream.remote_capture_at_us_from_abs_capture_time(timestamp)
+            }
+            CaptureTimeSource::SenderReport => {
+                stream.remote_capture_at_us_from_sender_report(timestamp)
+            }
+        },
+    )
 }
 
 /// Ids that RTP header extensions have within a Router.
@@ -1214,12 +1212,8 @@ pub(crate) mod mapped_extension_id {
 
 /// Parameters of a stream that depend on its codec.
 pub(crate) fn stream_params(codec: &RtpCodecParameters, ssrc: u32, dtx: bool) -> RtpStreamParams {
-    let mut params = RtpStreamParams::new(
-        ssrc,
-        codec.payload_type,
-        codec.mime_type,
-        codec.clock_rate,
-    );
+    let mut params =
+        RtpStreamParams::new(ssrc, codec.payload_type, codec.mime_type, codec.clock_rate);
 
     params.use_in_band_fec = codec.parameters.integer("useinbandfec") == Some(1);
     params.use_dtx = dtx || codec.parameters.integer("usedtx") == Some(1);
