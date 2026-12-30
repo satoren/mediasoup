@@ -636,50 +636,13 @@ fn skip(reader: &mut BitReader, bits: usize) -> Option<()> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use super::super::test_utils::TestPacket;
+mod tests {
+    use super::super::test_utils::{TestPacket, L1T2_KEY_FRAME, L3T3_KEY_KEY_FRAME};
     use super::DecodeTargetIndication::{Discardable, NotPresent, Required, Switch};
     use super::*;
 
-    /// Key frame number 232 of a L1T2 stream, with a chain and 2 decode targets, whose templates are:
-    ///
-    /// ```text
-    /// id  sId  tId  indications
-    ///  0    0    0  SS
-    ///  1    0    0  SS
-    ///  2    0    1  -D
-    /// ```
-    pub(in super::super) const L1T2_KEY_FRAME: [u8; 15] = [
-        0x80, 0x00, 0xE8, 0x80, 0x01, 0x1E, 0xA8, 0x51, 0x41, 0x01, 0x0C, 0x13, 0xFC, 0x0B, 0x3C,
-    ];
-    /// Delta frame of the previous stream with the same frame number.
+    /// Delta frame of the same stream and frame number than [`L1T2_KEY_FRAME`].
     const DELTA_FRAME: [u8; 3] = [0x00, 0x00, 0xE8];
-
-    /// Key frame number 79 of a L3T3_KEY stream captured from Chrome.
-    ///
-    /// ```text
-    /// id  sId  tId  indications
-    ///  1    0    0  SSS------
-    ///  2    0    1  -DS------
-    ///  3    0    2  --D------
-    ///  4    0    2  --D------
-    ///  6    1    0  ---SSS---
-    ///  7    1    1  ----DS---
-    ///  8    1    2  -----D---
-    ///  9    1    2  -----D---
-    /// 11    2    0  ------SSS
-    /// 12    2    1  -------DS
-    /// 13    2    2  --------D
-    /// 14    2    2  --------D
-    /// ```
-    pub(in super::super) const L3T3_KEY_KEY_FRAME: [u8; 90] = [
-        0xc0, 0x00, 0x4f, 0x80, 0x08, 0x14, 0x85, 0x21, 0x4e, 0xaa, 0xaa, 0xa8, 0x00, 0x06, 0x00,
-        0x00, 0x40, 0x00, 0x10, 0x00, 0x02, 0xaa, 0x80, 0xa8, 0x00, 0x06, 0x00, 0x00, 0x40, 0x00,
-        0x10, 0x00, 0x02, 0xa0, 0x00, 0xa8, 0x00, 0x06, 0x00, 0x00, 0x40, 0x00, 0x16, 0xd5, 0x49,
-        0x24, 0x1b, 0x55, 0x24, 0x90, 0x6d, 0x54, 0x92, 0x31, 0x57, 0xe0, 0x01, 0x97, 0x4c, 0xa8,
-        0x64, 0x33, 0x0e, 0x22, 0x23, 0x96, 0xec, 0xa8, 0x65, 0x53, 0x04, 0x22, 0x43, 0x90, 0xec,
-        0xa8, 0x77, 0x53, 0x01, 0x3f, 0x00, 0xb3, 0x02, 0x7f, 0x01, 0x67, 0x04, 0xff, 0x02, 0xcf,
-    ];
 
     fn parse_l1t2(context: &mut Context) -> DependencyDescriptor {
         DependencyDescriptor::parse(&L1T2_KEY_FRAME, context).unwrap()

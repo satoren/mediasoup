@@ -16,6 +16,7 @@ pub(crate) mod keys;
 pub(crate) mod listen_socket;
 pub(crate) mod nack_generator;
 pub(crate) mod port_manager;
+pub(crate) mod producer_stream_manager;
 pub(crate) mod rate_calculator;
 pub(crate) mod remote_capture_time_estimator;
 pub(crate) mod remote_clock_offset_estimator;

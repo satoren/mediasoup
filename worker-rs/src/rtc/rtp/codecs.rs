@@ -4,8 +4,8 @@
 //! - The Producer calls [`process_rtp_packet()`] for every received packet and stores the returned
 //!   [`PayloadDescriptorHandlers`] with it.
 //! - Every Consumer calls [`PayloadDescriptorHandlers::process()`] with its own [`EncodingContext`],
-//!   sends the packet, and calls [`PayloadDescriptorHandlers::restore()`] so that the next Consumer
-//!   gets the packet as received.
+//!   and sends the packet. If the packet is not a clone, it then calls
+//!   [`PayloadDescriptorHandlers::restore()`] so that the next Consumer gets the packet as received.
 //! - To retransmit it, the Consumer calls [`PayloadDescriptorHandlers::encode()`] with the [`Encoder`]
 //!   that `process()` gave.
 
@@ -19,10 +19,12 @@ pub(crate) mod picture_id_unwrapper;
 pub(crate) mod vp8;
 pub(crate) mod vp9;
 
-// NOTE: Remove the attribute once it is used.
+// NOTE: Remove the attribute once a Consumer uses it.
 #[allow(unused_imports)]
 pub(crate) use encoding_context::{EncodingContext, EncodingContextParams};
 
+use super::packet::Packet;
+use super::parameters::{CodecMimeType, MediaKind, MimeSubtype};
 use dependency_descriptor::DependencyDescriptor;
 use dependency_descriptor_payload_descriptor::DependencyDescriptorPayloadDescriptor;
 use picture_id_unwrapper::PictureIdUnwrapper;
@@ -36,7 +38,7 @@ pub(crate) trait PacketPayload {
 
     /// Makes room for `delta` bytes (or removes `-delta`) at the given offset of the payload, which
     /// removes any padding. It returns `false` and does nothing if there is no space.
-    fn shift_payload(&mut self, offset: usize, delta: i32) -> bool;
+    fn shift_payload(&mut self, offset: usize, delta: isize) -> bool;
 
     /// Value of the Dependency Descriptor RTP header extension. `None` if the packet does not carry it.
     fn dependency_descriptor(&self) -> Option<&[u8]>;
@@ -44,6 +46,28 @@ pub(crate) trait PacketPayload {
     /// Replaces the value above, taking the padding that follows it if needed. It returns `false` and
     /// does nothing if there is no space.
     fn update_dependency_descriptor(&mut self, data: &[u8]) -> bool;
+}
+
+impl PacketPayload for Packet {
+    fn payload(&self) -> &[u8] {
+        self.payload()
+    }
+
+    fn payload_mut(&mut self) -> &mut [u8] {
+        self.payload_mut()
+    }
+
+    fn shift_payload(&mut self, offset: usize, delta: isize) -> bool {
+        self.shift_payload(offset, delta)
+    }
+
+    fn dependency_descriptor(&self) -> Option<&[u8]> {
+        self.dependency_descriptor()
+    }
+
+    fn update_dependency_descriptor(&mut self, data: &[u8]) -> bool {
+        self.update_dependency_descriptor(data)
+    }
 }
 
 /// Codecs with a known payload.
@@ -58,14 +82,16 @@ pub(crate) enum CodecKind {
 }
 
 impl CodecKind {
-    /// Whether key frames can be told apart, and hence streams of this codec can be switched.
-    pub(crate) fn can_be_key_frame(self) -> bool {
-        self != Self::Opus
-    }
-
-    /// Whether the codec can be used with simulcast and SVC. Any codec can be used otherwise.
-    pub(crate) fn supports_layers(self) -> bool {
-        self != Self::Opus
+    /// `None` if nothing is known about the payload of the codec.
+    pub(crate) fn new(mime_type: CodecMimeType) -> Option<Self> {
+        match (mime_type.kind, mime_type.subtype) {
+            (MediaKind::Audio, MimeSubtype::Opus | MimeSubtype::Multiopus) => Some(Self::Opus),
+            (MediaKind::Video, MimeSubtype::Vp8) => Some(Self::Vp8),
+            (MediaKind::Video, MimeSubtype::Vp9) => Some(Self::Vp9),
+            (MediaKind::Video, MimeSubtype::H264) => Some(Self::H264),
+            (MediaKind::Video, MimeSubtype::Av1) => Some(Self::Av1),
+            _ => None,
+        }
     }
 
     /// Bits that the codec numbers its frames with.
@@ -356,6 +382,44 @@ pub(crate) fn process_rtp_packet(
 pub(crate) mod test_utils {
     use super::*;
 
+    /// Key frame number 232 of a L1T2 stream, with a chain and 2 decode targets, whose templates are:
+    ///
+    /// ```text
+    /// id  sId  tId  indications
+    ///  0    0    0  SS
+    ///  1    0    0  SS
+    ///  2    0    1  -D
+    /// ```
+    pub(crate) const L1T2_KEY_FRAME: [u8; 15] = [
+        0x80, 0x00, 0xE8, 0x80, 0x01, 0x1E, 0xA8, 0x51, 0x41, 0x01, 0x0C, 0x13, 0xFC, 0x0B, 0x3C,
+    ];
+
+    /// Key frame number 79 of a L3T3_KEY stream captured from Chrome.
+    ///
+    /// ```text
+    /// id  sId  tId  indications
+    ///  1    0    0  SSS------
+    ///  2    0    1  -DS------
+    ///  3    0    2  --D------
+    ///  4    0    2  --D------
+    ///  6    1    0  ---SSS---
+    ///  7    1    1  ----DS---
+    ///  8    1    2  -----D---
+    ///  9    1    2  -----D---
+    /// 11    2    0  ------SSS
+    /// 12    2    1  -------DS
+    /// 13    2    2  --------D
+    /// 14    2    2  --------D
+    /// ```
+    pub(crate) const L3T3_KEY_KEY_FRAME: [u8; 90] = [
+        0xc0, 0x00, 0x4f, 0x80, 0x08, 0x14, 0x85, 0x21, 0x4e, 0xaa, 0xaa, 0xa8, 0x00, 0x06, 0x00,
+        0x00, 0x40, 0x00, 0x10, 0x00, 0x02, 0xaa, 0x80, 0xa8, 0x00, 0x06, 0x00, 0x00, 0x40, 0x00,
+        0x10, 0x00, 0x02, 0xa0, 0x00, 0xa8, 0x00, 0x06, 0x00, 0x00, 0x40, 0x00, 0x16, 0xd5, 0x49,
+        0x24, 0x1b, 0x55, 0x24, 0x90, 0x6d, 0x54, 0x92, 0x31, 0x57, 0xe0, 0x01, 0x97, 0x4c, 0xa8,
+        0x64, 0x33, 0x0e, 0x22, 0x23, 0x96, 0xec, 0xa8, 0x65, 0x53, 0x04, 0x22, 0x43, 0x90, 0xec,
+        0xa8, 0x77, 0x53, 0x01, 0x3f, 0x00, 0xb3, 0x02, 0x7f, 0x01, 0x67, 0x04, 0xff, 0x02, 0xcf,
+    ];
+
     #[derive(Debug, Clone, Default)]
     pub(crate) struct TestPacket {
         pub(crate) payload: Vec<u8>,
@@ -391,7 +455,7 @@ pub(crate) mod test_utils {
             &mut self.payload
         }
 
-        fn shift_payload(&mut self, offset: usize, delta: i32) -> bool {
+        fn shift_payload(&mut self, offset: usize, delta: isize) -> bool {
             assert_eq!(delta, 1);
 
             if offset >= self.payload.len() || self.payload.len() >= self.payload_capacity {
@@ -437,8 +501,10 @@ pub(crate) mod test_utils {
 
 #[cfg(test)]
 mod tests {
-    use super::test_utils::{Random, TestPacket};
+    use super::test_utils::{Random, TestPacket, L1T2_KEY_FRAME, L3T3_KEY_KEY_FRAME};
     use super::*;
+    use crate::rtc::rtp::packet::Extension;
+    use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUriType};
 
     const VIDEO_CODECS: [CodecKind; 4] = [
         CodecKind::Vp8,
@@ -449,16 +515,86 @@ mod tests {
 
     #[test]
     fn codec_kinds() {
-        assert!(!CodecKind::Opus.can_be_key_frame() && !CodecKind::Opus.supports_layers());
-        assert!(VIDEO_CODECS
-            .iter()
-            .all(|codec| codec.can_be_key_frame() && codec.supports_layers()));
+        for (mime_type, expected) in [
+            ("audio/opus", Some(CodecKind::Opus)),
+            ("audio/multiopus", Some(CodecKind::Opus)),
+            ("video/VP8", Some(CodecKind::Vp8)),
+            ("video/VP9", Some(CodecKind::Vp9)),
+            ("video/H264", Some(CodecKind::H264)),
+            ("video/AV1", Some(CodecKind::Av1)),
+            ("audio/PCMA", None),
+            ("video/opus", None),
+            ("video/rtx", None),
+        ] {
+            assert_eq!(CodecKind::new(mime_type.parse().unwrap()), expected);
+        }
+    }
+
+    #[test]
+    fn real_packet() {
+        let mut mapping = ExtensionMapping::default();
+        let mut packet = Packet::new();
+        let uri = RtpHeaderExtensionUriType::DependencyDescriptor;
+
+        mapping.set(uri, 1);
+        assert!(packet.set_extensions(&[Extension {
+            uri,
+            id: 1,
+            value: &L1T2_KEY_FRAME,
+        }]));
+        packet.set_extension_mapping(mapping);
+        // Picture id with 7 bits.
+        assert!(packet.set_payload(&[0x90, 0xE0, 5, 9, 0x20, 0]));
+
+        let handlers =
+            process_rtp_packet(CodecKind::Vp8, &mut packet, &mut ParsingContext::default())
+                .unwrap();
+
+        assert_eq!(packet.payload(), [0x90, 0xE0, 0x80, 5, 9, 0x20, 0]);
+        assert_eq!(
+            handlers.dependency_descriptor_max_length(),
+            L1T2_KEY_FRAME.len()
+        );
+
+        for prefer_dependency_descriptor in [false, true] {
+            let mut context = EncodingContext::new(
+                CodecKind::Vp8,
+                EncodingContextParams {
+                    temporal_layers: 2,
+                    prefer_dependency_descriptor,
+                    ..Default::default()
+                },
+            );
+            let mut sent = packet.clone();
+
+            context.sync_required();
+            context.set_target_spatial_layer(Some(0));
+            context.set_target_temporal_layer(Some(0));
+
+            let encoder = handlers
+                .process(&mut context, &mut sent)
+                .unwrap()
+                .encoder
+                .unwrap();
+            let mut retransmitted = packet.clone();
+
+            assert_eq!(
+                sent.payload() != packet.payload(),
+                !prefer_dependency_descriptor
+            );
+            assert_eq!(
+                sent.dependency_descriptor() != packet.dependency_descriptor(),
+                prefer_dependency_descriptor
+            );
+            handlers.encode(&mut retransmitted, &encoder);
+            assert_eq!(retransmitted.data(), sent.data());
+        }
     }
 
     #[test]
     fn invalid_dependency_descriptors_are_rejected() {
         // It carries a template dependency structure but does not start a frame.
-        let mut descriptor = dependency_descriptor::tests::L1T2_KEY_FRAME;
+        let mut descriptor = L1T2_KEY_FRAME;
 
         descriptor[0] = 0;
 
@@ -477,11 +613,7 @@ mod tests {
             .into_iter()
             .chain(VIDEO_CODECS)
             .collect::<Vec<_>>();
-        let descriptors: [&[u8]; 3] = [
-            &dependency_descriptor::tests::L1T2_KEY_FRAME,
-            &dependency_descriptor::tests::L3T3_KEY_KEY_FRAME,
-            &[0x4d, 0x00, 0x60],
-        ];
+        let descriptors: [&[u8]; 3] = [&L1T2_KEY_FRAME, &L3T3_KEY_KEY_FRAME, &[0x4d, 0x00, 0x60]];
 
         for codec in codecs {
             let mut parsing_context = ParsingContext::default();
