@@ -2,6 +2,11 @@
 
 ### NEXT
 
+- Use the Rust worker (`worker-rs`) by default in Linux and macOS ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
+  - **Breaking change:** `dtlsCertificateFile` must be an ECDSA certificate (P-256 or P-384). RSA ones are not supported.
+  - Building it requires Rust rather than Python and a C++ compiler.
+  - Install mediasoup with the `MEDIASOUP_WORKER_IMPL=cpp` environment variable to keep using the C++ worker, which is still the one used in Windows.
+
 ### 3.40.0
 
 - `SctpParameters`: Remove deprecated `OS`, `MIS` and `maxMessageSize` fields ([PR #2102](https://github.com/versatica/mediasoup/pull/2102)).

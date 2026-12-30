@@ -10,7 +10,7 @@ authors = [
 edition = "2021"
 license = "ISC"
 documentation = "https://docs.rs/mediasoup-types"
-repository = "https://github.com/versatica/mediasoup"
+repository = "https://github.com/satoren/mediasoup"
 readme = "README.md"
 
 [dependencies]

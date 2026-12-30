@@ -8,14 +8,10 @@
 		"Nazar Mokynskyi (https://github.com/nazar-pc)"
 	],
 	"license": "ISC",
-	"homepage": "https://mediasoup.org",
+	"homepage": "https://github.com/satoren/mediasoup",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/versatica/mediasoup.git"
-	},
-	"funding": {
-		"type": "opencollective",
-		"url": "https://opencollective.com/mediasoup"
+		"url": "git+https://github.com/satoren/mediasoup.git"
 	},
 	"keywords": [
 		"webrtc",
@@ -49,6 +45,7 @@
 	},
 	"files": [
 		"CHANGELOG.md",
+		"Cargo.lock",
 		"LICENSE",
 		"README.md",
 		"node/lib",
@@ -59,7 +56,11 @@
 		"worker/subprojects/*.wrap",
 		"worker/meson.build",
 		"worker/meson_options.txt",
-		"worker/tasks.py"
+		"worker/tasks.py",
+		"worker-rs/Cargo.toml",
+		"worker-rs/README.md",
+		"worker-rs/build.rs",
+		"worker-rs/src"
 	],
 	"engines": {
 		"node": ">=22.12"

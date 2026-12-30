@@ -1,18 +1,14 @@
-# Contributing to mediasoup
+# Contributing
 
-Thanks for taking the time to contribute to mediasoup! 🎉👍
+Thanks for taking the time to contribute to this fork of mediasoup! 🎉👍
 
 ## License
 
-By contributing to mediasoup, you agree that your contributions will be licensed under its ISC License.
+By contributing, you agree that your contributions will be licensed under its ISC License.
 
 ## Reporting Bugs
 
-We primarily use GitHub as an issue tracker. Just open an issue in GitHub if you have encountered a bug in mediasoup.
-
-If you have questions or doubts about mediasoup or need support, please use the mediasoup Discourse Group instead:
-
-- https://mediasoup.discourse.group
+Report them in the [repository of this fork](https://github.com/satoren/mediasoup). Do not report them to the original project, unless they also happen with it.
 
 If you got a crash in mediasoup, please try to provide a core dump into the issue report:
 
@@ -20,11 +16,13 @@ If you got a crash in mediasoup, please try to provide a core dump into the issu
 
 ## Pull Request Process
 
-When creating a Pull Request for mediasoup:
+When creating a Pull Request against the `main` branch:
 
 - Ensure that changes/additions done in TypeScript files (in `node/src` folder) are also applied to the Rust layer (in `rust` folder), and vice-versa.
 - Test units must be added for both Node.js and Rust.
+- Changes in the Rust worker (`worker-rs` folder) need unit tests in the same module. See [worker-rs/PORTING.md](/worker-rs/PORTING.md) for its architecture.
 - Changes/additions in C++ code may need tests in `worker/test` folder.
+- Both workers share the FlatBuffers schemas in `worker/fbs`, so a change in them affects both.
 
 Once all changes are done, run the following commands to verify that the code in your PR conforms to the code syntax of the project, it does not break existing funtionality and tests pass:
 
@@ -32,7 +30,7 @@ Once all changes are done, run the following commands to verify that the code in
 - `npm run typescript:build`: Compile TypeScript code (under `src` folder) into JavaScript code (under `lib` folder).
 - `npm run test`: Run JavaScript and C++ test units.
 - Instead, you can run `npm run release:check` which will run all those steps.
-- `cargo fmt`, `cargo clippy` and `cargo test` to ensure that everything is good in Rust side.
+- `cargo fmt`, `cargo clippy` and `cargo test` to ensure that everything is good in Rust side. Add `-p mediasoup-worker` to check the Rust worker.
 
 The full list of `npm` scripts, `invoke` tasks and `cargo` commands is available in the [doc/Building.md](/doc/Building.md) file.
 

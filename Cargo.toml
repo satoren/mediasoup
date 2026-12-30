@@ -6,8 +6,8 @@ members = [
     "worker",
     "worker-rs"
 ]
-# NOTE: "worker-rs" is a work in progress and it only supports Unix for now, so it must be
-# explicitly selected with `-p mediasoup-worker`.
+# NOTE: "worker-rs" does not support Windows, so it must be explicitly selected with
+# `-p mediasoup-worker`. In other systems it is built anyway as a dependency of "rust".
 default-members = [
     "rust",
     "rust/types",

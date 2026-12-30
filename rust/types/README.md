@@ -1,6 +1,6 @@
 # mediasoup-types v3
 
-Type definitions and shared data structures for the [mediasoup](https://docs.rs/mediasoup) crate.
+Type definitions and shared data structures for the `mediasoup` crate of [this fork](https://github.com/satoren/mediasoup).
 
 ## Overview
 
@@ -12,7 +12,7 @@ Add `mediasoup-types` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-mediasoup-types = "X.Y.Z"
+mediasoup-types = { git = "https://github.com/satoren/mediasoup" }
 ```
 
 Import and use the types in your Rust code:
@@ -23,13 +23,8 @@ use mediasoup_types::{RtpCodecParameters, RtpCapabilities, MediaKind};
 
 ## Documentation
 
-- [API Documentation](https://docs.rs/mediasoup-types)
-- [mediasoup Rust repository](https://github.com/versatica/mediasoup)
-
-## Sponsor
-
-You can support mediasoup by [sponsoring](https://mediasoup.org/sponsor) it. Thanks!
+- [Repository](https://github.com/satoren/mediasoup)
 
 ## License
 
-[ISC](./LICENSE)
+[ISC](https://github.com/satoren/mediasoup/blob/main/LICENSE)

@@ -2,7 +2,7 @@ name: mediasoup-worker-fuzzer
 
 on:
   push:
-    branches: [v3]
+    branches: [main]
     paths:
       - 'worker/**'
       - '!worker/**/*.md'

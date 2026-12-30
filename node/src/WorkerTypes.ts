@@ -51,7 +51,8 @@ export type WorkerSettings<WorkerAppData extends AppData = AppData> = {
 
 	/**
 	 * Absolute path to the DTLS public certificate file in PEM format. If unset,
-	 * a certificate is dynamically created.
+	 * a certificate is dynamically created. It must be an ECDSA certificate
+	 * (P-256 or P-384), RSA ones are only supported by the C++ worker.
 	 */
 	dtlsCertificateFile?: string;
 

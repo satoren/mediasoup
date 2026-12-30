@@ -2,8 +2,13 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 fn main() {
-    // NOTE: The schemas are shared with the C++ worker until this crate replaces it.
-    let fbs_dir = Path::new("../worker/fbs");
+    // NOTE: The schemas are shared with the C++ worker. `fbs` is a symbolic link to them that Cargo
+    // turns into a copy in the published crate, but NPM does not include it in its package.
+    let fbs_dir = ["../worker/fbs", "fbs"]
+        .map(Path::new)
+        .into_iter()
+        .find(|dir| dir.is_dir())
+        .expect("Failed to find the flatbuffers directory");
     let mut fbs_files = Vec::new();
 
     collect_fbs_files(fbs_dir, &mut fbs_files);

@@ -1921,6 +1921,7 @@ dependencies = [
  "lru",
  "mediasoup-sys",
  "mediasoup-types",
+ "mediasoup-worker",
  "nohash-hasher",
  "once_cell",
  "parking_lot 0.13.0",

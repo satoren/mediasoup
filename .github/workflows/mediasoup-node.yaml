@@ -2,7 +2,7 @@ name: mediasoup-node
 
 on:
   push:
-    branches: [v3]
+    branches: [main]
     paths:
       - 'node/**'
       - 'worker/**'
@@ -188,6 +188,9 @@ jobs:
       CXX: ${{ matrix.build.cxx }}
       MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD: 'true'
       MEDIASOUP_LOCAL_DEV: 'true'
+      # This workflow tests the C++ worker. `mediasoup-worker-rs` tests the Rust
+      # one, which is the default.
+      MEDIASOUP_WORKER_IMPL: 'cpp'
       MEDIASOUP_BUILDTYPE: ${{ matrix.build.build-type }}
       MESON_ARGS: ${{ matrix.build.meson_args }}
       # NOTE: These envs only affect when 'b_sanitize' args are given in

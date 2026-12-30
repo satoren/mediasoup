@@ -1,11 +1,12 @@
 [package]
 name = "mediasoup-worker"
 version = "0.1.0"
-description = "Pure Rust implementation of the mediasoup worker (work in progress)"
+description = "Pure Rust implementation of the mediasoup worker"
 edition = "2021"
-license = "ISC"
-repository = "https://github.com/versatica/mediasoup"
-publish = false
+# NOTE: The SCTP implementation derives from the dcSCTP library of libwebrtc.
+license = "ISC AND BSD-3-Clause"
+repository = "https://github.com/satoren/mediasoup"
+include = ["/build.rs", "/fbs", "/src", "/README.md"]
 
 [lib]
 name = "mediasoup_worker"

@@ -2,7 +2,7 @@ name: mediasoup-rust
 
 on:
   push:
-    branches: [v3]
+    branches: [main]
     paths:
       - 'rust/**'
       - '!rust/CHANGELOG.md'
@@ -143,8 +143,10 @@ jobs:
         name: cargo fmt --all -- --check
         run: cargo fmt --all -- --check
 
-      - name: cargo clippy --all-targets -- -D warnings
-        run: cargo clippy --all-targets -- -D warnings
+      # NOTE: This workflow tests the C++ worker. `mediasoup-worker-rs` tests the
+      # Rust one, which is the default.
+      - name: cargo clippy --all-targets --features mediasoup/cpp-worker -- -D warnings
+        run: cargo clippy --all-targets --features mediasoup/cpp-worker -- -D warnings
 
       # NOTE: On Windows build.rs builds and tests libmediasoupworker in release
       # mode even for a debug `cargo test`, so running the debug pass there would
@@ -152,11 +154,11 @@ jobs:
       # pass only runs where debug mode is actually different (non-Windows). The
       # release pass always runs.
       - if: ${{ matrix.build.run-test-in-debug-mode }}
-        name: cargo test --verbose
-        run: cargo test --verbose
+        name: cargo test --features mediasoup/cpp-worker --verbose
+        run: cargo test --features mediasoup/cpp-worker --verbose
 
-      - name: cargo test --release --verbose
-        run: cargo test --release --verbose
+      - name: cargo test --release --features mediasoup/cpp-worker --verbose
+        run: cargo test --release --features mediasoup/cpp-worker --verbose
 
       - name: cargo doc --locked --all --no-deps --lib
         run: cargo doc --locked --all --no-deps --lib
@@ -164,7 +166,7 @@ jobs:
           DOCS_RS: '1'
           RUSTDOCFLAGS: '-D rustdoc::broken-intra-doc-links -D rustdoc::private_intra_doc_links'
 
-      # NOTE: Only run the publish dry-run when at least one of the three crates
+      # NOTE: Only run the publish dry-run when at least one of the four crates
       # has a version not yet on crates.io (i.e. it's been bumped and is about to
       # be published). Otherwise Cargo resolves the dependencies among them
       # against the already-published copies on crates.io, and any schema/API
@@ -182,7 +184,7 @@ jobs:
             name=$(grep -m1 -E '^name *=' "$manifest" | sed -E 's/.*"(.*)".*/\1/')
             version=$(grep -m1 -E '^version *=' "$manifest" | sed -E 's/.*"(.*)".*/\1/')
             status=$(curl -sS -o /dev/null -w '%{http_code}' \
-              -A 'mediasoup-ci (https://github.com/versatica/mediasoup)' \
+              -A 'mediasoup-ci (https://github.com/satoren/mediasoup)' \
               "https://crates.io/api/v1/crates/${name}/${version}" || echo 000)
             echo "${name} ${version} -> HTTP ${status}"
             if [ "${status}" = "200" ]; then
@@ -193,6 +195,7 @@ jobs:
             fi
           }
           check worker/Cargo.toml
+          check worker-rs/Cargo.toml
           check rust/Cargo.toml
           check rust/types/Cargo.toml
           echo "bumped=${bumped}" >> "$GITHUB_OUTPUT"
@@ -201,12 +204,12 @@ jobs:
       # `mediasoup-sys`'s build.rs detects the `cargo publish` verification step
       # and always cleans the Meson subprojects it extracts into the source
       # tree, avoiding the "Source directory was modified by build.rs" error.
-      # NOTE: Passing the three crates together as a single group (a
+      # NOTE: Passing the four crates together as a single group (a
       # `package-workspace` feature, stable since Rust 1.90) makes Cargo resolve
       # the dependencies among them against the locally packaged copies instead
       # of crates.io. This way `mediasoup` verifies fine even when the versions
       # of `mediasoup-sys` / `mediasoup-types` it depends on have been bumped but
       # not yet published.
       - if: ${{ matrix.build.run-cargo-dry-run && steps.check-versions.outputs.bumped == 'true' }}
-        name: cargo publish --dry-run -p mediasoup-types -p mediasoup-sys -p mediasoup
-        run: cargo publish --dry-run -p mediasoup-types -p mediasoup-sys -p mediasoup
+        name: cargo publish --dry-run -p mediasoup-types -p mediasoup-sys -p mediasoup-worker -p mediasoup
+        run: cargo publish --dry-run -p mediasoup-types -p mediasoup-sys -p mediasoup-worker -p mediasoup

@@ -143,19 +143,15 @@ jobs:
       # Everything chained to this workflow resolves the released version from NPM:
       #
       #   mediasoup-npm-publish
-      #     - mediasoup-website-update (the website build reads the latest
-      #       published version)
       #     - mediasoup-worker-prebuild
-      #         - mediasoup-demo-update (runs `npm install mediasoup`)
       #
-      # Both chains gate on this run's conclusion, so waiting here (rather than in
-      # each of them) is what keeps all of them from running against a version that
-      # NPM does not serve yet.
+      # It gates on this run's conclusion, so waiting here is what keeps it from
+      # running against a version that NPM does not serve yet.
       #
-      # If the deadline expires the run fails, which stops both chains. The package
+      # If the deadline expires the run fails, which stops the chain. The package
       # is published at that point, so recovery is re-running
-      # `mediasoup-worker-prebuild.yaml` and `mediasoup-website-update.yaml`
-      # manually (both accept `workflow_dispatch`) once NPM serves the version.
+      # `mediasoup-worker-prebuild.yaml` manually (it accepts `workflow_dispatch`)
+      # once NPM serves the version.
       - name: Wait for NPM availability
         shell: bash
         run: |

@@ -2,7 +2,7 @@ name: mediasoup-worker-rs
 
 on:
   push:
-    branches: [v3]
+    branches: [main]
     paths: &paths
       - 'worker-rs/**'
       - '!worker-rs/**/*.md'
@@ -52,9 +52,6 @@ jobs:
 
     env:
       MEDIASOUP_LOCAL_DEV: 'true'
-      # Makes the Node library use this worker, and avoids building the C++ one
-      # during `npm ci`.
-      MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/target/debug/mediasoup-worker
 
     steps:
       - name: Checkout
@@ -85,21 +82,7 @@ jobs:
       - name: cargo test -p mediasoup-worker
         run: cargo test -p mediasoup-worker
 
-      - name: cargo build -p mediasoup-worker
-        run: cargo build -p mediasoup-worker
-
-      # NOTE: This worker just supports ECDSA certificates, while the ones used by
-      # the tests of both libraries are RSA.
-      - name: Replace the DTLS certificates of the tests
-        run: |
-          set -euo pipefail
-          openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out key.pem
-          openssl req -new -x509 -key key.pem -out cert.pem -days 30 -subj '/CN=mediasoup'
-          for dir in node/src/test/data rust/tests/integration/data; do
-            cp cert.pem "${dir}/dtls-cert.pem"
-            cp key.pem "${dir}/dtls-key.pem"
-          done
-
+      # It builds this worker, which is the default one.
       - name: npm ci --foreground-scripts
         run: npm ci --foreground-scripts
 
@@ -109,11 +92,22 @@ jobs:
         env:
           NODE_OPTIONS: '--experimental-vm-modules'
 
-      - name: Make the Rust library use this worker
+      - name: npm run worker:prebuild
+        run: npm run worker:prebuild
+
+      # Ensure that it can be built from the files in the NPM package.
+      - name: Install the NPM package
         run: |
           set -euo pipefail
-          perl -0pi -e 's|\[dependencies.mediasoup-sys\]\npath = "../worker"\nversion = "[^"]*"|[dependencies.mediasoup-sys]\npackage = "mediasoup-worker"\npath = "../worker-rs"|' rust/Cargo.toml
-          grep -q 'package = "mediasoup-worker"' rust/Cargo.toml
+          npm pack --ignore-scripts
+          dir=$(mktemp -d)
+          cd "${dir}"
+          npm init --yes > /dev/null
+          npm install --foreground-scripts "${GITHUB_WORKSPACE}"/mediasoup-*.tgz
+          node -e "require('mediasoup').createWorker().then((worker) => worker.close())"
+        env:
+          MEDIASOUP_LOCAL_DEV: ''
+          MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD: 'true'
 
       - name: cargo test -p mediasoup
         run: cargo test -p mediasoup --verbose

@@ -1,57 +1,59 @@
-# mediasoup v3
+# mediasoup (independent fork)
 
-[![][mediasoup-banner]][mediasoup-website]
+This is an independently maintained fork of [mediasoup](https://github.com/versatica/mediasoup), a WebRTC SFU for Node.js and Rust. Its main difference is that the media worker is written in Rust.
 
-[![][npm-shield-mediasoup]][npm-mediasoup]
-[![][crates-shield-mediasoup]][crates-mediasoup]
-[![][opencollective-shield-mediasoup]][opencollective-mediasoup]
+**It is not affiliated with nor endorsed by the authors of mediasoup.** Do not report problems of this fork to them.
 
----
+[![][badge-worker-rs]][workflow-worker-rs]
+[![][badge-node]][workflow-node]
+[![][badge-rust]][workflow-rust]
+[![][badge-worker]][workflow-worker]
 
-[![][github-actions-shield-mediasoup-node]][github-actions-mediasoup-node]
-[![][github-actions-shield-mediasoup-worker]][github-actions-mediasoup-worker]
-[![][github-actions-shield-mediasoup-rust]][github-actions-mediasoup-rust]
-[![][github-actions-shield-mediasoup-worker-fuzzer]][github-actions-mediasoup-worker-fuzzer]
-[![][github-actions-shield-mediasoup-npm-publish]][github-actions-mediasoup-npm-publish]
-[![][github-actions-shield-mediasoup-crate-publish]][github-actions-mediasoup-crate-publish]
-[![][github-actions-shield-mediasoup-worker-prebuild]][github-actions-mediasoup-worker-prebuild]
-[![][github-actions-shield-mediasoup-website-update]][github-actions-mediasoup-website-update]
-[![][github-actions-shield-mediasoup-demo-update]][github-actions-mediasoup-demo-update]
-[![][github-actions-mediasoup-codeql-shield-mediasoup]][github-actions-mediasoup-codeql-mediasoup]
+## Differences with the original
 
-## Website and Documentation
+- The worker is a port to pure Rust ([`worker-rs`](https://github.com/satoren/mediasoup/tree/main/worker-rs)), used by default in Linux and macOS. No C or C++ code is compiled for it.
+- The original C++ worker ([`worker`](https://github.com/satoren/mediasoup/tree/main/worker)) is still here. It is the one used in Windows, and [can be chosen](https://github.com/satoren/mediasoup/blob/main/worker-rs/README.md#using-the-c-worker-instead) in other systems.
+- DTLS certificates must be ECDSA ones with the Rust worker. See its other [limitations](https://github.com/satoren/mediasoup/blob/main/worker-rs/README.md#limitations).
+- Some [bugs of the C++ worker](https://github.com/satoren/mediasoup/blob/main/worker-rs/CPP_BUGS.md) are fixed in the Rust one.
 
-- [mediasoup.org][mediasoup-website]
+The API of both libraries is the same as in the original, starting from version 3.40.0 of the Node one and 1.0.0 of the Rust one.
 
-## Support Forum
+## Installation
 
-- [mediasoup.discourse.group][mediasoup-discourse]
+This fork is not published in NPM nor in crates.io: the `mediasoup` packages in there are the original ones.
 
-## Design Goals
+[Rust](https://rustup.rs) is required to build the worker.
 
-mediasoup and its client side libraries are designed to accomplish with the following goals:
+### Node.js
 
-- Be a SFU (Selective Forwarding Unit).
-- Support both WebRTC and plain RTP input and output.
-- Be a Node.js module or Rust crate in server side.
-- Be a tiny TypeScript and C++ libraries in client side.
-- Be minimalist: just handle the media layer.
-- Be signaling agnostic: do not mandate any signaling protocol.
-- Be super low level API.
-- Support all existing WebRTC endpoints.
-- Enable integration with well known multimedia libraries/tools.
+Create the package from a clone of this repository and install it in your application. This step also needs Python and a C++ compiler, since `flatc` is built to generate the TypeScript code.
 
-## Architecture
+```bash
+git clone https://github.com/satoren/mediasoup.git
+cd mediasoup
+MEDIASOUP_LOCAL_DEV=true npm ci
+npm pack
 
-![][mediasoup-architecture]
+cd /path/to/your/app
+npm install /path/to/mediasoup/mediasoup-3.40.0.tgz
+```
 
-## Use Cases
+### Rust
 
-mediasoup and its client side libraries provide a super low level API. They are intended to enable different use cases and scenarios, without any constraint or assumption. Some of these use cases are:
+```toml
+[dependencies]
+mediasoup = { git = "https://github.com/satoren/mediasoup" }
+```
 
-- Group video chat applications.
-- One-to-many (or few-to-many) broadcasting applications in real-time.
-- RTP streaming.
+## Documentation
+
+The [documentation of the original project](https://mediasoup.org/documentation) also applies to this fork, other than the requirements to install it.
+
+For developers:
+
+- [Contributing](https://github.com/satoren/mediasoup/blob/main/CONTRIBUTING.md)
+- [Internal documentation](https://github.com/satoren/mediasoup/tree/main/doc)
+- [Rust worker](https://github.com/satoren/mediasoup/blob/main/worker-rs/README.md)
 
 ## Features
 
@@ -63,62 +65,33 @@ mediasoup and its client side libraries provide a super low level API. They are 
 - Congestion control.
 - Sender and receiver bandwidth estimation with spatial/temporal layers distribution algorithm.
 - Data message exchange (via WebRTC DataChannels, SCTP over plain UDP, and direct termination in Node.js/Rust).
-- Extremely powerful (media worker thread/subprocess coded in C++ on top of [libuv](https://libuv.org)).
 
-## Demo Online
+It just handles the media layer. It is signaling agnostic and works with the client side libraries of the original project, such as [mediasoup-client](https://github.com/versatica/mediasoup-client).
 
-[![][mediasoup-demo-screenshot]][mediasoup-demo]
+![][mediasoup-architecture]
 
-Try it at [v3demo.mediasoup.org](https://v3demo.mediasoup.org) ([source code](https://github.com/versatica/mediasoup-demo)).
+## Credits
 
-## Authors
+mediasoup is the work of its authors and contributors:
 
 - Iñaki Baz Castillo [[website](https://inakibaz.me)|[github](https://github.com/ibc/)]
 - José Luis Millán [[github](https://github.com/jmillan/)]
 - Nazar Mokynskyi [[github](https://github.com/nazar-pc/)]
 
-## Social
-
-- Bluesky: [@mediasoup-sfu.bsky.social](https://bsky.app/profile/mediasoup-sfu.bsky.social)
-
-## Sponsor
-
-You can support mediasoup by [sponsoring][sponsor] it. Thanks!
+If it is useful to you, consider [sponsoring the original project](https://mediasoup.org/sponsor).
 
 ## License
 
-[ISC](./LICENSE)
+[ISC](https://github.com/satoren/mediasoup/blob/main/LICENSE)
 
-[mediasoup-banner]: /art/mediasoup-banner.png
-[mediasoup-website]: https://mediasoup.org
-[mediasoup-discourse]: https://mediasoup.discourse.group
-[npm-shield-mediasoup]: https://img.shields.io/npm/v/mediasoup.svg
-[npm-mediasoup]: https://npmjs.org/package/mediasoup
-[crates-shield-mediasoup]: https://img.shields.io/crates/v/mediasoup.svg
-[crates-mediasoup]: https://crates.io/crates/mediasoup
-[opencollective-shield-mediasoup]: https://img.shields.io/opencollective/all/mediasoup.svg
-[opencollective-mediasoup]: https://opencollective.com/mediasoup
-[github-actions-shield-mediasoup-node]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-node.yaml/badge.svg?branch=v3
-[github-actions-mediasoup-node]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-node.yaml?query=branch%3Av3
-[github-actions-shield-mediasoup-worker]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-worker.yaml/badge.svg?branch=v3
-[github-actions-mediasoup-worker]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-worker.yaml?query=branch%3Av3
-[github-actions-shield-mediasoup-rust]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-rust.yaml/badge.svg?branch=v3
-[github-actions-mediasoup-rust]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-rust.yaml?query=branch%3Av3
-[github-actions-shield-mediasoup-worker-fuzzer]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-worker-fuzzer.yaml/badge.svg?branch=v3
-[github-actions-mediasoup-worker-fuzzer]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-worker-fuzzer.yaml?query=branch%3Av3
-[github-actions-shield-mediasoup-worker-prebuild]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-worker-prebuild.yaml/badge.svg?event=workflow_run
-[github-actions-mediasoup-worker-prebuild]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-worker-prebuild.yaml?query=event%3Aworkflow_run
-[github-actions-shield-mediasoup-npm-publish]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-npm-publish.yaml/badge.svg?event=push
-[github-actions-mediasoup-npm-publish]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-npm-publish.yaml?query=event%3Apush
-[github-actions-shield-mediasoup-crate-publish]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-crate-publish.yaml/badge.svg?event=push
-[github-actions-mediasoup-crate-publish]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-crate-publish.yaml?query=event%3Apush
-[github-actions-shield-mediasoup-website-update]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-website-update.yaml/badge.svg?event=workflow_run
-[github-actions-mediasoup-website-update]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-website-update.yaml?query=event%3Aworkflow_run
-[github-actions-shield-mediasoup-demo-update]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-demo-update.yaml/badge.svg?event=workflow_run
-[github-actions-mediasoup-demo-update]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-demo-update.yaml?query=event%3Aworkflow_run
-[github-actions-mediasoup-codeql-shield-mediasoup]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-codeql.yaml/badge.svg?branch=v3
-[github-actions-mediasoup-codeql-mediasoup]: https://github.com/versatica/mediasoup/actions/workflows/mediasoup-codeql.yaml?query=branch%3Av3
-[sponsor]: https://mediasoup.org/sponsor
-[mediasoup-architecture]: /art/mediasoup-v3-architecture-02.png
-[mediasoup-demo-screenshot]: /art/mediasoup-v3.png
-[mediasoup-demo]: https://v3demo.mediasoup.org
+The SCTP implementations derive from the dcSCTP library of WebRTC, under its [own license](https://github.com/satoren/mediasoup/blob/main/worker-rs/src/rtc/sctp/LICENSE).
+
+[badge-worker-rs]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-worker-rs.yaml/badge.svg?branch=main
+[workflow-worker-rs]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-worker-rs.yaml?query=branch%3Amain
+[badge-node]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-node.yaml/badge.svg?branch=main
+[workflow-node]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-node.yaml?query=branch%3Amain
+[badge-rust]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-rust.yaml/badge.svg?branch=main
+[workflow-rust]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-rust.yaml?query=branch%3Amain
+[badge-worker]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-worker.yaml/badge.svg?branch=main
+[workflow-worker]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-worker.yaml?query=branch%3Amain
+[mediasoup-architecture]: https://raw.githubusercontent.com/satoren/mediasoup/main/art/mediasoup-v3-architecture-02.png
