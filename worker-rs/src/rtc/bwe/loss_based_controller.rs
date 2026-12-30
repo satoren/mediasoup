@@ -903,3 +903,667 @@ impl LossBasedController {
                 || (old_bitrate == new_bitrate && self.result.state == LossBasedState::Increasing))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::SentPacket;
+    use super::*;
+    use LossBasedState::{Decreasing, DelayBasedEstimate, Increasing};
+
+    const DURATION_US: i64 = 250_000;
+    const PACKET_SIZE: usize = 15_000;
+
+    /// Usable after a single observation.
+    fn short_options() -> LossBasedControllerOptions {
+        LossBasedControllerOptions {
+            observation_window_size: 2,
+            min_num_observations: 1,
+            ..Default::default()
+        }
+    }
+
+    fn packet(send_time_us: i64, size: usize, received: bool) -> PacketResult {
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        static NEXT_SEQUENCE_NUMBER: AtomicI64 = AtomicI64::new(0);
+
+        PacketResult {
+            sent_packet: SentPacket {
+                sequence_number: NEXT_SEQUENCE_NUMBER.fetch_add(1, Ordering::Relaxed),
+                send_time_us,
+                size,
+                ..Default::default()
+            },
+            receive_time_us: received.then_some(send_time_us + DURATION_US),
+        }
+    }
+
+    /// Evenly sent packets, being lost the last ones.
+    fn results(first_us: i64, count: i64, lost: i64) -> Vec<PacketResult> {
+        (0..count)
+            .map(|idx| {
+                packet(
+                    first_us + idx * DURATION_US,
+                    PACKET_SIZE,
+                    idx < count - lost,
+                )
+            })
+            .collect()
+    }
+
+    /// Lost packets sent together, but the last one.
+    fn lost_results(first_us: i64, count: i64) -> Vec<PacketResult> {
+        (0..count)
+            .map(|idx| {
+                let offset_us = if idx == count - 1 {
+                    DURATION_US
+                } else {
+                    idx * 10_000
+                };
+
+                packet(first_us + offset_us, PACKET_SIZE, false)
+            })
+            .collect()
+    }
+
+    fn controller(
+        options: LossBasedControllerOptions,
+        bitrate: i64,
+        acknowledged_bitrate: Option<i64>,
+    ) -> LossBasedController {
+        let mut controller = LossBasedController::new(options);
+
+        controller.set_bitrate_estimate(bitrate);
+
+        if let Some(bitrate) = acknowledged_bitrate {
+            controller.set_acknowledged_bitrate(bitrate);
+        }
+
+        controller
+    }
+
+    /// Feeds a feedback without ALR and returns the new bitrate and state.
+    fn update(
+        controller: &mut LossBasedController,
+        packets: &[PacketResult],
+        delay_based_estimate: i64,
+    ) -> (i64, LossBasedState) {
+        controller.update_bitrate_estimate(packets, delay_based_estimate, false);
+
+        let result = controller.result();
+
+        (result.bitrate, result.state)
+    }
+
+    #[test]
+    fn readiness() {
+        // Without an estimate to start from.
+        let mut controller = LossBasedController::default();
+
+        update(&mut controller, &results(0, 2, 0), BITRATE_INFINITE);
+        assert!(!controller.is_ready());
+        assert_eq!(controller.result().bitrate, BITRATE_INFINITE);
+
+        // The feedback does not cover a long enough span.
+        let mut controller = super::tests::controller(short_options(), 600_000, None);
+
+        update(
+            &mut controller,
+            &[
+                packet(0, PACKET_SIZE, true),
+                packet(DURATION_US / 2, PACKET_SIZE, true),
+            ],
+            BITRATE_INFINITE,
+        );
+        assert!(!controller.is_ready());
+
+        for use_in_start_phase in [true, false] {
+            let mut controller = super::tests::controller(
+                LossBasedControllerOptions {
+                    use_in_start_phase,
+                    ..short_options()
+                },
+                600_000,
+                None,
+            );
+            let packets = results(0, 2, 0);
+
+            for _ in 0..2 {
+                // The second time nothing changes since there is not a new observation.
+                assert_eq!(
+                    update(&mut controller, &packets, BITRATE_INFINITE).0,
+                    612_000
+                );
+            }
+
+            assert!(controller.is_ready());
+            assert_eq!(
+                controller.is_ready_to_use_in_start_phase(),
+                use_in_start_phase
+            );
+
+            controller.reset();
+            assert!(!controller.is_ready());
+        }
+    }
+
+    #[test]
+    fn single_updates() {
+        let bound = LossBasedControllerOptions {
+            candidate_factors: vec![1.0],
+            immediate_upper_bound_bitrate_balance: 10_000,
+            ..short_options()
+        };
+        let without_acked = |append_acknowledged_rate_candidate| LossBasedControllerOptions {
+            append_acknowledged_rate_candidate,
+            lower_bound_by_acked_rate_factor: 0.0,
+            ..short_options()
+        };
+        let without_delay_based = LossBasedControllerOptions {
+            append_delay_based_estimate_candidate: false,
+            ..short_options()
+        };
+
+        // (options, initial and acknowledged bitrates, packets, delay based estimate, expected)
+        for (options, initial, acked, packets, delay_based, expected) in [
+            (
+                short_options(),
+                600_000,
+                Some(100_000),
+                lost_results(0, 2),
+                5_000_000,
+                100_000,
+            ),
+            (
+                short_options(),
+                600_000,
+                None,
+                results(0, 2, 0),
+                400_000,
+                400_000,
+            ),
+            (
+                bound,
+                500_000,
+                Some(100_000),
+                results(0, 10, 1),
+                BITRATE_INFINITE,
+                200_000,
+            ),
+            (
+                without_acked(false),
+                600_000,
+                Some(1_000_000),
+                results(0, 2, 0),
+                BITRATE_INFINITE,
+                612_000,
+            ),
+            (
+                without_delay_based,
+                600_000,
+                None,
+                results(0, 2, 0),
+                1_000_000,
+                612_000,
+            ),
+            (
+                short_options(),
+                600_000,
+                None,
+                results(0, 2, 0),
+                1_000_000,
+                1_000_000,
+            ),
+        ] {
+            let mut controller = controller(options, initial, acked);
+
+            controller.set_bitrate_limits(10_000, 1_000_000_000);
+            assert_eq!(update(&mut controller, &packets, delay_based).0, expected);
+        }
+
+        // The acknowledged bitrate is a candidate.
+        let mut controller = controller(without_acked(true), 600_000, Some(1_000_000));
+
+        assert!(update(&mut controller, &results(0, 2, 0), BITRATE_INFINITE).0 > 612_000);
+    }
+
+    #[test]
+    fn everything_is_lost() {
+        let mut controller = super::tests::controller(short_options(), 600_000, None);
+        let (bitrate, state) = update(&mut controller, &results(0, 2, 2), BITRATE_INFINITE);
+
+        assert!(bitrate < 600_000);
+        assert_eq!(state, Decreasing);
+
+        let mut controller = super::tests::controller(short_options(), 600_000, Some(500_000));
+
+        assert!(update(&mut controller, &results(0, 2, 2), BITRATE_INFINITE).0 >= 500_000);
+    }
+
+    #[test]
+    fn limits() {
+        let mut controller = controller(short_options(), 600_000, None);
+
+        controller.set_bitrate_limits(0, 700_000);
+
+        for i in 0..10 {
+            let packets = results(i * 2 * DURATION_US, 2, 0);
+
+            assert!(update(&mut controller, &packets, BITRATE_INFINITE).0 <= 700_000);
+        }
+    }
+
+    #[test]
+    fn application_limited_region() {
+        // The acknowledged bitrate is ignored.
+        let mut controller = super::tests::controller(short_options(), 600_000, Some(100_000));
+
+        controller.set_bitrate_limits(10_000, 1_000_000_000);
+        controller.update_bitrate_estimate(&lost_results(0, 2), 5_000_000, true);
+        assert!((100_001..600_000).contains(&controller.result().bitrate));
+
+        for (not_use_acked_rate_in_alr, is_ignored) in [(true, true), (false, false)] {
+            let mut controller = super::tests::controller(
+                LossBasedControllerOptions {
+                    lower_bound_by_acked_rate_factor: 0.0,
+                    not_use_acked_rate_in_alr,
+                    ..short_options()
+                },
+                600_000,
+                Some(1_000_000),
+            );
+
+            controller.update_bitrate_estimate(&results(0, 2, 0), BITRATE_INFINITE, true);
+            assert_eq!(controller.result().bitrate == 612_000, is_ignored);
+            assert!(controller.result().bitrate >= 612_000);
+        }
+
+        // It grows slowly from the bound due to losses.
+        let mut controller = super::tests::controller(
+            LossBasedControllerOptions {
+                append_upper_bound_candidate_in_alr: true,
+                ..short_options()
+            },
+            1_000_000,
+            Some(150_000),
+        );
+
+        controller.update_bitrate_estimate(&results(0, 2, 1), BITRATE_INFINITE, true);
+
+        let after_loss = controller.result();
+
+        assert_eq!(after_loss.state, Decreasing);
+
+        for i in 1..=3 {
+            let packets = results(i * DURATION_US, 2, 0);
+
+            controller.update_bitrate_estimate(&packets, BITRATE_INFINITE, true);
+        }
+
+        assert!(controller.result().bitrate < 2 * after_loss.bitrate);
+    }
+
+    /// Feeds good feedback until the given state is reached, and returns the bitrate.
+    fn recover(
+        controller: &mut LossBasedController,
+        state: LossBasedState,
+        first: i64,
+        delay_based_estimate: i64,
+    ) -> i64 {
+        (first..100)
+            .map(|i| {
+                update(
+                    controller,
+                    &results(i * DURATION_US, 2, 0),
+                    delay_based_estimate,
+                )
+            })
+            .find(|result| result.1 == state)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn recovery() {
+        // By the hold factor.
+        let mut controller = super::tests::controller(short_options(), 600_000, Some(100_000));
+        let (bitrate, _) = update(&mut controller, &lost_results(0, 2), 5_000_000);
+
+        assert_eq!(
+            recover(&mut controller, Increasing, 2, 5_000_000),
+            (bitrate as f64 * 1.2).round() as i64
+        );
+
+        // The acknowledged bitrate limits it.
+        let mut controller = super::tests::controller(
+            LossBasedControllerOptions {
+                bitrate_rampup_upper_bound_factor: 1.2,
+                loss_threshold_of_high_bitrate_preference: 0.99,
+                immediate_upper_bound_bitrate_balance: 10_000_000,
+                ..short_options()
+            },
+            600_000,
+            Some(300_000),
+        );
+        let (bitrate, state) = update(&mut controller, &lost_results(0, 2), 5_000_000);
+
+        assert_eq!(state, Decreasing);
+        assert!(bitrate < 600_000);
+        controller.set_acknowledged_bitrate(bitrate / 2);
+        assert_eq!(
+            recover(&mut controller, Increasing, 1, 5_000_000),
+            bitrate + 1
+        );
+
+        // Up to the maximum.
+        let mut controller = LossBasedController::new(short_options());
+
+        controller.set_bitrate_limits(10_000, 1_000_000);
+        assert_eq!(
+            update(&mut controller, &results(0, 2, 0), 2_000_000),
+            (1_000_000, DelayBasedEstimate)
+        );
+
+        let (bitrate, state) = update(&mut controller, &results(DURATION_US, 2, 1), 2_000_000);
+
+        assert_eq!(state, Decreasing);
+        assert!(bitrate < 1_000_000);
+        assert_eq!(
+            recover(&mut controller, DelayBasedEstimate, 2, 2_000_000),
+            1_000_000
+        );
+    }
+
+    #[test]
+    fn spikes() {
+        let options = LossBasedControllerOptions {
+            observation_window_size: 5,
+            ..Default::default()
+        };
+        let mut controller = controller(options, 500_000, None);
+
+        for i in 0..5 {
+            update(&mut controller, &results(i * DURATION_US, 2, 0), 500_000);
+        }
+
+        let mut jump = controller.clone();
+
+        // A single lossy observation is ignored, but not the second one.
+        update(&mut controller, &lost_results(5 * DURATION_US, 2), 500_000);
+        assert_eq!(
+            update(&mut controller, &results(6 * DURATION_US, 2, 0), 500_000),
+            (500_000, DelayBasedEstimate)
+        );
+
+        let (bitrate, state) = update(&mut controller, &lost_results(7 * DURATION_US, 2), 500_000);
+
+        assert_eq!(state, Decreasing);
+        assert!(bitrate < 500_000);
+
+        // The sending rate explains the losses.
+        let (bitrate, state) = update(&mut jump, &lost_results(5 * DURATION_US, 5), 500_000);
+
+        assert_eq!(state, Decreasing);
+        assert!(bitrate <= 500_000);
+    }
+
+    #[test]
+    fn losses_versus_inherent_loss() {
+        let with_threshold = |threshold, guard| LossBasedControllerOptions {
+            loss_threshold_of_high_bitrate_preference: threshold,
+            not_increase_if_inherent_loss_less_than_average_loss: guard,
+            ..short_options()
+        };
+        let with_factor = |guard| LossBasedControllerOptions {
+            candidate_factors: vec![1.2],
+            not_increase_if_inherent_loss_less_than_average_loss: guard,
+            ..short_options()
+        };
+
+        for (options, delay_based, expected) in [
+            (with_threshold(0.2, false), 5_000_000, 600_001..i64::MAX),
+            (with_threshold(0.05, true), 5_000_000, 0..600_000),
+            (with_factor(true), BITRATE_INFINITE, 600_000..600_001),
+            (with_factor(false), BITRATE_INFINITE, 720_000..720_001),
+        ] {
+            let mut controller = controller(options, 600_000, None);
+
+            for i in 0..2 {
+                update(
+                    &mut controller,
+                    &results(i * DURATION_US, 10, 1),
+                    delay_based,
+                );
+            }
+
+            assert!(
+                expected.contains(&controller.result().bitrate),
+                "{expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn delayed_increase_window() {
+        let options = LossBasedControllerOptions {
+            min_num_observations: 1,
+            ..Default::default()
+        };
+        let mut controller = controller(options, 600_000, Some(300_000));
+
+        update(&mut controller, &results(0, 2, 0), 5_000_000);
+        controller.set_acknowledged_bitrate(5_000_000);
+
+        let mut other = controller.clone();
+        let (bitrate, _) = update(&mut controller, &results(298_000, 2, 1), 5_000_000);
+
+        assert_eq!(
+            update(&mut controller, &results(299_000, 2, 0), 5_000_000).0,
+            bitrate
+        );
+
+        let (bitrate, _) = update(&mut other, &results(299_000, 2, 0), 5_000_000);
+
+        assert!(update(&mut other, &results(301_000, 2, 0), 5_000_000).0 >= bitrate);
+    }
+
+    #[test]
+    fn highest_of_equal_candidates() {
+        let mut controller = controller(short_options(), 1_000_000, None);
+
+        update(&mut controller, &results(0, 2, 0), 1_000_000);
+        assert_eq!(
+            update(&mut controller, &results(DURATION_US, 2, 0), 1_020_008).0,
+            1_020_008
+        );
+    }
+
+    #[test]
+    fn lost_packet_is_received_later() {
+        let mut controller = controller(short_options(), 2_500_000, None);
+        let mut first = [true, false, true].map(|received| packet(0, PACKET_SIZE, received));
+        let mut second = [0, DURATION_US, 0].map(|at_us| packet(at_us, PACKET_SIZE, true));
+
+        for (idx, packet) in first.iter_mut().enumerate() {
+            packet.sent_packet.sequence_number = idx as i64 + 1;
+        }
+
+        for (packet, sequence_number) in second.iter_mut().zip([2, 4, 5]) {
+            packet.sent_packet.sequence_number = sequence_number;
+        }
+
+        update(&mut controller, &first, 2_500_000);
+        assert_eq!(update(&mut controller, &second, 2_500_000).0, 2_500_000);
+    }
+
+    #[test]
+    fn holds() {
+        // Never below the acknowledged bitrate.
+        let options = LossBasedControllerOptions {
+            hold_duration_factor: 10.0,
+            ..short_options()
+        };
+        let mut controller = super::tests::controller(options, 2_500_000, None);
+
+        assert_eq!(
+            update(&mut controller, &results(0, 2, 1), BITRATE_INFINITE).1,
+            Decreasing
+        );
+        controller.set_acknowledged_bitrate(1_000_000);
+        assert_eq!(
+            update(
+                &mut controller,
+                &results(DURATION_US, 2, 1),
+                BITRATE_INFINITE
+            ),
+            (1_000_000, Decreasing)
+        );
+
+        // They end once the delay based estimate rules.
+        let mut controller = super::tests::controller(short_options(), 2_500_000, None);
+        let (bitrate, state) = update(&mut controller, &results(0, 2, 1), BITRATE_INFINITE);
+
+        assert_eq!(state, Decreasing);
+
+        for i in 1..=2 {
+            update(
+                &mut controller,
+                &results(i * DURATION_US, 2, 0),
+                bitrate + 10_000,
+            );
+        }
+
+        assert_eq!(
+            controller.result(),
+            LossBasedResult {
+                bitrate: bitrate + 10_000,
+                state: DelayBasedEstimate
+            }
+        );
+    }
+
+    #[test]
+    fn bounds() {
+        let options = LossBasedControllerOptions {
+            min_num_observations: 1,
+            ..Default::default()
+        };
+        let mut controller = super::tests::controller(options.clone(), 600_000, None);
+
+        assert!(update(&mut controller, &results(0, 2, 0), BITRATE_INFINITE).0 > 600_000);
+        assert_eq!(
+            update(&mut controller, &results(2 * DURATION_US, 2, 0), 500_000).0,
+            500_000
+        );
+
+        // Strong overuse.
+        let mut controller = super::tests::controller(options, 600_000, Some(300_000));
+
+        update(&mut controller, &results(0, 2, 1), BITRATE_INFINITE);
+        assert!(
+            update(
+                &mut controller,
+                &lost_results(2 * DURATION_US, 2),
+                BITRATE_INFINITE
+            )
+            .0 <= 300_000
+        );
+
+        // The acknowledged bitrate makes it increase.
+        let mut controller = super::tests::controller(
+            LossBasedControllerOptions {
+                candidate_factors: vec![1.0],
+                lower_bound_by_acked_rate_factor: 10.0,
+                ..short_options()
+            },
+            500_000,
+            Some(1000),
+        );
+
+        controller.set_bitrate_limits(10_000, 1_000_000_000);
+        assert_eq!(
+            update(&mut controller, &results(0, 2, 1), BITRATE_INFINITE).1,
+            Decreasing
+        );
+        controller.set_acknowledged_bitrate(200_000);
+        assert_eq!(
+            update(
+                &mut controller,
+                &results(2 * DURATION_US, 2, 1),
+                BITRATE_INFINITE
+            ),
+            (2_000_000, Increasing)
+        );
+
+        // The estimate is reduced to its bounds or not.
+        for (bound_best_candidate, expected) in [(true, 510_000), (false, 624_240)] {
+            let mut controller = super::tests::controller(
+                LossBasedControllerOptions {
+                    bound_best_candidate,
+                    ..short_options()
+                },
+                600_000,
+                None,
+            );
+
+            assert_eq!(
+                update(&mut controller, &results(0, 2, 0), 500_000).0,
+                500_000
+            );
+            assert_eq!(
+                update(
+                    &mut controller,
+                    &results(DURATION_US, 2, 0),
+                    BITRATE_INFINITE
+                )
+                .0,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn losses_in_bytes_or_packets() {
+        // The lost packet is tiny.
+        let packets = [packet(0, PACKET_SIZE, true), packet(DURATION_US, 50, false)];
+        let bitrates = [true, false].map(|use_byte_loss_rate| {
+            let mut controller = controller(
+                LossBasedControllerOptions {
+                    use_byte_loss_rate,
+                    ..short_options()
+                },
+                600_000,
+                None,
+            );
+
+            update(&mut controller, &packets, BITRATE_INFINITE).0
+        });
+
+        assert!(bitrates[0] > bitrates[1]);
+    }
+
+    #[test]
+    fn rampup_acceleration() {
+        let bitrates = [0.0, 0.2].map(|rampup_acceleration_max_factor| {
+            let mut controller = controller(
+                LossBasedControllerOptions {
+                    candidate_factors: vec![1.5],
+                    rampup_acceleration_max_factor,
+                    append_acknowledged_rate_candidate: false,
+                    append_delay_based_estimate_candidate: false,
+                    lower_bound_by_acked_rate_factor: 0.0,
+                    ..short_options()
+                },
+                600_000,
+                None,
+            );
+
+            update(&mut controller, &results(0, 2, 0), 5_000_000);
+            controller.set_acknowledged_bitrate(5_000_000);
+            update(&mut controller, &results(400_000, 2, 0), 5_000_000).0
+        });
+
+        assert_eq!(bitrates[0], 1_170_000);
+        assert!(bitrates[1] > bitrates[0]);
+    }
+}

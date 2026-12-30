@@ -181,3 +181,202 @@ impl BitrateProber {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW_US: i64 = 100_000_000;
+    const PACKET_SIZE: usize = 1000;
+
+    fn config(id: i64, target_bitrate: i64) -> ProbeClusterConfig {
+        ProbeClusterConfig {
+            id,
+            at_us: NOW_US,
+            target_bitrate,
+            target_duration_us: 15_000,
+            min_probe_delta_us: 2000,
+            target_probe_count: 5,
+        }
+    }
+
+    fn without_min_packet_size() -> BitrateProber {
+        BitrateProber::new(BitrateProberOptions {
+            min_packet_size: 0,
+            ..Default::default()
+        })
+    }
+
+    fn current_id(prober: &mut BitrateProber, now_us: i64) -> Option<i64> {
+        prober
+            .current_cluster(now_us)
+            .map(|(cluster, _)| cluster.id)
+    }
+
+    #[test]
+    fn bursts_have_the_expected_bitrate() {
+        let mut prober = BitrateProber::default();
+        let mut now_us = NOW_US;
+
+        assert_eq!(prober.next_probe_time_us(now_us), None);
+        prober.create_probe_cluster(&config(0, 900_000));
+        prober.create_probe_cluster(&config(1, 1_800_000));
+        assert!(!prober.is_probing());
+        prober.on_incoming_packet(PACKET_SIZE);
+        assert!(prober.is_probing());
+        assert_eq!(prober.next_probe_time_us(now_us), Some(now_us));
+
+        for (id, bitrate) in [(0, 900_000), (1, 1_800_000)] {
+            now_us = now_us.max(prober.next_probe_time_us(now_us).unwrap());
+
+            let start_us = now_us;
+
+            for _ in 0..5 {
+                now_us = now_us.max(prober.next_probe_time_us(now_us).unwrap());
+                assert_eq!(current_id(&mut prober, now_us), Some(id));
+                prober.probe_sent(PACKET_SIZE, now_us);
+            }
+
+            let measured = PACKET_SIZE as i64 * 4 * 8_000_000 / (now_us - start_us);
+
+            assert!(now_us - start_us >= 15_000);
+            assert!((measured - bitrate).abs() < bitrate / 10);
+        }
+
+        assert!(!prober.is_probing());
+        assert_eq!(prober.next_probe_time_us(now_us), None);
+    }
+
+    #[test]
+    fn late_bursts_are_discarded() {
+        let mut prober = BitrateProber::new(BitrateProberOptions {
+            max_probe_delay_us: 3000,
+            ..Default::default()
+        });
+
+        prober.create_probe_cluster(&config(0, 900_000));
+        prober.on_incoming_packet(PACKET_SIZE);
+        prober.probe_sent(PACKET_SIZE, NOW_US);
+
+        let next_us = prober.next_probe_time_us(NOW_US).unwrap();
+
+        assert!(next_us > NOW_US);
+        assert_eq!(current_id(&mut prober, next_us + 3000), Some(0));
+        assert_eq!(current_id(&mut prober, next_us + 4000), None);
+        assert!(!prober.is_probing());
+    }
+
+    #[test]
+    fn pending_bursts_are_limited() {
+        let mut prober = BitrateProber::default();
+        let mut now_us = NOW_US;
+
+        for id in 0..11 {
+            prober.create_probe_cluster(&config(id, 900_000));
+            prober.on_incoming_packet(PACKET_SIZE);
+        }
+
+        assert!(current_id(&mut prober, now_us).unwrap() >= 5);
+
+        while let Some(next_us) = prober.next_probe_time_us(now_us) {
+            now_us = now_us.max(next_us);
+            prober.probe_sent(PACKET_SIZE, now_us);
+            assert!(now_us < NOW_US + 1_000_000);
+        }
+    }
+
+    #[test]
+    fn min_packet_size() {
+        let mut prober = BitrateProber::default();
+
+        prober.create_probe_cluster(&config(0, 1_000_000));
+        prober.on_incoming_packet(100);
+        assert!(!prober.is_probing());
+
+        let mut prober = without_min_packet_size();
+
+        prober.create_probe_cluster(&config(0, 1_000_000));
+        assert!(prober.is_probing());
+    }
+
+    #[test]
+    fn shot_sizes() {
+        let mut prober = BitrateProber::default();
+
+        prober.create_probe_cluster(&ProbeClusterConfig {
+            min_probe_delta_us: 20_000,
+            ..config(0, 10_000_000)
+        });
+        assert_eq!(prober.recommended_min_probe_size(), 25_000);
+        prober.on_incoming_packet(PACKET_SIZE);
+        prober.probe_sent(25_000, NOW_US);
+        assert_eq!(prober.next_probe_time_us(NOW_US), Some(NOW_US + 20_000));
+    }
+
+    #[test]
+    fn min_packets_and_bytes() {
+        for (bitrate, packets) in [(100_000, 5), (10_000_000, 19), (1_000_000_000, 1875)] {
+            let mut prober = BitrateProber::default();
+
+            prober.create_probe_cluster(&config(0, bitrate));
+            prober.on_incoming_packet(PACKET_SIZE);
+
+            for _ in 0..packets {
+                assert!(prober.is_probing());
+                prober.probe_sent(PACKET_SIZE, NOW_US);
+            }
+
+            assert!(!prober.is_probing());
+        }
+    }
+
+    #[test]
+    fn old_bursts_are_discarded() {
+        let mut prober = BitrateProber::default();
+
+        for (id, bitrate, elapsed_us) in [
+            (0, 300_000, 0),
+            (1, 30_000, 5_000_000),
+            (2, 30_000, 5_001_000),
+        ] {
+            prober.create_probe_cluster(&ProbeClusterConfig {
+                at_us: NOW_US + elapsed_us,
+                ..config(id, bitrate)
+            });
+            prober.on_incoming_packet(20);
+            // The first one needs bigger packets.
+            assert_eq!(prober.is_probing(), id == 2);
+        }
+
+        for _ in 0..10 {
+            assert!(prober.is_probing());
+            prober.probe_sent(20, NOW_US);
+        }
+
+        assert!(!prober.is_probing());
+    }
+
+    #[test]
+    fn stop_probing() {
+        let mut prober = without_min_packet_size();
+
+        prober.create_probe_cluster(&config(0, 300_000));
+        prober.create_probe_cluster(&config(1, 300_000));
+        prober.stop_probing();
+
+        for _ in 0..5 {
+            assert!(prober.is_probing());
+            prober.probe_sent(PACKET_SIZE, NOW_US);
+        }
+
+        assert!(!prober.is_probing());
+
+        // It did not start.
+        let mut prober = BitrateProber::default();
+
+        prober.create_probe_cluster(&config(0, 300_000));
+        prober.stop_probing();
+        prober.on_incoming_packet(PACKET_SIZE);
+        assert!(!prober.is_probing());
+    }
+}

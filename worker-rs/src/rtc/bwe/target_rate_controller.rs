@@ -437,3 +437,156 @@ impl TargetRateController {
         self.set_target_bitrate(self.current_target);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::SentPacket;
+    use super::*;
+
+    const NOW_US: i64 = 123_456_000;
+
+    fn controller(min_bitrate: i64, max_bitrate: i64, bitrate: i64) -> TargetRateController {
+        let mut controller = TargetRateController::default();
+
+        controller.set_bitrate_limits(min_bitrate, max_bitrate);
+        controller.set_send_bitrate(bitrate);
+
+        controller
+    }
+
+    #[test]
+    fn only_the_first_limit_applies_immediately() {
+        let set_limit: [fn(&mut TargetRateController, i64); 2] = [
+            TargetRateController::set_receiver_estimate,
+            TargetRateController::set_delay_based_estimate,
+        ];
+
+        for set_limit in set_limit {
+            let mut controller = controller(100_000, 1_500_000, 200_000);
+
+            controller.update_packets_lost(0, 1, NOW_US);
+            controller.update_rtt(50_000);
+            set_limit(&mut controller, 1_000_000);
+            controller.update(NOW_US);
+            assert_eq!(controller.target_bitrate(), 1_000_000);
+
+            set_limit(&mut controller, 1_500_000);
+            controller.update(NOW_US + 2_001_000);
+            assert_eq!(controller.target_bitrate(), 1_000_000);
+        }
+    }
+
+    #[test]
+    fn decrease_is_not_repeated_for_the_same_losses() {
+        let mut controller = controller(100_000, 1_500_000, 1_000_000);
+
+        assert_eq!((controller.fraction_lost(), controller.rtt_us()), (0, 0));
+        controller.update_packets_lost(50, 100, NOW_US);
+        controller.update_rtt(50_000);
+        controller.update(NOW_US + 1_000_000);
+        assert_eq!(controller.target_bitrate(), 750_000);
+        controller.update(NOW_US + 2_000_000);
+        assert_eq!(controller.target_bitrate(), 750_000);
+        assert_eq!(
+            (controller.fraction_lost(), controller.rtt_us()),
+            (128, 50_000)
+        );
+    }
+
+    #[test]
+    fn send_bitrate_overrides_the_delay_based_limit() {
+        let mut controller = controller(10_000, 10_000_000, 300_000);
+
+        controller.set_delay_based_estimate(350_000);
+        controller.update(NOW_US);
+        assert!((300_000..=350_000).contains(&controller.target_bitrate()));
+        controller.set_send_bitrate(2_500_000);
+        assert_eq!(controller.target_bitrate(), 2_500_000);
+
+        controller.on_route_change();
+        assert_eq!(controller.target_bitrate(), BWE_MIN_BITRATE);
+    }
+
+    #[test]
+    fn wrong_losses() {
+        let mut controller = controller(100_000, 1_500_000, 1_000_000);
+
+        controller.update_packets_lost(-1, 100, NOW_US);
+        assert_eq!(controller.fraction_lost(), 0);
+        controller.update_packets_lost(i64::MIN, 1, NOW_US);
+        controller.update_packets_lost(-1, i64::MAX, NOW_US);
+        controller.update_packets_lost(i64::MAX, 20, NOW_US);
+        assert_eq!(controller.fraction_lost(), 255);
+    }
+
+    #[test]
+    fn rtt_backoff() {
+        let mut controller = controller(10_000, 10_000_000, 300_000);
+
+        controller.update_propagation_rtt(1_000_000, NOW_US);
+        assert!(!controller.is_rtt_above_limit());
+        controller.update_propagation_rtt(5_000_000, NOW_US);
+        assert!(controller.is_rtt_above_limit());
+
+        for (elapsed_us, bitrate) in [(0, 240_000), (500_000, 240_000), (1_000_000, 192_000)] {
+            controller.update(NOW_US + elapsed_us);
+            assert_eq!(controller.target_bitrate(), bitrate);
+        }
+
+        // Without feedback.
+        controller.update_propagation_rtt(1_000_000, NOW_US);
+        controller.on_packet_sent(NOW_US + 2_000_001);
+        assert!(controller.is_rtt_above_limit());
+
+        let mut controller = TargetRateController::new(TargetRateControllerOptions {
+            max_rtt_us: i64::MAX,
+            ..Default::default()
+        });
+
+        controller.update_propagation_rtt(5_000_000, NOW_US);
+        assert!(!controller.is_rtt_above_limit());
+    }
+
+    #[test]
+    fn increase_without_losses() {
+        let mut controller = controller(10_000, 10_000_000, 300_000);
+
+        controller.update_packets_lost(0, 100, NOW_US);
+        assert_eq!(controller.target_bitrate(), 325_000);
+        controller.update(NOW_US + 2_001_000);
+        assert_eq!(controller.target_bitrate(), 352_000);
+    }
+
+    #[test]
+    fn loss_based_controller_rules_once_it_is_ready() {
+        let mut controller = controller(10_000, 10_000_000, 600_000);
+
+        controller.set_delay_based_estimate(600_000);
+
+        for i in 0..3 {
+            let now_us = NOW_US + i * 500_000;
+            let packets = [0, 1].map(|idx| PacketResult {
+                sent_packet: SentPacket {
+                    sequence_number: i * 2 + idx,
+                    send_time_us: now_us + idx * 250_000,
+                    size: 15_000,
+                    ..Default::default()
+                },
+                receive_time_us: None,
+            });
+
+            controller.update_loss_based_controller(&packets, false, now_us);
+
+            if i < 2 {
+                assert_eq!(
+                    controller.loss_based_state(),
+                    LossBasedState::DelayBasedEstimate
+                );
+                assert_eq!(controller.target_bitrate(), 600_000);
+            }
+        }
+
+        assert_eq!(controller.loss_based_state(), LossBasedState::Decreasing);
+        assert!(controller.target_bitrate() < 600_000);
+    }
+}

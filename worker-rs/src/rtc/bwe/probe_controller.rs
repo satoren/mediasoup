@@ -663,3 +663,563 @@ impl ProbeController {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use BandwidthLimitedCause::*;
+
+    const MIN: i64 = 100;
+    const START: i64 = 300;
+    const MAX: i64 = 10_000;
+
+    struct Simulation {
+        controller: ProbeController,
+        now_us: i64,
+        last: Vec<ProbeClusterConfig>,
+    }
+
+    fn bitrates(probes: &[ProbeClusterConfig]) -> Vec<i64> {
+        probes.iter().map(|probe| probe.target_bitrate).collect()
+    }
+
+    /// The methods return the bitrates of the bursts.
+    impl Simulation {
+        fn new(options: ProbeControllerOptions) -> Self {
+            Self {
+                controller: ProbeController::new(options),
+                now_us: 100_000_000,
+                last: Vec::new(),
+            }
+        }
+
+        /// The initial bursts were already asked for.
+        fn started(options: ProbeControllerOptions) -> Self {
+            let mut simulation = Self::new(options);
+
+            assert!(simulation.network(true).is_empty());
+            simulation.set_max(MAX);
+
+            simulation
+        }
+
+        fn done(&mut self, probes: Vec<ProbeClusterConfig>) -> Vec<i64> {
+            self.last = probes;
+
+            bitrates(&self.last)
+        }
+
+        fn network(&mut self, available: bool) -> Vec<i64> {
+            let probes = self
+                .controller
+                .on_network_availability(available, self.now_us);
+
+            self.done(probes)
+        }
+
+        fn set_max(&mut self, max: i64) -> Vec<i64> {
+            let probes = self.controller.set_bitrates(MIN, START, max, self.now_us);
+
+            self.done(probes)
+        }
+
+        fn estimate(&mut self, bitrate: i64) -> Vec<i64> {
+            self.estimate_with(bitrate, DelayBasedLimited)
+        }
+
+        fn estimate_with(&mut self, bitrate: i64, cause: BandwidthLimitedCause) -> Vec<i64> {
+            let probes = self
+                .controller
+                .set_estimated_bitrate(bitrate, cause, self.now_us);
+
+            self.done(probes)
+        }
+
+        fn allocate(&mut self, bitrate: i64) -> Vec<i64> {
+            let probes = self
+                .controller
+                .on_max_total_allocated_bitrate(bitrate, self.now_us);
+
+            self.done(probes)
+        }
+
+        /// Processes after the given time.
+        fn wait(&mut self, ms: i64) -> Vec<i64> {
+            self.now_us += ms * 1000;
+
+            let probes = self.controller.process(self.now_us);
+
+            self.done(probes)
+        }
+
+        fn request(&mut self) -> Vec<i64> {
+            let probes = self.controller.request_probe(self.now_us);
+
+            self.done(probes)
+        }
+
+        fn start_alr(&mut self) {
+            self.controller.set_alr_start_us(Some(self.now_us));
+        }
+
+        fn set_capacity(&mut self, bitrate: i64) {
+            self.controller.set_link_capacity_upper_bound(Some(bitrate));
+        }
+    }
+
+    fn options() -> ProbeControllerOptions {
+        ProbeControllerOptions::default()
+    }
+
+    fn periodic() -> ProbeControllerOptions {
+        ProbeControllerOptions {
+            enable_periodic_alr_probing: true,
+            ..options()
+        }
+    }
+
+    fn with_capacity(interval_ms: i64) -> ProbeControllerOptions {
+        ProbeControllerOptions {
+            network_state_estimate_probing_interval_us: Some(interval_ms * 1000),
+            ..options()
+        }
+    }
+
+    #[test]
+    fn initial_bursts() {
+        let mut simulation = Simulation::new(options());
+
+        assert_eq!(simulation.network(true), []);
+        assert_eq!(simulation.set_max(MAX), [900, 1800]);
+        assert_eq!(simulation.last[0].target_duration_us, 15_000);
+        assert_eq!(simulation.last[0].target_probe_count, 5);
+
+        // The network comes later.
+        let mut simulation = Simulation::new(ProbeControllerOptions {
+            first_exponential_probe_scale: 2.0,
+            second_exponential_probe_scale: Some(3.0),
+            min_probe_packets_sent: 2,
+            min_probe_duration_us: 123_000,
+            ..options()
+        });
+
+        assert_eq!(simulation.network(false), []);
+        assert_eq!(simulation.set_max(MAX), []);
+        assert_eq!(simulation.network(true), [600, 900]);
+        assert_eq!(simulation.last[0].target_duration_us, 123_000);
+        assert_eq!(simulation.last[0].target_probe_count, 2);
+
+        let mut simulation = Simulation::new(ProbeControllerOptions {
+            second_exponential_probe_scale: Some(0.0),
+            ..options()
+        });
+
+        simulation.set_max(MAX);
+        assert_eq!(simulation.network(true), [900]);
+    }
+
+    #[test]
+    fn max_bitrate_is_raised() {
+        for estimate in [START, MAX] {
+            let mut simulation = Simulation::started(options());
+
+            simulation.estimate(START);
+            simulation.wait(5000);
+            simulation.estimate(estimate);
+            assert_eq!(simulation.set_max(MAX + 100), [MAX + 100]);
+        }
+    }
+
+    #[test]
+    fn application_wants_more() {
+        let without_alr =
+            |probe_on_max_allocated_bitrate_change_without_alr| ProbeControllerOptions {
+                probe_on_max_allocated_bitrate_change_without_alr,
+                ..options()
+            };
+        let disabled = ProbeControllerOptions {
+            probe_on_max_allocated_bitrate_change: false,
+            ..options()
+        };
+
+        for (options, in_alr, estimate, allocated, expected) in [
+            (without_alr(false), true, MAX - 1, MAX + 1, &[MAX, MAX][..]),
+            (without_alr(false), false, START, MAX, &[]),
+            (without_alr(true), false, START, MAX, &[2 * START]),
+            (disabled, true, MAX - 1, MAX + 1, &[]),
+        ] {
+            let mut simulation = Simulation::started(options);
+
+            simulation.estimate(estimate);
+            assert_eq!(simulation.wait(5000), []);
+
+            if in_alr {
+                simulation.start_alr();
+            }
+
+            assert_eq!(simulation.allocate(allocated), expected);
+        }
+
+        // Less and then more.
+        let mut simulation = Simulation::started(options());
+
+        assert_eq!(simulation.allocate(MAX), []);
+        simulation.estimate(START);
+        assert_eq!(simulation.wait(5000), []);
+        assert_eq!(simulation.allocate(MAX / 2), []);
+        assert_eq!(simulation.allocate(MAX * 3 / 4), [2 * START]);
+        assert_eq!(simulation.estimate(450), [900]);
+    }
+
+    #[test]
+    fn further_bursts() {
+        let mut simulation = Simulation::started(options());
+
+        assert_eq!(simulation.estimate(1000), []);
+        assert_eq!(simulation.estimate(1800), [3600]);
+
+        // The result never comes.
+        let mut simulation = Simulation::started(options());
+
+        assert_eq!(simulation.wait(5000), []);
+        assert_eq!(simulation.estimate(1800), []);
+
+        // The maximum is already reached.
+        for abort in [true, false] {
+            let options = ProbeControllerOptions {
+                abort_further_probe_if_max_lower_than_current: abort,
+                ..options()
+            };
+            let mut simulation = Simulation::started(options);
+
+            assert_eq!(simulation.allocate(START), []);
+            assert_eq!(
+                simulation.estimate(1800),
+                if abort { &[][..] } else { &[600] }
+            );
+
+            let mut simulation = Simulation::started(options);
+
+            assert_eq!(simulation.set_max(START), []);
+            assert_eq!(simulation.estimate(1800).is_empty(), abort);
+        }
+
+        let mut simulation = Simulation::started(options());
+        let set = |simulation: &mut Simulation, start| {
+            let probes =
+                simulation
+                    .controller
+                    .set_bitrates(MIN, start, 100_000_000, simulation.now_us);
+
+            simulation.done(probes)
+        };
+
+        simulation.controller.reset(simulation.now_us);
+        set(&mut simulation, 10_000_000);
+        assert_eq!(simulation.estimate(60_000_000), [100_000_000]);
+        assert_eq!(simulation.estimate(100_000_000), []);
+    }
+
+    #[test]
+    fn repeated_initial_bursts() {
+        let mut simulation = Simulation::new(options());
+
+        simulation.controller.enable_repeated_initial_probing(true);
+        simulation.network(true);
+        simulation.set_max(MAX);
+
+        for i in 1..=50 {
+            let probes = simulation.wait(100);
+
+            // Every 1.1 seconds.
+            assert_eq!(!probes.is_empty(), i % 11 == 0, "{i}");
+
+            for probe in &simulation.last {
+                assert_eq!(probe.min_probe_delta_us, 20_000);
+                assert_eq!(probe.target_duration_us, 100_000);
+            }
+        }
+
+        assert_eq!(simulation.wait(1000), []);
+
+        // Until there is something to send.
+        let mut simulation = Simulation::new(options());
+
+        simulation.controller.enable_repeated_initial_probing(true);
+        simulation.network(true);
+        simulation.set_max(MAX);
+        assert_eq!(simulation.wait(1100).len(), 1);
+        simulation.allocate(MIN);
+        assert_eq!(simulation.wait(1100), []);
+    }
+
+    #[test]
+    fn large_drops() {
+        // (is still in ALR, time since the drop in ms, bitrates)
+        for (in_alr, elapsed_ms, expected) in [
+            (true, 0, &[425][..]),
+            (false, 2999, &[425]),
+            (false, 3001, &[]),
+            (true, 5001, &[]),
+        ] {
+            let mut simulation = Simulation::started(options());
+
+            simulation.estimate(500);
+
+            if in_alr {
+                simulation.start_alr();
+            }
+
+            simulation.wait(5001);
+            simulation.estimate(250);
+
+            if !in_alr {
+                simulation.controller.set_alr_ended_us(simulation.now_us);
+            }
+
+            simulation.now_us += elapsed_ms * 1000;
+            assert_eq!(simulation.request(), expected);
+        }
+    }
+
+    #[test]
+    fn periodic_bursts() {
+        let mut simulation = Simulation::started(periodic());
+
+        simulation.estimate(500);
+        simulation.start_alr();
+        assert_eq!(simulation.wait(5000), [1000]);
+        simulation.estimate(500);
+        assert_eq!(simulation.wait(4000), []);
+        assert_eq!(simulation.wait(1000), [1000]);
+
+        // It starts over.
+        simulation.controller.reset(simulation.now_us);
+        assert_eq!(simulation.wait(10_000), []);
+        assert_eq!(simulation.set_max(MAX).len(), 2);
+        assert_eq!(simulation.wait(10_000), [600]);
+
+        // Without network.
+        let mut simulation = Simulation::new(periodic());
+
+        simulation.network(false);
+        assert_eq!(simulation.set_max(MAX), []);
+        assert_eq!(simulation.wait(10_000), []);
+        simulation.controller.reset(simulation.now_us);
+        assert_eq!(simulation.set_max(MAX), []);
+        assert_eq!(simulation.wait(10_000), []);
+
+        // Limited by what the application wants to send.
+        let mut simulation = Simulation::started(periodic());
+
+        simulation.start_alr();
+        simulation.estimate(5000);
+        assert_eq!(simulation.allocate(4500), []);
+        assert_eq!(simulation.wait(5000), [9000]);
+        assert_eq!(simulation.allocate(0), []);
+        assert_eq!(simulation.wait(5000), [MAX]);
+    }
+
+    #[test]
+    fn custom_scales() {
+        let mut simulation = Simulation::started(ProbeControllerOptions {
+            first_exponential_probe_scale: 2.0,
+            second_exponential_probe_scale: Some(5.0),
+            further_exponential_probe_scale: 3.0,
+            further_probe_threshold: 0.8,
+            first_allocation_probe_scale: Some(2.0),
+            second_allocation_probe_scale: None,
+            allocation_probe_limit_by_current_scale: 1000.0,
+            ..options()
+        });
+
+        assert_eq!(bitrates(&simulation.last), [600, 1500]);
+        assert_eq!(simulation.estimate(1100), []);
+        assert_eq!(simulation.estimate(1250), [3750]);
+        simulation.wait(5000);
+        simulation.start_alr();
+        assert_eq!(simulation.allocate(2000), [4000]);
+    }
+
+    #[test]
+    fn limited_by_other_causes() {
+        let mut simulation = Simulation::started(periodic());
+
+        simulation.estimate(500);
+        simulation.start_alr();
+        simulation.wait(5000);
+        simulation.estimate_with(500, LossLimitedBweIncreasing);
+        assert_eq!(simulation.wait(6000), [750]);
+        simulation.estimate(750);
+        assert_eq!(simulation.wait(6000), [1500]);
+
+        for (cause, in_alr, expected) in [
+            (LossLimitedBweIncreasing, true, &[450][..]),
+            (LossLimitedBweIncreasing, false, &[]),
+            (LossLimitedBwe, true, &[]),
+            (DelayBasedLimitedDelayIncreased, true, &[]),
+            (RttBasedBackOffHighRtt, true, &[]),
+        ] {
+            let mut simulation = Simulation::started(periodic());
+
+            simulation.estimate_with(START, cause);
+            assert_eq!(simulation.wait(5000), []);
+
+            if in_alr {
+                simulation.start_alr();
+            }
+
+            assert_eq!(simulation.wait(5001), expected, "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn known_link_capacity() {
+        let mut simulation = Simulation::started(ProbeControllerOptions {
+            network_state_probe_duration_us: 100_000,
+            ..with_capacity(5000)
+        });
+
+        assert_eq!(simulation.estimate(5000), [MAX]);
+        assert_eq!(simulation.last[0].target_duration_us, 15_000);
+        simulation.set_capacity(6000);
+        assert_eq!(simulation.wait(5000), [6000]);
+        assert_eq!(simulation.last[0].target_duration_us, 100_000);
+        assert_eq!(simulation.wait(5000), [6000]);
+
+        // It limits the bursts even with losses, and also the periodic ones.
+        let mut simulation = Simulation::started(with_capacity(5000));
+
+        simulation.estimate(500);
+        simulation.set_capacity(700);
+        assert_eq!(simulation.wait(5000), [700]);
+        simulation.estimate_with(500, LossLimitedBweIncreasing);
+        assert_eq!(simulation.wait(5000), [700]);
+
+        let mut simulation = Simulation::started(ProbeControllerOptions {
+            enable_periodic_alr_probing: true,
+            ..with_capacity(5000)
+        });
+
+        simulation.estimate(6000);
+        simulation.start_alr();
+        assert_eq!(simulation.wait(5000), [MAX]);
+        simulation.set_capacity(8000);
+        assert_eq!(simulation.wait(5000), [8000]);
+
+        // Climbing up to the capacity.
+        for (capacity, cause, expected) in [
+            (5 * START, DelayBasedLimited, &[1200][..]),
+            (3 * START, DelayBasedLimited, &[900]),
+            (3 * START, LossLimitedBwe, &[]),
+        ] {
+            let mut simulation = Simulation::started(with_capacity(5000));
+
+            assert_eq!(simulation.wait(1100), []);
+            simulation.set_capacity(capacity);
+            assert_eq!(simulation.wait(5000), [600]);
+            assert_eq!(simulation.estimate_with(600, cause), expected);
+        }
+
+        // The capacity is lower than the estimate.
+        let mut simulation = Simulation::started(ProbeControllerOptions {
+            enable_periodic_alr_probing: true,
+            ..with_capacity(5000)
+        });
+
+        simulation.estimate(START);
+        simulation.set_capacity(START);
+        assert_eq!(simulation.wait(1100), []);
+        simulation.start_alr();
+        simulation.set_capacity(START / 2);
+        assert_eq!(simulation.wait(6000), [START]);
+        assert_eq!(simulation.last[0].min_probe_delta_us, 2000);
+        assert_eq!(simulation.last[0].target_duration_us, 15_000);
+    }
+
+    #[test]
+    fn estimate_is_much_lower_than_the_link_capacity() {
+        let mut simulation = Simulation::started(ProbeControllerOptions {
+            probe_if_estimate_lower_than_network_state_estimate_ratio: 0.5,
+            estimate_lower_than_network_state_estimate_probing_interval_us: Some(1_000_000),
+            ..options()
+        });
+
+        simulation.estimate(START);
+        assert_eq!(simulation.wait(1100), []);
+        simulation.set_capacity(START);
+        assert_eq!(simulation.wait(0), []);
+        simulation.set_capacity(3 * START);
+        assert_eq!(simulation.wait(0).len(), 1);
+        assert_eq!(simulation.wait(1100).len(), 1);
+        simulation.estimate(2 * START);
+        assert_eq!(simulation.wait(1100), []);
+
+        let mut simulation = Simulation::started(ProbeControllerOptions {
+            probe_if_estimate_lower_than_network_state_estimate_ratio: 0.7,
+            ..with_capacity(5000)
+        });
+
+        simulation.set_capacity(540);
+        assert_eq!(simulation.estimate(450), []);
+        assert_eq!(simulation.wait(5000), [540]);
+        simulation.set_capacity(3 * START);
+        assert_eq!(simulation.estimate(540), []);
+        assert_eq!(simulation.wait(3000).len(), 1);
+        assert_eq!(simulation.estimate(810), []);
+    }
+
+    #[test]
+    fn estimate_is_near_the_maximum() {
+        let skip = |options, fraction| ProbeControllerOptions {
+            skip_if_estimate_larger_than_fraction_of_max: fraction,
+            ..options
+        };
+        let mut simulation = Simulation::started(skip(with_capacity(2000), 0.9));
+
+        simulation.set_capacity(2 * MAX);
+        assert_eq!(simulation.estimate(8000), [MAX]);
+        assert_eq!(simulation.estimate(8000), []);
+        assert_eq!(simulation.wait(1000), []);
+        assert_eq!(simulation.wait(1000).len(), 1);
+
+        let mut simulation = Simulation::started(skip(periodic(), 0.9));
+
+        assert_eq!(simulation.estimate(MAX), []);
+        simulation.start_alr();
+        assert_eq!(simulation.wait(10_000), []);
+        assert!(!simulation.set_max(2 * MAX).is_empty());
+
+        let mut simulation = Simulation::started(skip(periodic(), 1.0));
+
+        simulation.estimate(MAX / 2);
+        simulation.now_us += 10_000_000;
+        simulation.start_alr();
+        assert_eq!(simulation.allocate(MAX / 2), []);
+        assert_eq!(simulation.wait(2000), []);
+        assert!(!simulation.allocate(MAX / 2 + 1).is_empty());
+
+        let mut simulation = Simulation::started(ProbeControllerOptions {
+            network_state_probe_duration_us: 100_000,
+            ..skip(with_capacity(2000), 0.9)
+        });
+
+        simulation.set_capacity(2 * MAX);
+        assert_eq!(simulation.estimate(MAX), []);
+        simulation.now_us += 2_100_000;
+        assert_eq!(simulation.estimate(START), []);
+        simulation.set_capacity(2 * START);
+        assert_eq!(simulation.wait(0), [600]);
+        assert_eq!(simulation.last[0].min_probe_delta_us, 20_000);
+        assert_eq!(simulation.last[0].target_duration_us, 100_000);
+    }
+
+    #[test]
+    fn allocated_bitrate_survives_a_reset() {
+        let mut simulation = Simulation::started(options());
+
+        simulation.allocate(START / 4);
+        simulation.controller.reset(simulation.now_us);
+        assert_eq!(simulation.set_max(MAX)[0], START / 4 * 2);
+    }
+}
