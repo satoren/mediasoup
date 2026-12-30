@@ -554,6 +554,7 @@ impl<'a> UnknownChunk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rtc::sctp::packet::parameter::OutgoingSsnResetRequest;
 
     fn parse(data: &[u8]) -> Option<Vec<Chunk<'_>>> {
         tlv::parse_all(data, Chunk::parse)
@@ -752,6 +753,23 @@ mod tests {
             // Wrong skipped streams.
             &[0xC0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0],
             &[0xC2, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[
+                0xC0, 0, 0, 14, 1, 2, 3, 4, 0x12, 0x34, 0x43, 0x21, 1, 2, 0, 0,
+            ],
+            &[
+                0xC2, 0, 0, 20, 1, 2, 3, 4, 1, 1, 0, 1, 0, 0, 0, 1, 2, 2, 0, 0,
+            ],
+            // Wrong SACK lengths: too short, too long and without the announced blocks.
+            &[
+                3, 0, 0, 24, 0, 0, 0, 1, 0, 0, 0, 2, 0, 1, 0, 2, 3, 0xE8, 7, 0xCF, 0, 0, 0, 3,
+            ],
+            &[
+                3, 0, 0, 32, 0, 0, 0, 1, 0, 0, 0, 2, 0, 1, 0, 2, 3, 0xE8, 7, 0xCF, 0, 0, 0, 3, 0,
+                0, 0, 4, 0, 0, 0, 5,
+            ],
+            &[
+                3, 0, 0, 24, 0, 0, 0, 1, 0, 0, 0, 2, 0, 1, 0, 0, 3, 0xE8, 7, 0xCF,
+            ],
             // Wrong nested items.
             &[4, 0, 0, 8, 0, 1, 0, 5],
             &[6, 0, 0, 8, 0, 4, 0, 3],
@@ -806,6 +824,11 @@ mod tests {
             (&[(2, 9), (4, 5), (8, 12), (14, 15)], &[(2, 12), (14, 15)]),
             (&[(1, 1), (65535, 65535)], &[(1, 1), (65535, 65535)]),
             (&[(1, 65535), (65535, 65535)], &[(1, 65535)]),
+            (&[(1000, 1999), (2000, 2999)], &[(1000, 2999)]),
+            (
+                &[(10000, 19999), (20000, 20999), (60000, 60999)],
+                &[(10000, 20999), (60000, 60999)],
+            ),
         ] {
             let chunk = SackChunk {
                 gap_ack_blocks: received
@@ -821,6 +844,108 @@ mod tests {
                 .collect::<Vec<_>>();
 
             assert_eq!(blocks, validated);
+        }
+    }
+
+    /// Payloads that make the padded length be 65536, which does not fit in 16 bits.
+    #[test]
+    fn huge_chunks() {
+        for (chunk_type, item_type) in [(4, 1), (9, 6)] {
+            let mut data = vec![0; 65536];
+
+            data[..8].copy_from_slice(&[chunk_type, 0, 0xFF, 0xFD, 0, item_type, 0xFF, 0xF9]);
+
+            match &parse(&data).unwrap()[..] {
+                [Chunk::HeartbeatRequest(parameters)] => {
+                    assert_eq!(find_heartbeat_info(parameters).unwrap().len(), 65525);
+                }
+                [Chunk::OperationError(error_causes)] => {
+                    assert_eq!(
+                        error_causes[..],
+                        [ErrorCause::UnrecognizedChunkType(&[0; 65525])]
+                    );
+                }
+                chunks => panic!("{chunks:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn several_items_inside_a_chunk() {
+        // The padding of the last parameter may be included in the length or not.
+        for len in [22, 24] {
+            let data = [
+                4, 0, 0, len, 0, 1, 0, 11, 1, 2, 3, 4, 5, 6, 7, 0, 0xC0, 7, 0, 6, 0xAB, 0xCD, 0, 0,
+            ];
+
+            check(&data, &Chunk::HeartbeatRequest(&data[4..usize::from(len)]));
+            assert_eq!(
+                find_heartbeat_info(&data[4..usize::from(len)]),
+                Some(&[1, 2, 3, 4, 5, 6, 7][..])
+            );
+        }
+
+        check(
+            &[
+                9, 0, 0, 21, 0, 1, 0, 8, 0x12, 0x34, 0, 0, 0, 4, 0, 4, 0xC0, 7, 0, 5, 0xAB, 0, 0, 0,
+            ],
+            &Chunk::OperationError(vec![
+                ErrorCause::InvalidStreamIdentifier(0x1234),
+                ErrorCause::OutOfResource,
+                ErrorCause::Unknown {
+                    code: 0xC007,
+                    value: &[0xAB],
+                },
+            ]),
+        );
+        check(
+            &[
+                0x82, 0, 0, 38, 0, 13, 0, 22, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0x50, 1, 0x50, 2,
+                0x50, 3, 0, 0, 0, 14, 0, 10, 0, 0, 0, 4, 0x60, 1, 0, 0,
+            ],
+            &Chunk::ReConfig(vec![
+                Parameter::OutgoingSsnResetRequest(OutgoingSsnResetRequest {
+                    request_seq: 1,
+                    response_seq: 2,
+                    sender_last_assigned_tsn: 3,
+                    stream_ids: vec![0x5001, 0x5002, 0x5003],
+                }),
+                Parameter::IncomingSsnResetRequest {
+                    request_seq: 4,
+                    stream_ids: vec![0x6001],
+                },
+            ]),
+        );
+        check(
+            &[
+                0xC2, 0, 0, 32, 0, 0, 0, 9, 0x10, 1, 0, 1, 0, 0, 0, 1, 0x20, 2, 0, 0, 0, 0, 0, 2,
+                0x30, 3, 0, 1, 0, 0, 0, 3,
+            ],
+            &Chunk::IForwardTsn(ForwardTsnChunk {
+                new_cumulative_tsn: 9,
+                skipped_streams: [(true, 0x1001, 1), (false, 0x2002, 2), (true, 0x3003, 3)]
+                    .map(|(unordered, stream_id, mid)| SkippedStream {
+                        unordered,
+                        stream_id,
+                        mid,
+                        ssn: 0,
+                    })
+                    .to_vec(),
+            }),
+        );
+    }
+
+    #[test]
+    fn data_chunk_lengths() {
+        for (payload_len, data_len, i_data_len) in [
+            (0, 16, 20),
+            (1, 20, 24),
+            (4, 20, 24),
+            (5, 24, 28),
+            (1000, 1016, 1020),
+        ] {
+            assert_eq!(data_chunk_len(false, payload_len), data_len);
+            assert_eq!(data_chunk_len(true, payload_len), i_data_len);
         }
     }
 }

@@ -224,4 +224,52 @@ pub(crate) mod tests {
             assert_eq!(Packet::parse(&[&header, chunks].concat()), None);
         }
     }
+
+    /// Same packet as in the C++ tests, and its checksum.
+    #[test]
+    fn known_packets() {
+        let header = [0x27, 0x10, 0x3E, 0x7F, 0xFF, 0xFF, 0xFF, 0xF5, 0, 0, 0, 5];
+        let packet = Packet::parse(&header).unwrap();
+
+        assert_eq!(
+            (packet.source_port, packet.destination_port),
+            (10000, 15999)
+        );
+        assert_eq!(packet.verification_tag, 4_294_967_285);
+        assert_eq!(packet.checksum, 5);
+        assert!(!packet.has_valid_checksum());
+        assert_eq!(compute_checksum(header.to_vec()), 3_098_504_256);
+
+        let chunks = [
+            0, 0b1011, 0, 18, 0x11, 0x22, 0x33, 0x44, 0xFF, 0, 0x66, 0x77, 0x12, 0x34, 0x12, 0x34,
+            0xAB, 0xCD, 0, 0, 0xEE, 0b1100, 0, 7, 0xAA, 0xBB, 0xCC, 0, 5, 0, 0, 10, 0, 1, 0, 6,
+            0x11, 0x22, 0, 0,
+        ];
+        let data = [&header[..], &chunks].concat();
+        let packet = Packet::parse(&data).unwrap();
+        let [Chunk::Data(chunk), Chunk::Unknown(unknown), Chunk::HeartbeatAck(parameters)] =
+            &packet.chunks[..]
+        else {
+            panic!("{packet:?}");
+        };
+
+        assert_eq!(chunk.tsn, 0x1122_3344);
+        assert!(chunk.immediate_ack);
+        assert_eq!(
+            chunk.user_data,
+            user_data::UserData {
+                stream_id: 0xFF00,
+                ssn: 0x6677,
+                ppid: 0x1234_1234,
+                payload: &[0xAB, 0xCD][..],
+                is_beginning: true,
+                is_end: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(unknown.chunk_type(), 0xEE);
+        assert!(unknown.can_skip() && unknown.must_report());
+        assert_eq!(unknown.data(), &chunks[20..28]);
+        assert_eq!(*parameters, &chunks[32..38]);
+    }
 }

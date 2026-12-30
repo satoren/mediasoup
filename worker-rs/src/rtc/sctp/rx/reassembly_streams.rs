@@ -319,4 +319,152 @@ mod tests {
             }
         }
     }
+
+    /// Fragment with its TSN, sequence number, FSN, flags (`B` and `E`) and payload.
+    fn fragment(
+        tsn: i64,
+        sequence_number: u16,
+        fsn: u32,
+        flags: &str,
+        payload: &[u8],
+        is_unordered: bool,
+    ) -> (i64, UserData) {
+        (
+            tsn,
+            UserData {
+                stream_id: 1,
+                ssn: sequence_number,
+                mid: sequence_number.into(),
+                fsn,
+                ppid: 53,
+                payload: payload.to_vec(),
+                is_beginning: flags.contains('B'),
+                is_end: flags.contains('E'),
+                is_unordered,
+            },
+        )
+    }
+
+    /// Three messages. The second fragment of the first one is the second item.
+    fn three_messages() -> [(i64, UserData); 7] {
+        [
+            fragment(1, 0, 0, "B", &[1], false),
+            fragment(2, 0, 1, "", &[2, 3, 4], false),
+            fragment(3, 0, 2, "", &[5, 6], false),
+            fragment(4, 0, 3, "E", &[7], false),
+            fragment(5, 1, 0, "BE", &[1], false),
+            fragment(6, 2, 0, "B", &[5, 6], false),
+            fragment(7, 2, 1, "E", &[7], false),
+        ]
+    }
+
+    #[test]
+    fn sizes_of_fragments() {
+        for interleaving in [false, true] {
+            for is_unordered in [false, true] {
+                let message = [
+                    fragment(1, 0, 0, "B", &[1], is_unordered),
+                    fragment(2, 0, 1, "", &[2, 3, 4], is_unordered),
+                    fragment(3, 0, 2, "", &[5, 6], is_unordered),
+                    fragment(4, 0, 3, "E", &[7], is_unordered),
+                ];
+                let mut test = Test::new(interleaving);
+
+                assert_eq!(message.each_ref().map(|data| test.add(data)), [1, 3, 2, -6]);
+                assert_eq!(test.take_payloads(), [[1, 2, 3, 4, 5, 6, 7]]);
+
+                // Skip it.
+                let mut test = Test::new(interleaving);
+
+                for fragment in &message[..3] {
+                    test.add(fragment);
+                }
+
+                // Unordered messages are not in the FORWARD-TSN, just in the I-FORWARD-TSN.
+                let skipped = skip(0, is_unordered);
+                let skipped = if is_unordered && !interleaving {
+                    &[][..]
+                } else {
+                    &skipped
+                };
+
+                assert_eq!(test.forward(3, skipped), 6);
+            }
+        }
+    }
+
+    #[test]
+    fn late_fragment_of_ordered_messages() {
+        for interleaving in [false, true] {
+            let add_all_but_second = || {
+                let mut test = Test::new(interleaving);
+                let mut messages = three_messages().to_vec();
+                let late = messages.remove(1);
+                let sizes = messages.iter().map(|data| test.add(data));
+
+                assert_eq!(sizes.collect::<Vec<_>>(), [1, 2, 1, 1, 2, 1]);
+                assert_eq!(test.take_payloads(), Vec::<Vec<u8>>::new());
+
+                (test, late)
+            };
+            let (mut test, late) = add_all_but_second();
+
+            assert_eq!(test.add(&late), -8);
+            assert_eq!(
+                test.take_payloads(),
+                [vec![1, 2, 3, 4, 5, 6, 7], vec![1], vec![5, 6, 7]]
+            );
+
+            // Skip all of them.
+            let (mut test, _) = add_all_but_second();
+
+            assert_eq!(test.forward(8, &skip(2, false)), 8);
+            assert_eq!(test.take_payloads(), Vec::<Vec<u8>>::new());
+
+            // Skip just the first one.
+            let (mut test, _) = add_all_but_second();
+
+            assert_eq!(test.forward(4, &skip(0, false)), 8);
+            assert_eq!(test.take_payloads(), [vec![1], vec![5, 6, 7]]);
+        }
+    }
+
+    #[test]
+    fn complete_messages_are_not_queued() {
+        for interleaving in [false, true] {
+            // Unordered ones are delivered as they arrive.
+            let mut test = Test::new(interleaving);
+
+            for (tsn, sequence_number) in [(1, 0), (3, 1), (2, 2), (4, 3)] {
+                let payload = [tsn as u8];
+
+                assert_eq!(
+                    test.add(&fragment(tsn, sequence_number, 0, "BE", &payload, true)),
+                    0
+                );
+                assert_eq!(test.take_payloads(), [payload]);
+            }
+
+            let mut test = Test::new(interleaving);
+
+            for (tsn, size, payloads) in [
+                (1, 0, &[1][..]),
+                (3, 1, &[]),
+                (2, -1, &[2, 3]),
+                (4, 0, &[4]),
+            ] {
+                let data = fragment(tsn, tsn as u16 - 1, 0, "BE", &[tsn as u8], false);
+
+                assert_eq!(test.add(&data), size);
+                assert_eq!(test.take_payloads().concat(), payloads);
+            }
+
+            // The first message can be skipped before receiving anything.
+            let mut test = Test::new(interleaving);
+
+            assert_eq!(test.forward(1, &skip(0, false)), 0);
+            assert_eq!(test.add(&fragment(2, 1, 0, "BE", &[2, 3, 4], false)), 0);
+            assert_eq!(test.take_payloads(), [[2, 3, 4]]);
+        }
+    }
 }

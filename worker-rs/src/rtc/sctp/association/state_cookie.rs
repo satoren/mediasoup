@@ -292,4 +292,25 @@ mod tests {
             assert_eq!(determine_sctp_implementation(cookie), implementation);
         }
     }
+
+    #[test]
+    fn unknown_zero_checksum_methods() {
+        for (method, expected) in [
+            (0, ZeroChecksumMethod::None),
+            (1, ZeroChecksumMethod::SctpOverDtls),
+            (2, ZeroChecksumMethod::None),
+            (0xFFFF_FFFE, ZeroChecksumMethod::TrustedNetwork),
+        ] {
+            let mut data = cookie().write(None);
+
+            data[40..44].copy_from_slice(&u32::to_be_bytes(method));
+            assert_eq!(
+                StateCookie::parse(&data)
+                    .unwrap()
+                    .remote_capabilities
+                    .zero_checksum_method,
+                expected
+            );
+        }
+    }
 }
