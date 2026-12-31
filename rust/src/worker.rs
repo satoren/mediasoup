@@ -22,8 +22,6 @@ use mediasoup_types::{
 };
 use mediasoup_worker::fbs;
 use parking_lot::Mutex;
-use std::ffi::CString;
-use std::os::raw::{c_char, c_int};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::{fmt, io};
@@ -58,8 +56,7 @@ fn run_worker_with_channels<OE>(
 where
     OE: FnOnce(Result<(), ExitError>) + Send + 'static,
 {
-    let (channel, prepared_channel_read, prepared_channel_write) =
-        Channel::new(executor, id, Arc::clone(&worker_closed));
+    let (channel, input, on_message) = Channel::new(executor, id, Arc::clone(&worker_closed));
     let buffer_worker_messages_guard =
         channel.buffer_messages_for(SubscriptionTarget::String(std::process::id().to_string()));
 
@@ -69,35 +66,8 @@ where
             if let Some(thread_initializer) = thread_initializer {
                 thread_initializer();
             }
-            let argc = args.len() as c_int;
-            let args_cstring = args
-                .into_iter()
-                .map(|s| -> CString { CString::new(s).unwrap() })
-                .collect::<Vec<_>>();
-            let argv = args_cstring
-                .iter()
-                .map(|arg| arg.as_ptr().cast::<c_char>())
-                .collect::<Vec<_>>();
-            let version = CString::new(env!("CARGO_PKG_VERSION")).unwrap();
-
-            let status_code = unsafe {
-                let (channel_read_fn, channel_read_ctx, _channel_write_callback) =
-                    prepared_channel_read.deconstruct();
-                let (channel_write_fn, channel_write_ctx, _channel_read_callback) =
-                    prepared_channel_write.deconstruct();
-
-                mediasoup_worker::mediasoup_worker_run(
-                    argc,
-                    argv.as_ptr(),
-                    version.as_ptr(),
-                    /*consumerChannelFd*/ 0,
-                    /*producerChannelFd*/ 0,
-                    channel_read_fn,
-                    channel_read_ctx,
-                    channel_write_fn,
-                    channel_write_ctx,
-                )
-            };
+            let status_code =
+                mediasoup_worker::run(&args, env!("CARGO_PKG_VERSION"), input, on_message);
 
             on_exit(match status_code {
                 0 => Ok(()),
@@ -153,9 +123,8 @@ impl Inner {
     ) -> io::Result<Arc<Self>> {
         debug!("new()");
 
-        let mut spawn_args: Vec<String> = vec!["".to_string()];
+        let mut spawn_args = vec![format!("--logLevel={}", log_level.as_str())];
 
-        spawn_args.push(format!("--logLevel={}", log_level.as_str()));
         for log_tag in log_tags {
             spawn_args.push(format!("--logTag={}", log_tag.as_str()));
         }

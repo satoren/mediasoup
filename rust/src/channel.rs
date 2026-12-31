@@ -1,17 +1,13 @@
 //! Channel between Rust and the worker.
 
-mod ffi;
-
 use async_executor::Executor;
 use atomic_take::AtomicTake;
-use ffi::{prepare_channel_read_fn, prepare_channel_write_fn};
-pub(crate) use ffi::{PreparedChannelRead, PreparedChannelWrite};
 use hash_hasher::HashedMap;
 use log::{debug, error, warn};
 use lru::LruCache;
 use mediasoup_types::{NotificationError, RequestError, WorkerId};
 use mediasoup_worker::fbs;
-use mediasoup_worker::UvAsyncT;
+use mediasoup_worker::{Waker, WorkerInput};
 use nohash_hasher::IntMap;
 use parking_lot::Mutex;
 use planus::{Builder, ReadAsRoot, UnionOffset, WriteAsOffset};
@@ -338,8 +334,36 @@ struct Sents {
 }
 
 struct OutgoingMessageBuffer {
-    handle: Option<UvAsyncT>,
+    waker: Option<Waker>,
     messages: VecDeque<Arc<AtomicTake<Vec<u8>>>>,
+}
+
+/// Gives the outgoing messages to the worker.
+struct Input {
+    outgoing_message_buffer: Arc<Mutex<OutgoingMessageBuffer>>,
+    /// Message being processed by the worker.
+    current: Vec<u8>,
+}
+
+impl WorkerInput for Input {
+    fn next(&mut self, waker: &Waker) -> Option<&[u8]> {
+        let mut outgoing_message_buffer = self.outgoing_message_buffer.lock();
+
+        if outgoing_message_buffer.waker.is_none() {
+            outgoing_message_buffer.waker = Some(waker.clone());
+        }
+
+        while let Some(maybe_message) = outgoing_message_buffer.messages.pop_front() {
+            // The request may have been cancelled already.
+            if let Some(message) = maybe_message.take() {
+                self.current = message;
+
+                return Some(&self.current);
+            }
+        }
+
+        None
+    }
 }
 
 struct Inner {
@@ -368,9 +392,9 @@ impl Channel {
         executor: &Executor<'static>,
         worker_id: WorkerId,
         worker_closed: Arc<AtomicBool>,
-    ) -> (Self, PreparedChannelRead, PreparedChannelWrite) {
+    ) -> (Self, impl WorkerInput, impl FnMut(&[u8]) + Send) {
         let outgoing_message_buffer = Arc::new(Mutex::new(OutgoingMessageBuffer {
-            handle: None,
+            waker: None,
             messages: VecDeque::with_capacity(10),
         }));
         let sents = Arc::<Mutex<Sents>>::default();
@@ -396,38 +420,18 @@ impl Channel {
             })
             .detach();
 
-        let prepared_channel_read = prepare_channel_read_fn({
-            let outgoing_message_buffer = Arc::clone(&outgoing_message_buffer);
-
-            move |handle| {
-                let mut outgoing_message_buffer = outgoing_message_buffer.lock();
-
-                if outgoing_message_buffer.handle.is_none() {
-                    outgoing_message_buffer.handle.replace(handle);
-                }
-
-                while let Some(maybe_message) = outgoing_message_buffer.messages.pop_front() {
-                    // The request may have been cancelled already.
-                    if let Some(message) = maybe_message.take() {
-                        return Some(message);
-                    }
-                }
-
-                None
-            }
-        });
-
-        let prepared_channel_write = prepare_channel_write_fn({
+        let input = Input {
+            outgoing_message_buffer: Arc::clone(&outgoing_message_buffer),
+            current: Vec::new(),
+        };
+        let on_message = {
             let buffered_notifications_for = Arc::clone(&buffered_notifications_for);
             // Targets known not to buffer notifications, to avoid locking for them.
             let mut non_buffered_notifications = LruCache::<SubscriptionTarget, ()>::new(
                 NonZeroUsize::new(1000).expect("Not zero; qed"),
             );
 
-            move |bytes| {
-                // Remove the 4 bytes prefix with the size of the message.
-                let payload = &bytes[4..];
-
+            move |payload: &[u8]| {
                 let message = match fbs::channel::ChannelSocketMessageRef::read_as_root(payload)
                     .and_then(|message| message.data())
                 {
@@ -472,7 +476,7 @@ impl Channel {
                     }
                 }
             }
-        });
+        };
 
         let inner = Arc::new(Inner {
             outgoing_message_buffer,
@@ -483,11 +487,7 @@ impl Channel {
             worker_closed,
         });
 
-        (
-            Self { inner },
-            prepared_channel_read,
-            prepared_channel_write,
-        )
+        (Self { inner }, input, on_message)
     }
 
     /// Enable buffering of notifications for a target while the target itself is being created.
@@ -537,20 +537,15 @@ impl Channel {
             .messages
             .push_back(Arc::clone(&buffer));
 
-        if let Some(handle) = outgoing_message_buffer.handle {
+        if let Some(waker) = &outgoing_message_buffer.waker {
             // Once the worker is closed only the notification that closes it goes through.
             if self.inner.worker_closed.load(Ordering::Acquire) && N::EVENT != "WorkerClose" {
                 return Err(NotificationError::ChannelClosed);
             }
 
             // Tell the worker that there is something to read.
-            let ret = unsafe { mediasoup_worker::uv_async_send(handle) };
-
-            if ret != 0 {
-                error!(
-                    "notify() | uv_async_send() failed [event:{}, code:{ret}]",
-                    N::EVENT
-                );
+            if !waker.wake() {
+                error!("notify() | cannot wake the worker [event:{}]", N::EVENT);
 
                 return Err(NotificationError::ChannelClosed);
             }
@@ -633,19 +628,14 @@ impl Channel {
 
             outgoing_message_buffer.messages.push_back(buffer);
 
-            if let Some(handle) = outgoing_message_buffer.handle {
+            if let Some(waker) = &outgoing_message_buffer.waker {
                 if self.inner.worker_closed.load(Ordering::Acquire) {
                     return Err(RequestError::ChannelClosed);
                 }
 
                 // Tell the worker that there is something to read.
-                let ret = unsafe { mediasoup_worker::uv_async_send(handle) };
-
-                if ret != 0 {
-                    error!(
-                        "request() | uv_async_send() failed [method:{}, code:{ret}]",
-                        R::METHOD
-                    );
+                if !waker.wake() {
+                    error!("request() | cannot wake the worker [method:{}]", R::METHOD);
 
                     return Err(RequestError::ChannelClosed);
                 }

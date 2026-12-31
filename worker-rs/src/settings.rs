@@ -210,7 +210,7 @@ pub(crate) fn set_configuration(args: &[String]) -> Result<()> {
     let mut config = Configuration::default();
     let mut log_tags = Vec::new();
 
-    for arg in args.iter().skip(1) {
+    for arg in args {
         if arg == "--" {
             break;
         }
@@ -383,11 +383,7 @@ mod tests {
     use crate::error::ErrorKind;
 
     fn configure(args: &[&str]) -> Result<Configuration> {
-        let args = ["mediasoup-worker"]
-            .iter()
-            .chain(args)
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
+        let args = args.iter().map(ToString::to_string).collect::<Vec<_>>();
 
         set_configuration(&args)?;
 

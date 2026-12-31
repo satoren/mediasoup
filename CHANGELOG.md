@@ -12,6 +12,7 @@
   - **Breaking change:** `worker.pid` is the PID of the Node process, so Workers cannot be killed by sending signals to it.
   - **Breaking change:** Remove `MEDIASOUP_USE_VALGRIND`, `MEDIASOUP_VALGRIND_BIN` and `MEDIASOUP_VALGRIND_OPTIONS` environment variables.
   - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), and the one of the whole process in other platforms.
+  - Remove the executable of the worker.
 
 ### 3.40.0
 

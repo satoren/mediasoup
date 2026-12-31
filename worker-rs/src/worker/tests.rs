@@ -21,11 +21,8 @@ use crate::logger;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
-use std::fs::File;
-use std::io::Read;
+use std::cell::RefCell;
 use std::net::{SocketAddr, UdpSocket};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream as StdUnixStream;
 use std::time::Instant;
 
 use ChannelNotificationBody as Notification;
@@ -45,9 +42,8 @@ enum Sent {
 struct Tester {
     worker: Worker,
     poll: Poll,
-    channel: StdUnixStream,
-    /// Bytes read from the channel that are not a whole message yet.
-    received: Vec<u8>,
+    /// Messages sent through the channel that were not read yet.
+    received: Rc<RefCell<Vec<ChannelSocketMessage>>>,
     sent: Vec<Sent>,
     logs: Vec<String>,
     last_reply: Option<Reply<Option<Response>>>,
@@ -56,13 +52,19 @@ struct Tester {
 impl Tester {
     /// It has a Router called 'router'.
     fn new() -> Self {
-        let (ours, theirs) = StdUnixStream::pair().unwrap();
         let poll = Poll::new().unwrap();
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let channel = Rc::new(ChannelSocket::new({
+            let received = Rc::clone(&received);
 
-        ours.set_nonblocking(true).unwrap();
-        theirs.set_nonblocking(true).unwrap();
+            move |message| {
+                let message = ChannelSocketMessageRef::read_as_root(message)
+                    .and_then(ChannelSocketMessage::try_from)
+                    .unwrap();
 
-        let channel = Rc::new(ChannelSocket::from_pipe(File::from(OwnedFd::from(theirs))));
+                received.borrow_mut().push(message);
+            }
+        }));
 
         // They tell why something was ignored, see [`Self::has_logged()`].
         logger::set_channel(Some(Rc::clone(&channel)));
@@ -76,8 +78,7 @@ impl Tester {
                 DtlsContext::generate().unwrap(),
             ))),
             poll,
-            channel: ours,
-            received: Vec::new(),
+            received,
             sent: Vec::new(),
             logs: Vec::new(),
             last_reply: None,
@@ -108,30 +109,7 @@ impl Tester {
     }
 
     fn read_channel(&mut self) {
-        loop {
-            let mut chunk = [0; 65536];
-
-            self.worker.shared.channel.flush();
-
-            match self.channel.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(len) => self.received.extend_from_slice(&chunk[..len]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => panic!("{error}"),
-            }
-        }
-
-        while let Some(prefix) = self.received.first_chunk::<4>() {
-            let end = 4 + u32::from_le_bytes(*prefix) as usize;
-            let Some(data) = self.received.get(4..end) else {
-                break;
-            };
-            let message = ChannelSocketMessageRef::read_as_root(data)
-                .and_then(ChannelSocketMessage::try_from)
-                .unwrap();
-
-            self.received.drain(..end);
-
+        for message in self.received.take() {
             match message.data {
                 ChannelSocketMessageBody::ChannelRequestResponse(response) => {
                     let error = response.error.map(|error| {
