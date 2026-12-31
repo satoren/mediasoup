@@ -1,5 +1,3 @@
-import * as flatbuffers from 'flatbuffers';
-
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { ProducerImpl } from '../Producer';
@@ -13,10 +11,6 @@ import type {
 } from '../types';
 import * as utils from '../utils';
 import { createRtpPacket, createRtcpSenderReportPacket } from './testUtils';
-import { ChannelNotification as FbsChannelNotification } from '../fbs/channel/channel-notification';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from '../fbs/channel/channel-notification-body';
-import { ProducerScoreT as FbsProducerScoreT } from '../fbs/rtc/producer-score';
-import { ProducerScoreNotificationT as FbsProducerScoreNotificationT } from '../fbs/rtc/producer-score-notification';
 
 type TestContext = {
 	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
@@ -1119,33 +1113,15 @@ test('Producer emits "score"', async () => {
 	videoProducer.on('score', onScore);
 
 	// Simulate a 'score' notification coming through the channel.
-	const builder = new flatbuffers.Builder();
-	const producerScoreNotification = new FbsProducerScoreNotificationT([
-		new FbsProducerScoreT(
-			/* encodingIdx */ 0,
-			/* ssrc */ 11,
-			/* rid */ undefined,
-			/* score */ 10
-		),
-		new FbsProducerScoreT(
-			/* encodingIdx */ 1,
-			/* ssrc */ 22,
-			/* rid */ undefined,
-			/* score */ 9
-		),
-	]);
-	const notificationOffset = FbsChannelNotification.createChannelNotification(
-		builder,
-		builder.createString(videoProducer.id),
-		FbsChannelNotificationBody.ProducerScore,
-		producerScoreNotification.pack(builder)
-	);
-
-	builder.finish(notificationOffset);
-
-	const notification = FbsChannelNotification.getRootAsChannelNotification(
-		new flatbuffers.ByteBuffer(builder.asUint8Array())
-	);
+	const notification = {
+		event: 'producer.score',
+		data: {
+			scores: [
+				{ encodingIdx: 0, ssrc: 11, rid: null, score: 10 },
+				{ encodingIdx: 1, ssrc: 22, rid: null, score: 9 },
+			],
+		},
+	};
 
 	channel.emit(videoProducer.id, notification);
 	channel.emit(videoProducer.id, notification);

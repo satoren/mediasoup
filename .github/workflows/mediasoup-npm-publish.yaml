@@ -127,8 +127,7 @@ jobs:
 
       # `--ignore-scripts` skips the package postinstall (no mediasoup-worker
       # build/download needed here). `npm publish` below then runs the `prepare`
-      # script (flatbuffers generation and TypeScript build) to assemble the
-      # package, and publishes via OIDC with provenance.
+      # script (TypeScript build) to assemble the package, and publishes via OIDC with provenance.
       - name: npm ci --ignore-scripts --foreground-scripts
         run: npm ci --ignore-scripts --foreground-scripts
 

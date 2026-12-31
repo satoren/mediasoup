@@ -1,9 +1,10 @@
 //! Errors produced while handling requests and notifications, equivalent to the
 //! `MediaSoupError` class hierarchy of the C++ worker.
 
+use serde::Serialize;
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ErrorKind {
     Generic,
     Type,
@@ -38,15 +39,6 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-impl From<planus::Error> for Error {
-    fn from(error: planus::Error) -> Self {
-        Self::new(
-            ErrorKind::Generic,
-            format!("invalid message received through the channel: {error}"),
-        )
-    }
-}
 
 /// Logs and creates a generic error, as `MS_THROW_ERROR()` does before throwing.
 /// The module using it must define `MS_CLASS`.

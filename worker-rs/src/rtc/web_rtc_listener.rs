@@ -1,9 +1,9 @@
 //! Sockets of a WebRtcServer, or those of a WebRtcTransport that has its own ones.
 
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::net::{PacketSource, SocketId};
+use crate::protocol;
 use crate::rtc::ice::{IceCandidate, StunPacket};
 use crate::rtc::keys::{RouterKey, TransportKey};
 use crate::rtc::listen_socket::{ListenInfo, ListenSocket};
@@ -74,7 +74,7 @@ pub(crate) struct WebRtcListener {
 impl WebRtcListener {
     pub(crate) fn new(
         shared: &Rc<Shared>,
-        infos: planus::Vector<'_, planus::Result<fbs::transport_types::ListenInfoRef<'_>>>,
+        infos: &[protocol::ListenInfo],
         owner: SocketOwner,
     ) -> Result<Self> {
         const FUNC: &str = "WebRtcListener";
@@ -89,7 +89,7 @@ impl WebRtcListener {
         let sockets = infos
             .iter()
             .map(|info| {
-                let info = ListenInfo::from_fbs(info?)?;
+                let info = ListenInfo::new(info)?;
 
                 Ok(Socket {
                     socket: ListenSocket::new(shared, &info, owner)?,

@@ -11,26 +11,25 @@ mod tests;
 
 use crate::active_speaker_observer::ActiveSpeakerObserver;
 use crate::audio_level_observer::AudioLevelObserver;
-use crate::channel::Channel;
+use crate::channel::{expect_response, Channel};
 use crate::consumer::Consumer;
 use crate::data_consumer::DataConsumer;
 use crate::data_producer::{DataProducer, NonClosingDataProducer, WeakDataProducer};
 use crate::direct_transport::DirectTransport;
-use crate::fbs_conversions;
-use crate::ortc;
 use crate::pipe_transport::{PipeTransport, WeakPipeTransport};
 use crate::plain_transport::PlainTransport;
 use crate::producer::{PipedProducer, Producer, WeakProducer};
 use crate::transport::{Transport, TransportGeneric};
 use crate::webrtc_transport::WebRtcTransport;
 use crate::worker::Worker;
+use crate::{ortc, protocol_conversions};
 use async_executor::Executor;
 use async_lock::Mutex as AsyncMutex;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use futures_lite::future;
 use hash_hasher::HashedMap;
 use log::{debug, error};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::{self, *};
 use mediasoup_worker::types::{
     ActiveSpeakerObserverOptions, AppData, AudioLevelObserverOptions, DataConsumerOptions,
     DataProducerId, DataProducerOptions, DirectTransportOptions, PipeConsumerOptions,
@@ -67,40 +66,6 @@ pub type NewTransport<'a> = mediasoup_worker::types::NewTransport<
 /// New RTP observer that was just created.
 pub type NewRtpObserver<'a> =
     mediasoup_worker::types::NewRtpObserver<'a, AudioLevelObserver, ActiveSpeakerObserver>;
-
-/// Writes the `WebRtcTransportListen` union. The planus builder of each variant has its own type,
-/// so a single expression cannot pick the variant at runtime.
-struct WebRtcTransportListenFbs<'a>(&'a WebRtcTransportListen);
-
-impl planus::WriteAsUnion<fbs::rtc::WebRtcTransportListen> for WebRtcTransportListenFbs<'_> {
-    fn prepare(
-        &self,
-        builder: &mut planus::Builder,
-    ) -> planus::UnionOffset<fbs::rtc::WebRtcTransportListen> {
-        match self.0 {
-            WebRtcTransportListen::Individual { listen_infos } => {
-                fbs::rtc::WebRtcTransportListen::builder()
-                    .web_rtc_transport_listen_individual(
-                        fbs::rtc::WebRtcTransportListenIndividual::builder().listen_infos(
-                            fbs_conversions::vector_to_fbs(
-                                listen_infos.iter(),
-                                fbs_conversions::transport_listen_info_to_fbs,
-                            ),
-                        ),
-                    )
-                    .finish(builder)
-            }
-            WebRtcTransportListen::Server { webrtc_server_id } => {
-                fbs::rtc::WebRtcTransportListen::builder()
-                    .web_rtc_transport_listen_server(
-                        fbs::rtc::WebRtcTransportListenServer::builder()
-                            .web_rtc_server_id(webrtc_server_id.to_string()),
-                    )
-                    .finish(builder)
-            }
-        }
-    }
-}
 
 struct PipeTransportPair {
     local: PipeTransport,
@@ -187,20 +152,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::WorkerCloseRouterRequest, _, _>(
-                        fbs::WorkerCloseRouterRequest::builder().router_id(self.id.to_string()),
-                        "",
-                    );
+                let pending_request = self.channel.send_request(
+                    RequestBody::WorkerCloseRouter(RouterIdRequest {
+                        router_id: self.id.to_string(),
+                    }),
+                    "",
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::WorkerCloseRouterRequest>(
-                            pending_request,
-                        )
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!("router closing failed on drop: Channel already closed");
                             }
@@ -334,10 +295,10 @@ impl Router {
         let response = self
             .inner
             .channel
-            .request(fbs::rtc::RouterDumpRequest::builder(), self.inner.id)
+            .request(RequestBody::RouterDump, self.inner.id)
             .await?;
 
-        Ok(*response.into_data())
+        Ok(*expect_response!(response, ResponseData::RouterDump(dump) => dump))
     }
 
     /// Create a [`WebRtcTransport`].
@@ -381,75 +342,66 @@ impl Router {
 
         // The transport keeps alive the WebRtcServer it listens on. If it no longer exists, the
         // worker rejects the request.
-        let webrtc_server = match &webrtc_transport_options.listen {
-            WebRtcTransportListen::Individual { .. } => None,
-            WebRtcTransportListen::Server { webrtc_server_id } => {
-                self.inner.worker.get_webrtc_server(*webrtc_server_id)
-            }
+        let (listen, webrtc_server) = match &webrtc_transport_options.listen {
+            WebRtcTransportListen::Individual { listen_infos } => (
+                protocol::WebRtcTransportListen::Individual {
+                    listen_infos: listen_infos
+                        .iter()
+                        .map(protocol_conversions::listen_info)
+                        .collect(),
+                },
+                None,
+            ),
+            WebRtcTransportListen::Server { webrtc_server_id } => (
+                protocol::WebRtcTransportListen::Server {
+                    web_rtc_server_id: webrtc_server_id.to_string(),
+                },
+                self.inner.worker.get_webrtc_server(*webrtc_server_id),
+            ),
         };
 
         let response = self
             .inner
             .channel
             .request(
-                fbs::rtc::RouterCreateWebRtcTransportRequest::builder()
-                    .transport_id(transport_id.to_string())
-                    .options(
-                        fbs::rtc::WebRtcTransportOptions::builder()
-                            .base(
-                                fbs::rtc::TransportOptions::builder()
-                                    .direct(false)
-                                    .enable_bwe(webrtc_transport_options.enable_bwe)
-                                    .initial_available_outgoing_bitrate(
-                                        webrtc_transport_options.initial_available_outgoing_bitrate,
-                                    )
-                                    .max_incoming_bitrate(
-                                        webrtc_transport_options.max_incoming_bitrate,
-                                    )
-                                    .max_outgoing_bitrate(
-                                        webrtc_transport_options.max_outgoing_bitrate,
-                                    )
-                                    .min_outgoing_bitrate(
-                                        webrtc_transport_options.min_outgoing_bitrate,
-                                    )
-                                    .enable_l4s(webrtc_transport_options.enable_l4s)
-                                    .enable_sctp(webrtc_transport_options.enable_sctp)
-                                    .max_send_message_size(
-                                        webrtc_transport_options.max_send_message_size,
-                                    )
-                                    .max_receive_message_size(
-                                        webrtc_transport_options.max_receive_message_size,
-                                    )
-                                    .sctp_send_buffer_size(
-                                        webrtc_transport_options.sctp_send_buffer_size,
-                                    )
-                                    .sctp_per_stream_send_queue_limit(
-                                        webrtc_transport_options.sctp_per_stream_send_queue_limit,
-                                    )
-                                    .sctp_max_receiver_window_buffer_size(
-                                        webrtc_transport_options
-                                            .sctp_max_receiver_window_buffer_size,
-                                    )
-                                    .sctp_default_stream_buffered_amount_low_threshold(
-                                        webrtc_transport_options
-                                            .sctp_default_stream_buffered_amount_low_threshold,
-                                    )
-                                    .sctp_zero_checksum(fbs_conversions::sctp_zero_checksum_to_fbs(
-                                        webrtc_transport_options.sctp_zero_checksum,
-                                    ))
-                                    .is_data_channel(true),
-                            )
-                            .listen(WebRtcTransportListenFbs(&webrtc_transport_options.listen))
-                            .enable_udp(webrtc_transport_options.enable_udp)
-                            .enable_tcp(webrtc_transport_options.enable_tcp)
-                            .prefer_udp(webrtc_transport_options.prefer_udp)
-                            .prefer_tcp(webrtc_transport_options.prefer_tcp)
-                            .ice_consent_timeout(webrtc_transport_options.ice_consent_timeout),
-                    ),
+                RequestBody::RouterCreateWebRtcTransport(Box::new(
+                    RouterCreateWebRtcTransportRequest {
+                        transport_id: transport_id.to_string(),
+                        base: TransportOptions {
+                            enable_bwe: webrtc_transport_options.enable_bwe,
+                            initial_available_outgoing_bitrate: webrtc_transport_options
+                                .initial_available_outgoing_bitrate,
+                            max_incoming_bitrate: webrtc_transport_options.max_incoming_bitrate,
+                            max_outgoing_bitrate: webrtc_transport_options.max_outgoing_bitrate,
+                            min_outgoing_bitrate: webrtc_transport_options.min_outgoing_bitrate,
+                            enable_l4s: webrtc_transport_options.enable_l4s,
+                            enable_sctp: webrtc_transport_options.enable_sctp,
+                            max_send_message_size: webrtc_transport_options.max_send_message_size,
+                            max_receive_message_size: webrtc_transport_options
+                                .max_receive_message_size,
+                            sctp_send_buffer_size: webrtc_transport_options.sctp_send_buffer_size,
+                            sctp_per_stream_send_queue_limit: webrtc_transport_options
+                                .sctp_per_stream_send_queue_limit,
+                            sctp_max_receiver_window_buffer_size: webrtc_transport_options
+                                .sctp_max_receiver_window_buffer_size,
+                            sctp_default_stream_buffered_amount_low_threshold:
+                                webrtc_transport_options
+                                    .sctp_default_stream_buffered_amount_low_threshold,
+                            sctp_zero_checksum: webrtc_transport_options.sctp_zero_checksum,
+                            is_data_channel: true,
+                        },
+                        listen,
+                        enable_udp: webrtc_transport_options.enable_udp,
+                        enable_tcp: webrtc_transport_options.enable_tcp,
+                        prefer_udp: webrtc_transport_options.prefer_udp,
+                        prefer_tcp: webrtc_transport_options.prefer_tcp,
+                        ice_consent_timeout: webrtc_transport_options.ice_consent_timeout,
+                    },
+                )),
                 self.inner.id,
             )
             .await?;
-        let data = *response.into_data();
+        let data = *expect_response!(response, ResponseData::WebRtcTransportDump(dump) => dump);
 
         let transport = WebRtcTransport::new(
             transport_id,
@@ -516,72 +468,48 @@ impl Router {
             .inner
             .channel
             .request(
-                fbs::rtc::RouterCreatePlainTransportRequest::builder()
-                    .transport_id(transport_id.to_string())
-                    .options(
-                        fbs::rtc::PlainTransportOptions::builder()
-                            .base(
-                                fbs::rtc::TransportOptions::builder()
-                                    .direct(false)
-                                    .enable_bwe(plain_transport_options.enable_bwe)
-                                    .initial_available_outgoing_bitrate(
-                                        plain_transport_options.initial_available_outgoing_bitrate,
-                                    )
-                                    .max_incoming_bitrate(
-                                        plain_transport_options.max_incoming_bitrate,
-                                    )
-                                    .max_outgoing_bitrate(
-                                        plain_transport_options.max_outgoing_bitrate,
-                                    )
-                                    .min_outgoing_bitrate(
-                                        plain_transport_options.min_outgoing_bitrate,
-                                    )
-                                    .enable_l4s(plain_transport_options.enable_l4s)
-                                    .enable_sctp(plain_transport_options.enable_sctp)
-                                    .max_send_message_size(
-                                        plain_transport_options.max_send_message_size,
-                                    )
-                                    .max_receive_message_size(
-                                        plain_transport_options.max_receive_message_size,
-                                    )
-                                    .sctp_send_buffer_size(
-                                        plain_transport_options.sctp_send_buffer_size,
-                                    )
-                                    .sctp_per_stream_send_queue_limit(
-                                        plain_transport_options.sctp_per_stream_send_queue_limit,
-                                    )
-                                    .sctp_max_receiver_window_buffer_size(
-                                        plain_transport_options
-                                            .sctp_max_receiver_window_buffer_size,
-                                    )
-                                    .sctp_default_stream_buffered_amount_low_threshold(
-                                        plain_transport_options
-                                            .sctp_default_stream_buffered_amount_low_threshold,
-                                    )
-                                    .sctp_zero_checksum(fbs_conversions::sctp_zero_checksum_to_fbs(
-                                        plain_transport_options.sctp_zero_checksum,
-                                    ))
-                                    .is_data_channel(false),
-                            )
-                            .listen_info(fbs_conversions::transport_listen_info_to_fbs(
-                                &plain_transport_options.listen_info,
-                            ))
-                            .rtcp_listen_info(
+                RequestBody::RouterCreatePlainTransport(Box::new(
+                    RouterCreatePlainTransportRequest {
+                        transport_id: transport_id.to_string(),
+                        base: TransportOptions {
+                            enable_bwe: plain_transport_options.enable_bwe,
+                            initial_available_outgoing_bitrate: plain_transport_options
+                                .initial_available_outgoing_bitrate,
+                            max_incoming_bitrate: plain_transport_options.max_incoming_bitrate,
+                            max_outgoing_bitrate: plain_transport_options.max_outgoing_bitrate,
+                            min_outgoing_bitrate: plain_transport_options.min_outgoing_bitrate,
+                            enable_l4s: plain_transport_options.enable_l4s,
+                            enable_sctp: plain_transport_options.enable_sctp,
+                            max_send_message_size: plain_transport_options.max_send_message_size,
+                            max_receive_message_size: plain_transport_options
+                                .max_receive_message_size,
+                            sctp_send_buffer_size: plain_transport_options.sctp_send_buffer_size,
+                            sctp_per_stream_send_queue_limit: plain_transport_options
+                                .sctp_per_stream_send_queue_limit,
+                            sctp_max_receiver_window_buffer_size: plain_transport_options
+                                .sctp_max_receiver_window_buffer_size,
+                            sctp_default_stream_buffered_amount_low_threshold:
                                 plain_transport_options
-                                    .rtcp_listen_info
-                                    .as_ref()
-                                    .map(fbs_conversions::transport_listen_info_to_fbs),
-                            )
-                            .comedia(plain_transport_options.comedia)
-                            .enable_srtp(plain_transport_options.enable_srtp)
-                            .srtp_crypto_suite(fbs_conversions::srtp_crypto_suite_to_fbs(
-                                plain_transport_options.srtp_crypto_suite,
-                            )),
-                    ),
+                                    .sctp_default_stream_buffered_amount_low_threshold,
+                            sctp_zero_checksum: plain_transport_options.sctp_zero_checksum,
+                            is_data_channel: false,
+                        },
+                        listen_info: protocol_conversions::listen_info(
+                            &plain_transport_options.listen_info,
+                        ),
+                        rtcp_listen_info: plain_transport_options
+                            .rtcp_listen_info
+                            .as_ref()
+                            .map(protocol_conversions::listen_info),
+                        comedia: plain_transport_options.comedia,
+                        enable_srtp: plain_transport_options.enable_srtp,
+                        srtp_crypto_suite: Some(plain_transport_options.srtp_crypto_suite),
+                    },
+                )),
                 self.inner.id,
             )
             .await?;
-        let data = *response.into_data();
+        let data = *expect_response!(response, ResponseData::PlainTransportDump(dump) => dump);
 
         let transport = PlainTransport::new(
             transport_id,
@@ -643,54 +571,37 @@ impl Router {
             .inner
             .channel
             .request(
-                fbs::rtc::RouterCreatePipeTransportRequest::builder()
-                    .transport_id(transport_id.to_string())
-                    .options(
-                        fbs::rtc::PipeTransportOptions::builder()
-                            .base(
-                                fbs::rtc::TransportOptions::builder()
-                                    .direct(false)
-                                    .enable_bwe(false)
-                                    .initial_available_outgoing_bitrate_as_null()
-                                    .max_incoming_bitrate_as_null()
-                                    .max_outgoing_bitrate_as_null()
-                                    .min_outgoing_bitrate_as_null()
-                                    .enable_l4s(false)
-                                    .enable_sctp(pipe_transport_options.enable_sctp)
-                                    .max_send_message_size(
-                                        pipe_transport_options.max_send_message_size,
-                                    )
-                                    .max_receive_message_size(
-                                        pipe_transport_options.max_receive_message_size,
-                                    )
-                                    .sctp_send_buffer_size(
-                                        pipe_transport_options.sctp_send_buffer_size,
-                                    )
-                                    .sctp_per_stream_send_queue_limit(
-                                        pipe_transport_options.sctp_per_stream_send_queue_limit,
-                                    )
-                                    .sctp_max_receiver_window_buffer_size(
-                                        pipe_transport_options.sctp_max_receiver_window_buffer_size,
-                                    )
-                                    .sctp_default_stream_buffered_amount_low_threshold(
-                                        pipe_transport_options
-                                            .sctp_default_stream_buffered_amount_low_threshold,
-                                    )
-                                    .sctp_zero_checksum(fbs_conversions::sctp_zero_checksum_to_fbs(
-                                        pipe_transport_options.sctp_zero_checksum,
-                                    ))
-                                    .is_data_channel(false),
-                            )
-                            .listen_info(fbs_conversions::transport_listen_info_to_fbs(
-                                &pipe_transport_options.listen_info,
-                            ))
-                            .enable_rtx(pipe_transport_options.enable_rtx)
-                            .enable_srtp(pipe_transport_options.enable_srtp),
-                    ),
+                RequestBody::RouterCreatePipeTransport(Box::new(
+                    RouterCreatePipeTransportRequest {
+                        transport_id: transport_id.to_string(),
+                        base: TransportOptions {
+                            enable_bwe: false,
+                            enable_sctp: pipe_transport_options.enable_sctp,
+                            max_send_message_size: pipe_transport_options.max_send_message_size,
+                            max_receive_message_size: pipe_transport_options
+                                .max_receive_message_size,
+                            sctp_send_buffer_size: pipe_transport_options.sctp_send_buffer_size,
+                            sctp_per_stream_send_queue_limit: pipe_transport_options
+                                .sctp_per_stream_send_queue_limit,
+                            sctp_max_receiver_window_buffer_size: pipe_transport_options
+                                .sctp_max_receiver_window_buffer_size,
+                            sctp_default_stream_buffered_amount_low_threshold:
+                                pipe_transport_options
+                                    .sctp_default_stream_buffered_amount_low_threshold,
+                            sctp_zero_checksum: pipe_transport_options.sctp_zero_checksum,
+                            ..TransportOptions::default()
+                        },
+                        listen_info: protocol_conversions::listen_info(
+                            &pipe_transport_options.listen_info,
+                        ),
+                        enable_rtx: pipe_transport_options.enable_rtx,
+                        enable_srtp: pipe_transport_options.enable_srtp,
+                    },
+                )),
                 self.inner.id,
             )
             .await?;
-        let data = *response.into_data();
+        let data = *expect_response!(response, ResponseData::PipeTransportDump(dump) => dump);
 
         let transport = PipeTransport::new(
             transport_id,
@@ -736,33 +647,18 @@ impl Router {
         self.inner
             .channel
             .request(
-                fbs::rtc::RouterCreateDirectTransportRequest::builder()
-                    .transport_id(transport_id.to_string())
-                    .options(
-                        fbs::rtc::DirectTransportOptions::builder().base(
-                            fbs::rtc::TransportOptions::builder()
-                                .direct(true)
-                                .enable_bwe(false)
-                                .initial_available_outgoing_bitrate_as_null()
-                                .max_incoming_bitrate_as_null()
-                                .max_outgoing_bitrate_as_null()
-                                .min_outgoing_bitrate_as_null()
-                                .enable_l4s(false)
-                                .enable_sctp(false)
-                                .max_send_message_size(
-                                    direct_transport_options.max_send_message_size,
-                                )
-                                .max_receive_message_size(
-                                    direct_transport_options.max_receive_message_size,
-                                )
-                                .sctp_send_buffer_size_as_default()
-                                .sctp_per_stream_send_queue_limit_as_default()
-                                .sctp_max_receiver_window_buffer_size_as_default()
-                                .sctp_default_stream_buffered_amount_low_threshold_as_default()
-                                .sctp_zero_checksum_as_default()
-                                .is_data_channel(false),
-                        ),
-                    ),
+                RequestBody::RouterCreateDirectTransport(Box::new(
+                    RouterCreateDirectTransportRequest {
+                        transport_id: transport_id.to_string(),
+                        base: TransportOptions {
+                            enable_bwe: false,
+                            max_send_message_size: direct_transport_options.max_send_message_size,
+                            max_receive_message_size: direct_transport_options
+                                .max_receive_message_size,
+                            ..TransportOptions::default()
+                        },
+                    },
+                )),
                 self.inner.id,
             )
             .await?;
@@ -822,14 +718,14 @@ impl Router {
         self.inner
             .channel
             .request(
-                fbs::rtc::RouterCreateAudioLevelObserverRequest::builder()
-                    .rtp_observer_id(rtp_observer_id.to_string())
-                    .options(
-                        fbs::rtc::AudioLevelObserverOptions::builder()
-                            .max_entries(audio_level_observer_options.max_entries.get())
-                            .threshold(audio_level_observer_options.threshold)
-                            .interval(audio_level_observer_options.interval),
-                    ),
+                RequestBody::RouterCreateAudioLevelObserver(
+                    RouterCreateAudioLevelObserverRequest {
+                        rtp_observer_id: rtp_observer_id.to_string(),
+                        max_entries: audio_level_observer_options.max_entries.get(),
+                        threshold: audio_level_observer_options.threshold,
+                        interval: audio_level_observer_options.interval,
+                    },
+                ),
                 self.inner.id,
             )
             .await?;
@@ -884,12 +780,12 @@ impl Router {
         self.inner
             .channel
             .request(
-                fbs::rtc::RouterCreateActiveSpeakerObserverRequest::builder()
-                    .rtp_observer_id(rtp_observer_id.to_string())
-                    .options(
-                        fbs::rtc::ActiveSpeakerObserverOptions::builder()
-                            .interval(active_speaker_observer_options.interval),
-                    ),
+                RequestBody::RouterCreateActiveSpeakerObserver(
+                    RouterCreateActiveSpeakerObserverRequest {
+                        rtp_observer_id: rtp_observer_id.to_string(),
+                        interval: active_speaker_observer_options.interval,
+                    },
+                ),
                 self.inner.id,
             )
             .await?;

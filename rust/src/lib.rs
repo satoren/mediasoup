@@ -57,13 +57,13 @@ pub mod consumer;
 pub mod data_consumer;
 pub mod data_producer;
 pub mod direct_transport;
-mod fbs_conversions;
 #[doc(hidden)]
 pub mod ortc;
 pub mod pipe_transport;
 pub mod plain_transport;
 pub mod prelude;
 pub mod producer;
+mod protocol_conversions;
 pub mod router;
 pub mod rtp_observer;
 pub mod supported_rtp_capabilities;

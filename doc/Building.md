@@ -44,14 +44,6 @@ Runs `format:node` task.
 
 Format TypeScript and JavaScript code using [Prettier](https://prettier.io).
 
-### `npm run flatc`
-
-Runs `flatc:node` task.
-
-### `npm run flatc:node`
-
-Compiles [FlatBuffers](https://github.com/google/flatbuffers) `.fbs` files in `worker/fbs` to TypeScript code.
-
 ### `npm run test`
 
 Runs `test:node` task.
@@ -135,51 +127,3 @@ Since `mediasoup` depends on `mediasoup-worker`, when both crates need a new ver
 ## Rust
 
 Other than normal `cargo` commands, see `npm run release:rust:check` and `npm run release:rust` above.
-
-## Python Invoke and `tasks.py` file
-
-The `flatc` command, which generates the TypeScript code from the schemas in `worker/fbs`, is built with [Meson](https://mesonbuild.com) by means of Python [Invoke](https://www.pyinvoke.org). `npm run flatc:node` installs them in a local custom path, so there is no need to do it by hand. It requires Python and a C++ compiler.
-
-Tasks are defined in `worker/tasks.py`. For development purposes, developers or contributors can install `Invoke` using `pip3 install invoke` and run tasks below within the `worker` folder.
-
-The "MESON_ARGS" environment variable gives extra arguments to `meson setup`.
-
-### `invoke` (default task)
-
-Alias of `invoke flatc` task below.
-
-### `invoke meson-ninja`
-
-Installs `meson` and `ninja` into a local custom path.
-
-### `invoke setup`
-
-Configures the Meson build directory.
-
-### `invoke flatc`
-
-Builds `flatc` in `worker/out/MEDIASOUP_BUILDTYPE/build`.
-
-### `invoke clean-build`
-
-Cleans the Meson build directory.
-
-### `invoke clean-pip`
-
-Cleans `meson` and `ninja` installed in local prefix with pip.
-
-### `invoke clean-subprojects`
-
-Cleans subprojects downloaded with Meson.
-
-### `invoke clean-all`
-
-Cleans the `worker/out` folder (which includes the `mediasoup-worker.node` native addon) and all subprojects downloaded with Meson.
-
-### `invoke check-wrap-status`
-
-Checks the status of the Meson subprojects. It also prints whether there are updates available.
-
-### `invoke update-wrap-file [subproject]`
-
-Updates the wrap file of a Meson subproject (those in `worker/subprojects` folder).

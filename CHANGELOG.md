@@ -28,6 +28,7 @@
 - Worker: Build the native addon with link time optimization, which reduces the CPU usage of the forwarding of RTP packets.
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.
+- Do not use FlatBuffers to communicate with the worker, so Python and a C++ compiler are no longer needed to build the package from the repository, and the `flatbuffers` dependency is removed.
 - Worker: Reduce system calls by receiving many UDP datagrams at once (`recvmmsg()`, just in Linux) and not waking up the event loop every time that something is sent through UDP.
 
 ### 3.40.0

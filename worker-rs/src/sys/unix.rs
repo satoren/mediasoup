@@ -1,4 +1,4 @@
-use crate::fbs;
+use crate::protocol::WorkerResourceUsage;
 use socket2::Socket;
 use std::{io, mem};
 
@@ -46,7 +46,7 @@ const RUSAGE_WHO: libc::c_int = libc::RUSAGE_SELF;
 #[allow(clippy::unnecessary_cast)]
 // The standard library has no safe way to call `getrusage()`.
 #[expect(unsafe_code)]
-pub(crate) fn resource_usage() -> io::Result<fbs::WorkerGetResourceUsageResponse> {
+pub(crate) fn resource_usage() -> io::Result<WorkerResourceUsage> {
     // SAFETY: All zeros is a valid `rusage`.
     let mut usage = unsafe { mem::zeroed::<libc::rusage>() };
 
@@ -57,7 +57,7 @@ pub(crate) fn resource_usage() -> io::Result<fbs::WorkerGetResourceUsageResponse
 
     let to_ms = |time: libc::timeval| time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
 
-    Ok(fbs::WorkerGetResourceUsageResponse {
+    Ok(WorkerResourceUsage {
         ru_utime: to_ms(usage.ru_utime),
         ru_stime: to_ms(usage.ru_stime),
         ru_maxrss: usage.ru_maxrss as u64,

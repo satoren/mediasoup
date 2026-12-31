@@ -806,7 +806,7 @@ mod test_utils {
         process_rtp_packet, CodecKind, EncodingContextParams, ParsingContext,
     };
     use crate::rtc::rtp::packet::Extension;
-    use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUriType};
+    use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUri};
     use std::collections::BTreeMap;
 
     pub(super) const SSRCS: [u32; 3] = [1000, 2000, 3000];
@@ -1020,7 +1020,7 @@ mod test_utils {
             assert!(packet.set_payload(&test_packet.payload));
 
             if let Some(value) = &test_packet.dependency_descriptor {
-                let uri = RtpHeaderExtensionUriType::DependencyDescriptor;
+                let uri = RtpHeaderExtensionUri::DependencyDescriptor;
                 let mut mapping = ExtensionMapping::default();
 
                 mapping.set(uri, 1);

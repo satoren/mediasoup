@@ -1,24 +1,25 @@
 use super::*;
-use rtc::sctp::types::{SctpState, SctpStreamParameters};
 
-fn stream(stream_id: u16) -> Option<Box<SctpStreamParameters>> {
-    Some(Box::new(SctpStreamParameters {
+fn stream(stream_id: u16) -> Option<SctpStreamParameters> {
+    Some(SctpStreamParameters {
         stream_id,
         ordered: Some(true),
         ..Default::default()
-    }))
+    })
 }
 
 /// They are direct without a stream.
-pub(super) fn produce_data(id: &str, stream_id: Option<u16>) -> rtc::TransportProduceDataRequest {
-    rtc::TransportProduceDataRequest {
+pub(super) fn produce_data(id: &str, stream_id: Option<u16>) -> TransportProduceDataRequest {
+    TransportProduceDataRequest {
         data_producer_id: id.to_owned(),
-        type_: match stream_id {
-            Some(_) => rtc::data_producer_types::Type::Sctp,
-            None => rtc::data_producer_types::Type::Direct,
+        r#type: match stream_id {
+            Some(_) => DataProducerType::Sctp,
+            None => DataProducerType::Direct,
         },
         sctp_stream_parameters: stream_id.and_then(stream),
-        ..Default::default()
+        label: String::new(),
+        protocol: String::new(),
+        paused: false,
     }
 }
 
@@ -26,34 +27,34 @@ pub(super) fn consume_data(
     id: &str,
     producer: &str,
     stream_id: Option<u16>,
-) -> rtc::TransportConsumeDataRequest {
-    rtc::TransportConsumeDataRequest {
+) -> TransportConsumeDataRequest {
+    TransportConsumeDataRequest {
         data_consumer_id: id.to_owned(),
         data_producer_id: producer.to_owned(),
-        type_: match stream_id {
-            Some(_) => rtc::data_consumer_types::Type::Sctp,
-            None => rtc::data_consumer_types::Type::Direct,
+        r#type: match stream_id {
+            Some(_) => DataConsumerType::Sctp,
+            None => DataConsumerType::Direct,
         },
         sctp_stream_parameters: stream_id.and_then(stream),
-        ..Default::default()
+        label: String::new(),
+        protocol: String::new(),
+        paused: false,
+        subchannels: Vec::new(),
     }
 }
 
 fn create_direct(id: &str) -> Request {
-    Request::RouterCreateDirectTransport(Box::new(rtc::RouterCreateDirectTransportRequest {
-        transport_id: id.to_owned(),
-        options: Box::new(rtc::DirectTransportOptions {
-            base: Box::new(rtc::TransportOptions {
-                direct: true,
-                max_send_message_size: 100,
-                max_receive_message_size: 100,
-                ..Default::default()
-            }),
-        }),
-    }))
+    direct_request(
+        id,
+        TransportOptions {
+            max_send_message_size: 100,
+            max_receive_message_size: 100,
+            ..Default::default()
+        },
+    )
 }
 
-pub(super) fn sctp_options() -> Box<rtc::TransportOptions> {
+pub(super) fn sctp_options() -> TransportOptions {
     let mut options = transport_options();
 
     options.max_send_message_size = 1000;
@@ -66,37 +67,23 @@ fn create_plain(id: &str, is_data_channel: bool) -> Request {
 
     base.is_data_channel = is_data_channel;
 
-    Request::RouterCreatePlainTransport(Box::new(rtc::RouterCreatePlainTransportRequest {
-        transport_id: id.to_owned(),
-        options: Box::new(rtc::PlainTransportOptions {
-            base,
-            listen_info: Box::new(listen_info(Protocol::Udp)),
-            ..Default::default()
-        }),
-    }))
+    Request::RouterCreatePlainTransport(Box::new(plain_request(id, base)))
 }
 
 fn create_pipe(id: &str) -> Request {
-    Request::RouterCreatePipeTransport(Box::new(rtc::RouterCreatePipeTransportRequest {
-        transport_id: id.to_owned(),
-        options: Box::new(rtc::PipeTransportOptions {
-            base: sctp_options(),
-            listen_info: Box::new(listen_info(Protocol::Udp)),
-            ..Default::default()
-        }),
-    }))
+    Request::RouterCreatePipeTransport(Box::new(pipe_request(id, sctp_options())))
 }
 
 /// Message received by a direct DataConsumer.
 fn message(payload: &[u8]) -> Notification {
-    Notification::DataConsumerMessage(Box::new(rtc::DataConsumerMessageNotification {
+    Notification::DataConsumerMessage {
         ppid: 51,
         data: payload.to_vec(),
-    }))
+    }
 }
 
-pub(super) fn send_message(data: &[u8]) -> rtc::DataProducerSendNotification {
-    rtc::DataProducerSendNotification {
+pub(super) fn send_message(data: &[u8]) -> DataProducerSendNotification {
+    DataProducerSendNotification {
         ppid: 51,
         data: data.to_vec(),
         ..Default::default()
@@ -108,44 +95,40 @@ fn notification(id: &str, body: Notification) -> Sent {
 }
 
 impl Tester {
-    pub(super) fn produce_data(&mut self, transport: &str, data: rtc::TransportProduceDataRequest) {
+    pub(super) fn produce_data(&mut self, transport: &str, data: TransportProduceDataRequest) {
         self.ok(transport, Request::TransportProduceData(Box::new(data)));
     }
 
-    pub(super) fn consume_data(&mut self, transport: &str, data: rtc::TransportConsumeDataRequest) {
+    pub(super) fn consume_data(&mut self, transport: &str, data: TransportConsumeDataRequest) {
         self.ok(transport, Request::TransportConsumeData(Box::new(data)));
     }
 
-    pub(super) fn send_data(&mut self, producer: &str, data: rtc::DataProducerSendNotification) {
-        self.notify(producer, Notification::DataProducerSend(Box::new(data)));
+    pub(super) fn send_data(&mut self, producer: &str, data: DataProducerSendNotification) {
+        self.notify(producer, OwnerNotification::DataProducerSend(data));
     }
 
     /// Sends a message by means of a SCTP DataConsumer. Returns the buffered amount.
     pub(super) fn consumer_send(&mut self, consumer: &str, len: usize) -> Reply<u32> {
         let response = self.request(
             consumer,
-            Request::DataConsumerSend(Box::new(rtc::DataConsumerSendRequest {
+            Request::DataConsumerSend(DataConsumerSendRequest {
                 ppid: 51,
                 data: vec![1; len],
-            })),
+            }),
         )?;
 
         match response {
-            Some(Response::DataConsumerSendResponse(response)) => Ok(response.buffered_amount),
+            ResponseData::DataConsumerBufferedAmount(amount) => Ok(amount),
             other => panic!("wrong response: {other:?}"),
         }
     }
 
-    pub(super) fn set_threshold(
-        &mut self,
-        consumer: &str,
-        threshold: u32,
-    ) -> Reply<Option<Response>> {
+    pub(super) fn set_threshold(&mut self, consumer: &str, threshold: u32) -> Reply<ResponseData> {
         self.request(
             consumer,
-            Request::DataConsumerSetBufferedAmountLowThreshold(Box::new(
-                rtc::DataConsumerSetBufferedAmountLowThresholdRequest { threshold },
-            )),
+            Request::DataConsumerSetBufferedAmountLowThreshold(
+                DataConsumerSetBufferedAmountLowThresholdRequest { threshold },
+            ),
         )
     }
 
@@ -158,7 +141,7 @@ impl Tester {
 
     /// Creates two transports, 'a' and 'b', connected with each other.
     fn create_connected_pair(&mut self, create: impl Fn(&str) -> Request) {
-        let ports = ["a", "b"].map(|id| match self.data("router", create(id)) {
+        let ports = ["a", "b"].map(|id| match self.ok("router", create(id)) {
             ResponseData::PlainTransportDump(dump) => dump.tuple.local_port(),
             ResponseData::PipeTransportDump(dump) => dump.tuple.local_port(),
             other => panic!("not a dump: {other:?}"),
@@ -167,17 +150,17 @@ impl Tester {
         for (id, port) in [("a", ports[1]), ("b", ports[0])] {
             let ip = "127.0.0.1".to_owned();
             let request = if matches!(create(id), Request::RouterCreatePipeTransport(_)) {
-                Request::PipeTransportConnect(Box::new(rtc::PipeTransportConnectRequest {
+                Request::PipeTransportConnect(PipeTransportConnectRequest {
                     ip,
-                    port: Some(port),
-                    ..Default::default()
-                }))
+                    port,
+                    srtp_parameters: None,
+                })
             } else {
-                Request::PlainTransportConnect(Box::new(rtc::PlainTransportConnectRequest {
+                Request::PlainTransportConnect(PlainTransportConnectRequest {
                     ip: Some(ip),
                     port: Some(port),
                     ..Default::default()
-                }))
+                })
             };
 
             self.ok(id, request);
@@ -187,9 +170,7 @@ impl Tester {
     fn wait_for_sctp(&mut self, transport: &str, sctp_state: SctpState) {
         let expected = notification(
             transport,
-            Notification::TransportSctpStateChange(Box::new(
-                rtc::TransportSctpStateChangeNotification { sctp_state },
-            )),
+            Notification::TransportSctpStateChange { sctp_state },
         );
 
         self.run_until(|this| this.sent.contains(&expected).then_some(()));
@@ -206,8 +187,8 @@ fn direct_messages() {
     for (id, subchannels) in [("dc0", vec![]), ("dc1", vec![1, 3]), ("dc2", vec![2])] {
         tester.consume_data(
             "t",
-            rtc::TransportConsumeDataRequest {
-                subchannels: Some(subchannels),
+            TransportConsumeDataRequest {
+                subchannels,
                 ..consume_data(id, "dp", None)
             },
         );
@@ -226,8 +207,8 @@ fn direct_messages() {
     ] {
         tester.send_data(
             "dp",
-            rtc::DataProducerSendNotification {
-                subchannels: Some(subchannels),
+            DataProducerSendNotification {
+                subchannels,
                 required_subchannel,
                 ignored_subchannel,
                 ..send_message(b"hi")
@@ -269,7 +250,7 @@ fn direct_messages() {
         tester.send_data(id, send_message(b"hi"));
     }
 
-    tester.notify("dp", Notification::ProducerSend(Box::default()));
+    tester.notify("dp", OwnerNotification::ProducerSend { data: Vec::new() });
     assert_eq!(tester.take_sent(), []);
 }
 
@@ -292,13 +273,13 @@ fn pause_and_close() {
     tester.take_sent();
 
     // Notified just once, before the reply.
-    tester.ok("dp", Request::DataProducerPause(Box::default()));
-    tester.ok("dp", Request::DataProducerPause(Box::default()));
+    tester.ok("dp", Request::DataProducerPause);
+    tester.ok("dp", Request::DataProducerPause);
     assert_eq!(
         tester.take_sent(),
         [
-            notification("dc1", Pause(Box::default())),
-            notification("dc2", Pause(Box::default())),
+            notification("dc1", Pause),
+            notification("dc2", Pause),
             Sent::Reply(None),
             Sent::Reply(None),
         ]
@@ -307,7 +288,7 @@ fn pause_and_close() {
     assert_eq!(tester.take_sent(), []);
 
     // Those created while it is paused know it.
-    let response = tester.data(
+    let response = tester.ok(
         "t2",
         Request::TransportConsumeData(Box::new(consume_data("dc3", "dp", None))),
     );
@@ -317,20 +298,20 @@ fn pause_and_close() {
     };
 
     assert!(dump.data_producer_paused && !dump.paused);
-    tester.ok("dp", Request::DataProducerResume(Box::default()));
-    assert_eq!(tester.take_notifications("dc3"), [Resume(Box::default())]);
+    tester.ok("dp", Request::DataProducerResume);
+    assert_eq!(tester.take_notifications("dc3"), [Resume]);
 
-    tester.ok("dc1", Request::DataConsumerPause(Box::default()));
+    tester.ok("dc1", Request::DataConsumerPause);
     tester.send_data("dp", send_message(b"hi"));
     assert_eq!(tester.take_notifications("dc1"), []);
-    tester.ok("dc1", Request::DataConsumerResume(Box::default()));
+    tester.ok("dc1", Request::DataConsumerResume);
     tester.send_data("dp", send_message(b"hi"));
     assert_eq!(tester.take_notifications("dc1"), [message(b"hi")]);
 
     let close_consumer = |id: &str| {
-        Request::TransportCloseDataConsumer(Box::new(rtc::TransportCloseDataConsumerRequest {
+        Request::TransportCloseDataConsumer(DataConsumerIdRequest {
             data_consumer_id: id.to_owned(),
-        }))
+        })
     };
 
     tester.ok("t2", close_consumer("dc3"));
@@ -344,9 +325,9 @@ fn pause_and_close() {
 
     // Closed along with their DataProducer.
     let close_producer = || {
-        Request::TransportCloseDataProducer(Box::new(rtc::TransportCloseDataProducerRequest {
+        Request::TransportCloseDataProducer(DataProducerIdRequest {
             data_producer_id: "dp".to_owned(),
-        }))
+        })
     };
 
     tester.take_sent();
@@ -354,8 +335,8 @@ fn pause_and_close() {
     assert_eq!(
         tester.take_sent(),
         [
-            notification("dc1", Close(Box::default())),
-            notification("dc2", Close(Box::default())),
+            notification("dc1", Close),
+            notification("dc2", Close),
             Sent::Reply(None),
         ]
     );
@@ -365,7 +346,7 @@ fn pause_and_close() {
         "DataProducer not found [method:transport.closeDataProducer]",
     );
     assert_error(
-        tester.request("dc1", Request::DataConsumerDump(Box::default())),
+        tester.request("dc1", Request::DataConsumerDump),
         ErrorKind::NotFound,
         "Channel request handler with ID dc1 not found [method:dataConsumer.dump]",
     );
@@ -377,7 +358,7 @@ fn pause_and_close() {
     tester.consume_data("t2", consume_data("dc1", "dp", None));
     tester.take_sent();
     tester.close_transport("t1");
-    assert_eq!(tester.take_notifications("dc1"), [Close(Box::default())]);
+    assert_eq!(tester.take_notifications("dc1"), [Close]);
 
     let dump = tester.router_dump();
 
@@ -394,7 +375,7 @@ fn wrong_requests() {
     let mut without_sctp = create_plain("nosctp", false);
 
     if let Request::RouterCreatePlainTransport(request) = &mut without_sctp {
-        request.options.base.enable_sctp = false;
+        request.base.enable_sctp = false;
     }
 
     tester.ok("router", create_direct("direct"));
@@ -404,7 +385,7 @@ fn wrong_requests() {
     tester.produce_data("sctp", produce_data("dp1", Some(1)));
     tester.consume_data("sctp", consume_data("dc1", "dp", Some(1)));
 
-    let without_stream = rtc::TransportProduceDataRequest {
+    let without_stream = TransportProduceDataRequest {
         sctp_stream_parameters: None,
         ..produce_data("x", Some(2))
     };
@@ -504,7 +485,7 @@ fn wrong_requests() {
     assert_error(
         tester.request(
             "sctp",
-            Request::TransportConsumeData(Box::new(rtc::TransportConsumeDataRequest {
+            Request::TransportConsumeData(Box::new(TransportConsumeDataRequest {
                 sctp_stream_parameters: None,
                 ..consume_data("x", "dp", Some(2))
             })),
@@ -519,9 +500,9 @@ fn wrong_requests() {
     tester.consume_data("direct", consume_data("dcdirect", "dp", None));
 
     for request in [
-        Request::DataConsumerGetBufferedAmount(Box::default()),
-        Request::DataConsumerSetBufferedAmountLowThreshold(Box::default()),
-        Request::DataConsumerSend(Box::default()),
+        Request::DataConsumerGetBufferedAmount,
+        Request::DataConsumerSetBufferedAmountLowThreshold(Default::default()),
+        Request::DataConsumerSend(Default::default()),
     ] {
         assert_error(
             tester.request("dcdirect", request),
@@ -541,7 +522,7 @@ fn wrong_requests() {
         "given message exceeds maxMessageSize value [maxMessageSize:1000, len:1001]",
     );
     assert_error(
-        tester.request("dc1", Request::TransportDump(Box::default())),
+        tester.request("dc1", Request::TransportDump),
         Generic,
         "unknown method 'transport.dump'",
     );
@@ -557,28 +538,22 @@ fn subchannels_can_be_changed() {
 
     for (request, expected) in [
         (
-            Request::DataConsumerSetSubchannels(Box::new(rtc::DataConsumerSetSubchannelsRequest {
+            Request::DataConsumerSetSubchannels(DataConsumerSetSubchannelsRequest {
                 subchannels: vec![3, 1, 3],
-            })),
+            }),
             vec![1, 3],
         ),
         (
-            Request::DataConsumerAddSubchannel(Box::new(rtc::DataConsumerAddSubchannelRequest {
-                subchannel: 2,
-            })),
+            Request::DataConsumerAddSubchannel(SubchannelRequest { subchannel: 2 }),
             vec![1, 2, 3],
         ),
         (
-            Request::DataConsumerRemoveSubchannel(Box::new(
-                rtc::DataConsumerRemoveSubchannelRequest { subchannel: 1 },
-            )),
+            Request::DataConsumerRemoveSubchannel(SubchannelRequest { subchannel: 1 }),
             vec![2, 3],
         ),
     ] {
         let subchannels = match tester.ok("dc", request) {
-            Some(Response::DataConsumerSetSubchannelsResponse(response)) => response.subchannels,
-            Some(Response::DataConsumerAddSubchannelResponse(response)) => response.subchannels,
-            Some(Response::DataConsumerRemoveSubchannelResponse(response)) => response.subchannels,
+            ResponseData::DataConsumerSubchannels(subchannels) => subchannels,
             other => panic!("wrong response: {other:?}"),
         };
 
@@ -605,8 +580,8 @@ fn messages_over_sctp() {
         tester.produce_data("a", produce_data("dpa", Some(1)));
         tester.consume_data(
             "direct",
-            rtc::TransportConsumeDataRequest {
-                subchannels: Some(vec![7]),
+            TransportConsumeDataRequest {
+                subchannels: vec![7],
                 ..consume_data("dc", "dpa", None)
             },
         );
@@ -619,11 +594,14 @@ fn messages_over_sctp() {
         assert!(matches!(
             &notifications[..],
             [
-                Notification::TransportSctpStateChange(connecting),
-                Notification::TransportSctpNegotiatedCapabilities(_),
-                Notification::TransportSctpStateChange(connected),
-            ] if connecting.sctp_state == SctpState::Connecting
-                && connected.sctp_state == SctpState::Connected
+                Notification::TransportSctpStateChange {
+                    sctp_state: SctpState::Connecting
+                },
+                Notification::TransportSctpNegotiatedCapabilities { .. },
+                Notification::TransportSctpStateChange {
+                    sctp_state: SctpState::Connected
+                },
+            ]
         ));
 
         for (payload, subchannels) in [
@@ -634,9 +612,9 @@ fn messages_over_sctp() {
         ] {
             tester.send_data(
                 "dp",
-                rtc::DataProducerSendNotification {
+                DataProducerSendNotification {
                     // Just PipeTransports carry them.
-                    subchannels: is_pipe.then_some(subchannels),
+                    subchannels: if is_pipe { subchannels } else { Vec::new() },
                     ..send_message(payload)
                 },
             );
@@ -703,9 +681,9 @@ fn data_channels_are_closed_by_the_remote_side() {
     for id in ["dpb1", "dpb3"] {
         tester.ok(
             "b",
-            Request::TransportCloseDataProducer(Box::new(rtc::TransportCloseDataProducerRequest {
+            Request::TransportCloseDataProducer(DataProducerIdRequest {
                 data_producer_id: id.to_owned(),
-            })),
+            }),
         );
     }
 
@@ -733,12 +711,7 @@ fn data_channels_are_closed_by_the_remote_side() {
 
 #[test]
 fn send_buffer_full() {
-    let buffer_full = || {
-        notification(
-            "dc",
-            Notification::DataConsumerSctpSendBufferFull(Box::default()),
-        )
-    };
+    let buffer_full = || notification("dc", Notification::DataConsumerSctpSendBufferFull);
     let mut tester = Tester::new();
 
     // Not connected yet, so messages are just queued.

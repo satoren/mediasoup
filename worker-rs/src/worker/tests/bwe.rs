@@ -11,9 +11,9 @@ use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtcp::{DlrrSubBlock, ExtendedReport};
 use crate::rtc::rtp::packet::Extension;
 use crate::sys::udp_ecn;
-use rtc::rtp::types::{RtpHeaderExtensionUriType as Uri, RtpParametersType};
-use rtc::transport_types::TraceEventType;
-use rtc::TransportTraceInfo as TraceInfo;
+use RtpHeaderExtensionUri as Uri;
+use TransportTraceEventData as TraceData;
+use TransportTraceEventType as TraceEventType;
 
 /// Bitrate of the sent media is about 1 Mbps.
 const PACKET_LEN: usize = 1100;
@@ -22,24 +22,18 @@ const PACKET_INTERVAL: Duration = Duration::from_millis(8);
 /// RFC 8888.
 const CCFB: &str = "ack ccfb";
 
-const WEB_RTC: RemoteKind = RemoteKind::WebRtc(Protocol::Udp);
+const WEB_RTC: RemoteKind = RemoteKind::WebRtc(TransportProtocol::Udp);
 
 fn set_max_outgoing(bitrate: u64) -> Request {
-    Request::TransportSetMaxOutgoingBitrate(Box::new(rtc::TransportSetMaxOutgoingBitrateRequest {
-        max_outgoing_bitrate: bitrate,
-    }))
+    Request::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate })
 }
 
 fn set_min_outgoing(bitrate: u64) -> Request {
-    Request::TransportSetMinOutgoingBitrate(Box::new(rtc::TransportSetMinOutgoingBitrateRequest {
-        min_outgoing_bitrate: bitrate,
-    }))
+    Request::TransportSetMinOutgoingBitrate(BitrateRequest { bitrate })
 }
 
 fn set_max_incoming(bitrate: u64) -> Request {
-    Request::TransportSetMaxIncomingBitrate(Box::new(rtc::TransportSetMaxIncomingBitrateRequest {
-        max_incoming_bitrate: bitrate,
-    }))
+    Request::TransportSetMaxIncomingBitrate(BitrateRequest { bitrate })
 }
 
 /// Media sent through a Consumer, whose feedback is generated as a browser does.
@@ -66,7 +60,7 @@ impl Sender {
     fn with_l4s(kind: RemoteKind, bwe_feedback: &str, enable_l4s: bool) -> Self {
         let (mut tester, remote) = Tester::with_remote(
             kind,
-            rtc::TransportOptions {
+            TransportOptions {
                 initial_available_outgoing_bitrate: Some(300_000),
                 enable_l4s,
                 ..Default::default()
@@ -83,23 +77,18 @@ impl Sender {
         ] {
             tester.ok(
                 "t",
-                Request::TransportEnableTraceEvent(Box::new(
-                    rtc::TransportEnableTraceEventRequest { events },
-                )),
+                Request::TransportEnableTraceEvent(EnableTraceEventRequest { events }),
             );
         }
 
         assert_eq!(
             tester.transport_base_dump("t").trace_event_types,
-            [
-                types::TransportTraceEventType::Bwe,
-                types::TransportTraceEventType::Probation
-            ]
+            [TraceEventType::Bwe, TraceEventType::Probation]
         );
         // There is no need of it until something is sent.
         assert_eq!(tester.transport_stats("t").available_outgoing_bitrate, None);
         tester.produce("direct", bwe_feedback);
-        tester.consume("t", "pdirect", RtpParametersType::Simple, bwe_feedback);
+        tester.consume("t", "pdirect", ConsumerType::Simple, bwe_feedback);
         assert_eq!(
             tester.transport_stats("t").available_outgoing_bitrate,
             Some(300_000)
@@ -131,7 +120,7 @@ impl Sender {
         };
         let dump = self.tester.web_rtc_dump("t");
 
-        client.change_socket(&dump, Protocol::Tcp);
+        client.change_socket(&dump, TransportProtocol::Tcp);
         self.tester.run_until(|tester| {
             (tester.web_rtc_dump("t").ice_state == types::IceState::Disconnected).then_some(())
         });
@@ -159,7 +148,7 @@ impl Sender {
                     .1
             };
 
-            (id(Uri::AbsSendTime), id(Uri::TransportWideCc01))
+            (id(Uri::AbsSendTime), id(Uri::TransportWideCcDraft01))
         };
         let Self {
             tester,
@@ -294,20 +283,19 @@ fn check_outgoing_bitrate(kind: RemoteKind, bwe_feedback: &str) {
     let mut last_available = 0;
 
     for trace in traces {
-        assert_eq!(
-            trace.direction,
-            rtc::transport_types::TraceDirection::DirectionOut
-        );
-
-        match trace.info.unwrap() {
-            TraceInfo::TransportProbationTraceInfo(info) => {
-                assert_eq!(trace.type_, TraceEventType::Probation);
-                assert_eq!(info.rtp_packet.ssrc, BWE_PROBE_RTP_SSRC);
-                assert_eq!(info.rtp_packet.mid.as_deref(), Some("probator"));
+        match trace {
+            TraceData::Probation {
+                direction, info, ..
+            } => {
+                assert_eq!(direction, TransportTraceEventDirection::Out);
+                assert_eq!(info.ssrc, BWE_PROBE_RTP_SSRC);
+                assert_eq!(info.mid.as_deref(), Some("probator"));
                 num_probation += 1;
             }
-            TraceInfo::TransportBweTraceInfo(info) => {
-                assert_eq!(trace.type_, TraceEventType::Bwe);
+            TraceData::Bwe {
+                direction, info, ..
+            } => {
+                assert_eq!(direction, TransportTraceEventDirection::Out);
                 assert_eq!(
                     (info.min_bitrate, info.max_bitrate),
                     (30_000, 1_000_000_000)
@@ -346,7 +334,7 @@ fn check_outgoing_bitrate(kind: RemoteKind, bwe_feedback: &str) {
 
         for body in sender.tester.take_notifications("t") {
             if let Notification::TransportTrace(trace) = body {
-                if let Some(TraceInfo::TransportBweTraceInfo(info)) = trace.info {
+                if let TraceData::Bwe { info, .. } = *trace {
                     assert_eq!((info.min_bitrate, info.max_bitrate), expected);
                 }
             }
@@ -465,9 +453,9 @@ fn bursts_are_paced() {
     burst(&mut sender);
     sender.tester.ok(
         "t",
-        Request::TransportCloseConsumer(Box::new(rtc::TransportCloseConsumerRequest {
+        Request::TransportCloseConsumer(ConsumerIdRequest {
             consumer_id: "ct".to_owned(),
-        })),
+        }),
     );
     sender.tester.run_for_a_while();
 }
@@ -527,7 +515,7 @@ fn outgoing_bitrate_with_remb() {
 
 #[test]
 fn nothing_is_sent_while_disconnected() {
-    let mut sender = Sender::new(RemoteKind::WebRtc(Protocol::Tcp), "transport-cc");
+    let mut sender = Sender::new(RemoteKind::WebRtc(TransportProtocol::Tcp), "transport-cc");
 
     sender.run_until(|tester| tester.transport_stats("t").rtp_bytes_sent > 20_000);
     sender.disconnect();
@@ -586,7 +574,7 @@ fn receive_feedback<R>(
                 value: &abs_send_time[1..],
             },
             Extension {
-                uri: Uri::TransportWideCc01,
+                uri: Uri::TransportWideCcDraft01,
                 id: mapped_extension_id::TRANSPORT_WIDE_CC_01,
                 value: &seq.to_be_bytes(),
             },
@@ -600,7 +588,7 @@ fn receive_feedback<R>(
 
 #[test]
 fn incoming_bitrate_with_remb() {
-    let (mut tester, mut remote) = Tester::with_remote(WEB_RTC, rtc::TransportOptions::default());
+    let (mut tester, mut remote) = Tester::with_remote(WEB_RTC, TransportOptions::default());
     let mut seq = 1;
     let remb = |packet: &rtcp::Packet| match packet {
         rtcp::Packet::Remb(remb) => Some(remb.clone()),
@@ -667,7 +655,7 @@ fn incoming_bitrate_with_remb() {
 
 #[test]
 fn incoming_media_with_transport_cc() {
-    let (mut tester, mut remote) = Tester::with_remote(WEB_RTC, rtc::TransportOptions::default());
+    let (mut tester, mut remote) = Tester::with_remote(WEB_RTC, TransportOptions::default());
     let mut seq = 1;
 
     tester.produce("t", "transport-cc");
@@ -696,7 +684,7 @@ fn incoming_media_with_transport_cc() {
 #[test]
 fn incoming_media_with_ccfb() {
     for kind in [WEB_RTC, RemoteKind::Plain { rtcp_mux: false }] {
-        let (mut tester, mut remote) = Tester::with_remote(kind, rtc::TransportOptions::default());
+        let (mut tester, mut remote) = Tester::with_remote(kind, TransportOptions::default());
         let mut seq = 1;
         let mut is_marked = false;
 

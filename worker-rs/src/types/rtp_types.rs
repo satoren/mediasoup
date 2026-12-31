@@ -943,7 +943,7 @@ pub struct RtpExtensionMapping {
     pub mediasoup_packet_id: Option<u8>,
 }
 
-#[derive(Debug, Default, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[derive(Debug, Default, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMappingCodec {
@@ -951,7 +951,7 @@ pub struct RtpCodecsEncodingsMappingCodec {
     pub mapped_payload_type: u8,
 }
 
-#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMappingEncoding {
@@ -962,7 +962,7 @@ pub struct RtpCodecsEncodingsMappingEncoding {
     pub mapped_ssrc: u32,
 }
 
-#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMapping {

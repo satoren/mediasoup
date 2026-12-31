@@ -5,7 +5,6 @@ use super::web_rtc::{individual, Client};
 use super::*;
 use crate::rtc::dtls::DtlsRole;
 use dimpl::{NamedGroup, ProtocolVersion};
-use rtc::rtp::types::RtpParametersType;
 
 const PACKETS: usize = 20_000;
 /// Packets waiting in the socket each time that the Worker reads it.
@@ -33,7 +32,7 @@ fn bench_forward_rtp() {
 }
 
 fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Duration {
-    let options = || rtc::TransportOptions {
+    let options = || TransportOptions {
         enable_bwe,
         ..Default::default()
     };
@@ -43,7 +42,7 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
         "goog-remb"
     };
     let (mut tester, mut sender) =
-        Tester::with_remote(RemoteKind::WebRtc(Protocol::Udp), options());
+        Tester::with_remote(RemoteKind::WebRtc(TransportProtocol::Udp), options());
 
     tester.produce("t", feedback);
 
@@ -51,9 +50,9 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
     let receivers: Vec<_> = (0..consumers)
         .map(|index| {
             let id = format!("r{index}");
-            let remote = tester.connect_web_rtc(&id, Protocol::Udp, Box::new(options()));
+            let remote = tester.connect_web_rtc(&id, TransportProtocol::Udp, options());
 
-            tester.consume(&id, "pt", RtpParametersType::Simple, feedback);
+            tester.consume(&id, "pt", ConsumerType::Simple, feedback);
 
             (id, remote)
         })
@@ -139,9 +138,13 @@ fn connect_at_once(count: usize, groups: &[NamedGroup]) -> [Duration; 2] {
     let mut clients: Vec<_> = (0..count)
         .map(|index| {
             let id = format!("t{index}");
-            let dump = tester.create_web_rtc(&id, individual(vec![listen_info(Protocol::Udp)]));
-            let mut client =
-                Client::with_dtls_context(&dump, Protocol::Udp, Rc::clone(&client_context));
+            let dump =
+                tester.create_web_rtc(&id, individual(vec![listen_info(TransportProtocol::Udp)]));
+            let mut client = Client::with_dtls_context(
+                &dump,
+                TransportProtocol::Udp,
+                Rc::clone(&client_context),
+            );
             let fingerprint = client.dtls.local_certificate().fingerprint.clone();
 
             tester

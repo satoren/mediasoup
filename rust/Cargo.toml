@@ -37,7 +37,6 @@ hash_hasher = "2.0.4"
 log = "0.4.35"
 nohash-hasher = "0.2.0"
 once_cell = "1.21.4"
-planus = "1.3.0"
 
 [dependencies.lru]
 default-features = false

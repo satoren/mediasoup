@@ -965,7 +965,7 @@ impl RtpStreamRecv {
                 transport_id: transport_stats_id.to_owned(),
                 codec_id: codec_stats_id.to_owned(),
                 ssrc,
-                kind: kind.into(),
+                kind,
                 local_id: inbound_id.clone(),
                 packets_sent: report.packet_count.into(),
                 bytes_sent: report.octet_count.into(),
@@ -990,7 +990,7 @@ impl RtpStreamRecv {
             transport_id: transport_stats_id.to_owned(),
             codec_id: codec_stats_id.to_owned(),
             ssrc,
-            kind: kind.into(),
+            kind,
             remote_id: remote_outbound.is_some().then_some(remote_outbound_id),
             mid: mid.filter(|mid| !mid.is_empty()).map(str::to_owned),
             rid: self.rid_to_expose(),
@@ -1164,7 +1164,7 @@ impl ProducerStream for RtpStreamRecv {
 mod tests {
     use super::*;
     use crate::rtc::rtp::packet::Extension;
-    use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
+    use crate::rtc::rtp::parameters::RtpHeaderExtensionUri;
 
     const NOW_US: i64 = 1_000_000;
     const SSRC: u32 = 5;
@@ -2009,7 +2009,7 @@ mod tests {
         let mut packet = packet(1);
 
         assert!(packet.set_extensions(&[Extension {
-            uri: RtpHeaderExtensionUriType::AbsCaptureTime,
+            uri: RtpHeaderExtensionUri::AbsCaptureTime,
             id: 1,
             value: &value,
         }]));

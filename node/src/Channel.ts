@@ -1,21 +1,15 @@
-import * as os from 'node:os';
-import { info, warn } from 'node:console';
-import * as flatbuffers from 'flatbuffers';
+import { Buffer } from 'node:buffer';
+import { info } from 'node:console';
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
 import { WorkerClosedError, NotFoundError } from './errors';
 import type { NativeWorker } from './nativeWorker';
-import { ChannelRequest as FbsChannelRequest } from './fbs/channel/channel-request';
-import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { ChannelRequestResponse as FbsChannelRequestResponse } from './fbs/channel/channel-request-response';
-import { ChannelRequestErrorType as FbsChannelRequestErrorType } from './fbs/channel/channel-request-error-type';
-import { ChannelNotification as FbsChannelNotification } from './fbs/channel/channel-notification';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
-import { ChannelSocketMessage as FbsChannelSocketMessage } from './fbs/channel/channel-socket-message';
-import { ChannelSocketMessageBody as FbsChannelSocketMessageBody } from './fbs/channel/channel-socket-message-body';
-import { ChannelSocketLog as FbsChannelSocketLog } from './fbs/channel/channel-socket-log';
-
-const IS_LITTLE_ENDIAN = os.endianness() === 'LE';
+import type {
+	ChannelNotification,
+	ChannelNotificationEvent,
+	ChannelRequestMethod,
+	ChannelResponses,
+} from './channelTypes';
 
 const logger = new Logger('Channel');
 
@@ -27,9 +21,26 @@ type Sent = {
 	close: () => void;
 };
 
-const MESSAGE_MAX_LEN = 8388608;
-// Without the size prefix.
-const PAYLOAD_MAX_LEN = MESSAGE_MAX_LEN - 4;
+/**
+ * Messages sent by the worker:
+ *
+ * - Response: `[id, data]`, or `[id, null, error kind, reason]` if the request
+ *   failed.
+ * - Notification: `[handler id, notification]`, followed by the size of its
+ *   payload if it has one.
+ * - Log: `[text]`.
+ */
+type WorkerMessage =
+	| [id: number, data: unknown]
+	| [id: number, data: null, errorKind: string, reason: string]
+	| [handlerId: string, notification: ChannelNotification, payloadSize?: number]
+	| [text: string];
+
+// Max length of the body and of the payload of a message.
+const MAX_LEN = 8388604;
+
+// The worker takes notifications for requests with this id.
+const NOTIFICATION_ID = 0;
 
 export class Channel extends EnhancedEventEmitter {
 	// Closed flag.
@@ -47,9 +58,6 @@ export class Channel extends EnhancedEventEmitter {
 	// Map of pending sent requests.
 	readonly #sents: Map<number, Sent> = new Map();
 
-	// flatbuffers builder.
-	#bufferBuilder: flatbuffers.Builder = new flatbuffers.Builder(1024);
-
 	constructor({
 		nativeWorker,
 		pid,
@@ -63,22 +71,6 @@ export class Channel extends EnhancedEventEmitter {
 
 		this.#nativeWorker = nativeWorker;
 		this.#pid = pid;
-	}
-
-	/**
-	 * flatbuffer builder.
-	 *
-	 * NOTE: It must be retrieved once per message, right before building
-	 * its body. Retrieving it again while building the same message silently
-	 * wipes what was built so far.
-	 * It's reset here so a new message always starts with a clean builder,
-	 * which also recovers it if a previous build threw in the middle of the
-	 * serialization (which would otherwise break every future message).
-	 */
-	get bufferBuilder(): flatbuffers.Builder {
-		this.#bufferBuilder.clear();
-
-		return this.#bufferBuilder;
 	}
 
 	close(): void {
@@ -98,101 +90,94 @@ export class Channel extends EnhancedEventEmitter {
 
 	/**
 	 * Processes messages (responses, notifications and logs) sent by the worker,
-	 * each one with its size prefix. Messages are never split. An empty message
-	 * stands for the next one in `responses`, which is a JSON array of
-	 * `[id, data]`.
+	 * which are a JSON array. `payloads` are those of the notifications that have
+	 * it, one after the other.
 	 */
-	receive(data: Buffer, responses: string | null): void {
-		const pendingResponses = (responses ? JSON.parse(responses) : []) as [
-			number,
-			unknown,
-		][];
-		let nextResponse = 0;
-		const dataView = new DataView(
-			data.buffer,
-			data.byteOffset,
-			data.byteLength
-		);
-		let msgStart = 0;
+	receive(messages: string, payloads: Buffer | null): void {
+		let payloadStart = 0;
 
-		// NOTE: The Channel may be closed while processing a message.
-		while (msgStart < data.byteLength && !this.#closed) {
-			const payloadStart = msgStart + 4;
-			const payloadEnd =
-				payloadStart + dataView.getUint32(msgStart, IS_LITTLE_ENDIAN);
-			const payload = data.subarray(payloadStart, payloadEnd);
-
-			msgStart = payloadEnd;
-
-			if (payload.byteLength === 0) {
-				const [id, responseData] = pendingResponses[nextResponse++]!;
-
-				this.processSuccess(id, responseData);
-
-				continue;
+		for (const message of JSON.parse(messages) as WorkerMessage[]) {
+			// NOTE: The Channel may be closed while processing a message.
+			if (this.#closed) {
+				return;
 			}
 
-			this.processMessage(payload);
+			if (message.length === 1) {
+				this.processLog(message[0]);
+			} else if (typeof message[0] === 'number') {
+				const [id, data, errorKind, reason] = message as [
+					number,
+					unknown,
+					string?,
+					string?,
+				];
+
+				if (errorKind === undefined) {
+					this.processSuccess(id, data);
+				} else {
+					this.processError(id, errorKind, reason!);
+				}
+			} else {
+				const [handlerId, notification, payloadSize] = message as [
+					string,
+					ChannelNotification,
+					number?,
+				];
+
+				if (payloadSize !== undefined) {
+					const payloadEnd = payloadStart + payloadSize;
+
+					// NOTE: Copy it so whatever the app keeps does not retain the others
+					// received with it.
+					notification.payload = Buffer.from(
+						payloads?.subarray(payloadStart, payloadEnd) ?? []
+					);
+					payloadStart = payloadEnd;
+				}
+
+				this.processNotification(handlerId, notification);
+			}
 		}
-	}
-
-	notify(
-		event: FbsChannelNotificationBody,
-		bodyOffset: number,
-		handlerId?: string
-	): void {
-		logger.debug(`notify() [event:${FbsChannelNotificationBody[event]}]`);
-
-		if (this.#closed) {
-			throw new WorkerClosedError(
-				`Channel closed, cannot send notification [event:${FbsChannelNotificationBody[event]}]`
-			);
-		}
-
-		const handlerIdOffset = this.#bufferBuilder.createString(handlerId ?? '');
-		const notificationOffset = FbsChannelNotification.createChannelNotification(
-			this.#bufferBuilder,
-			handlerIdOffset,
-			event,
-			bodyOffset
-		);
-		const messageOffset = FbsChannelSocketMessage.createChannelSocketMessage(
-			this.#bufferBuilder,
-			FbsChannelSocketMessageBody.ChannelNotification,
-			notificationOffset
-		);
-
-		this.#bufferBuilder.finish(messageOffset);
-
-		// NOTE: It points to the buffer of the builder, but it's copied when sent.
-		const message = this.#bufferBuilder.asUint8Array();
-
-		if (message.byteLength > PAYLOAD_MAX_LEN) {
-			logger.error(
-				`notify() | notification too big [event:${FbsChannelNotificationBody[event]}]`
-			);
-
-			return;
-		}
-
-		this.#nativeWorker.send(message);
 	}
 
 	/**
-	 * Sends a request. `T` is the type of its response, which is not checked: the
-	 * object with the data for those requests that get it as is, and the
-	 * FlatBuffers response for any other.
+	 * Sends a notification with the given data, which must be serializable to
+	 * JSON, and binary payload.
 	 */
-	async request<T = FbsChannelRequestResponse>(
-		method: FbsChannelRequestBody,
-		bodyOffset: number,
-		handlerId?: string
-	): Promise<T> {
-		logger.debug(`request() [method:${FbsChannelRequestBody[method]}]`);
+	notify(
+		event: ChannelNotificationEvent,
+		handlerId = '',
+		data?: object,
+		payload?: Uint8Array
+	): void {
+		logger.debug(`notify() [event:${event}]`);
 
 		if (this.#closed) {
 			throw new WorkerClosedError(
-				`Channel closed, cannot send request [method:${FbsChannelRequestBody[method]}]`
+				`Channel closed, cannot send notification [event:${event}]`
+			);
+		}
+
+		if (!this.send(NOTIFICATION_ID, handlerId, { event, data }, payload)) {
+			logger.error(`notify() | notification too big [event:${event}]`);
+		}
+	}
+
+	/**
+	 * Sends a request with the given data, which must be serializable to JSON, and
+	 * binary payload.
+	 */
+	async request<M extends ChannelRequestMethod>(
+		method: M,
+		handlerId = '',
+		data?: object,
+		payload?: Uint8Array
+	): Promise<ChannelResponses[M]> {
+		logger.debug(`request() [method:${method}]`);
+
+		if (this.#closed) {
+			throw new WorkerClosedError(
+				`Channel closed, cannot send request [method:${method}]`
 			);
 		}
 
@@ -203,43 +188,21 @@ export class Channel extends EnhancedEventEmitter {
 		}
 
 		const id = this.#nextId;
-		const handlerIdOffset = this.#bufferBuilder.createString(handlerId ?? '');
-		const requestOffset = FbsChannelRequest.createChannelRequest(
-			this.#bufferBuilder,
-			id,
-			handlerIdOffset,
-			method,
-			bodyOffset
-		);
-		const messageOffset = FbsChannelSocketMessage.createChannelSocketMessage(
-			this.#bufferBuilder,
-			FbsChannelSocketMessageBody.ChannelRequest,
-			requestOffset
-		);
 
-		this.#bufferBuilder.finish(messageOffset);
-
-		// NOTE: It points to the buffer of the builder, but it's copied when sent.
-		const message = this.#bufferBuilder.asUint8Array();
-
-		if (message.byteLength > PAYLOAD_MAX_LEN) {
-			throw new Error(
-				`request too big [method:${FbsChannelRequestBody[method]}]`
-			);
+		if (!this.send(id, handlerId, { method, data }, payload)) {
+			throw new Error(`request too big [method:${method}]`);
 		}
-
-		this.#nativeWorker.send(message);
 
 		return new Promise((pResolve, pReject) => {
 			const sent: Sent = {
 				id: id,
-				method: FbsChannelRequestBody[method],
+				method,
 				resolve: data2 => {
 					if (!this.#sents.delete(id)) {
 						return;
 					}
 
-					pResolve(data2 as T);
+					pResolve(data2 as ChannelResponses[M]);
 				},
 				reject: error => {
 					if (!this.#sents.delete(id)) {
@@ -251,7 +214,7 @@ export class Channel extends EnhancedEventEmitter {
 				close: () => {
 					pReject(
 						new WorkerClosedError(
-							`Channel closed, pending request aborted [method:${FbsChannelRequestBody[method]}, id:${id}]`
+							`Channel closed, pending request aborted [method:${method}, id:${id}]`
 						)
 					);
 				},
@@ -262,89 +225,56 @@ export class Channel extends EnhancedEventEmitter {
 		});
 	}
 
-	private processMessage(payload: Buffer): void {
-		// NOTE: Copy it so whatever is kept from the message does not retain the
-		// others received with it.
-		const buf = new flatbuffers.ByteBuffer(new Uint8Array(payload));
+	/**
+	 * Returns false if the message is too big, in which case it is not sent.
+	 */
+	private send(
+		id: number,
+		handlerId: string,
+		body: object,
+		payload?: Uint8Array
+	): boolean {
+		let json = JSON.stringify(body);
 
-		try {
-			const message =
-				FbsChannelSocketMessage.getRootAsChannelSocketMessage(buf);
-
-			switch (message.dataType()) {
-				case FbsChannelSocketMessageBody.ChannelRequestResponse: {
-					const response = new FbsChannelRequestResponse();
-
-					message.data(response);
-
-					this.processResponse(response);
-
-					break;
-				}
-
-				case FbsChannelSocketMessageBody.ChannelNotification: {
-					const notification = new FbsChannelNotification();
-
-					message.data(notification);
-
-					this.processNotification(notification);
-
-					break;
-				}
-
-				case FbsChannelSocketMessageBody.ChannelSocketLog: {
-					const log = new FbsChannelSocketLog();
-
-					message.data(log);
-
-					this.processLog(log);
-
-					break;
-				}
-
-				default: {
-					warn(
-						`worker[pid:${this.#pid}] unexpected data: ${payload.toString(
-							'utf8',
-							1
-						)}`
-					);
-				}
-			}
-		} catch (error) {
-			logger.error(`received invalid message from the worker: ${error}`);
+		// Lone surrogates are not valid in the JSON that the worker takes, so replace
+		// them as when encoding a string into UTF-8.
+		if (json.includes('\\ud')) {
+			json = JSON.stringify(body, (_key, value: unknown) =>
+				typeof value === 'string' ? Buffer.from(value).toString() : value
+			);
 		}
+
+		if (
+			json.length > MAX_LEN ||
+			(payload !== undefined && payload.byteLength > MAX_LEN)
+		) {
+			return false;
+		}
+
+		this.#nativeWorker.send(id, handlerId, json, payload);
+
+		return true;
 	}
 
-	private processResponse(response: FbsChannelRequestResponse): void {
-		const error = response.error();
-
-		if (!error) {
-			this.processSuccess(response.id(), response);
-
-			return;
-		}
-
-		const sent = this.getSent(response.id());
+	private processError(id: number, errorKind: string, reason: string): void {
+		const sent = this.getSent(id);
 
 		if (!sent) {
 			return;
 		}
 
-		const reason = error.reason()!;
-
 		logger.warn(
 			`request failed [method:${sent.method}, id:${sent.id}]: ${reason}`
 		);
 
-		switch (error.type()) {
-			case FbsChannelRequestErrorType.TYPE_ERROR: {
+		switch (errorKind) {
+			case 'Type': {
 				sent.reject(new TypeError(reason));
 
 				break;
 			}
 
-			case FbsChannelRequestErrorType.NOT_FOUND_ERROR: {
+			case 'NotFound': {
 				sent.reject(new NotFoundError(reason));
 
 				break;
@@ -380,19 +310,20 @@ export class Channel extends EnhancedEventEmitter {
 		return sent;
 	}
 
-	private processNotification(notification: FbsChannelNotification): void {
+	private processNotification(
+		handlerId: string,
+		notification: ChannelNotification
+	): void {
 		// Due to how Promises work, it may happen that we receive a response
 		// from the worker followed by a notification from the worker. If we
 		// emit the notification immediately it may reach its target **before**
 		// the response, destroying the ordered delivery. So we must wait a bit
 		// here.
 		// See https://github.com/versatica/mediasoup/issues/510
-		setImmediate(() => this.emit(notification.handlerId()!, notification));
+		setImmediate(() => this.emit(handlerId, notification));
 	}
 
-	private processLog(log: FbsChannelSocketLog): void {
-		const logData = log.data()!;
-
+	private processLog(logData: string): void {
 		switch (logData[0]) {
 			// 'D' (a debug log).
 			case 'D': {

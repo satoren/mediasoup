@@ -4,18 +4,17 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{BufferMessagesGuard, Channel, SubscriptionTarget};
-use crate::fbs_conversions;
-use crate::ortc;
+use crate::channel::{expect_response, BufferMessagesGuard, Channel, SubscriptionTarget};
 use crate::router::{Router, WeakRouter};
 use crate::webrtc_server::{WeakWebRtcServer, WebRtcServer};
 use crate::worker_manager::WorkerManager;
+use crate::{ortc, protocol_conversions};
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use futures_lite::FutureExt;
 use hash_hasher::HashedMap;
 use log::{debug, warn};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, CreateRouterError, CreateWebRtcServerError, ExitError, RequestError, RouterId,
     RouterOptions, WebRtcServerId, WebRtcServerOptions, WorkerDump, WorkerId, WorkerSettings,
@@ -239,8 +238,8 @@ impl Inner {
         let _handler = self.channel.subscribe_to_notifications(
             SubscriptionTarget::String(std::process::id().to_string()),
             move |notification| {
-                let result = match notification.body() {
-                    Ok(fbs::channel::ChannelNotificationBodyRef::WorkerRunning(_)) => {
+                let result = match notification {
+                    WorkerNotification::WorkerRunning => {
                         debug!("worker thread running [id:{}]", id);
                         Ok(())
                     }
@@ -269,9 +268,7 @@ impl Inner {
         let already_closed = self.closed.swap(true, Ordering::SeqCst);
 
         if !already_closed {
-            let _ = self
-                .channel
-                .notify(fbs::WorkerCloseNotification::builder(), "");
+            let _ = self.channel.notify(OwnerNotification::WorkerClose, "");
 
             self.handlers.routers_close.call_simple();
             self.handlers.webrtc_servers_close.call_simple();
@@ -335,10 +332,10 @@ impl Worker {
         let response = self
             .inner
             .channel
-            .request(fbs::WorkerDumpRequest::builder(), "")
+            .request(RequestBody::WorkerDump, "")
             .await?;
 
-        Ok(*response.into_data())
+        Ok(*expect_response!(response, ResponseData::WorkerDump(dump) => dump))
     }
 
     /// Updates the worker settings in runtime. Just a subset of the worker settings can be updated.
@@ -351,14 +348,17 @@ impl Worker {
         self.inner
             .channel
             .request(
-                fbs::WorkerUpdateSettingsRequest::builder()
-                    .log_level(data.log_level.map(|log_level| log_level.as_str()))
-                    .log_tags(data.log_tags.as_ref().map(|log_tags| {
+                RequestBody::WorkerUpdateSettings(WorkerUpdateSettingsRequest {
+                    log_level: data
+                        .log_level
+                        .map(|log_level| log_level.as_str().to_owned()),
+                    log_tags: data.log_tags.map(|log_tags| {
                         log_tags
                             .iter()
-                            .map(|log_tag| log_tag.as_str())
-                            .collect::<Vec<_>>()
-                    })),
+                            .map(|log_tag| log_tag.as_str().to_owned())
+                            .collect()
+                    }),
+                }),
                 "",
             )
             .await?;
@@ -391,7 +391,9 @@ impl Worker {
         self.inner
             .channel
             .request(
-                fbs::WorkerCreateRouterRequest::builder().router_id(router_id.to_string()),
+                RequestBody::WorkerCreateRouter(RouterIdRequest {
+                    router_id: router_id.to_string(),
+                }),
                 "",
             )
             .await
@@ -453,12 +455,13 @@ impl Worker {
         self.inner
             .channel
             .request(
-                fbs::WorkerCreateWebRtcServerRequest::builder()
-                    .web_rtc_server_id(webrtc_server_id.to_string())
-                    .listen_infos(fbs_conversions::vector_to_fbs(
-                        listen_infos.iter(),
-                        fbs_conversions::transport_listen_info_to_fbs,
-                    )),
+                RequestBody::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
+                    web_rtc_server_id: webrtc_server_id.to_string(),
+                    listen_infos: listen_infos
+                        .iter()
+                        .map(protocol_conversions::listen_info)
+                        .collect(),
+                }),
                 "",
             )
             .await
