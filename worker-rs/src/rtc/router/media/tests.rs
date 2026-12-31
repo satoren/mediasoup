@@ -15,6 +15,7 @@ use crate::rtc::keys::RouterKey;
 use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtp::packet::Extension;
 use crate::rtc::rtp::parameters::tests::{codec, integer_parameter, rtx_codec};
+use crate::rtc::rtp::red::tests::red;
 use crate::shared::Shared;
 use planus::ReadAsRoot;
 use std::fs::File;
@@ -27,6 +28,8 @@ const PAYLOAD_TYPE: u8 = 100;
 const RTX_PAYLOAD_TYPE: u8 = 101;
 const MAPPED_PAYLOAD_TYPE: u8 = 110;
 const MAPPED_RTX_PAYLOAD_TYPE: u8 = 111;
+const RED_PAYLOAD_TYPE: u8 = 63;
+const MAPPED_RED_PAYLOAD_TYPE: u8 = 112;
 const SSRC: u32 = 1000;
 const RTX_SSRC: u32 = 1001;
 const MAPPED_SSRC: u32 = 5000;
@@ -1117,6 +1120,169 @@ fn unsupported_payload_types_are_not_sent() {
     tester.consume(consume_request("audio/opus", 1));
     tester.receive(&packet(SSRC, 1, &[0xFF; 4]));
     tester.verify_sent(None, 0);
+}
+
+/// Producer of Opus and RED, being the latter the preferred one.
+fn red_produce_request() -> fbs::TransportProduceRequest {
+    let mut request = produce_request("audio/opus", encodings(1));
+
+    request
+        .rtp_parameters
+        .codecs
+        .insert(0, codec("audio/red", RED_PAYLOAD_TYPE));
+    request
+        .rtp_mapping
+        .codecs
+        .push(fbs::ProducerRtpCodecMapping {
+            payload_type: RED_PAYLOAD_TYPE,
+            mapped_payload_type: MAPPED_RED_PAYLOAD_TYPE,
+        });
+    request
+}
+
+fn red_packet(seq: u16, blocks: &[(u8, &[u8])]) -> Packet {
+    with_payload_type(packet(SSRC, seq, &red(blocks)), RED_PAYLOAD_TYPE)
+}
+
+/// Payload types and payloads of the packets sent since the last call.
+fn sent_payloads(tester: &mut Tester) -> Vec<(u8, Vec<u8>)> {
+    tester
+        .take()
+        .packets
+        .iter()
+        .map(|packet| (packet.payload_type(), packet.payload().to_vec()))
+        .collect()
+}
+
+#[test]
+fn red_is_sent_to_consumers_that_support_it() {
+    let mut tester = Tester::new();
+    let mut request = consume_request("audio/opus", 1);
+
+    request
+        .rtp_parameters
+        .codecs
+        .insert(0, codec("audio/red", MAPPED_RED_PAYLOAD_TYPE));
+    tester.produce(red_produce_request());
+    tester.consume(request);
+    tester.take();
+
+    // NOTE: The stream is created by a RED packet.
+    tester.receive(&red_packet(
+        1,
+        &[(PAYLOAD_TYPE, &[1; 300]), (PAYLOAD_TYPE, &[2; 4])],
+    ));
+    // The sender does not use RED if the packet would be too big.
+    tester.receive(&packet(SSRC, 2, &[3; 4]));
+    assert_eq!(
+        sent_payloads(&mut tester),
+        [
+            (
+                MAPPED_RED_PAYLOAD_TYPE,
+                red(&[
+                    (MAPPED_PAYLOAD_TYPE, &[1; 300]),
+                    (MAPPED_PAYLOAD_TYPE, &[2; 4])
+                ])
+            ),
+            (MAPPED_PAYLOAD_TYPE, vec![3; 4]),
+        ]
+    );
+}
+
+#[test]
+fn red_is_removed_for_consumers_that_do_not_support_it() {
+    let mut tester = Tester::new();
+
+    tester.produce(red_produce_request());
+    tester.consume(consume_request("audio/opus", 1));
+    tester.take();
+
+    tester.receive(&red_packet(
+        1,
+        &[(PAYLOAD_TYPE, &[1; 300]), (PAYLOAD_TYPE, &[2; 4])],
+    ));
+    tester.receive(&packet(SSRC, 2, &[3; 4]));
+
+    let sent = tester.take().packets;
+
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1].sequence_number(),
+        sent[0].sequence_number().wrapping_add(1)
+    );
+
+    for (packet, payload) in sent.iter().zip([[2; 4], [3; 4]]) {
+        assert_eq!(packet.payload_type(), MAPPED_PAYLOAD_TYPE);
+        assert_eq!(packet.payload(), payload);
+        assert_eq!(packet.timestamp(), 90_000);
+    }
+
+    // The retransmitted packet is the one that was sent.
+    tester.receive_rtcp(
+        "recv",
+        rtcp::Nack {
+            sender_ssrc: 0,
+            media_ssrc: CONSUMER_SSRC,
+            items: vec![rtcp::NackItem {
+                packet_id: sent[0].sequence_number(),
+                lost_packet_bitmask: 0,
+            }],
+        },
+    );
+
+    let mut retransmitted = tester.take().packets.remove(0);
+
+    assert!(retransmitted.rtx_decode(MAPPED_PAYLOAD_TYPE, CONSUMER_SSRC));
+    assert_eq!(retransmitted.data(), sent[0].data());
+}
+
+#[test]
+fn dtx_in_red_is_ignored_if_requested() {
+    for (ignore_dtx, num_sent) in [(false, 2), (true, 1)] {
+        let mut tester = Tester::new();
+
+        tester.produce(red_produce_request());
+        tester.consume(fbs::TransportConsumeRequest {
+            ignore_dtx,
+            ..consume_request("audio/opus", 1)
+        });
+        tester.receive(&red_packet(
+            1,
+            &[(PAYLOAD_TYPE, &[0; 4]), (PAYLOAD_TYPE, &[0])],
+        ));
+        tester.receive(&red_packet(
+            2,
+            &[(PAYLOAD_TYPE, &[0]), (PAYLOAD_TYPE, &[0; 4])],
+        ));
+        tester.verify_sent(None, num_sent);
+    }
+}
+
+#[test]
+fn wrong_red_packets_are_discarded() {
+    let mut tester = Tester::new();
+
+    tester.produce(red_produce_request());
+    tester.consume(consume_request("audio/opus", 1));
+    tester.take();
+
+    // Not valid, with a payload type that has no mapping and RED within RED.
+    tester.receive(&with_payload_type(
+        packet(SSRC, 1, &[0x80 | PAYLOAD_TYPE, 0, 9, 0]),
+        RED_PAYLOAD_TYPE,
+    ));
+    tester.receive(&red_packet(2, &[(99, &[1]), (PAYLOAD_TYPE, &[2; 4])]));
+    tester.receive(&red_packet(3, &[(RED_PAYLOAD_TYPE, &[1; 4])]));
+    tester.verify_sent(None, 0);
+
+    // It just has padding, so it leaves no gap.
+    tester.receive(&packet(SSRC, 4, &[2; 4]));
+
+    let last = tester.verify_sent(None, 1);
+
+    tester.receive(&with_payload_type(packet(SSRC, 5, &[]), RED_PAYLOAD_TYPE));
+    tester.receive(&red_packet(6, &[(PAYLOAD_TYPE, &[2; 4])]));
+    tester.verify_sent(last, 1);
 }
 
 /// NOTE: The Producer discards duplicated packets, so the Consumer is given them here.

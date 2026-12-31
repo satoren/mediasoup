@@ -8,6 +8,7 @@ mod multiopus;
 mod pipe_transport;
 mod plain_transport;
 mod producer;
+mod red;
 mod router;
 mod smoke;
 mod test_utils;

@@ -296,6 +296,12 @@ pub enum RtpCapabilitiesError {
     /// Duplicated preferred payload type.
     #[error("Duplicated preferred payload type {0}")]
     DuplicatedPreferredPayloadType(u8),
+    /// There is no media codec with the clock rate and channels of a RED codec.
+    #[error("Missing media codec for RED codec PT {preferred_payload_type}")]
+    MissingMediaCodecForRed {
+        /// Preferred payload type.
+        preferred_payload_type: u8,
+    },
 }
 
 /// Error caused by invalid or unsupported RTP parameters given.
@@ -318,6 +324,12 @@ pub enum RtpParametersMappingError {
     /// Missing media codec found for RTX PT.
     #[error("Missing media codec found for RTX PT {payload_type}")]
     MissingMediaCodecForRtx {
+        /// Payload type.
+        payload_type: u8,
+    },
+    /// Missing media codec found for RED PT.
+    #[error("Missing media codec found for RED PT {payload_type}")]
+    MissingMediaCodecForRed {
         /// Payload type.
         payload_type: u8,
     },
