@@ -39,7 +39,7 @@ cd worker-rs/fuzz
 cargo +nightly fuzz run router
 ```
 
-There are benchmarks of the forwarding of RTP packets, which go through real sockets, and of their encryption. Run them with the same optimizations that `npm run worker:build` uses:
+There are benchmarks of the forwarding of RTP packets, which go through real sockets, of their encryption, and of the DTLS 1.3 handshake with and without the post-quantum key exchange. Run them with the same optimizations that `npm run worker:build` uses:
 
 ```bash
 CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \

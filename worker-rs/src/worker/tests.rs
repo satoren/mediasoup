@@ -63,6 +63,10 @@ struct Tester {
 impl Tester {
     /// It has a Router called 'router'.
     fn new() -> Self {
+        Self::with_dtls_context(DtlsContext::generate().unwrap())
+    }
+
+    fn with_dtls_context(dtls_context: DtlsContext) -> Self {
         let poll = Poll::new().unwrap();
         let received = Rc::new(RefCell::new(Vec::new()));
         let channel = Rc::new(ChannelSocket::new({
@@ -89,7 +93,7 @@ impl Tester {
             worker: Worker::new(Rc::new(Shared::new(
                 channel,
                 poll.registry().try_clone().unwrap(),
-                DtlsContext::generate().unwrap(),
+                dtls_context,
             ))),
             poll,
             received,
