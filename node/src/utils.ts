@@ -1,4 +1,4 @@
-import { randomUUID, randomBytes, randomInt } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import type { ScalabilityMode } from './rtpTypes';
 
 const ScalabilityModeRegex = new RegExp(
@@ -34,13 +34,6 @@ export function generateUUIDv4(): string {
  */
 export function generateCname(): string {
 	return randomBytes(12).toString('base64');
-}
-
-/**
- * Generates a random positive integer.
- */
-export function generateSsrc(): number {
-	return randomInt(100_000_000, 999_999_999);
 }
 
 /**

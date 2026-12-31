@@ -58,15 +58,12 @@ pub mod data_consumer;
 pub mod data_producer;
 pub mod direct_transport;
 mod fbs_conversions;
-#[doc(hidden)]
-pub mod ortc;
 pub mod pipe_transport;
 pub mod plain_transport;
 pub mod prelude;
 pub mod producer;
 pub mod router;
 pub mod rtp_observer;
-pub mod supported_rtp_capabilities;
 pub mod transport;
 mod utils;
 pub mod webrtc_server;
@@ -74,4 +71,5 @@ pub mod webrtc_transport;
 pub mod worker;
 pub mod worker_manager;
 
-pub use utils::parse_scalability_mode;
+pub use mediasoup_worker::supported_rtp_capabilities;
+pub use mediasoup_worker::types::parse_scalability_mode;

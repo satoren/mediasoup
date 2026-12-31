@@ -120,7 +120,7 @@ pub enum RtpHeaderExtensionUriParseError {
 /// Provides information on RTCP feedback messages for a specific codec. Those messages can be
 /// transport layer feedback messages or codec-specific feedback messages. The list of RTCP
 /// feedbacks supported by mediasoup is defined in the `supported_rtp_capabilities.rs` file.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum RtcpFeedback {
     /// NACK.
     Nack,
@@ -132,8 +132,13 @@ pub enum RtcpFeedback {
     GoogRemb,
     /// transport-cc.
     TransportCc,
-    #[doc(hidden)]
-    Unsupported,
+    /// Any other one, which mediasoup just announces as it was given.
+    Unsupported {
+        /// RTCP feedback type.
+        type_: String,
+        /// RTCP feedback parameter. Empty if there is none.
+        parameter: String,
+    },
 }
 
 impl Serialize for RtcpFeedback {
@@ -198,7 +203,10 @@ impl<'de> Deserialize<'de> for RtcpFeedback {
 
                 Ok(
                     RtcpFeedback::from_type_parameter(r#type.as_ref(), parameter.as_ref())
-                        .unwrap_or(RtcpFeedback::Unsupported),
+                        .unwrap_or_else(|_| RtcpFeedback::Unsupported {
+                            type_: r#type.into_owned(),
+                            parameter: parameter.into_owned(),
+                        }),
                 )
             }
         }
@@ -220,20 +228,19 @@ impl RtcpFeedback {
             ("ccm", "fir") => Ok(RtcpFeedback::CcmFir),
             ("goog-remb", "") => Ok(RtcpFeedback::GoogRemb),
             ("transport-cc", "") => Ok(RtcpFeedback::TransportCc),
-            ("unknown", "") => Ok(RtcpFeedback::Unsupported),
             _ => Err(RtcpFeedbackFromTypeParameterError::Unsupported),
         }
     }
 
     /// RTCP feedback type and parameter.
-    pub fn as_type_parameter(&self) -> (&'static str, &'static str) {
+    pub fn as_type_parameter(&self) -> (&str, &str) {
         match self {
             RtcpFeedback::Nack => ("nack", ""),
             RtcpFeedback::NackPli => ("nack", "pli"),
             RtcpFeedback::CcmFir => ("ccm", "fir"),
             RtcpFeedback::GoogRemb => ("goog-remb", ""),
             RtcpFeedback::TransportCc => ("transport-cc", ""),
-            RtcpFeedback::Unsupported => ("unknown", ""),
+            RtcpFeedback::Unsupported { type_, parameter } => (type_, parameter),
         }
     }
 }
@@ -805,6 +812,63 @@ pub struct ScalabilityMode {
     pub ksvc: bool,
 }
 
+impl Default for ScalabilityMode {
+    fn default() -> Self {
+        Self {
+            spatial_layers: 1,
+            temporal_layers: 1,
+            ksvc: false,
+        }
+    }
+}
+
+impl FromStr for ScalabilityMode {
+    type Err = ParseScalabilityModeError;
+
+    /// The format is "L" or "S", the number of spatial layers, "T", the number of temporal layers
+    /// and an optional "_KEY" suffix. Anything after that is ignored.
+    fn from_str(mode: &str) -> Result<Self, Self::Err> {
+        // One or two digits, being the first one not 0.
+        fn take_layers(input: &str) -> Option<(u8, &str)> {
+            let len = input.bytes().take(2).take_while(u8::is_ascii_digit).count();
+            let (digits, rest) = input.split_at(len);
+
+            if digits.starts_with('0') {
+                return None;
+            }
+
+            Some((digits.parse().ok()?, rest))
+        }
+
+        fn parse(mode: &str) -> Option<ScalabilityMode> {
+            let (spatial_layers, rest) = take_layers(mode.strip_prefix(['L', 'S'])?)?;
+            let (temporal_layers, rest) = take_layers(rest.strip_prefix('T')?)?;
+
+            Some(ScalabilityMode {
+                spatial_layers,
+                temporal_layers,
+                ksvc: rest.starts_with("_KEY"),
+            })
+        }
+
+        parse(mode).ok_or_else(|| ParseScalabilityModeError(mode.to_owned()))
+    }
+}
+
+/// Error that caused [`ScalabilityMode`] parsing error.
+#[derive(Debug, Error, Eq, PartialEq)]
+#[error("invalid scalabilityMode '{0}'")]
+pub struct ParseScalabilityModeError(String);
+
+/// Parse the given scalability mode (e.g. `L1T3`) into its number of spatial and temporal layers.
+/// If not given or invalid, it returns one spatial and one temporal layer.
+#[must_use]
+pub fn parse_scalability_mode(scalability_mode: Option<&str>) -> ScalabilityMode {
+    scalability_mode
+        .and_then(|mode| mode.parse().ok())
+        .unwrap_or_default()
+}
+
 /// Defines a RTP header extension within the RTP parameters. The list of RTP header extensions
 /// supported by mediasoup is defined in the `supported_rtp_capabilities.rs` file.
 ///
@@ -820,10 +884,7 @@ pub struct RtpHeaderExtensionParameters {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encrypt: Option<bool>,
     /// Configuration parameters for the header extension.
-    #[serde(
-        default,
-        skip_serializing_if = "RtpCodecParametersParameters::is_empty"
-    )]
+    #[serde(default)]
     pub parameters: RtpCodecParametersParameters,
 }
 
@@ -934,7 +995,7 @@ pub struct RtpExtensionMapping {
     pub mediasoup_packet_id: Option<u8>,
 }
 
-#[derive(Debug, Default, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[derive(Debug, Default, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMappingCodec {
@@ -942,7 +1003,7 @@ pub struct RtpCodecsEncodingsMappingCodec {
     pub mapped_payload_type: u8,
 }
 
-#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMappingEncoding {
@@ -953,7 +1014,7 @@ pub struct RtpCodecsEncodingsMappingEncoding {
     pub mapped_ssrc: u32,
 }
 
-#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMapping {
@@ -1355,4 +1416,102 @@ pub struct RtpStreamParams {
     pub spatial_layers: u8,
     /// Number of temporal layers.
     pub temporal_layers: u8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_scalability_mode_succeeds() {
+        assert_eq!(
+            parse_scalability_mode(Some("L1T3")),
+            ScalabilityMode {
+                spatial_layers: 1,
+                temporal_layers: 3,
+                ksvc: false,
+            }
+        );
+
+        assert_eq!(
+            parse_scalability_mode(Some("L3T2_KEY")),
+            ScalabilityMode {
+                spatial_layers: 3,
+                temporal_layers: 2,
+                ksvc: true,
+            }
+        );
+
+        assert_eq!(
+            parse_scalability_mode(Some("S2T3")),
+            ScalabilityMode {
+                spatial_layers: 2,
+                temporal_layers: 3,
+                ksvc: false,
+            }
+        );
+
+        assert_eq!(
+            parse_scalability_mode(Some("foo")),
+            ScalabilityMode {
+                spatial_layers: 1,
+                temporal_layers: 1,
+                ksvc: false,
+            }
+        );
+
+        assert_eq!(
+            parse_scalability_mode(None),
+            ScalabilityMode {
+                spatial_layers: 1,
+                temporal_layers: 1,
+                ksvc: false,
+            }
+        );
+
+        assert_eq!(
+            parse_scalability_mode(Some("S0T3")),
+            ScalabilityMode {
+                spatial_layers: 1,
+                temporal_layers: 1,
+                ksvc: false,
+            }
+        );
+
+        assert_eq!(
+            parse_scalability_mode(Some("S1T0")),
+            ScalabilityMode {
+                spatial_layers: 1,
+                temporal_layers: 1,
+                ksvc: false,
+            }
+        );
+
+        assert_eq!(
+            parse_scalability_mode(Some("L20T3")),
+            ScalabilityMode {
+                spatial_layers: 20,
+                temporal_layers: 3,
+                ksvc: false,
+            }
+        );
+
+        assert_eq!(
+            parse_scalability_mode(Some("S200T3")),
+            ScalabilityMode {
+                spatial_layers: 1,
+                temporal_layers: 1,
+                ksvc: false,
+            }
+        );
+
+        assert_eq!(
+            parse_scalability_mode(Some("L4T7_KEY_SHIFT")),
+            ScalabilityMode {
+                spatial_layers: 4,
+                temporal_layers: 7,
+                ksvc: true,
+            }
+        );
+    }
 }

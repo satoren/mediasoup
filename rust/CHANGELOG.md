@@ -15,6 +15,8 @@
   - Acknowledge data channels opened in-band (`negotiated: false`), and do not forward the messages of their establishment to DataConsumers.
   - Accept RTX packets if the Producer has a single encoding and its `rtx.ssrc` is not given. Before, they were silently discarded.
 - **Breaking change:** `ExitError` just has `Settings` and `Failure`, both with a `reason`, and `Unexpected` (which is also the one of a panic). Workers do not terminate with a status code.
+- **Breaking change:** `RtcpFeedback` is not `Copy`, since it keeps the feedback that mediasoup does not know. Before, it was announced to the endpoints as `unknown`.
+- Match a H264 `profile-level-id` that was parsed as a number. Before, it was taken as if it was missing.
 
 ### 1.0.0
 

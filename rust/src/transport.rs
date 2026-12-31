@@ -12,15 +12,16 @@ use crate::channel::Channel;
 use crate::consumer::Consumer;
 use crate::data_consumer::DataConsumer;
 use crate::data_producer::DataProducer;
+use crate::fbs_conversions;
 use crate::producer::Producer;
 use crate::router::Router;
 use crate::utils::generate_cname;
-use crate::{fbs_conversions, ortc};
 use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::HandlerId;
 use log::warn;
 use mediasoup_worker::fbs;
+use mediasoup_worker::ortc;
 use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerId, ConsumerOptions, ConsumerType,
     DataConsumerId, DataConsumerOptions, DataConsumerType, DataProducerId, DataProducerOptions,

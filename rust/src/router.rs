@@ -17,7 +17,6 @@ use crate::data_consumer::DataConsumer;
 use crate::data_producer::{DataProducer, NonClosingDataProducer, WeakDataProducer};
 use crate::direct_transport::DirectTransport;
 use crate::fbs_conversions;
-use crate::ortc;
 use crate::pipe_transport::{PipeTransport, WeakPipeTransport};
 use crate::plain_transport::PlainTransport;
 use crate::producer::{PipedProducer, Producer, WeakProducer};
@@ -31,6 +30,7 @@ use futures_lite::future;
 use hash_hasher::HashedMap;
 use log::{debug, error};
 use mediasoup_worker::fbs;
+use mediasoup_worker::ortc;
 use mediasoup_worker::types::{
     ActiveSpeakerObserverOptions, AppData, AudioLevelObserverOptions, DataConsumerOptions,
     DataProducerId, DataProducerOptions, DirectTransportOptions, PipeConsumerOptions,

@@ -1,5 +1,5 @@
 use super::*;
-use mediasoup_worker::types::{RtpHeaderExtension, RtpHeaderExtensionDirection};
+use crate::types::{RtpHeaderExtension, RtpHeaderExtensionDirection};
 
 #[test]
 fn generate_router_rtp_capabilities_succeeds() {
@@ -369,7 +369,10 @@ fn get_producer_rtp_parameters_mapping_get_consumable_rtp_parameters_get_consume
                 rtcp_feedback: vec![
                     RtcpFeedback::Nack,
                     RtcpFeedback::NackPli,
-                    RtcpFeedback::Unsupported,
+                    RtcpFeedback::Unsupported {
+                        type_: "foo".to_owned(),
+                        parameter: "FOO".to_owned(),
+                    },
                 ],
             },
             RtpCodecCapability::Video {
@@ -414,7 +417,10 @@ fn get_producer_rtp_parameters_mapping_get_consumable_rtp_parameters_get_consume
                 rtcp_feedback: vec![
                     RtcpFeedback::Nack,
                     RtcpFeedback::NackPli,
-                    RtcpFeedback::Unsupported,
+                    RtcpFeedback::Unsupported {
+                        type_: "foo".to_owned(),
+                        parameter: "FOO".to_owned()
+                    },
                 ],
             },
             RtpCodecParameters::Video {
@@ -601,6 +607,59 @@ fn get_producer_rtp_parameters_mapping_writes_the_selected_h264_profile_level_id
 }
 
 #[test]
+fn get_producer_rtp_parameters_mapping_with_a_h264_profile_level_id_parsed_as_a_number_succeeds() {
+    let router_rtp_capabilities =
+        generate_router_rtp_capabilities(vec![RouterRtpCodecCapability::Video {
+            mime_type: MimeTypeVideo::H264,
+            preferred_payload_type: None,
+            clock_rate: NonZeroU32::new(90000).unwrap(),
+            parameters: RtpCodecParametersParameters::from([
+                ("packetization-mode", 1_u32.into()),
+                ("profile-level-id", "640032".into()),
+            ]),
+            rtcp_feedback: vec![],
+        }])
+        .expect("Failed to generate router RTP capabilities");
+
+    let mut rtp_parameters = RtpParameters {
+        codecs: vec![RtpCodecParameters::Video {
+            mime_type: MimeTypeVideo::H264,
+            payload_type: 111,
+            clock_rate: NonZeroU32::new(90000).unwrap(),
+            parameters: RtpCodecParametersParameters::from([
+                ("packetization-mode", 1_u32.into()),
+                ("profile-level-id", 640032_u32.into()),
+            ]),
+            rtcp_feedback: vec![],
+        }],
+        encodings: vec![RtpEncodingParameters {
+            ssrc: Some(11111111),
+            ..RtpEncodingParameters::default()
+        }],
+        ..RtpParameters::default()
+    };
+
+    let rtp_mapping =
+        get_producer_rtp_parameters_mapping(&mut rtp_parameters, &router_rtp_capabilities)
+            .expect("Failed to get producer RTP parameters mapping");
+
+    assert_eq!(
+        rtp_mapping.codecs,
+        vec![RtpCodecsEncodingsMappingCodec {
+            payload_type: 111,
+            mapped_payload_type: 100,
+        }]
+    );
+    assert_eq!(
+        rtp_parameters.codecs[0].parameters(),
+        &RtpCodecParametersParameters::from([
+            ("packetization-mode", 1_u32.into()),
+            ("profile-level-id", "640032".into()),
+        ])
+    );
+}
+
+#[test]
 fn get_producer_rtp_parameters_mapping_with_incompatible_params_fails() {
     let media_codecs = vec![
         RouterRtpCodecCapability::Audio {
@@ -633,7 +692,13 @@ fn get_producer_rtp_parameters_mapping_with_incompatible_params_fails() {
             payload_type: 120,
             clock_rate: NonZeroU32::new(90000).unwrap(),
             parameters: RtpCodecParametersParameters::default(),
-            rtcp_feedback: vec![RtcpFeedback::Nack, RtcpFeedback::Unsupported],
+            rtcp_feedback: vec![
+                RtcpFeedback::Nack,
+                RtcpFeedback::Unsupported {
+                    type_: "nack".to_owned(),
+                    parameter: "fir".to_owned(),
+                },
+            ],
         }],
         header_extensions: vec![],
         encodings: vec![RtpEncodingParameters {

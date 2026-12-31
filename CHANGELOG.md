@@ -25,6 +25,10 @@
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.
 - Worker: Reduce system calls by sending and receiving many UDP datagrams at once (`sendmmsg()` and `recvmmsg()`, just in Linux), writing TCP packets together, and not waking up the event loop every time that something is sent.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
+- `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
+  - **Breaking change:** `mediasoup.getSupportedRtpCapabilities()` and `mediasoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.
+  - Codec parameters in RTP capabilities and RTP parameters are sorted by name.
+  - Match a H264 `profile-level-id` that was parsed as a number.
 
 ### 3.40.0
 

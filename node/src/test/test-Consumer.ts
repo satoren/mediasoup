@@ -1002,7 +1002,7 @@ test('consumer.getStats() succeeds', async () => {
 			mimeType: 'audio/opus',
 			clockRate: 48000,
 			channels: 2,
-			sdpFmtpLine: 'useinbandfec=1;usedtx=1;foo=222.222;bar=333;baz=',
+			sdpFmtpLine: 'bar=333;baz=;foo=222.222;usedtx=1;useinbandfec=1',
 		},
 	]);
 

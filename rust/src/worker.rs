@@ -6,7 +6,6 @@ mod tests;
 
 use crate::channel::{BufferMessagesGuard, Channel, SubscriptionTarget};
 use crate::fbs_conversions;
-use crate::ortc;
 use crate::router::{Router, WeakRouter};
 use crate::webrtc_server::{WeakWebRtcServer, WebRtcServer};
 use crate::worker_manager::WorkerManager;
@@ -16,6 +15,7 @@ use futures_lite::{future, FutureExt};
 use hash_hasher::HashedMap;
 use log::{debug, warn};
 use mediasoup_worker::fbs;
+use mediasoup_worker::ortc;
 use mediasoup_worker::types::{
     AppData, CreateRouterError, CreateWebRtcServerError, ExitError, RequestError, RouterId,
     RouterOptions, WebRtcServerId, WebRtcServerOptions, WorkerDump, WorkerId, WorkerSettings,

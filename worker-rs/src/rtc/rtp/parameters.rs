@@ -339,6 +339,7 @@ impl RtpEncodingParameters {
     }
 }
 
+/// Scalability mode along with the name that was given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScalabilityMode {
     name: String,
@@ -367,35 +368,20 @@ impl Default for ScalabilityMode {
 impl FromStr for ScalabilityMode {
     type Err = Error;
 
-    /// The format is "L" or "S", the number of spatial layers, "T", the number of temporal layers
-    /// and an optional "_KEY" suffix. Anything after that is ignored.
-    fn from_str(mode: &str) -> Result<Self> {
-        // One or two digits, being the first one not 0.
-        fn take_layers(input: &str) -> Option<(u8, &str)> {
-            let len = input.bytes().take(2).take_while(u8::is_ascii_digit).count();
-            let (digits, rest) = input.split_at(len);
+    fn from_str(name: &str) -> Result<Self> {
+        let types::ScalabilityMode {
+            spatial_layers,
+            temporal_layers,
+            ksvc,
+        } = name
+            .parse()
+            .map_err(|error| ms_new_type_error!("RtpEncodingParameters", "{error}"))?;
 
-            if digits.starts_with('0') {
-                return None;
-            }
-
-            Some((digits.parse().ok()?, rest))
-        }
-
-        fn parse(mode: &str) -> Option<ScalabilityMode> {
-            let (spatial_layers, rest) = take_layers(mode.strip_prefix(['L', 'S'])?)?;
-            let (temporal_layers, rest) = take_layers(rest.strip_prefix('T')?)?;
-
-            Some(ScalabilityMode {
-                name: mode.to_owned(),
-                spatial_layers,
-                temporal_layers,
-                ksvc: rest.starts_with("_KEY"),
-            })
-        }
-
-        parse(mode).ok_or_else(|| {
-            ms_new_type_error!("RtpEncodingParameters", "invalid scalabilityMode '{mode}'")
+        Ok(Self {
+            name: name.to_owned(),
+            spatial_layers,
+            temporal_layers,
+            ksvc,
         })
     }
 }

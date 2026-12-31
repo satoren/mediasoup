@@ -1,4 +1,3 @@
-import * as h264 from 'h264-profile-level-id';
 import type {
 	MediaKind,
 	RtcpFeedback,
@@ -13,9 +12,10 @@ import type {
 	RtpCapabilities,
 	RouterRtpCapabilities,
 } from './rtpTypes';
-import { supportedRtpCapabilities } from './supportedRtpCapabilities';
 import type { SctpStreamParameters } from './sctpTypes';
 import { UnsupportedError } from './errors';
+import { getNativeOrtc } from './nativeWorker';
+import type { NativeOrtc } from './nativeWorker';
 import * as utils from './utils';
 
 export type RtpCodecsEncodingsMapping = {
@@ -30,11 +30,46 @@ export type RtpCodecsEncodingsMapping = {
 	}[];
 };
 
-const DynamicPayloadTypes = [
-	100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114,
-	115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 96, 97, 98,
-	99,
-];
+/**
+ * NOTE: What matches RTP capabilities and generates RTP parameters is in the
+ * worker (`worker-rs/src/ortc.rs`), which the Rust library also uses. This file
+ * validates what the application gives, whose types are not guaranteed, and
+ * fills it with the default values.
+ */
+function callNative<T>(call: (nativeOrtc: NativeOrtc) => T): T {
+	const nativeOrtc = getNativeOrtc();
+
+	try {
+		return call(nativeOrtc);
+	} catch (error) {
+		throw parseNativeError(error as NodeJS.ErrnoException);
+	}
+}
+
+function parseNativeError({ code, message }: NodeJS.ErrnoException): Error {
+	switch (code) {
+		case 'UNSUPPORTED': {
+			return new UnsupportedError(message);
+		}
+
+		case 'INVALID_TYPE': {
+			return new TypeError(message);
+		}
+
+		default: {
+			return new Error(message);
+		}
+	}
+}
+
+/**
+ * Get the RTP capabilities supported by mediasoup. Each call returns new ones.
+ */
+export function getSupportedRtpCapabilities(): RouterRtpCapabilities {
+	return JSON.parse(
+		callNative(native => native.getSupportedRtpCapabilities())
+	) as RouterRtpCapabilities;
+}
 
 /**
  * Validates RtpCapabilities. It may modify given data by adding missing
@@ -208,136 +243,26 @@ export function validateAndNormalizeSctpStreamParameters(
 export function generateRouterRtpCapabilities(
 	mediaCodecs: RouterRtpCodecCapability[] = []
 ): RtpCapabilities {
-	// Normalize supported RTP capabilities.
-	validateAndNormalizeRtpCapabilities(supportedRtpCapabilities);
-
 	if (!Array.isArray(mediaCodecs)) {
 		throw new TypeError('mediaCodecs must be an Array');
 	}
 
-	const clonedSupportedRtpCapabilities = utils.clone<RouterRtpCapabilities>(
-		supportedRtpCapabilities
-	);
-	const dynamicPayloadTypes = utils.clone<number[]>(DynamicPayloadTypes);
-	const caps: RtpCapabilities = {
-		codecs: [],
-		headerExtensions: clonedSupportedRtpCapabilities.headerExtensions,
-	};
-
 	for (const mediaCodec of mediaCodecs) {
 		// This may throw.
 		validateAndNormalizeRtpCodecCapability(mediaCodec);
-
-		const matchedSupportedCodec = clonedSupportedRtpCapabilities.codecs!.find(
-			supportedCodec =>
-				matchCodecs(mediaCodec, supportedCodec, { strict: false })
-		);
-
-		if (!matchedSupportedCodec) {
-			throw new UnsupportedError(
-				`media codec not supported [mimeType:${mediaCodec.mimeType}]`
-			);
-		}
-
-		// Clone the supported codec.
-		const codec = utils.clone<RouterRtpCodecCapability>(matchedSupportedCodec);
-
-		// If the given media codec has preferredPayloadType, keep it.
-		if (typeof mediaCodec.preferredPayloadType === 'number') {
-			codec.preferredPayloadType = mediaCodec.preferredPayloadType;
-
-			// Also remove the pt from the list of available dynamic values.
-			const idx = dynamicPayloadTypes.indexOf(codec.preferredPayloadType);
-
-			if (idx > -1) {
-				dynamicPayloadTypes.splice(idx, 1);
-			}
-		}
-		// Otherwise if the supported codec has preferredPayloadType, use it.
-		else if (typeof codec.preferredPayloadType === 'number') {
-			// No need to remove it from the list since it's not a dynamic value.
-		}
-		// Otherwise choose a dynamic one.
-		else {
-			// Take the first available pt and remove it from the list.
-			const pt = dynamicPayloadTypes.shift();
-
-			if (!pt) {
-				throw new Error('cannot allocate more dynamic codec payload types');
-			}
-
-			codec.preferredPayloadType = pt;
-		}
-
-		// Ensure there is not duplicated preferredPayloadType values.
-		if (
-			caps.codecs!.some(
-				c => c.preferredPayloadType === codec.preferredPayloadType
-			)
-		) {
-			throw new TypeError('duplicated codec.preferredPayloadType');
-		}
-
-		// Merge the media codec parameters.
-		codec.parameters = { ...codec.parameters, ...mediaCodec.parameters };
-
-		// Append to the codec list.
-		caps.codecs!.push(codec as RtpCodecCapability);
-
-		// Add a RTX video codec if video.
-		if (codec.kind === 'video') {
-			// Take the first available pt and remove it from the list.
-			const pt = dynamicPayloadTypes.shift();
-
-			if (!pt) {
-				throw new Error('cannot allocate more dynamic codec payload types');
-			}
-
-			const rtxCodec: RtpCodecCapability = {
-				kind: codec.kind,
-				mimeType: `${codec.kind}/rtx`,
-				preferredPayloadType: pt,
-				clockRate: codec.clockRate,
-				parameters: {
-					apt: codec.preferredPayloadType,
-				},
-				rtcpFeedback: [],
-			};
-
-			// Append to the codec list.
-			caps.codecs!.push(rtxCodec);
-		}
 	}
 
-	// Make RED codecs point to the media codec they carry, which may have been
-	// given after them.
-	for (const codec of caps.codecs!) {
-		if (!isRedCodec(codec)) {
-			continue;
-		}
-
-		const associatedMediaCodec = findMediaCodecForRed(codec, caps.codecs!);
-
-		if (!associatedMediaCodec) {
-			throw new UnsupportedError(
-				`missing media codec for RED codec [clockRate:${codec.clockRate}, channels:${codec.channels}]`
-			);
-		}
-
-		const { preferredPayloadType } = associatedMediaCodec;
-
-		codec.parameters = replaceRedPayloadTypes(codec.parameters, [
-			preferredPayloadType,
-			preferredPayloadType,
-		]);
-	}
-
-	return caps;
+	return JSON.parse(
+		callNative(native =>
+			native.generateRouterRtpCapabilities(JSON.stringify(mediaCodecs))
+		)
+	) as RtpCapabilities;
 }
 
 /**
  * Get a mapping of codec payloads and encodings of the given Producer RTP
- * parameters as values expected by the Router.
+ * parameters as values expected by the Router. It writes the selected
+ * `profile-level-id` into the H264 codecs of the given RTP parameters.
  *
  * It may throw if invalid or non supported RTP parameters are given.
  */
@@ -345,101 +270,28 @@ export function getProducerRtpParametersMapping(
 	params: RtpParameters,
 	caps: RtpCapabilities
 ): RtpCodecsEncodingsMapping {
-	const rtpMapping: RtpCodecsEncodingsMapping = {
-		codecs: [],
-		encodings: [],
+	const { rtpMapping, profileLevelIds } = JSON.parse(
+		callNative(native =>
+			native.getProducerRtpParametersMapping(
+				JSON.stringify(params),
+				JSON.stringify(caps)
+			)
+		)
+	) as {
+		rtpMapping: RtpCodecsEncodingsMapping;
+		profileLevelIds: (string | number | null)[];
 	};
 
-	// Match parameters media codecs to capabilities media codecs.
-	const codecToCapCodec: Map<RtpCodecParameters, RtpCodecCapability> =
-		new Map();
+	for (const [idx, codec] of params.codecs.entries()) {
+		const profileLevelId = profileLevelIds[idx];
 
-	for (const codec of params.codecs) {
-		if (isRtxCodec(codec)) {
-			continue;
+		if (
+			codec.parameters &&
+			typeof profileLevelId === 'string' &&
+			codec.parameters['profile-level-id'] !== profileLevelId
+		) {
+			codec.parameters['profile-level-id'] = profileLevelId;
 		}
-
-		// Search for the same media codec in capabilities.
-		const matchedCapCodec = caps.codecs!.find(capCodec =>
-			matchCodecs(codec, capCodec, { strict: true, modify: true })
-		);
-
-		if (!matchedCapCodec) {
-			throw new UnsupportedError(
-				`unsupported codec [mimeType:${codec.mimeType}, payloadType:${codec.payloadType}]`
-			);
-		}
-
-		codecToCapCodec.set(codec, matchedCapCodec);
-	}
-
-	// Match parameters RTX codecs to capabilities RTX codecs.
-	for (const codec of params.codecs) {
-		if (!isRtxCodec(codec)) {
-			continue;
-		}
-
-		// Search for the associated media codec.
-		const associatedMediaCodec = params.codecs.find(
-			mediaCodec =>
-				!isRtxCodec(mediaCodec) &&
-				mediaCodec.payloadType === codec.parameters!['apt']
-		);
-
-		if (!associatedMediaCodec) {
-			throw new TypeError(
-				`missing media codec found for RTX PT ${codec.payloadType}`
-			);
-		}
-
-		const capMediaCodec = codecToCapCodec.get(associatedMediaCodec);
-
-		// Ensure that the capabilities media codec has a RTX codec.
-		const associatedCapRtxCodec = caps.codecs!.find(
-			capCodec =>
-				isRtxCodec(capCodec) &&
-				capCodec.parameters!['apt'] === capMediaCodec!.preferredPayloadType
-		);
-
-		if (!associatedCapRtxCodec) {
-			throw new UnsupportedError(
-				`no RTX codec for capability codec PT ${
-					capMediaCodec!.preferredPayloadType
-				}`
-			);
-		}
-
-		codecToCapCodec.set(codec, associatedCapRtxCodec);
-	}
-
-	// Ensure that the codecs carried by RED codecs are present.
-	for (const codec of params.codecs) {
-		if (isRedCodec(codec) && !getRedPayloadTypes(codec, params.codecs)) {
-			throw new TypeError(
-				`missing media codec found for RED PT ${codec.payloadType}`
-			);
-		}
-	}
-
-	// Generate codecs mapping.
-	for (const [codec, capCodec] of codecToCapCodec) {
-		rtpMapping.codecs.push({
-			payloadType: codec.payloadType,
-			mappedPayloadType: capCodec.preferredPayloadType,
-		});
-	}
-
-	// Generate encodings mapping.
-	let mappedSsrc = utils.generateSsrc();
-
-	for (const encoding of params.encodings!) {
-		const mappedEncoding = {
-			ssrc: encoding.ssrc,
-			rid: encoding.rid,
-			mappedSsrc: mappedSsrc++,
-		};
-
-		rtpMapping.encodings.push(mappedEncoding);
 	}
 
 	return rtpMapping;
@@ -455,149 +307,16 @@ export function getConsumableRtpParameters(
 	caps: RtpCapabilities,
 	rtpMapping: RtpCodecsEncodingsMapping
 ): RtpParameters {
-	const consumableParams: RtpParameters = {
-		codecs: [],
-		headerExtensions: [],
-		encodings: [],
-		rtcp: {},
-		msid: undefined,
-	};
-
-	for (const codec of params.codecs) {
-		if (isRtxCodec(codec)) {
-			continue;
-		}
-
-		const consumableCodecPt = rtpMapping.codecs.find(
-			entry => entry.payloadType === codec.payloadType
-		)!.mappedPayloadType;
-
-		const matchedCapCodec = caps.codecs!.find(
-			capCodec => capCodec.preferredPayloadType === consumableCodecPt
-		)!;
-
-		const consumableCodec: RtpCodecParameters = {
-			mimeType: matchedCapCodec.mimeType,
-			payloadType: matchedCapCodec.preferredPayloadType,
-			clockRate: matchedCapCodec.clockRate,
-			channels: matchedCapCodec.channels,
-			parameters: codec.parameters, // Keep the Producer codec parameters.
-			rtcpFeedback: matchedCapCodec.rtcpFeedback,
-		};
-
-		// The parameters of a RED codec are the payload types it carries, so they
-		// must be mapped as the worker does with the ones within the packets.
-		if (isRedCodec(codec)) {
-			consumableCodec.parameters = replaceRedPayloadTypes(
-				codec.parameters,
-				getRedPayloadTypes(codec, params.codecs)!.map(
-					payloadType =>
-						rtpMapping.codecs.find(entry => entry.payloadType === payloadType)!
-							.mappedPayloadType
-				)
-			);
-		}
-
-		consumableParams.codecs.push(consumableCodec);
-
-		const consumableCapRtxCodec = caps.codecs!.find(
-			capRtxCodec =>
-				isRtxCodec(capRtxCodec) &&
-				capRtxCodec.parameters!['apt'] === consumableCodec.payloadType
-		);
-
-		if (consumableCapRtxCodec) {
-			const consumableRtxCodec: RtpCodecParameters = {
-				mimeType: consumableCapRtxCodec.mimeType,
-				payloadType: consumableCapRtxCodec.preferredPayloadType,
-				clockRate: consumableCapRtxCodec.clockRate,
-				parameters: consumableCapRtxCodec.parameters,
-				rtcpFeedback: consumableCapRtxCodec.rtcpFeedback,
-			};
-
-			consumableParams.codecs.push(consumableRtxCodec);
-		}
-	}
-
-	// Put RED codecs at the end so the first codec is always a media codec, no
-	// matter the order of codecs in the Producer.
-	consumableParams.codecs.sort(
-		(a, b) => Number(isRedCodec(a)) - Number(isRedCodec(b))
-	);
-
-	for (const capExt of caps.headerExtensions!) {
-		// Just take RTP header extension that can be used in Consumers.
-		if (
-			capExt.kind !== kind ||
-			(capExt.direction !== 'sendrecv' && capExt.direction !== 'sendonly')
-		) {
-			continue;
-		}
-
-		// 'abs-capture-time' RTP extension is just proxied from the packets of this
-		// Producer, so don't announce it to Consumers unless this Producer negotiated
-		// it. Otherwise a Producer created out of a pipe Consumer would announce it
-		// and the worker would wait forever for an extension that is never going to
-		// arrive.
-		if (
-			capExt.uri ===
-				'http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time' &&
-			!params.headerExtensions!.some(ext => ext.uri === capExt.uri)
-		) {
-			continue;
-		}
-
-		// The Dependency Descriptor RTP extension given to a Consumer is written out
-		// of the one in the packets of this Producer, so don't announce it to
-		// Consumers unless this Producer negotiated it. Otherwise a Consumer would
-		// negotiate an extension that is never going to arrive, and it would wrap its
-		// frame ids at the 16 bits of the Dependency Descriptor rather than at the 15
-		// of the VP9 picture ids it is actually given.
-		if (
-			capExt.uri ===
-				'https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension' &&
-			!params.headerExtensions!.some(ext => ext.uri === capExt.uri)
-		) {
-			continue;
-		}
-
-		const consumableExt = {
-			uri: capExt.uri,
-			id: capExt.preferredId,
-			encrypt: capExt.preferredEncrypt,
-			parameters: {},
-		};
-
-		consumableParams.headerExtensions!.push(consumableExt);
-	}
-
-	// Clone Producer encodings since we'll mangle them.
-	const consumableEncodings =
-		utils.clone<RtpEncodingParameters[] | undefined>(params.encodings) ?? [];
-
-	for (let i = 0; i < consumableEncodings.length; ++i) {
-		const consumableEncoding = consumableEncodings[i]!;
-		const { mappedSsrc } = rtpMapping.encodings[i]!;
-
-		// Remove useless fields.
-		delete consumableEncoding.rid;
-		delete consumableEncoding.rtx;
-		delete consumableEncoding.codecPayloadType;
-
-		// Set the mapped ssrc.
-		consumableEncoding.ssrc = mappedSsrc;
-
-		consumableParams.encodings!.push(consumableEncoding);
-	}
-
-	consumableParams.rtcp = {
-		cname: params.rtcp!.cname,
-		reducedSize: true,
-	};
-
-	consumableParams.msid = params.msid;
-
-	return consumableParams;
+	return JSON.parse(
+		callNative(native =>
+			native.getConsumableRtpParameters(
+				kind,
+				JSON.stringify(params),
+				JSON.stringify(caps),
+				JSON.stringify(rtpMapping)
+			)
+		)
+	) as RtpParameters;
 }
 
 /**
@@ -610,122 +329,9 @@ export function canConsume(
 	// This may throw.
 	validateAndNormalizeRtpCapabilities(caps);
 
-	const matchingCodecs: RtpCodecParameters[] = [];
-
-	for (const codec of consumableParams.codecs) {
-		// RED is useless without the codec it carries.
-		if (isRedCodec(codec)) {
-			continue;
-		}
-
-		const matchedCapCodec = caps.codecs!.find(capCodec =>
-			matchCodecs(capCodec, codec, { strict: true })
-		);
-
-		if (!matchedCapCodec) {
-			continue;
-		}
-
-		matchingCodecs.push(codec);
-	}
-
-	// Ensure there is at least one media codec.
-	if (matchingCodecs.length === 0 || isRtxCodec(matchingCodecs[0]!)) {
-		return false;
-	}
-
-	return true;
-}
-
-/**
- * Match the codecs of a Producer with the ones in the given RTP capabilities,
- * whose payload types are the ones that the Consumer must use.
- *
- * The payload types of the Router are kept if the capabilities do not tell them
- * or they cannot be used together.
- */
-function matchConsumerCodecs(
-	consumableRtpParameters: RtpParameters,
-	remoteRtpCapabilities: RtpCapabilities
-): {
-	codec: RtpCodecParameters;
-	capCodec: RtpCodecCapability;
-	mappedPayloadType: number;
-}[] {
-	const capCodecs = remoteRtpCapabilities.codecs!;
-	const matches: ReturnType<typeof matchConsumerCodecs> = [];
-
-	for (const codec of consumableRtpParameters.codecs) {
-		if (isRtxCodec(codec)) {
-			continue;
-		}
-
-		const matchedCapCodecs = capCodecs.filter(cap =>
-			matchCodecs(cap, codec, { strict: true })
-		);
-		// More than one may match (H264 levels are not compared), so prefer the one
-		// that is told as it is in the Router.
-		const capCodec =
-			matchedCapCodecs.find(
-				cap => cap.preferredPayloadType === codec.payloadType
-			) ?? matchedCapCodecs[0];
-
-		if (capCodec) {
-			matches.push({
-				codec,
-				capCodec,
-				mappedPayloadType: capCodec.preferredPayloadType ?? codec.payloadType,
-			});
-		}
-	}
-
-	for (const codec of consumableRtpParameters.codecs) {
-		if (!isRtxCodec(codec)) {
-			continue;
-		}
-
-		const mediaMatch = matches.find(
-			match => match.codec.payloadType === codec.parameters!['apt']
-		);
-
-		if (!mediaMatch) {
-			continue;
-		}
-
-		const capRtxCodecs = capCodecs.filter(cap =>
-			matchCodecs(cap, codec, { strict: true })
-		);
-		const capCodec =
-			capRtxCodecs.find(
-				cap =>
-					cap.parameters!['apt'] === mediaMatch.capCodec.preferredPayloadType
-			) ??
-			// The remote side did not tell what it is associated to.
-			capRtxCodecs.find(cap => cap.parameters!['apt'] === undefined);
-
-		if (capCodec) {
-			matches.push({
-				codec,
-				capCodec,
-				mappedPayloadType: capCodec.preferredPayloadType ?? codec.payloadType,
-			});
-		}
-	}
-
-	const payloadTypes = matches.map(
-		({ mappedPayloadType }) => mappedPayloadType
+	return callNative(native =>
+		native.canConsume(JSON.stringify(consumableParams), JSON.stringify(caps))
 	);
-
-	if (
-		new Set(payloadTypes).size !== payloadTypes.length ||
-		!payloadTypes.every(pt => Number.isInteger(pt) && pt >= 0 && pt <= 127)
-	) {
-		for (const match of matches) {
-			match.mappedPayloadType = match.codec.payloadType;
-		}
-	}
-
-	return matches;
 }
 
 /**
@@ -736,51 +342,14 @@ export function getConsumerRtpCodecsMapping(
 	consumableRtpParameters: RtpParameters,
 	remoteRtpCapabilities: RtpCapabilities
 ): RtpCodecsEncodingsMapping['codecs'] {
-	return matchConsumerCodecs(
-		consumableRtpParameters,
-		remoteRtpCapabilities
-	).map(({ codec, mappedPayloadType }) => ({
-		payloadType: codec.payloadType,
-		mappedPayloadType,
-	}));
-}
-
-/**
- * Get the header extensions of a Producer that the remote side supports, with
- * the ids that it gives to them.
- */
-function getConsumerHeaderExtensions(
-	consumableRtpParameters: RtpParameters,
-	remoteRtpCapabilities: RtpCapabilities
-): RtpHeaderExtensionParameters[] {
-	// The worker replaces ids in place, so they must fit in one-byte headers.
-	const MaxId = 14;
-	const kind = consumableRtpParameters.codecs[0]?.mimeType
-		.split('/')[0]!
-		.toLowerCase();
-	const matches = consumableRtpParameters
-		.headerExtensions!.map(ext => {
-			const capExts = remoteRtpCapabilities.headerExtensions!.filter(
-				capExt => capExt.uri === ext.uri
-			);
-			const id = capExts.some(capExt => capExt.preferredId === ext.id)
-				? ext.id
-				: capExts.find(
-						({ kind: capKind, preferredId }) =>
-							capKind === kind &&
-							Number.isInteger(preferredId) &&
-							preferredId >= 1 &&
-							preferredId <= MaxId
-					)?.preferredId;
-
-			return { ext, id };
-		})
-		.filter(({ id }) => id !== undefined);
-	const isUnique = new Set(matches.map(({ id }) => id)).size === matches.length;
-
-	return matches
-		.filter(({ ext, id }) => isUnique || ext.id === id)
-		.map(({ ext, id }) => ({ ...ext, id: id! }));
+	return JSON.parse(
+		callNative(native =>
+			native.getConsumerRtpCodecsMapping(
+				JSON.stringify(consumableRtpParameters),
+				JSON.stringify(remoteRtpCapabilities)
+			)
+		)
+	) as RtpCodecsEncodingsMapping['codecs'];
 }
 
 /**
@@ -808,222 +377,22 @@ export function getConsumerRtpParameters({
 	enableRtx: boolean;
 	enableBwe: boolean;
 }): RtpParameters {
-	const consumerParams: RtpParameters = {
-		codecs: [],
-		headerExtensions: [],
-		encodings: [],
-		rtcp: consumableRtpParameters.rtcp,
-		msid: consumableRtpParameters.msid,
-	};
-
 	for (const capCodec of remoteRtpCapabilities.codecs!) {
 		validateAndNormalizeRtpCodecCapability(capCodec);
 	}
 
-	let rtxSupported = false;
-
-	const matches = matchConsumerCodecs(
-		consumableRtpParameters,
-		remoteRtpCapabilities
-	);
-	const getMappedPayloadType = (payloadType: number): number | undefined =>
-		matches.find(match => match.codec.payloadType === payloadType)
-			?.mappedPayloadType;
-
-	for (const consumableCodec of consumableRtpParameters.codecs) {
-		if (!enableRtx && isRtxCodec(consumableCodec)) {
-			continue;
-		}
-
-		const match = matches.find(({ codec }) => codec === consumableCodec);
-
-		if (!match) {
-			continue;
-		}
-
-		const codec = utils.clone<RtpCodecParameters>(consumableCodec);
-
-		codec.payloadType = match.mappedPayloadType;
-		codec.rtcpFeedback = match.capCodec.rtcpFeedback!.filter(
-			fb => enableRtx || fb.type !== 'nack' || fb.parameter
-		);
-
-		if (isRtxCodec(codec)) {
-			codec.parameters!['apt'] = getMappedPayloadType(
-				Number(codec.parameters!['apt'])
-			);
-		} else if (isRedCodec(codec)) {
-			const payloadTypes = getRedPayloadTypes(
-				consumableCodec,
-				consumableRtpParameters.codecs
-			)?.map(getMappedPayloadType);
-
-			// Skip it if any of the codecs it carries is not supported.
-			if (!payloadTypes?.every(payloadType => payloadType !== undefined)) {
-				continue;
-			}
-
-			codec.parameters = replaceRedPayloadTypes(codec.parameters, payloadTypes);
-		}
-
-		consumerParams.codecs.push(codec);
-	}
-
-	// Must sanitize the list of matched codecs by removing useless RTX codecs.
-	for (let idx = consumerParams.codecs.length - 1; idx >= 0; --idx) {
-		const codec = consumerParams.codecs[idx]!;
-
-		if (isRtxCodec(codec)) {
-			// Search for the associated media codec.
-			const associatedMediaCodec = consumerParams.codecs.find(
-				mediaCodec => mediaCodec.payloadType === codec.parameters!['apt']
-			);
-
-			if (associatedMediaCodec) {
-				rtxSupported = true;
-			} else {
-				consumerParams.codecs.splice(idx, 1);
-			}
-		}
-	}
-
-	// Ensure there is at least one media codec.
-	if (
-		consumerParams.codecs.length === 0 ||
-		isRtxCodec(consumerParams.codecs[0]!)
-	) {
-		throw new UnsupportedError('no compatible media codecs');
-	}
-
-	consumerParams.headerExtensions = getConsumerHeaderExtensions(
-		consumableRtpParameters,
-		remoteRtpCapabilities
-	);
-
-	// A Consumer without MID must not announce the MID header extension.
-	if (!enableMid) {
-		consumerParams.headerExtensions = consumerParams.headerExtensions.filter(
-			ext => ext.uri !== 'urn:ietf:params:rtp-hdrext:sdes:mid'
-		);
-	}
-
-	// A transport that doesn't run bandwidth estimation must not negotiate it.
-	// Dropping its header extensions is enough, since the RTCP feedback below is
-	// reduced out of them.
-	if (!enableBwe) {
-		consumerParams.headerExtensions = consumerParams.headerExtensions.filter(
-			ext =>
-				ext.uri !==
-					'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time' &&
-				ext.uri !==
-					'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01'
-		);
-	}
-
-	// Reduce codecs' RTCP feedback. Use Transport-CC if available, REMB otherwise.
-	if (
-		consumerParams.headerExtensions.some(
-			ext =>
-				ext.uri ===
-				'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01'
+	return JSON.parse(
+		callNative(native =>
+			native.getConsumerRtpParameters(
+				JSON.stringify(consumableRtpParameters),
+				JSON.stringify(remoteRtpCapabilities),
+				pipe,
+				enableMid,
+				enableRtx,
+				enableBwe
+			)
 		)
-	) {
-		for (const codec of consumerParams.codecs) {
-			codec.rtcpFeedback = codec.rtcpFeedback!.filter(
-				fb => fb.type !== 'goog-remb'
-			);
-		}
-	} else if (
-		consumerParams.headerExtensions.some(
-			ext =>
-				ext.uri === 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time'
-		)
-	) {
-		for (const codec of consumerParams.codecs) {
-			codec.rtcpFeedback = codec.rtcpFeedback!.filter(
-				fb => fb.type !== 'transport-cc'
-			);
-		}
-	} else {
-		for (const codec of consumerParams.codecs) {
-			codec.rtcpFeedback = codec.rtcpFeedback!.filter(
-				fb => fb.type !== 'transport-cc' && fb.type !== 'goog-remb'
-			);
-		}
-	}
-
-	if (!pipe) {
-		const consumerEncoding: RtpEncodingParameters = {
-			ssrc: utils.generateSsrc(),
-		};
-
-		if (rtxSupported) {
-			consumerEncoding.rtx = { ssrc: consumerEncoding.ssrc! + 1 };
-		}
-
-		// If any of the consumableRtpParameters.encodings has scalabilityMode,
-		// process it (assume all encodings have the same value).
-		const encodingWithScalabilityMode = consumableRtpParameters.encodings!.find(
-			encoding => encoding.scalabilityMode
-		);
-
-		let scalabilityMode = encodingWithScalabilityMode
-			? encodingWithScalabilityMode.scalabilityMode
-			: undefined;
-
-		// If there is simulast, mangle spatial layers in scalabilityMode.
-		if (consumableRtpParameters.encodings!.length > 1) {
-			const { temporalLayers } = utils.parseScalabilityMode(scalabilityMode);
-
-			scalabilityMode = `L${
-				consumableRtpParameters.encodings!.length
-			}T${temporalLayers}`;
-		}
-
-		if (scalabilityMode) {
-			consumerEncoding.scalabilityMode = scalabilityMode;
-		}
-
-		// Use the maximum maxBitrate in any encoding and honor it in the Consumer's
-		// encoding.
-		const maxEncodingMaxBitrate = consumableRtpParameters.encodings!.reduce(
-			(maxBitrate, encoding) =>
-				encoding.maxBitrate && encoding.maxBitrate > maxBitrate
-					? encoding.maxBitrate
-					: maxBitrate,
-			0
-		);
-
-		if (maxEncodingMaxBitrate) {
-			consumerEncoding.maxBitrate = maxEncodingMaxBitrate;
-		}
-
-		// Set a single encoding for the Consumer.
-		consumerParams.encodings!.push(consumerEncoding);
-	} else {
-		const consumableEncodings =
-			utils.clone<RtpEncodingParameters[] | undefined>(
-				consumableRtpParameters.encodings
-			) ?? [];
-		const baseSsrc = utils.generateSsrc();
-		const baseRtxSsrc = utils.generateSsrc();
-
-		for (let i = 0; i < consumableEncodings.length; ++i) {
-			const encoding = consumableEncodings[i]!;
-
-			encoding.ssrc = baseSsrc + i;
-
-			if (rtxSupported) {
-				encoding.rtx = { ssrc: baseRtxSsrc + i };
-			} else {
-				delete encoding.rtx;
-			}
-
-			consumerParams.encodings!.push(encoding);
-		}
-	}
-
-	return consumerParams;
+	) as RtpParameters;
 }
 
 /**
@@ -1039,69 +408,14 @@ export function getPipeConsumerRtpParameters({
 	consumableRtpParameters: RtpParameters;
 	enableRtx: boolean;
 }): RtpParameters {
-	const consumerParams: RtpParameters = {
-		codecs: [],
-		headerExtensions: [],
-		encodings: [],
-		rtcp: consumableRtpParameters.rtcp,
-		msid: consumableRtpParameters.msid,
-	};
-
-	const consumableCodecs =
-		utils.clone<RtpCodecParameters[] | undefined>(
-			consumableRtpParameters.codecs
-		) ?? [];
-
-	for (const codec of consumableCodecs) {
-		if (!enableRtx && isRtxCodec(codec)) {
-			continue;
-		}
-
-		// Drop the bandwidth estimation feedback, which a PipeTransport doesn't run,
-		// and the generic NACK when there is no RTX to retransmit with.
-		codec.rtcpFeedback = codec.rtcpFeedback!.filter(
-			fb =>
-				fb.type !== 'goog-remb' &&
-				fb.type !== 'transport-cc' &&
-				(enableRtx || fb.type !== 'nack' || Boolean(fb.parameter))
-		);
-
-		consumerParams.codecs.push(codec);
-	}
-
-	// Reduce RTP extensions by disabling transport MID and BWE related ones.
-	consumerParams.headerExtensions =
-		consumableRtpParameters.headerExtensions!.filter(
-			ext =>
-				ext.uri !== 'urn:ietf:params:rtp-hdrext:sdes:mid' &&
-				ext.uri !==
-					'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time' &&
-				ext.uri !==
-					'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01'
-		);
-
-	const consumableEncodings =
-		utils.clone<RtpEncodingParameters[] | undefined>(
-			consumableRtpParameters.encodings
-		) ?? [];
-	const baseSsrc = utils.generateSsrc();
-	const baseRtxSsrc = utils.generateSsrc();
-
-	for (let i = 0; i < consumableEncodings.length; ++i) {
-		const encoding = consumableEncodings[i]!;
-
-		encoding.ssrc = baseSsrc + i;
-
-		if (enableRtx) {
-			encoding.rtx = { ssrc: baseRtxSsrc + i };
-		} else {
-			delete encoding.rtx;
-		}
-
-		consumerParams.encodings!.push(encoding);
-	}
-
-	return consumerParams;
+	return JSON.parse(
+		callNative(native =>
+			native.getPipeConsumerRtpParameters(
+				JSON.stringify(consumableRtpParameters),
+				enableRtx
+			)
+		)
+	) as RtpParameters;
 }
 
 /**
@@ -1125,183 +439,6 @@ export function disableBweInRtpParameters(rtpParameters: RtpParameters): void {
 			fb => fb.type !== 'transport-cc' && fb.type !== 'goog-remb'
 		);
 	}
-}
-
-function isRtxCodec(codec: RtpCodecCapability | RtpCodecParameters): boolean {
-	return /.+\/rtx$/i.test(codec.mimeType);
-}
-
-function isRedCodec(codec: RtpCodecCapability | RtpCodecParameters): boolean {
-	return /^audio\/red$/i.test(codec.mimeType);
-}
-
-/**
- * Find the media codec that a RED codec without parameters carries.
- */
-function findMediaCodecForRed<
-	T extends RtpCodecCapability | RtpCodecParameters,
->(redCodec: T, codecs: T[]): T | undefined {
-	return codecs.find(
-		codec =>
-			!isRedCodec(codec) &&
-			!isRtxCodec(codec) &&
-			codec.clockRate === redCodec.clockRate &&
-			codec.channels === redCodec.channels
-	);
-}
-
-/**
- * The `fmtp` line of RED is not a list of key-value pairs but the payload types
- * of its blocks (e.g. '111/111'), so it becomes a key without value in the codec
- * parameters.
- */
-function isRedPayloadTypesKey(key: string): boolean {
-	return /^\d+(\/\d+)*$/.test(key);
-}
-
-/**
- * Get the payload types that a RED codec carries. If not given in its
- * parameters they are deduced from the other codecs. It returns undefined if
- * any of them is missing in the given codecs.
- */
-function getRedPayloadTypes(
-	redCodec: RtpCodecParameters,
-	codecs: RtpCodecParameters[]
-): number[] | undefined {
-	const key = Object.keys(redCodec.parameters ?? {}).find(isRedPayloadTypesKey);
-
-	if (!key) {
-		const mediaCodec = findMediaCodecForRed(redCodec, codecs);
-
-		return mediaCodec
-			? [mediaCodec.payloadType, mediaCodec.payloadType]
-			: undefined;
-	}
-
-	const payloadTypes = key.split('/').map(Number);
-
-	return payloadTypes.every(payloadType =>
-		codecs.some(
-			codec =>
-				codec.payloadType === payloadType &&
-				!isRedCodec(codec) &&
-				!isRtxCodec(codec)
-		)
-	)
-		? payloadTypes
-		: undefined;
-}
-
-/**
- * Get a copy of the parameters of a RED codec with the given payload types.
- */
-function replaceRedPayloadTypes(
-	parameters: RtpCodecParameters['parameters'],
-	payloadTypes: number[]
-): RtpCodecParameters['parameters'] {
-	return {
-		...Object.fromEntries(
-			Object.entries(parameters ?? {}).filter(
-				([key]) => !isRedPayloadTypesKey(key)
-			)
-		),
-		[payloadTypes.join('/')]: '',
-	};
-}
-
-function matchCodecs(
-	aCodec: RtpCodecCapability | RouterRtpCodecCapability | RtpCodecParameters,
-	bCodec: RtpCodecCapability | RouterRtpCodecCapability | RtpCodecParameters,
-	{ strict = false, modify = false } = {}
-): boolean {
-	const aMimeType = aCodec.mimeType.toLowerCase();
-	const bMimeType = bCodec.mimeType.toLowerCase();
-
-	if (aMimeType !== bMimeType) {
-		return false;
-	}
-
-	if (aCodec.clockRate !== bCodec.clockRate) {
-		return false;
-	}
-
-	if (aCodec.channels !== bCodec.channels) {
-		return false;
-	}
-
-	// Per codec special checks.
-	switch (aMimeType) {
-		case 'audio/multiopus': {
-			const aNumStreams = aCodec.parameters!['num_streams'];
-			const bNumStreams = bCodec.parameters!['num_streams'];
-
-			if (aNumStreams !== bNumStreams) {
-				return false;
-			}
-
-			const aCoupledStreams = aCodec.parameters!['coupled_streams'];
-			const bCoupledStreams = bCodec.parameters!['coupled_streams'];
-
-			if (aCoupledStreams !== bCoupledStreams) {
-				return false;
-			}
-
-			break;
-		}
-
-		case 'video/h264': {
-			if (strict) {
-				const aPacketizationMode =
-					aCodec.parameters!['packetization-mode'] || 0;
-				const bPacketizationMode =
-					bCodec.parameters!['packetization-mode'] || 0;
-
-				if (aPacketizationMode !== bPacketizationMode) {
-					return false;
-				}
-
-				if (!h264.isSameProfile(aCodec.parameters, bCodec.parameters)) {
-					return false;
-				}
-
-				let selectedProfileLevelId;
-
-				try {
-					selectedProfileLevelId = h264.generateProfileLevelIdStringForAnswer(
-						aCodec.parameters,
-						bCodec.parameters
-					);
-				} catch (error) {
-					return false;
-				}
-
-				if (modify) {
-					if (selectedProfileLevelId) {
-						aCodec.parameters!['profile-level-id'] = selectedProfileLevelId;
-					} else {
-						delete aCodec.parameters!['profile-level-id'];
-					}
-				}
-			}
-
-			break;
-		}
-
-		case 'video/vp9': {
-			if (strict) {
-				const aProfileId = aCodec.parameters!['profile-id'] || 0;
-				const bProfileId = bCodec.parameters!['profile-id'] || 0;
-
-				if (aProfileId !== bProfileId) {
-					return false;
-				}
-			}
-
-			break;
-		}
-	}
-
-	return true;
 }
 
 /**

@@ -274,7 +274,7 @@ pub enum RtpParametersError {
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum RtpCapabilitiesError {
     /// Media codec not supported.
-    #[error("Media codec not supported [mime_type:{mime_type:?}")]
+    #[error("Media codec not supported [mime_type:{}]", .mime_type.as_str())]
     UnsupportedCodec {
         /// Mime type.
         mime_type: MimeType,
@@ -308,7 +308,7 @@ pub enum RtpCapabilitiesError {
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum RtpParametersMappingError {
     /// Unsupported codec.
-    #[error("Unsupported codec [mime_type:{mime_type:?}, payloadType:{payload_type}]")]
+    #[error("Unsupported codec [mime_type:{}, payload_type:{payload_type}]", .mime_type.as_str())]
     UnsupportedCodec {
         /// Mime type.
         mime_type: MimeType,

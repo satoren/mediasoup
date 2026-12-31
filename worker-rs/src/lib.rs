@@ -13,9 +13,11 @@ mod fbs_conversions;
 pub mod fuzzing;
 mod logger;
 mod net;
+pub mod ortc;
 mod rtc;
 mod settings;
 mod shared;
+pub mod supported_rtp_capabilities;
 mod sys;
 #[cfg(test)]
 mod tests;

@@ -1,5 +1,4 @@
 import * as process from 'node:process';
-import * as path from 'node:path';
 import type { Buffer } from 'node:buffer';
 import { version } from './';
 import { Logger } from './Logger';
@@ -38,8 +37,6 @@ import { WorkerGetResourceUsageResponse as FbsWorkerGetResourceUsageResponse } f
 import { WorkerUpdateSettingsRequest as FbsWorkerUpdateSettingsRequest } from './fbs/worker-update-settings-request';
 
 const logger = new Logger('Worker');
-
-export const defaultWorkerBin: string = getDefaultWorkerBin();
 
 export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	extends EnhancedEventEmitter<WorkerEvents>
@@ -119,7 +116,7 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		logger.debug(`starting worker thread: ${JSON.stringify(settings)}`);
 
 		// This may throw.
-		const { NativeWorker } = loadNativeAddon(workerBin ?? defaultWorkerBin);
+		const { NativeWorker } = loadNativeAddon(workerBin);
 		const nativeWorker = new NativeWorker(settings, version, this.onOutput);
 
 		this.#channel = new Channel({ nativeWorker, pid: this.#pid });
@@ -487,58 +484,4 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 			);
 		});
 	}
-}
-
-function getDefaultWorkerBin(): string {
-	// If MEDIASOUP_WORKER_BIN env is given, use it as worker native addon.
-	if (process.env['MEDIASOUP_WORKER_BIN']) {
-		logger.debug(
-			`getDefaultWorkerBin() | using MEDIASOUP_WORKER_BIN environment variable: ${process.env['MEDIASOUP_WORKER_BIN']}`
-		);
-
-		return process.env['MEDIASOUP_WORKER_BIN'];
-	}
-
-	// Obtain the path of the mediasoup module.
-	let mediasoupModulePath: string | undefined;
-
-	try {
-		// NOTE: This will throw `MODULE_NOT_FOUND` if mediasoup is installed
-		// globally.
-		mediasoupModulePath = require.resolve('mediasoup');
-
-		// NOTE: Returned path will include 'node/lib/index.js' since that's the
-		// main entry point in package.json, so remove it.
-		mediasoupModulePath = path.join(
-			path.dirname(mediasoupModulePath),
-			'..',
-			'..'
-		);
-	} catch (error) {
-		logger.warn(
-			`getDefaultWorkerBin() | require.resolve('mediasoup') failed, using __dirname: ${error}`
-		);
-
-		// mediasoup module path is two folders above this file.
-		mediasoupModulePath = path.join(__dirname, '..', '..');
-	}
-
-	// If env MEDIASOUP_BUILDTYPE is 'Debug' use the Debug addon. Otherwise use
-	// the Release addon.
-	const buildType: 'Release' | 'Debug' =
-		process.env['MEDIASOUP_BUILDTYPE'] === 'Debug' ? 'Debug' : 'Release';
-
-	const defaultWorkerBinPath = path.join(
-		mediasoupModulePath,
-		'worker',
-		'out',
-		buildType,
-		'mediasoup-worker.node'
-	);
-
-	logger.debug(
-		`getDefaultWorkerBin() | detected worker native addon path: ${defaultWorkerBinPath}`
-	);
-
-	return defaultWorkerBinPath;
 }

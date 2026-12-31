@@ -1,6 +1,8 @@
 //! Native addon of the Node library. It runs each Worker in its own thread of the Node process and
 //! exchanges the messages of the channel with it as a [`WorkerInput`].
 
+pub mod ortc;
+
 use mediasoup_worker::fbs::channel::{
     ChannelNotification, ChannelNotificationBody, ChannelSocketMessage, ChannelSocketMessageBody,
 };

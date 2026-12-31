@@ -20,7 +20,7 @@ export type RtpHeaderExtensionUri =
  * Provides information on RTCP feedback messages for a specific codec. Those
  * messages can be transport layer feedback messages or codec-specific feedback
  * messages. The list of RTCP feedbacks supported by mediasoup is defined in the
- * supportedRtpCapabilities.ts file.
+ * worker-rs/src/supported_rtp_capabilities.rs file.
  */
 export type RtcpFeedback = {
 	/**
@@ -37,7 +37,7 @@ export type RtcpFeedback = {
 /**
  * Provides information on codec settings within the RTP parameters. The list
  * of media codecs supported by mediasoup and their settings is defined in the
- * supportedRtpCapabilities.ts file.
+ * worker-rs/src/supported_rtp_capabilities.rs file.
  */
 export type RtpCodecParameters = {
 	/**
@@ -147,7 +147,7 @@ export type ScalabilityMode = {
 /**
  * Defines a RTP header extension within the RTP parameters. The list of RTP
  * header extensions supported by mediasoup is defined in the
- * supportedRtpCapabilities.ts file.
+ * worker-rs/src/supported_rtp_capabilities.rs file.
  *
  * mediasoup does not currently support encrypted RTP header extensions and no
  * parameters are currently considered.
@@ -281,7 +281,7 @@ export type RtpExtensionMapping = {
 /**
  * Provides information on the capabilities of a codec within the RTP
  * capabilities. The list of media codecs supported by mediasoup and their
- * settings is defined in the supportedRtpCapabilities.ts file.
+ * settings is defined in the worker-rs/src/supported_rtp_capabilities.rs file.
  *
  * Exactly one RtpCodecCapability will be present for each supported combination
  * of parameters that requires a distinct value of preferredPayloadType. For
@@ -358,7 +358,7 @@ export type RtpHeaderExtensionDirection =
 /**
  * Provides information relating to supported header extensions. The list of
  * RTP header extensions supported by mediasoup is defined in the
- * supportedRtpCapabilities.ts file.
+ * worker-rs/src/supported_rtp_capabilities.rs file.
  *
  * mediasoup does not currently support encrypted RTP header extensions. The
  * direction field is just present in mediasoup RTP capabilities (retrieved via
@@ -413,7 +413,7 @@ export type RtpCapabilities = {
 };
 
 /**
- * Special RtpCapabilities for `supportedRtpCapabilities` in which `codecs`
+ * Special RtpCapabilities for getSupportedRtpCapabilities() in which `codecs`
  * is an array of RouterRtpCodecCapability.
  */
 export type RouterRtpCapabilities = Omit<RtpCapabilities, 'codecs'> & {
