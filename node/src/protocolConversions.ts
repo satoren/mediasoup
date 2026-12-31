@@ -266,7 +266,8 @@ export function sctpStreamParametersToJson(
 ): JsonObject {
 	return {
 		streamId: toUint16(parameters.streamId),
-		ordered: parameters.ordered,
+		ordered:
+			parameters.ordered != null ? Boolean(parameters.ordered) : undefined,
 		maxPacketLifeTime:
 			typeof parameters.maxPacketLifeTime === 'number'
 				? toUint16(parameters.maxPacketLifeTime)

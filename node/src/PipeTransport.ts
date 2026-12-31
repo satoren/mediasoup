@@ -152,7 +152,10 @@ export class PipeTransportImpl<PipeTransportAppData extends AppData = AppData>
 			this.internal.transportId,
 			{
 				ip: ip || undefined,
-				port: typeof port === 'number' ? protocolConversions.toUint16(port) : 0,
+				port:
+					typeof port === 'number'
+						? protocolConversions.toUint16(port)
+						: undefined,
 				srtpParameters: srtpParameters
 					? protocolConversions.srtpParametersToJson(srtpParameters)
 					: undefined,

@@ -864,6 +864,14 @@ test('values that JSON or the worker do not allow are converted', async () => {
 
 	expect(dataProducer.label).toBe('foo\ufffd');
 
+	const dataConsumer = await webRtcTransport.consumeData({
+		dataProducerId: dataProducer.id,
+		// @ts-expect-error --- Testing purposes.
+		ordered: 1,
+	});
+
+	expect(dataConsumer.sctpStreamParameters?.ordered).toBe(true);
+
 	webRtcTransport.close();
 }, 2000);
 
