@@ -32,6 +32,7 @@
 - Match a H264 `profile-level-id` that was parsed as a number. Before, it was taken as if it was missing.
 - If the future that creates something is dropped before it completes, close what the worker created. Before, it was leaked.
 - Fix `paused()`, `priority()`, `subchannels()`, etc. being different from what the worker has after requests from many threads, or after cancelling a request.
+- Fix a deadlock if the last references to a `Worker` and its `WorkerManager` are dropped in the thread of the worker, for instance in a callback.
 
 ### 1.0.0
 

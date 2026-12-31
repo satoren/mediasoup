@@ -25,6 +25,7 @@ use mediasoup_worker::Settings;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
+use std::thread::ThreadId;
 use std::{fmt, io};
 
 #[derive(Default)]
@@ -43,6 +44,7 @@ struct Handlers {
 
 struct WorkerRunResult {
     channel: Channel,
+    thread_id: ThreadId,
     buffer_worker_messages_guard: BufferMessagesGuard,
 }
 
@@ -61,7 +63,7 @@ where
     let buffer_worker_messages_guard =
         channel.buffer_messages_for(SubscriptionTarget::String(std::process::id().to_string()));
 
-    std::thread::Builder::new()
+    let thread_id = std::thread::Builder::new()
         .name(format!("mediasoup-worker-{id}"))
         .spawn(move || {
             if let Some(thread_initializer) = thread_initializer {
@@ -75,16 +77,20 @@ where
                 on_message,
             ));
         })
-        .expect("Failed to spawn mediasoup-worker thread");
+        .expect("Failed to spawn mediasoup-worker thread")
+        .thread()
+        .id();
 
     WorkerRunResult {
         channel,
+        thread_id,
         buffer_worker_messages_guard,
     }
 }
 
 struct Inner {
     id: WorkerId,
+    thread_id: ThreadId,
     channel: Channel,
     executor: Arc<Executor<'static>>,
     handlers: Handlers,
@@ -136,6 +142,7 @@ impl Inner {
         let (mut status_sender, status_receiver) = async_oneshot::oneshot();
         let WorkerRunResult {
             channel,
+            thread_id,
             buffer_worker_messages_guard,
         } = run_worker_with_channels(
             &executor,
@@ -153,6 +160,7 @@ impl Inner {
 
         let inner = Self {
             id,
+            thread_id,
             channel,
             executor,
             handlers,
@@ -292,6 +300,11 @@ impl Worker {
     #[must_use]
     pub fn id(&self) -> WorkerId {
         self.inner.id
+    }
+
+    /// Id of the thread in which the worker runs.
+    pub(crate) fn thread_id(&self) -> ThreadId {
+        self.inner.thread_id
     }
 
     /// Custom application data.

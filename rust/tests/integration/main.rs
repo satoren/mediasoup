@@ -18,3 +18,4 @@ mod test_utils;
 mod webrtc_server;
 mod webrtc_transport;
 mod worker;
+mod worker_thread;
