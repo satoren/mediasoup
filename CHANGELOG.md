@@ -14,6 +14,7 @@
   - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), just the CPU times of it in Windows, and the one of the whole process in other platforms.
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- Add support for DTLS 1.3 in `WebRtcTransport`. DTLS 1.2 is still used with endpoints that do not support it. The negotiated version is in the `tlsVersion` stat.
 - Fix problems with endpoints that do not use mediasoup-client, whose payload types, header extension ids, MIDs and SCTP stream ids are not the ones of the Router. Nothing changes for mediasoup-client.
   - `transport.consume()`: Consumers use the payload types and the header extension ids in `rtpCapabilities`. Before, those payload types were ignored, and header extensions with other ids were dropped although the worker still sent them.
   - MIDs assigned to Consumers do not collide with the ones of the Producers of the same Transport, and SCTP stream ids assigned to DataConsumers do not collide with the ones of the DataProducers of the same Transport.
