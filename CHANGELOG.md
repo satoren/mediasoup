@@ -37,6 +37,7 @@
   - Codec parameters in RTP capabilities and RTP parameters are sorted by name.
   - If the payload type of a codec in the RTP capabilities of an endpoint is not valid, just that codec uses the one of the Router. Before, all of them did.
   - Match a H264 `profile-level-id` that was parsed as a number.
+- `router.pipeToRouter()`: Close the PipeTransport that was created if the other one cannot be created. Before, it was leaked in the worker.
 
 ### 3.40.0
 

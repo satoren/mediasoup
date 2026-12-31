@@ -572,6 +572,32 @@ test('router.pipeToRouter() can be retried after failing to create the PipeTrans
 	expect(pipeProducer!.id).toBe(ctx.videoProducer!.id);
 }, 5000);
 
+test('router.pipeToRouter() does not leak a PipeTransport if the other one cannot be created', async () => {
+	const { transportIds: transportIds1 } = await ctx.router1!.dump();
+	const { transportIds: transportIds2 } = await ctx.router2!.dump();
+	const port = await pickPort({
+		type: 'udp',
+		ip: '127.0.0.1',
+		reserveTimeout: 0,
+	});
+
+	// Fails because both PipeTransports cannot listen in the same port.
+	await expect(
+		ctx.router1!.pipeToRouter({
+			router: ctx.router2!,
+			producerId: ctx.videoProducer!.id,
+			listenInfo: { protocol: 'udp', ip: '127.0.0.1', port },
+		})
+	).rejects.toThrow();
+
+	await expect(ctx.router1!.dump()).resolves.toMatchObject({
+		transportIds: transportIds1,
+	});
+	await expect(ctx.router2!.dump()).resolves.toMatchObject({
+		transportIds: transportIds2,
+	});
+}, 5000);
+
 test('router.createPipeTransport() with wrong arguments rejects with TypeError', async () => {
 	// @ts-expect-error --- Testing purposes.
 	await expect(ctx.router1!.createPipeTransport({})).rejects.toThrow(TypeError);

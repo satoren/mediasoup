@@ -804,105 +804,20 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		const pipeTransportPairKey = router.id;
 		let pipeTransportPairPromise =
 			this.#mapRouterPairPipeTransportPairPromise.get(pipeTransportPairKey);
-		let pipeTransportPair: PipeTransportPair;
-		let localPipeTransport: PipeTransport;
-		let remotePipeTransport: PipeTransport;
 
-		if (pipeTransportPairPromise) {
-			pipeTransportPair = await pipeTransportPairPromise;
-			localPipeTransport = pipeTransportPair[this.id]!;
-			remotePipeTransport = pipeTransportPair[router.id]!;
-		} else {
-			pipeTransportPairPromise = new Promise((resolve, reject) => {
-				Promise.all([
-					this.createPipeTransport({
-						listenInfo: listenInfo,
-						enableSctp,
-						maxSendMessageSize,
-						maxReceiveMessageSize,
-						sctpSendBufferSize,
-						sctpPerStreamSendQueueLimit,
-						sctpMaxReceiverWindowBufferSize,
-						sctpDefaultStreamBufferedAmountLowThreshold,
-						sctpZeroChecksum,
-						enableRtx,
-						enableSrtp,
-					}),
-					router.createPipeTransport({
-						listenInfo: listenInfo,
-						enableSctp,
-						maxSendMessageSize,
-						maxReceiveMessageSize,
-						sctpSendBufferSize,
-						sctpPerStreamSendQueueLimit,
-						sctpMaxReceiverWindowBufferSize,
-						sctpDefaultStreamBufferedAmountLowThreshold,
-						sctpZeroChecksum,
-						enableRtx,
-						enableSrtp,
-					}),
-				])
-					.then(pipeTransports => {
-						localPipeTransport = pipeTransports[0];
-						remotePipeTransport = pipeTransports[1];
-					})
-					.then(() => {
-						return Promise.all([
-							localPipeTransport.connect({
-								ip: remotePipeTransport.tuple.localAddress,
-								port: remotePipeTransport.tuple.localPort,
-								srtpParameters: remotePipeTransport.srtpParameters,
-							}),
-							remotePipeTransport.connect({
-								ip: localPipeTransport.tuple.localAddress,
-								port: localPipeTransport.tuple.localPort,
-								srtpParameters: localPipeTransport.srtpParameters,
-							}),
-						]);
-					})
-					.then(() => {
-						localPipeTransport.observer.on('close', () => {
-							remotePipeTransport.close();
-							this.#mapRouterPairPipeTransportPairPromise.delete(
-								pipeTransportPairKey
-							);
-						});
-
-						remotePipeTransport.observer.on('close', () => {
-							localPipeTransport.close();
-							this.#mapRouterPairPipeTransportPairPromise.delete(
-								pipeTransportPairKey
-							);
-						});
-
-						resolve({
-							[this.id]: localPipeTransport,
-							[router.id]: remotePipeTransport,
-						});
-					})
-					.catch(error => {
-						logger.error(
-							'pipeToRouter() | error creating PipeTransport pair:',
-							error
-						);
-
-						// Do not keep the rejected promise, otherwise any later call to
-						// pipeToRouter() for this pair of Routers would fail with the same
-						// error.
-						this.#mapRouterPairPipeTransportPairPromise.delete(
-							pipeTransportPairKey
-						);
-
-						if (localPipeTransport) {
-							localPipeTransport.close();
-						}
-
-						if (remotePipeTransport) {
-							remotePipeTransport.close();
-						}
-
-						reject(error instanceof Error ? error : new Error(String(error)));
-					});
+		if (!pipeTransportPairPromise) {
+			pipeTransportPairPromise = this.createPipeTransportPair(router, {
+				listenInfo,
+				enableSctp,
+				maxSendMessageSize,
+				maxReceiveMessageSize,
+				sctpSendBufferSize,
+				sctpPerStreamSendQueueLimit,
+				sctpMaxReceiverWindowBufferSize,
+				sctpDefaultStreamBufferedAmountLowThreshold,
+				sctpZeroChecksum,
+				enableRtx,
+				enableSrtp,
 			});
 
 			this.#mapRouterPairPipeTransportPairPromise.set(
@@ -914,20 +829,22 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				this.id,
 				pipeTransportPairPromise
 			);
-
-			await pipeTransportPairPromise;
 		}
+
+		const pipeTransportPair = await pipeTransportPairPromise;
+		const localPipeTransport = pipeTransportPair[this.id]!;
+		const remotePipeTransport = pipeTransportPair[router.id]!;
 
 		if (producer) {
 			let pipeConsumer: Consumer | undefined;
 			let pipeProducer: Producer | undefined;
 
 			try {
-				pipeConsumer = await localPipeTransport!.consume({
+				pipeConsumer = await localPipeTransport.consume({
 					producerId: producerId!,
 				});
 
-				pipeProducer = await remotePipeTransport!.produce({
+				pipeProducer = await remotePipeTransport.produce({
 					// If requested, generate a new id for the pipeProducer.
 					id: keepId ? producer.id : utils.generateUUIDv4(),
 					kind: pipeConsumer.kind,
@@ -981,11 +898,11 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			let pipeDataProducer: DataProducer | undefined;
 
 			try {
-				pipeDataConsumer = await localPipeTransport!.consumeData({
+				pipeDataConsumer = await localPipeTransport.consumeData({
 					dataProducerId: dataProducerId!,
 				});
 
-				pipeDataProducer = await remotePipeTransport!.produceData({
+				pipeDataProducer = await remotePipeTransport.produceData({
 					// If requested, generate a new id for the pipeDataProducer.
 					id: keepId ? dataProducer.id : utils.generateUUIDv4(),
 					sctpStreamParameters: pipeDataConsumer.sctpStreamParameters,
@@ -1178,6 +1095,83 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			ortc.generateRouterRtpCapabilities(clonedMediaCodecs);
 
 		this.#data.rtpCapabilities = rtpCapabilities;
+	}
+
+	/**
+	 * Creates two connected PipeTransports, one in this Router and another one in
+	 * the given one. If it fails none of them remains open.
+	 */
+	private async createPipeTransportPair(
+		router: Router,
+		options: PipeTransportOptions
+	): Promise<PipeTransportPair> {
+		// NOTE: Wait for both of them even if one fails, since the other one must be
+		// closed then.
+		const results = await Promise.allSettled([
+			this.createPipeTransport(options),
+			router.createPipeTransport(options),
+		]);
+
+		try {
+			const [localPipeTransport, remotePipeTransport] = results.map(result => {
+				if (result.status === 'rejected') {
+					throw result.reason;
+				}
+
+				return result.value;
+			}) as [PipeTransport, PipeTransport];
+
+			localPipeTransport.observer.on('close', () => {
+				remotePipeTransport.close();
+				this.#mapRouterPairPipeTransportPairPromise.delete(router.id);
+			});
+
+			remotePipeTransport.observer.on('close', () => {
+				localPipeTransport.close();
+				this.#mapRouterPairPipeTransportPairPromise.delete(router.id);
+			});
+
+			await Promise.all([
+				localPipeTransport.connect({
+					ip: remotePipeTransport.tuple.localAddress,
+					port: remotePipeTransport.tuple.localPort,
+					srtpParameters: remotePipeTransport.srtpParameters,
+				}),
+				remotePipeTransport.connect({
+					ip: localPipeTransport.tuple.localAddress,
+					port: localPipeTransport.tuple.localPort,
+					srtpParameters: localPipeTransport.srtpParameters,
+				}),
+			]);
+
+			// NOTE: Otherwise the pair would be kept forever, since it is too late for
+			// the other Router to know that it was closed.
+			if (localPipeTransport.closed || remotePipeTransport.closed) {
+				throw new NotFoundError('PipeTransport closed');
+			}
+
+			return {
+				[this.id]: localPipeTransport,
+				[router.id]: remotePipeTransport,
+			};
+		} catch (error) {
+			logger.error(
+				'pipeToRouter() | error creating PipeTransport pair:',
+				error as Error
+			);
+
+			// Do not keep the rejected promise, otherwise any later call to
+			// pipeToRouter() for this pair of Routers would fail with the same error.
+			this.#mapRouterPairPipeTransportPairPromise.delete(router.id);
+
+			for (const result of results) {
+				if (result.status === 'fulfilled') {
+					result.value.close();
+				}
+			}
+
+			throw error;
+		}
 	}
 
 	private addPipeTransportPair(

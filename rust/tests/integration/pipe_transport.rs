@@ -5,6 +5,7 @@ use portpicker::pick_unused_port;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::{NonZeroU32, NonZeroU8};
+use std::time::Duration;
 
 struct Context {
     worker1: Worker,
@@ -794,6 +795,46 @@ fn pipe_to_router_can_be_retried_after_failing_to_create_the_pipe_transport_pair
         let pipe_producer = pipe_producer.into_inner();
 
         assert_eq!(pipe_producer.id(), ctx.video_producer.id());
+    });
+}
+
+#[test]
+fn pipe_to_router_does_not_leak_a_pipe_transport_if_the_other_one_cannot_be_created() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let dump1 = ctx.router1.dump().await.expect("Failed to dump router1");
+        let dump2 = ctx.router2.dump().await.expect("Failed to dump router2");
+
+        // Fails because both PipeTransports cannot listen in the same port.
+        assert!(ctx
+            .router1
+            .pipe_producer_to_router(ctx.video_producer.id(), {
+                let mut options = PipeToRouterOptions::new(ctx.router2.id());
+
+                options.listen_info = TransportListenInfo {
+                    port: Some(pick_unused_port().unwrap()),
+                    ..udp_listen_info()
+                };
+
+                options
+            })
+            .await
+            .is_err());
+
+        // The close request may still be on its way.
+        for _ in 0..100 {
+            if ctx.router1.dump().await.unwrap().transport_ids == dump1.transport_ids
+                && ctx.router2.dump().await.unwrap().transport_ids == dump2.transport_ids
+            {
+                return;
+            }
+
+            async_io::Timer::after(Duration::from_millis(10)).await;
+        }
+
+        panic!("PipeTransport leaked");
     });
 }
 
