@@ -14,6 +14,7 @@
   - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), just the CPU times of it in Windows, and the one of the whole process in other platforms.
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- Add support for `video/H265` (RFC 7798). Its temporal layers can be selected if the sender uses the Dependency Descriptor RTP extension.
 - Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS and Windows). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
   - `TransportStats`: Add `ccfbMessagesSent` and `ccfbMessagesReceived`.
 - `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enableL4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). Video is paced in that case. It requires congestion control feedback (RFC 8888), and it has no effect in macOS nor Windows.

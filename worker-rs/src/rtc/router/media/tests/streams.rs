@@ -282,20 +282,36 @@ fn packets_that_wait_for_the_key_frame() {
 /// Only its key frames can be told, since its layers are unknown without a Dependency Descriptor.
 #[test]
 fn h264() {
-    const SPS: [u8; 4] = [0x07, 0x80, 0x11, 0x00];
-    const DELTA: [u8; 4] = [0x01, 0x80, 0x11, 0x00];
+    check_key_frames(
+        "video/H264",
+        [0x07, 0x80, 0x11, 0x00],
+        [0x01, 0x80, 0x11, 0x00],
+    );
+}
 
+/// As in H264.
+#[test]
+fn h265() {
+    // VPS and a slice.
+    check_key_frames(
+        "video/H265",
+        [0x40, 0x01, 0x0C, 0x01],
+        [0x02, 0x01, 0xD0, 0x00],
+    );
+}
+
+fn check_key_frames(mime_type: &str, key: [u8; 4], delta: [u8; 4]) {
     let mut tester = Tester::new();
-    let mut request = consume_request("video/H264", 1);
+    let mut request = consume_request(mime_type, 1);
 
     request.consumable_rtp_encodings[0].scalability_mode = Some("L1T3".to_owned());
-    tester.produce(produce_request("video/H264", encodings(1)));
+    tester.produce(produce_request(mime_type, encodings(1)));
     tester.consume(request);
     // It waits for a key frame.
-    tester.receive(&packet(SSRC, 1, &DELTA));
+    tester.receive(&packet(SSRC, 1, &delta));
     assert_eq!(tester.sent_seqs(), []);
 
-    for (seq, payload) in [(2, SPS), (3, DELTA)] {
+    for (seq, payload) in [(2, key), (3, delta)] {
         tester.receive(&packet(SSRC, seq, &payload));
         tester.advance(100);
         assert_eq!(tester.take().packets[0].payload(), payload);
