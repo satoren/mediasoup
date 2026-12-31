@@ -4,26 +4,28 @@ use crate::logger::ms_warn_tag;
 use crate::rtc::rtp::codecs::Encoder;
 use crate::rtc::rtp::packet::Packet;
 use crate::utils::number::SeqNumber;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::RTP::RetransmissionBuffer";
 
 /// Packet as received by the Producer and what is needed to rebuild the one that was sent.
+///
+/// NOTE: There is one per packet and Consumer, and by the time that its slot is used again it is no longer
+/// in the CPU cache, which takes a good part of the time needed to forward the packet. So keep it small.
 #[derive(Debug, Clone)]
 pub(crate) struct Item {
     /// Shared with other Consumers.
     pub(crate) packet: Rc<Packet>,
     /// How its payload was rewritten.
     pub(crate) encoder: Option<Encoder>,
-    pub(crate) ssrc: u32,
     pub(crate) sequence_number: u16,
     pub(crate) timestamp: u32,
     pub(crate) marker: bool,
     pub(crate) stored_at_us: i64,
-    /// Last time it was retransmitted.
-    pub(crate) resent_at_us: Option<i64>,
 }
+
+const _: () = assert!(size_of::<Option<Item>>() <= 32);
 
 impl Item {
     /// `sent` is the packet to be sent and `original` the one that it was made of.
@@ -36,20 +38,18 @@ impl Item {
         Self {
             packet: Rc::clone(original),
             encoder,
-            ssrc: sent.ssrc(),
             sequence_number: sent.sequence_number(),
             timestamp: sent.timestamp(),
             marker: sent.has_marker(),
             stored_at_us: now_us,
-            resent_at_us: None,
         }
     }
 
     /// Creates the packet that was sent.
-    pub(crate) fn rebuild(&self) -> Packet {
+    fn rebuild(&self, ssrc: u32) -> Packet {
         let mut packet = Packet::clone(&self.packet);
 
-        packet.set_ssrc(self.ssrc);
+        packet.set_ssrc(ssrc);
         packet.set_sequence_number(self.sequence_number);
         packet.set_timestamp(self.timestamp);
         packet.set_marker(self.marker);
@@ -64,6 +64,8 @@ impl Item {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RetransmissionBufferParams {
+    /// The one of all the packets sent.
+    pub(crate) ssrc: u32,
     /// Number of items (blank slots included) above which the ones stored more than
     /// `min_retention_us` ago are removed.
     pub(crate) max_items: usize,
@@ -82,6 +84,8 @@ pub(crate) struct RetransmissionBuffer {
     params: RetransmissionBufferParams,
     /// `None` for those not stored. Neither the first nor the last one are `None`.
     items: VecDeque<Option<Item>>,
+    /// Last time that the stored items were retransmitted, by sequence number. Few of them are.
+    resent_at_us: HashMap<u16, i64>,
 }
 
 impl RetransmissionBuffer {
@@ -91,6 +95,7 @@ impl RetransmissionBuffer {
         Self {
             params,
             items: VecDeque::new(),
+            resent_at_us: HashMap::new(),
         }
     }
 
@@ -99,14 +104,24 @@ impl RetransmissionBuffer {
             .is_some_and(|index| self.items[index].is_some())
     }
 
-    /// `None` if it is not stored, or if it was stored longer than the maximum retransmission delay ago.
-    pub(crate) fn get_recent(&mut self, seq: u16, now_us: i64) -> Option<&mut Item> {
-        let index = self.index(seq)?;
-        let max_age_us = self.params.max_retransmission_delay_us;
+    fn get_recent(&self, seq: u16, now_us: i64) -> Option<&Item> {
+        self.items[self.index(seq)?]
+            .as_ref()
+            .filter(|item| now_us - item.stored_at_us <= self.params.max_retransmission_delay_us)
+    }
 
-        self.items[index]
-            .as_mut()
-            .filter(|item| now_us - item.stored_at_us <= max_age_us)
+    /// Last time that a stored packet was retransmitted.
+    pub(crate) fn resent_at_us(&self, seq: u16) -> Option<i64> {
+        self.resent_at_us.get(&seq).copied()
+    }
+
+    /// Returns the packet to retransmit, and whether it is its first retransmission. `None` if it is not
+    /// stored, or if it was stored longer than the maximum retransmission delay ago.
+    pub(crate) fn resend(&mut self, seq: u16, now_us: i64) -> Option<(Packet, bool)> {
+        let packet = self.get_recent(seq, now_us)?.rebuild(self.params.ssrc);
+        let is_first = self.resent_at_us.insert(seq, now_us).is_none();
+
+        Some((packet, is_first))
     }
 
     /// Index of its slot, if any.
@@ -122,6 +137,7 @@ impl RetransmissionBuffer {
 
     pub(crate) fn clear(&mut self) {
         self.items.clear();
+        self.resent_at_us.clear();
     }
 
     /// Returns `false` if the item is discarded because it is too old or it does not fit among the
@@ -129,7 +145,7 @@ impl RetransmissionBuffer {
     pub(crate) fn insert(&mut self, item: Item) -> bool {
         const FUNC: &str = "Insert";
 
-        let (ssrc, seq, timestamp) = (item.ssrc, item.sequence_number, item.timestamp);
+        let (ssrc, seq, timestamp) = (self.params.ssrc, item.sequence_number, item.timestamp);
         let warn = |reason: &str| {
             ms_warn_tag!(
                 Rtp,
@@ -290,7 +306,11 @@ impl RetransmissionBuffer {
 
     /// Also removes the blank slots that follow it.
     fn remove_oldest(&mut self) {
-        self.items.pop_front();
+        if let Some(item) = self.items.pop_front().flatten() {
+            if !self.resent_at_us.is_empty() {
+                self.resent_at_us.remove(&item.sequence_number);
+            }
+        }
 
         while self.items.front().is_some_and(Option::is_none) {
             self.items.pop_front();
@@ -351,6 +371,7 @@ mod tests {
         insertions: &[Insertion],
     ) -> RetransmissionBuffer {
         let mut buffer = RetransmissionBuffer::new(RetransmissionBufferParams {
+            ssrc: 1,
             max_items,
             absolute_max_items,
             min_retention_us: min_retention_ms * 1000,
@@ -541,13 +562,39 @@ mod tests {
     fn old_items_are_not_retransmitted() {
         const MAX_DELAY_MS: i64 = MAX_DELAY_US / 1000;
 
-        let mut buffer = buffer((4, 4, 0), &[(1, 100, 5000), (3, 100, 5001)]);
-        let mut is_found = |seq, now_ms: i64| buffer.get_recent(seq, now_ms * 1000).is_some();
+        let buffer = buffer((4, 4, 0), &[(1, 100, 5000), (3, 100, 5001)]);
+        let is_found = |seq, now_ms: i64| buffer.get_recent(seq, now_ms * 1000).is_some();
 
         assert!(is_found(1, 5000 + MAX_DELAY_MS));
         assert!(!is_found(1, 5001 + MAX_DELAY_MS));
         assert!(is_found(3, 5001 + MAX_DELAY_MS));
         assert!(![0, 2, 4].into_iter().any(|seq| is_found(seq, 5000)));
         assert!(buffer.contains(1) && !buffer.contains(2) && !buffer.contains(4));
+    }
+
+    /// The sequence numbers are used again by other packets.
+    #[test]
+    fn retransmissions_are_forgotten_with_their_items() {
+        let mut buffer = buffer((2, 2, 0), &[(1, 100, 0), (2, 100, 0)]);
+
+        assert!(buffer.resend(3, 0).is_none());
+
+        for (seq, now_us, is_first) in [(1, 10, true), (1, 20, false), (2, 30, true)] {
+            assert_eq!(buffer.resend(seq, now_us).unwrap().1, is_first);
+            assert_eq!(buffer.resent_at_us(seq), Some(now_us));
+        }
+
+        let mut packet = Packet::new();
+
+        packet.set_sequence_number(3);
+        packet.set_timestamp(100);
+        assert!(buffer.insert(Item::new(&packet, &Rc::new(packet.clone()), None, 0)));
+        assert_eq!(
+            (buffer.resent_at_us(1), buffer.resent_at_us(2)),
+            (None, Some(30))
+        );
+
+        buffer.clear();
+        assert_eq!(buffer.resent_at_us(2), None);
     }
 }

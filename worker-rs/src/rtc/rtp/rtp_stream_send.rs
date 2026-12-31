@@ -218,9 +218,10 @@ struct Retransmitter {
 }
 
 impl Retransmitter {
-    fn new(kind: MediaKind, clock_rate: u32) -> Self {
+    fn new(kind: MediaKind, ssrc: u32, clock_rate: u32) -> Self {
         Self {
             buffer: RetransmissionBuffer::new(RetransmissionBufferParams {
+                ssrc,
                 max_items: RETRANSMISSION_BUFFER_MAX_ITEMS,
                 absolute_max_items: RETRANSMISSION_BUFFER_ABSOLUTE_MAX_ITEMS,
                 min_retention_us: RETRANSMISSION_BUFFER_MIN_RETENTION_US,
@@ -255,13 +256,10 @@ impl Retransmitter {
         while let Some(seq) = self.pending.pop_front() {
             self.pending_set.remove(&seq);
 
-            let Some(item) = self.buffer.get_recent(seq, now_us) else {
-                continue;
-            };
-
             // It may have been requested again before the previous retransmission arrived.
-            if item
-                .resent_at_us
+            if self
+                .buffer
+                .resent_at_us(seq)
                 .is_some_and(|resent_at_us| now_us - resent_at_us <= rtt_us)
             {
                 ms_debug_tag!(
@@ -274,9 +272,9 @@ impl Retransmitter {
                 continue;
             }
 
-            let is_first = item.resent_at_us.replace(now_us).is_none();
-
-            return Some((item.rebuild(), is_first));
+            if let Some(retransmission) = self.buffer.resend(seq, now_us) {
+                return Some(retransmission);
+            }
         }
 
         None
@@ -328,9 +326,9 @@ impl RtpStreamSend {
     /// `mid` is written in retransmitted packets. The Consumer writes it in the remaining ones.
     pub(crate) fn new(params: RtpStreamParams, mid: Option<&str>) -> Self {
         Self {
-            retransmitter: params
-                .use_nack
-                .then(|| Retransmitter::new(params.mime_type.kind(), params.clock_rate)),
+            retransmitter: params.use_nack.then(|| {
+                Retransmitter::new(params.mime_type.kind(), params.ssrc, params.clock_rate)
+            }),
             stream: RtpStream::new(params),
             mid: mid.unwrap_or_default().to_owned(),
             rtx_seq: 0,
@@ -1059,9 +1057,12 @@ mod tests {
     /// Every Consumer retransmits a packet as it sent it, even if the received one is shared.
     #[test]
     fn retransmissions_are_rewritten() {
-        for (codec, prefer_dependency_descriptor) in
-            [(CodecKind::Vp8, false), (CodecKind::Av1, true)]
-        {
+        for (codec, prefer_dependency_descriptor) in [
+            (CodecKind::Vp8, false),
+            (CodecKind::Vp8, true),
+            (CodecKind::Av1, false),
+            (CodecKind::Av1, true),
+        ] {
             let mut parsing_context = ParsingContext::default();
             let mut received = [1, 2, 3].map(|number| {
                 let mut packet = packet(number, 1);

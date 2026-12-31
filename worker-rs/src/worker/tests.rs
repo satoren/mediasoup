@@ -1,5 +1,6 @@
 //! Tests of a whole Worker: requests go through its channel and packets through real sockets.
 
+mod bench;
 mod bwe;
 mod data;
 mod media;

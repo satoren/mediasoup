@@ -2,6 +2,7 @@
 
 pub(crate) mod codecs;
 pub(crate) mod packet;
+pub(crate) mod packet_pool;
 pub(crate) mod parameters;
 pub(crate) mod red;
 pub(crate) mod retransmission_buffer;

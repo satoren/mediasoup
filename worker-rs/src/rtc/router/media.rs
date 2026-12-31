@@ -523,13 +523,19 @@ impl Router {
         while let Some(event) = consumer.poll_event() {
             match event {
                 ConsumerEvent::SendRtpPacket {
-                    packet,
+                    mut packet,
                     stream_index,
                     is_retransmission,
                 } => {
                     let payload_len = packet.payload_len();
-                    let outcome =
-                        transport.send_consumer_packet(consumer, packet, is_retransmission, now_us);
+                    let outcome = transport.send_consumer_packet(
+                        consumer,
+                        &mut packet,
+                        is_retransmission,
+                        now_us,
+                    );
+
+                    self.packet_pool.recycle(packet);
 
                     if matches!(outcome, SendOutcome::SocketFailed(_)) {
                         consumer.packet_discarded_on_send(stream_index, payload_len);
@@ -707,9 +713,19 @@ impl Router {
     fn forward_rtp_packet(&mut self, key: ProducerKey, packet: Packet, now_us: i64) {
         let packet = Rc::new(packet);
 
-        self.with_consumers_of(key, now_us, |consumer, producer| {
-            consumer.send_rtp_packet(producer, &packet, now_us);
-        });
+        // NOTE: None of them is closed in the meantime.
+        for index in 0..self.producers[key].consumers.len() {
+            let producer = &self.producers[key];
+            let consumer_key = producer.consumers[index];
+
+            self.consumers[consumer_key].send_rtp_packet(
+                producer,
+                &packet,
+                &mut self.packet_pool,
+                now_us,
+            );
+            self.flush_consumer(consumer_key, now_us);
+        }
 
         let producer = &self.producers[key];
         let clock_rate = producer.clock_rate(packet.ssrc());

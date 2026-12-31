@@ -170,7 +170,7 @@ impl Tester {
 
         let base = Box::new(base);
         let remote = match kind {
-            RemoteKind::WebRtc(protocol) => tester.connect_web_rtc(protocol, base),
+            RemoteKind::WebRtc(protocol) => tester.connect_web_rtc("t", protocol, base),
             RemoteKind::Plain { rtcp_mux } => tester.connect_plain_with_srtp(rtcp_mux, base),
             RemoteKind::Pipe => tester.connect_pipe_with_srtp(base),
         };
@@ -199,15 +199,20 @@ impl Tester {
         );
     }
 
-    fn connect_web_rtc(&mut self, protocol: Protocol, base: Box<rtc::TransportOptions>) -> Remote {
+    pub(super) fn connect_web_rtc(
+        &mut self,
+        id: &str,
+        protocol: Protocol,
+        base: Box<rtc::TransportOptions>,
+    ) -> Remote {
         let options = rtc::WebRtcTransportOptions {
             base,
             ..options(individual(vec![listen_info(protocol)]))
         };
-        let dump = self.try_web_rtc("t", options).unwrap();
+        let dump = self.try_web_rtc(id, options).unwrap();
         let mut client = Client::new(&dump, protocol);
 
-        self.connect_client("t", &mut client);
+        self.connect_client(id, &mut client);
 
         Remote::WebRtc(Box::new(client))
     }

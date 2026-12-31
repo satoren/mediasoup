@@ -36,3 +36,10 @@ Parsers and the whole path of the packets through a Router are fuzzed with [carg
 cd worker-rs/fuzz
 cargo +nightly fuzz run router
 ```
+
+There are benchmarks of the forwarding of RTP packets, which go through real sockets, and of their encryption. Run them with the same optimizations that `npm run worker:build` uses:
+
+```bash
+CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+  cargo test --release -p mediasoup-worker --lib -- --ignored --nocapture --test-threads=1 bench_
+```

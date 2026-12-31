@@ -223,9 +223,29 @@ impl Packet {
         &self.data
     }
 
-    /// Gives the data away, for instance to encrypt it in place.
-    pub(crate) fn into_data(self) -> Vec<u8> {
-        self.data
+    /// Its data, to encrypt it in place. The packet must not be used once it is modified, other than by
+    /// [`Self::copy_from()`].
+    pub(crate) fn buffer_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.data
+    }
+
+    /// Same as replacing it with a clone, but it reuses its memory.
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        let Self {
+            data,
+            extensions,
+            extension_mapping,
+            capture_at_us,
+            media_ssrc,
+            payload_descriptors,
+        } = self;
+
+        data.clone_from(&other.data);
+        extensions.clone_from(&other.extensions);
+        *extension_mapping = other.extension_mapping;
+        *capture_at_us = other.capture_at_us;
+        *media_ssrc = other.media_ssrc;
+        payload_descriptors.clone_from(&other.payload_descriptors);
     }
 
     pub(crate) fn len(&self) -> usize {

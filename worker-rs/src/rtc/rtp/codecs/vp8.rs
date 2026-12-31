@@ -21,7 +21,7 @@
 //! ```
 
 use super::picture_id_unwrapper::PictureIdUnwrapper;
-use super::{Encoder, EncodingContext, EncodingData, PacketPayload, Processed};
+use super::{Encoder, EncodingContext, PacketPayload, Processed};
 use crate::rtc::seq_manager::SeqManager;
 
 /// Offset of the picture id, if present.
@@ -158,12 +158,9 @@ impl PayloadDescriptor {
             .map(|(picture_id, tl0_picture_index)| {
                 self.encode(payload, picture_id, tl0_picture_index);
 
-                Encoder {
-                    prefer_dependency_descriptor: context.prefers_dependency_descriptor(),
-                    data: EncodingData::Vp8 {
-                        picture_id,
-                        tl0_picture_index,
-                    },
+                Encoder::Vp8 {
+                    picture_id,
+                    tl0_picture_index,
                 }
             });
 
