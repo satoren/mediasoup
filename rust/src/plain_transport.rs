@@ -265,10 +265,11 @@ impl PlainTransport {
     ) -> Result<(), RequestError> {
         debug!("connect()");
 
-        let response = self
-            .inner
+        let shared = Arc::clone(&self.inner.shared);
+
+        self.inner
             .channel
-            .request(
+            .request_updating(
                 RequestBody::PlainTransportConnect(PlainTransportConnectRequest {
                     ip: remote_parameters.ip.map(|ip| ip.to_string()),
                     port: remote_parameters.port,
@@ -276,25 +277,27 @@ impl PlainTransport {
                     srtp_parameters: remote_parameters.srtp_parameters,
                 }),
                 self.inner.id,
+                move |response| {
+                    let response = expect_response!(
+                        response,
+                        ResponseData::PlainTransportConnect(response) => response
+                    );
+                    let data = &shared.state;
+
+                    if let Some(tuple) = &response.tuple {
+                        *data.tuple.lock() = tuple.clone();
+                    }
+
+                    if let Some(rtcp_tuple) = &response.rtcp_tuple {
+                        data.rtcp_tuple.lock().replace(rtcp_tuple.clone());
+                    }
+
+                    if let Some(srtp_parameters) = &response.srtp_parameters {
+                        data.srtp_parameters.lock().replace(srtp_parameters.clone());
+                    }
+                },
             )
-            .await?;
-        let response =
-            expect_response!(response, ResponseData::PlainTransportConnect(response) => response);
-        let data = &self.inner.shared.state;
-
-        if let Some(tuple) = response.tuple {
-            *data.tuple.lock() = tuple;
-        }
-
-        if let Some(rtcp_tuple) = response.rtcp_tuple {
-            data.rtcp_tuple.lock().replace(rtcp_tuple);
-        }
-
-        if let Some(srtp_parameters) = response.srtp_parameters {
-            data.srtp_parameters.lock().replace(srtp_parameters);
-        }
-
-        Ok(())
+            .await
     }
 
     /// Set maximum incoming bitrate for media streams sent by the remote endpoint over this

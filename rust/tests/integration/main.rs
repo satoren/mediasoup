@@ -1,6 +1,7 @@
 mod active_speaker_observer;
 mod audio_level_observer;
 mod cancellation;
+mod concurrent_requests;
 mod consumer;
 mod data_consumer;
 mod data_producer;

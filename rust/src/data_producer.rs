@@ -340,12 +340,15 @@ impl DataProducer {
     pub async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        self.inner()
+        let was_paused = self
+            .inner()
             .channel
-            .request(RequestBody::DataProducerPause, self.id())
-            .await?;
+            .request_updating(RequestBody::DataProducerPause, self.id(), {
+                let inner = Arc::clone(self.inner());
 
-        let was_paused = self.inner().paused.swap(true, Ordering::SeqCst);
+                move |_| inner.paused.swap(true, Ordering::SeqCst)
+            })
+            .await?;
 
         if !was_paused {
             self.inner().handlers.pause.call_simple();
@@ -360,12 +363,15 @@ impl DataProducer {
     pub async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        self.inner()
+        let was_paused = self
+            .inner()
             .channel
-            .request(RequestBody::DataProducerResume, self.id())
-            .await?;
+            .request_updating(RequestBody::DataProducerResume, self.id(), {
+                let inner = Arc::clone(self.inner());
 
-        let was_paused = self.inner().paused.swap(false, Ordering::SeqCst);
+                move |_| inner.paused.swap(false, Ordering::SeqCst)
+            })
+            .await?;
 
         if was_paused {
             self.inner().handlers.resume.call_simple();

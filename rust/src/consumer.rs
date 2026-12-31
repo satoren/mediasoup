@@ -401,18 +401,21 @@ impl Consumer {
     pub async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        self.inner
+        let was_paused = self
+            .inner
             .channel
-            .request(RequestBody::ConsumerPause, self.id())
+            .request_updating(RequestBody::ConsumerPause, self.id(), {
+                let inner = Arc::clone(&self.inner);
+
+                move |_| {
+                    let mut paused = inner.paused.lock();
+                    let was_paused = *paused || *inner.producer_paused.lock();
+                    *paused = true;
+
+                    was_paused
+                }
+            })
             .await?;
-
-        let was_paused = {
-            let mut paused = self.inner.paused.lock();
-            let was_paused = *paused || *self.inner.producer_paused.lock();
-            *paused = true;
-
-            was_paused
-        };
 
         if !was_paused {
             self.inner.handlers.pause.call_simple();
@@ -425,18 +428,21 @@ impl Consumer {
     pub async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        self.inner
+        let (was_paused, producer_paused) = self
+            .inner
             .channel
-            .request(RequestBody::ConsumerResume, self.id())
+            .request_updating(RequestBody::ConsumerResume, self.id(), {
+                let inner = Arc::clone(&self.inner);
+
+                move |_| {
+                    let mut paused = inner.paused.lock();
+                    let was_paused = *paused;
+                    *paused = false;
+
+                    (was_paused, *inner.producer_paused.lock())
+                }
+            })
             .await?;
-
-        let (was_paused, producer_paused) = {
-            let mut paused = self.inner.paused.lock();
-            let was_paused = *paused;
-            *paused = false;
-
-            (was_paused, *self.inner.producer_paused.lock())
-        };
 
         if was_paused && !producer_paused {
             self.inner.handlers.resume.call_simple();
@@ -453,20 +459,21 @@ impl Consumer {
     ) -> Result<(), RequestError> {
         debug!("set_preferred_layers()");
 
-        let response = self
-            .inner
+        let inner = Arc::clone(&self.inner);
+
+        self.inner
             .channel
-            .request(
+            .request_updating(
                 RequestBody::ConsumerSetPreferredLayers(consumer_layers),
                 self.id(),
+                move |response| {
+                    *inner.preferred_layers.lock() = expect_response!(
+                        response,
+                        ResponseData::ConsumerPreferredLayers(layers) => *layers
+                    );
+                },
             )
-            .await?;
-        let preferred_layers = expect_response!(
-response, ResponseData::ConsumerPreferredLayers(layers) => layers);
-
-        *self.inner.preferred_layers.lock() = preferred_layers;
-
-        Ok(())
+            .await
     }
 
     /// Sets the priority for this consumer. It affects how the estimated outgoing bitrate in the
@@ -475,20 +482,21 @@ response, ResponseData::ConsumerPreferredLayers(layers) => layers);
     pub async fn set_priority(&self, priority: u8) -> Result<(), RequestError> {
         debug!("set_priority() [priority:{}]", priority);
 
-        let response = self
-            .inner
+        let inner = Arc::clone(&self.inner);
+
+        self.inner
             .channel
-            .request(
+            .request_updating(
                 RequestBody::ConsumerSetPriority(ConsumerSetPriorityRequest { priority }),
                 self.id(),
+                move |response| {
+                    *inner.priority.lock() = expect_response!(
+                        response,
+                        ResponseData::ConsumerPriority(priority) => *priority
+                    );
+                },
             )
-            .await?;
-        let priority =
-            expect_response!(response, ResponseData::ConsumerPriority(priority) => priority);
-
-        *self.inner.priority.lock() = priority;
-
-        Ok(())
+            .await
     }
 
     /// Unsets the priority for this consumer (it sets it to its default value `1`).

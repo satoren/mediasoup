@@ -457,18 +457,21 @@ impl DataConsumer {
     pub async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        self.inner()
+        let was_paused = self
+            .inner()
             .channel
-            .request(RequestBody::DataConsumerPause, self.id())
+            .request_updating(RequestBody::DataConsumerPause, self.id(), {
+                let inner = Arc::clone(self.inner());
+
+                move |_| {
+                    let mut paused = inner.paused.lock();
+                    let was_paused = *paused || *inner.data_producer_paused.lock();
+                    *paused = true;
+
+                    was_paused
+                }
+            })
             .await?;
-
-        let was_paused = {
-            let mut paused = self.inner().paused.lock();
-            let was_paused = *paused || *self.inner().data_producer_paused.lock();
-            *paused = true;
-
-            was_paused
-        };
 
         if !was_paused {
             self.inner().handlers.pause.call_simple();
@@ -481,18 +484,21 @@ impl DataConsumer {
     pub async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        self.inner()
+        let (was_paused, data_producer_paused) = self
+            .inner()
             .channel
-            .request(RequestBody::DataConsumerResume, self.id())
+            .request_updating(RequestBody::DataConsumerResume, self.id(), {
+                let inner = Arc::clone(self.inner());
+
+                move |_| {
+                    let mut paused = inner.paused.lock();
+                    let was_paused = *paused;
+                    *paused = false;
+
+                    (was_paused, *inner.data_producer_paused.lock())
+                }
+            })
             .await?;
-
-        let (was_paused, data_producer_paused) = {
-            let mut paused = self.inner().paused.lock();
-            let was_paused = *paused;
-            *paused = false;
-
-            (was_paused, *self.inner().data_producer_paused.lock())
-        };
 
         if was_paused && !data_producer_paused {
             self.inner().handlers.resume.call_simple();
@@ -503,64 +509,41 @@ impl DataConsumer {
 
     /// Sets subchannels to the worker DataConsumer.
     pub async fn set_subchannels(&self, subchannels: Vec<u16>) -> Result<(), RequestError> {
-        let response = self
-            .inner()
-            .channel
-            .request(
-                RequestBody::DataConsumerSetSubchannels(DataConsumerSetSubchannelsRequest {
-                    subchannels,
-                }),
-                self.id(),
-            )
-            .await?;
-        let subchannels = expect_response!(
-            response,
-            ResponseData::DataConsumerSubchannels(subchannels) => subchannels
-        );
-
-        *self.inner().subchannels.lock() = subchannels;
-
-        Ok(())
+        self.request_subchannels(RequestBody::DataConsumerSetSubchannels(
+            DataConsumerSetSubchannelsRequest { subchannels },
+        ))
+        .await
     }
 
     /// Adds a subchannel to the worker DataConsumer.
     pub async fn add_subchannel(&self, subchannel: u16) -> Result<(), RequestError> {
-        let response = self
-            .inner()
-            .channel
-            .request(
-                RequestBody::DataConsumerAddSubchannel(SubchannelRequest { subchannel }),
-                self.id(),
-            )
-            .await?;
-        let subchannels = expect_response!(
-            response,
-            ResponseData::DataConsumerSubchannels(subchannels) => subchannels
-        );
-
-        *self.inner().subchannels.lock() = subchannels;
-
-        Ok(())
+        self.request_subchannels(RequestBody::DataConsumerAddSubchannel(SubchannelRequest {
+            subchannel,
+        }))
+        .await
     }
 
     /// Removes a subchannel to the worker DataConsumer.
     pub async fn remove_subchannel(&self, subchannel: u16) -> Result<(), RequestError> {
-        let response = self
-            .inner()
+        self.request_subchannels(RequestBody::DataConsumerRemoveSubchannel(
+            SubchannelRequest { subchannel },
+        ))
+        .await
+    }
+
+    /// Sends a request that changes the subchannels.
+    async fn request_subchannels(&self, request: RequestBody) -> Result<(), RequestError> {
+        let inner = Arc::clone(self.inner());
+
+        self.inner()
             .channel
-            .request(
-                RequestBody::DataConsumerRemoveSubchannel(SubchannelRequest { subchannel }),
-                self.id(),
-            )
-            .await?;
-        let subchannels = expect_response!(
-            response,
-            ResponseData::DataConsumerSubchannels(subchannels) => subchannels
-        );
-
-        *self.inner().subchannels.lock() = subchannels;
-
-        Ok(())
+            .request_updating(request, self.id(), move |response| {
+                *inner.subchannels.lock() = expect_response!(
+                    response,
+                    ResponseData::DataConsumerSubchannels(subchannels) => subchannels.clone()
+                );
+            })
+            .await
     }
 
     /// Callback is called when a message has been received from the corresponding data producer,
