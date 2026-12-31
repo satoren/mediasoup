@@ -117,19 +117,15 @@ pub(crate) struct ParsingContext {
 /// How the payload of a packet was rewritten for a Consumer, so that its retransmissions are rewritten
 /// the very same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Encoder {
-    /// Which of the handlers of the packet made this encoder.
-    prefer_dependency_descriptor: bool,
-    data: EncodingData,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EncodingData {
+pub(crate) enum Encoder {
     Vp8 {
         picture_id: u16,
         tl0_picture_index: u8,
     },
-    DependencyDescriptor(dependency_descriptor::RewriteParams),
+    DependencyDescriptor {
+        frame_number: u16,
+        active_decode_targets_bitmask: u32,
+    },
 }
 
 /// Result of processing a packet that must be sent.
@@ -173,19 +169,22 @@ impl PayloadDescriptorHandler {
 
     /// Rewrites the packet as `process()` did.
     pub(crate) fn encode(&self, packet: &mut impl PacketPayload, encoder: &Encoder) {
-        match (self, encoder.data) {
+        match (self, *encoder) {
             (
                 Self::Vp8(descriptor),
-                EncodingData::Vp8 {
+                Encoder::Vp8 {
                     picture_id,
                     tl0_picture_index,
                 },
             ) => descriptor.encode(packet.payload_mut(), picture_id, tl0_picture_index),
             (
                 Self::DependencyDescriptor(descriptor),
-                EncodingData::DependencyDescriptor(params),
+                Encoder::DependencyDescriptor {
+                    frame_number,
+                    active_decode_targets_bitmask,
+                },
             ) => {
-                descriptor.dependency_descriptor().rewrite(&params, packet);
+                descriptor.encode(packet, frame_number, active_decode_targets_bitmask);
             }
             _ => (),
         }
@@ -292,7 +291,10 @@ impl PayloadDescriptorHandlers {
     }
 
     pub(crate) fn encode(&self, packet: &mut impl PacketPayload, encoder: &Encoder) {
-        if let Some(handler) = self.get(encoder.prefer_dependency_descriptor) {
+        // NOTE: In AV1 it is the handler of the payload, but then there is no other one.
+        let is_dependency_descriptor = matches!(encoder, Encoder::DependencyDescriptor { .. });
+
+        if let Some(handler) = self.get(is_dependency_descriptor) {
             handler.encode(packet, encoder);
         }
     }

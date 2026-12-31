@@ -17,6 +17,7 @@
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
 - Worker: Build the native addon with link time optimization, which reduces the CPU usage of the forwarding of RTP packets.
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
+- Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.
 
 ### 3.40.0
 
