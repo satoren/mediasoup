@@ -1,6 +1,6 @@
 # Bugs found in the C++ worker
 
-Bugs of the C++ worker (`worker/`) noticed while porting it and while comparing both workers. Paths are relative to `worker/src/`. Nothing in `worker/` has been changed because of them.
+Bugs of the original C++ worker noticed while porting it and while comparing both workers. It is no longer in this repository, see its [last version](https://github.com/satoren/mediasoup/tree/f83543703c301a52c3a76d94f11b8b415a79055e/worker). Paths are relative to its `src/` folder.
 
 - **Reproduced**: seen while running the C++ code.
 - **By reading**: deduced from the code, not triggered.

@@ -8,9 +8,10 @@ This is an independently maintained fork of [mediasoup](https://github.com/versa
 
 ## Differences with the original
 
-- The worker is a port to pure Rust ([`worker-rs`](https://github.com/satoren/mediasoup/tree/main/worker-rs)), used by default in Linux and macOS. No C or C++ code is compiled for it.
-- The original C++ worker ([`worker`](https://github.com/satoren/mediasoup/tree/main/worker)) is still here. It is the one used in Windows, and [can be chosen](https://github.com/satoren/mediasoup/blob/main/worker-rs/README.md#using-the-c-worker-instead) in other systems.
-- DTLS certificates must be ECDSA ones with the Rust worker. See its other [limitations](https://github.com/satoren/mediasoup/blob/main/worker-rs/README.md#limitations).
+- The worker is a port to pure Rust ([`worker-rs`](https://github.com/satoren/mediasoup/tree/main/worker-rs)). No C or C++ code is compiled for it.
+- The original C++ worker has been removed.
+- Windows is not supported.
+- DTLS certificates must be ECDSA ones. See the other [limitations](https://github.com/satoren/mediasoup/blob/main/worker-rs/README.md#limitations).
 - Some [bugs of the C++ worker](https://github.com/satoren/mediasoup/blob/main/worker-rs/CPP_BUGS.md) are fixed in the Rust one.
 
 The API of both libraries is the same as in the original, starting from version 3.40.0 of the Node one and 1.0.0 of the Rust one.

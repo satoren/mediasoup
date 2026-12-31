@@ -1,7 +1,6 @@
 //! Conversions between Rust and FlatBuffers data structures, with the same
 //! functions, in the same order, as `node/src/fbsConversions.ts`.
 
-use mediasoup_sys::fbs;
 use mediasoup_types::{
     CertificateStats, CodecStats, ConsumerDump, ConsumerFirTraceInfo, ConsumerId,
     ConsumerKeyFrameTraceInfo, ConsumerLayers, ConsumerPliTraceInfo, ConsumerRtpTraceInfo,
@@ -29,6 +28,7 @@ use mediasoup_types::{
     WebRtcServerDumpIceUsernameFragment, WebRtcServerDumpIpPort, WebRtcServerId,
     WebRtcTransportDump, WorkerDump, WorkerDumpChannelMessageHandlers,
 };
+use mediasoup_worker::fbs;
 use nohash_hasher::IntMap;
 use std::borrow::Cow;
 use std::error::Error;

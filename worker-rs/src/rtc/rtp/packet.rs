@@ -968,7 +968,7 @@ mod tests {
     use RtpHeaderExtensionUriType::*;
 
     fn read_packet(name: &str) -> Packet {
-        let path = format!("{}/../worker/test/data/{name}", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
 
         Packet::parse(std::fs::read(path).unwrap()).unwrap()
     }

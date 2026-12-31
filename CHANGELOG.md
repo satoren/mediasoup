@@ -2,11 +2,12 @@
 
 ### NEXT
 
-- Use the Rust worker (`worker-rs`) by default in Linux and macOS ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
+- Use the Rust worker (`worker-rs`) rather than the C++ one ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
   - **Breaking change:** `dtlsCertificateFile` must be an ECDSA certificate (P-256 or P-384). RSA ones are not supported.
   - Building it requires Rust rather than Python and a C++ compiler.
-  - Install mediasoup with the `MEDIASOUP_WORKER_IMPL=cpp` environment variable to keep using the C++ worker, which is still the one used in Windows.
-- Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries. It requires the Rust worker.
+  - **Breaking change:** Windows is not supported.
+  - Remove the C++ worker.
+- Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
 
 ### 3.40.0
 
