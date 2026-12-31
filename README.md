@@ -10,7 +10,6 @@ This is an independently maintained fork of [mediasoup](https://github.com/versa
 
 - The worker is a port to pure Rust ([`worker-rs`](https://github.com/satoren/mediasoup/tree/main/worker-rs)). No C or C++ code is compiled for it.
 - The original C++ worker has been removed.
-- Windows is not supported.
 - [Clients that do not use mediasoup-client](#without-mediasoup-client) can choose their own payload types, header extension ids and MIDs.
 - DTLS certificates must be ECDSA ones. See the other [limitations](https://github.com/satoren/mediasoup/blob/main/worker-rs/README.md#limitations).
 - Some [bugs of the C++ worker](https://github.com/satoren/mediasoup/blob/main/worker-rs/CPP_BUGS.md) are fixed in the Rust one.
