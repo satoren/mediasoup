@@ -107,7 +107,7 @@ impl Tester {
         }
     }
 
-    fn connect(
+    pub(super) fn connect(
         &mut self,
         id: &str,
         role: DtlsRole,
@@ -207,7 +207,7 @@ pub(super) struct Client {
     socket: Socket,
     ice: IceParameters,
     pub(super) dtls: DtlsTransport,
-    now_us: i64,
+    pub(super) now_us: i64,
     /// Class and error code of the received STUN packets.
     stun: Vec<(StunClass, Option<u16>)>,
     /// Set once DTLS is connected.
@@ -219,6 +219,14 @@ pub(super) struct Client {
 
 impl Client {
     pub(super) fn new(dump: &types::WebRtcTransportDump, protocol: Protocol) -> Self {
+        Self::with_dtls_context(dump, protocol, Rc::new(DtlsContext::generate().unwrap()))
+    }
+
+    pub(super) fn with_dtls_context(
+        dump: &types::WebRtcTransportDump,
+        protocol: Protocol,
+        dtls_context: Rc<DtlsContext>,
+    ) -> Self {
         let transport_protocol = match protocol {
             Protocol::Udp => types::TransportProtocol::Udp,
             Protocol::Tcp => types::TransportProtocol::Tcp,
@@ -245,7 +253,7 @@ impl Client {
             }
         };
         let now_us = 1_000_000;
-        let mut dtls = DtlsTransport::new(Rc::new(DtlsContext::generate().unwrap()), now_us);
+        let mut dtls = DtlsTransport::new(dtls_context, now_us);
 
         let fingerprint = dump
             .dtls_parameters

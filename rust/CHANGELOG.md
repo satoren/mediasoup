@@ -9,6 +9,7 @@
 - **Breaking change:** The `dump()` methods return ids as strings, vectors rather than maps, and the fields that all the transports have in `base`. `rtp_parameters` is a `RtpParametersDump` in those of Producers and Consumers.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
 - Add support for DTLS 1.3 in `WebRtcTransport`. DTLS 1.2 is still used with endpoints that do not support it. The negotiated version is in the `tls_version` stat.
+- Use the post-quantum key exchange X25519MLKEM768 in DTLS 1.3 with endpoints that support it. If the Worker is the DTLS client, the handshake may take another round trip. The negotiated group is in the `tls_group` stat.
 - Fix problems with endpoints that do not use mediasoup-client, whose payload types, header extension ids, MIDs and SCTP stream ids are not the ones of the Router. Nothing changes for mediasoup-client.
   - `transport.consume()`: Consumers use the payload types and the header extension ids in `rtp_capabilities`. Before, those payload types were ignored, and header extensions with other ids were dropped although the worker still sent them.
   - MIDs assigned to Consumers do not collide with the ones of the Producers of the same Transport, and SCTP stream ids assigned to DataConsumers do not collide with the ones of the DataProducers of the same Transport.
