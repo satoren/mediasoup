@@ -2,8 +2,8 @@
 //!
 //! It is the worker of the Node and Rust libraries, see `README.md`.
 
-#[cfg(not(unix))]
-compile_error!("only Unix platforms are supported for now");
+#[cfg(not(any(unix, windows)))]
+compile_error!("only Unix platforms and Windows are supported");
 
 mod channel;
 mod clock;

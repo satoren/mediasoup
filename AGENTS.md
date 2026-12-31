@@ -9,7 +9,7 @@
 ## About this repository
 
 - It is an independent fork of `versatica/mediasoup`, whose main branch is `main`. Never open issues nor pull requests in the original repository.
-- The worker is a port to Rust (`worker-rs/`) of the original C++ one, which has been removed from this repository. It does not support Windows. The `worker/` folder just has the FlatBuffers schemas (`worker/fbs/`) and what is needed to build `flatc`, which generates the TypeScript code from them.
+- The worker is a port to Rust (`worker-rs/`) of the original C++ one, which has been removed from this repository. It supports Linux, macOS and Windows. The `worker/` folder just has the FlatBuffers schemas (`worker/fbs/`) and what is needed to build `flatc`, which generates the TypeScript code from them.
 
 ## Worker (Rust)
 
