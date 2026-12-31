@@ -2,6 +2,7 @@
 //!
 //! The rest of the crate must have neither conditional compilation nor calls to its APIs.
 
+pub(crate) mod datagrams;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

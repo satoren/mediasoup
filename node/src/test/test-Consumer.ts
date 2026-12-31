@@ -476,7 +476,7 @@ test('transport.consume() succeeds', async () => {
 	expect(videoConsumer.rtpParameters.codecs.length).toBe(2);
 	expect(videoConsumer.rtpParameters.codecs[0]).toEqual({
 		mimeType: 'video/H264',
-		payloadType: 103,
+		payloadType: 101,
 		clockRate: 90000,
 		parameters: {
 			'packetization-mode': 1,
@@ -491,9 +491,9 @@ test('transport.consume() succeeds', async () => {
 	});
 	expect(videoConsumer.rtpParameters.codecs[1]).toEqual({
 		mimeType: 'video/rtx',
-		payloadType: 104,
+		payloadType: 102,
 		clockRate: 90000,
-		parameters: { apt: 103 },
+		parameters: { apt: 101 },
 		rtcpFeedback: [],
 	});
 	expect(videoConsumer.rtpParameters.msid).toBe(undefined);
@@ -541,7 +541,7 @@ test('transport.consume() succeeds', async () => {
 	expect(videoPipeConsumer.rtpParameters.codecs.length).toBe(2);
 	expect(videoPipeConsumer.rtpParameters.codecs[0]).toEqual({
 		mimeType: 'video/H264',
-		payloadType: 103,
+		payloadType: 101,
 		clockRate: 90000,
 		parameters: {
 			'packetization-mode': 1,
@@ -556,9 +556,9 @@ test('transport.consume() succeeds', async () => {
 	});
 	expect(videoPipeConsumer.rtpParameters.codecs[1]).toEqual({
 		mimeType: 'video/rtx',
-		payloadType: 104,
+		payloadType: 102,
 		clockRate: 90000,
-		parameters: { apt: 103 },
+		parameters: { apt: 101 },
 		rtcpFeedback: [],
 	});
 	expect(videoPipeConsumer.type).toBe('pipe');
@@ -675,6 +675,20 @@ test('transport.consume() can be created with user provided mid', async () => {
 	expect(Number(audioConsumer1.rtpParameters.mid) + 1).toBe(
 		Number(audioConsumer3.rtpParameters.mid)
 	);
+}, 2000);
+
+test('transport.consume() does not use the mid of a Producer of the same Transport', async () => {
+	await ctx.webRtcTransport2!.produce({
+		...ctx.audioProducerOptions,
+		rtpParameters: { ...ctx.audioProducerOptions.rtpParameters, mid: '0' },
+	});
+
+	const audioConsumer = await ctx.webRtcTransport2!.consume({
+		producerId: ctx.audioProducer!.id,
+		rtpCapabilities: ctx.consumerDeviceCapabilities,
+	});
+
+	expect(audioConsumer.rtpParameters.mid).toBe('1');
 }, 2000);
 
 test('transport.consume() with pipe uses the given mid, and without it has no mid nor MID header extension', async () => {
@@ -869,7 +883,7 @@ test('consumer.dump() succeeds', async () => {
 	expect(Array.isArray(dump2.rtpParameters.codecs)).toBe(true);
 	expect(dump2.rtpParameters.codecs.length).toBe(2);
 	expect(dump2.rtpParameters.codecs[0]!.mimeType).toBe('video/H264');
-	expect(dump2.rtpParameters.codecs[0]!.payloadType).toBe(103);
+	expect(dump2.rtpParameters.codecs[0]!.payloadType).toBe(101);
 	expect(dump2.rtpParameters.codecs[0]!.clockRate).toBe(90000);
 	expect(dump2.rtpParameters.codecs[0]!.channels).toBeUndefined();
 	expect(dump2.rtpParameters.codecs[0]!.parameters).toEqual({
@@ -908,7 +922,7 @@ test('consumer.dump() succeeds', async () => {
 	expect(dump2.rtpParameters.encodings!.length).toBe(1);
 	expect(dump2.rtpParameters.encodings).toMatchObject([
 		{
-			codecPayloadType: 103,
+			codecPayloadType: 101,
 			ssrc: videoConsumer.rtpParameters.encodings![0]!.ssrc,
 			rtx: {
 				ssrc: videoConsumer.rtpParameters.encodings![0]!.rtx?.ssrc,
@@ -943,7 +957,7 @@ test('consumer.dump() succeeds', async () => {
 			scalabilityMode: 'L1T5',
 		})
 	);
-	expect(dump2.supportedCodecPayloadTypes).toEqual([103]);
+	expect(dump2.supportedCodecPayloadTypes).toEqual([101]);
 	expect(dump2.paused).toBe(true);
 	expect(dump2.producerPaused).toBe(false);
 	expect(dump2.priority).toBe(1);
@@ -1028,7 +1042,7 @@ test('consumer.getStats() succeeds', async () => {
 			type: 'codec',
 			timestamp: expect.any(Number),
 			transportId: expect.any(String),
-			payloadType: 103,
+			payloadType: 101,
 			mimeType: 'video/H264',
 			clockRate: 90000,
 			sdpFmtpLine: 'packetization-mode=1;profile-level-id=4d0032',

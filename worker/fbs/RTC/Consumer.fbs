@@ -4,6 +4,13 @@ include "RTP/RtpTypes.fbs";
 
 namespace FBS.RTC;
 
+// Payload type of a codec within the Router and the one that it has in the
+// Consumer.
+table ConsumerRtpCodecMapping {
+    payload_type: uint8;
+    mapped_payload_type: uint8;
+}
+
 table ConsumerLayers {
     spatial_layer: uint8;
     temporal_layer: uint8 = null;

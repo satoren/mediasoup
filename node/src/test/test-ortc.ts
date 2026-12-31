@@ -818,3 +818,272 @@ test('RED codecs without the codec they carry throw', () => {
 		).toThrow(TypeError);
 	}
 });
+
+describe('payload types and header extension ids of a Consumer', () => {
+	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+		{ kind: 'audio', mimeType: 'audio/opus', clockRate: 48000, channels: 2 },
+		{ kind: 'audio', mimeType: 'audio/red', clockRate: 48000, channels: 2 },
+		{ kind: 'video', mimeType: 'video/VP8', clockRate: 90000 },
+	];
+	const midUri = 'urn:ietf:params:rtp-hdrext:sdes:mid';
+	const twccUri =
+		'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01';
+
+	function getConsumableRtpParameters(
+		kind: mediasoup.types.MediaKind,
+		caps: mediasoup.types.RtpCapabilities
+	): mediasoup.types.RtpParameters {
+		const rtpParameters: mediasoup.types.RtpParameters = {
+			codecs:
+				kind === 'audio'
+					? [
+							{
+								mimeType: 'audio/opus',
+								payloadType: 111,
+								clockRate: 48000,
+								channels: 2,
+							},
+							{
+								mimeType: 'audio/red',
+								payloadType: 63,
+								clockRate: 48000,
+								channels: 2,
+							},
+						]
+					: [
+							{ mimeType: 'video/VP8', payloadType: 96, clockRate: 90000 },
+							{
+								mimeType: 'video/rtx',
+								payloadType: 97,
+								clockRate: 90000,
+								parameters: { apt: 96 },
+							},
+						],
+			encodings: [{ ssrc: 11111111 }],
+		};
+
+		ortc.validateAndNormalizeRtpParameters(rtpParameters);
+
+		return ortc.getConsumableRtpParameters(
+			kind,
+			rtpParameters,
+			caps,
+			ortc.getProducerRtpParametersMapping(rtpParameters, caps)
+		);
+	}
+
+	function getResult(
+		consumableRtpParameters: mediasoup.types.RtpParameters,
+		remoteRtpCapabilities: mediasoup.types.RtpCapabilities
+	): {
+		codecs: unknown[];
+		headerExtensions: unknown[];
+		mapping: unknown[];
+	} {
+		ortc.validateAndNormalizeRtpCapabilities(remoteRtpCapabilities);
+
+		const { codecs, headerExtensions } = ortc.getConsumerRtpParameters({
+			consumableRtpParameters,
+			remoteRtpCapabilities,
+			pipe: false,
+			enableMid: true,
+			enableRtx: true,
+			enableBwe: true,
+		});
+
+		return {
+			codecs: codecs.map(codec => [codec.payloadType, codec.parameters]),
+			headerExtensions: headerExtensions!.map(({ uri, id }) => [uri, id]),
+			mapping: ortc
+				.getConsumerRtpCodecsMapping(
+					consumableRtpParameters,
+					remoteRtpCapabilities
+				)
+				.map(({ payloadType, mappedPayloadType }) => [
+					payloadType,
+					mappedPayloadType,
+				]),
+		};
+	}
+
+	test('are the ones of the Router if they are given', () => {
+		const caps = ortc.generateRouterRtpCapabilities(mediaCodecs);
+
+		for (const kind of ['audio', 'video'] as const) {
+			const consumable = getConsumableRtpParameters(kind, caps);
+			const { codecs, headerExtensions, mapping } = getResult(consumable, caps);
+
+			expect(codecs).toEqual(
+				consumable.codecs.map(codec => [codec.payloadType, codec.parameters])
+			);
+			expect(headerExtensions).toEqual(
+				consumable.headerExtensions!.map(({ uri, id }) => [uri, id])
+			);
+			expect(mapping).toEqual(
+				consumable.codecs.map(({ payloadType }) => [payloadType, payloadType])
+			);
+		}
+	});
+
+	test('are the ones of the Router even if other codec of the capabilities matches', () => {
+		const h264 = (
+			profileLevelId: string
+		): mediasoup.types.RouterRtpCodecCapability => ({
+			kind: 'video',
+			mimeType: 'video/H264',
+			clockRate: 90000,
+			parameters: {
+				'packetization-mode': 1,
+				'profile-level-id': profileLevelId,
+			},
+		});
+		// Same profile.
+		const caps = ortc.generateRouterRtpCapabilities([
+			h264('42e01f'),
+			h264('42e034'),
+		]);
+		const consumable: mediasoup.types.RtpParameters = {
+			codecs: [
+				{
+					mimeType: 'video/H264',
+					payloadType: 102,
+					clockRate: 90000,
+					parameters: {
+						'packetization-mode': 1,
+						'profile-level-id': '42e034',
+					},
+				},
+			],
+			headerExtensions: [],
+			encodings: [{ ssrc: 11111111 }],
+		};
+
+		expect(getResult(consumable, caps).mapping).toEqual([[102, 102]]);
+	});
+
+	test('are the ones of the remote side', () => {
+		const caps = ortc.generateRouterRtpCapabilities(mediaCodecs);
+
+		expect(
+			getResult(getConsumableRtpParameters('video', caps), {
+				codecs: [
+					{
+						kind: 'video',
+						mimeType: 'video/rtx',
+						preferredPayloadType: 121,
+						clockRate: 90000,
+						parameters: { apt: 120 },
+					},
+					{
+						kind: 'video',
+						mimeType: 'video/VP8',
+						preferredPayloadType: 96,
+						clockRate: 90000,
+					},
+					{
+						kind: 'video',
+						mimeType: 'video/rtx',
+						preferredPayloadType: 97,
+						clockRate: 90000,
+						parameters: { apt: 96 },
+					},
+				],
+				headerExtensions: [
+					// Those of the other kind are ignored.
+					{ kind: 'audio', uri: midUri, preferredId: 9 },
+					{ kind: 'video', uri: midUri, preferredId: 4 },
+					{ kind: 'video', uri: twccUri, preferredId: 1 },
+					// It does not fit in one-byte headers.
+					{
+						kind: 'video',
+						uri: 'urn:3gpp:video-orientation',
+						preferredId: 15,
+					},
+				],
+			})
+		).toEqual({
+			codecs: [
+				[96, {}],
+				[97, { apt: 96 }],
+			],
+			headerExtensions: [
+				[midUri, 4],
+				[twccUri, 1],
+			],
+			mapping: [
+				[102, 96],
+				[103, 97],
+			],
+		});
+
+		expect(
+			getResult(getConsumableRtpParameters('audio', caps), {
+				codecs: [
+					{
+						kind: 'audio',
+						mimeType: 'audio/red',
+						preferredPayloadType: 63,
+						clockRate: 48000,
+						channels: 2,
+						parameters: { '111/111': '' },
+					},
+					{
+						kind: 'audio',
+						mimeType: 'audio/opus',
+						preferredPayloadType: 111,
+						clockRate: 48000,
+						channels: 2,
+					},
+				],
+			})
+		).toEqual({
+			codecs: [
+				[111, {}],
+				[63, { '111/111': '' }],
+			],
+			headerExtensions: [],
+			mapping: [
+				[100, 111],
+				[101, 63],
+			],
+		});
+	});
+
+	test('are the ones of the Router if those of the remote side are repeated', () => {
+		const caps = ortc.generateRouterRtpCapabilities(mediaCodecs);
+
+		expect(
+			getResult(getConsumableRtpParameters('video', caps), {
+				codecs: [
+					{
+						kind: 'video',
+						mimeType: 'video/VP8',
+						preferredPayloadType: 96,
+						clockRate: 90000,
+					},
+					{
+						kind: 'video',
+						mimeType: 'video/rtx',
+						preferredPayloadType: 96,
+						clockRate: 90000,
+						parameters: { apt: 96 },
+					},
+				],
+				headerExtensions: [
+					{ kind: 'video', uri: midUri, preferredId: 1 },
+					{ kind: 'video', uri: twccUri, preferredId: 1 },
+				],
+			})
+		).toEqual({
+			codecs: [
+				[102, {}],
+				[103, { apt: 102 }],
+			],
+			headerExtensions: [[midUri, 1]],
+			mapping: [
+				[102, 102],
+				[103, 103],
+			],
+		});
+	});
+});
