@@ -109,6 +109,8 @@ struct Entry<O> {
     kind: Kind,
     /// The operating system does not take more data, and will tell once it does.
     blocked: Cell<bool>,
+    /// It is in [`Net::readable`].
+    is_readable: Cell<bool>,
 }
 
 impl<O> Entry<O> {
@@ -118,6 +120,7 @@ impl<O> Entry<O> {
             local_address,
             kind,
             blocked: Cell::new(false),
+            is_readable: Cell::new(false),
         }
     }
 }
@@ -128,6 +131,8 @@ pub(crate) struct Net<O> {
     entries: RefCell<HashMap<SocketId, Rc<Entry<O>>>>,
     next_id: Cell<usize>,
     /// Sockets with something else to read, about which the operating system will not tell again.
+    /// Each one is just once, since otherwise a socket that receives packets faster than they are
+    /// handled would be read more and more times before giving a chance to others.
     readable: RefCell<VecDeque<SocketId>>,
     /// When to close each TCP connection unless [`Net::validate_tcp_connection()`] is called
     /// before, or unless what is pending is sent before if it is closing. For TCP servers it is when
@@ -318,14 +323,11 @@ impl<O: Copy> Net<O> {
     /// connections try it again along with the pending reads.
     pub(crate) fn handle_timeout(&self, now_us: i64, mut callback: impl FnMut(NetEvent<'_, O>)) {
         while let Some(id) = self.pop_expired(now_us) {
-            let is_server = self
-                .entry(id)
-                .is_some_and(|entry| matches!(entry.kind, Kind::TcpServer(_)));
-
-            if is_server {
-                self.readable.borrow_mut().push_back(id);
-            } else {
-                self.fail_connection(id, &mut callback);
+            match self.entry(id) {
+                Some(entry) if matches!(entry.kind, Kind::TcpServer(_)) => {
+                    self.read_later(id, &entry);
+                }
+                _ => self.fail_connection(id, &mut callback),
             }
         }
     }
@@ -341,16 +343,18 @@ impl<O: Copy> Net<O> {
         callback: impl FnMut(NetEvent<'_, O>),
     ) {
         let id = SocketId(event.token().0);
+        let Some(entry) = self.entry(id) else {
+            return;
+        };
 
-        if event.is_writable() {
-            if let Some(entry) = self.entry(id) {
-                if entry.blocked.get() {
-                    self.flush_entry(id, &entry);
-                }
-            }
+        if event.is_writable() && entry.blocked.get() {
+            self.flush_entry(id, &entry);
         }
 
-        if event.is_readable() || event.is_error() || event.is_read_closed() {
+        // Otherwise it is read along with the pending reads.
+        if (event.is_readable() || event.is_error() || event.is_read_closed())
+            && !entry.is_readable.get()
+        {
             self.read(id, now_us, callback);
         }
     }
@@ -364,6 +368,10 @@ impl<O: Copy> Net<O> {
         let readable = self.readable.take();
 
         for id in readable {
+            if let Some(entry) = self.entry(id) {
+                entry.is_readable.set(false);
+            }
+
             self.read(id, now_us, &mut callback);
         }
     }
@@ -419,6 +427,12 @@ impl<O: Copy> Net<O> {
         };
 
         if !drained {
+            self.read_later(id, &entry);
+        }
+    }
+
+    fn read_later(&self, id: SocketId, entry: &Entry<O>) {
+        if !entry.is_readable.replace(true) {
             self.readable.borrow_mut().push_back(id);
         }
     }
@@ -847,6 +861,64 @@ mod tests {
             .send(id, peer.local_addr().unwrap(), Ecn::NotEct, b"hello"));
         // The port is free again.
         std::net::UdpSocket::bind(address).unwrap();
+    }
+
+    /// Even if there are events about a socket when it is already going to be read again.
+    #[test]
+    fn pending_reads_do_not_accumulate() {
+        const COUNT: usize = MAX_READS_AT_ONCE * 4;
+
+        let mut event_loop = Loop::new();
+        let id = event_loop
+            .net
+            .add_udp_socket(bind(Protocol::Udp), 7)
+            .unwrap();
+        let address = event_loop.net.local_address(id).unwrap();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut events = Events::with_capacity(16);
+        let mut received = Vec::new();
+        let mut numbers = 0..=u8::MAX;
+        let mut send = || {
+            let number = numbers.next().unwrap();
+
+            peer.send_to(&[number], address).unwrap();
+        };
+        let start = Instant::now();
+
+        for _ in 0..COUNT {
+            send();
+        }
+
+        while received.len() < COUNT {
+            assert!(start.elapsed() < Duration::from_secs(10), "timeout");
+
+            let timeout = if event_loop.net.has_pending_reads() {
+                // So there is another event, at least in some platforms.
+                send();
+
+                Duration::ZERO
+            } else {
+                Duration::from_millis(5)
+            };
+
+            event_loop.poll.poll(&mut events, Some(timeout)).unwrap();
+
+            let mut callback = |event: NetEvent<'_, u8>| match event {
+                NetEvent::Packet { data, .. } => received.push(data[0]),
+                NetEvent::TcpConnectionClosed { .. } => unreachable!(),
+            };
+
+            event_loop.net.handle_pending_reads(0, &mut callback);
+
+            for event in &events {
+                event_loop.net.handle_event(event, 0, &mut callback);
+            }
+
+            assert!(event_loop.net.readable.borrow().len() <= 1);
+        }
+
+        // The order is kept.
+        assert!(received.is_sorted());
     }
 
     #[test]
