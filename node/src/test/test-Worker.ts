@@ -1,5 +1,6 @@
 import * as os from 'node:os';
-import * as process from 'node:process';
+// NOTE: Default import since the namespace doesn't have `listenerCount()`.
+import process from 'node:process';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -317,6 +318,23 @@ test('Worker emits "died" if the worker thread terminated unexpectedly', async (
 
 	await enhancedOnce<WorkerEvents>(worker2, 'subprocessclose');
 }, 5000);
+
+test('Workers do not handle the signals of the process', async () => {
+	const getListenerCounts = (): number[] => [
+		process.listenerCount('SIGINT'),
+		process.listenerCount('SIGTERM'),
+	];
+	const listenerCounts = getListenerCounts();
+	const worker = await mediasoup.createWorker();
+	const listenerCountsWithWorker = getListenerCounts();
+
+	worker.close();
+
+	await enhancedOnce<WorkerEvents>(worker, 'subprocessclose');
+
+	// Otherwise Node would not terminate when receiving them.
+	expect(listenerCountsWithWorker).toEqual(listenerCounts);
+}, 2000);
 
 test('process.exit() and worker_threads termination do not hang nor crash with running Workers', async () => {
 	const script = (end: string): string => `
