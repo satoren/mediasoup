@@ -907,6 +907,26 @@ export function getConsumerRtpParameters({
 		);
 	}
 
+	// Congestion control feedback (RFC 8888) replaces both Transport-CC and REMB.
+	// It applies to all the packets of the transport, so browsers ignore it unless
+	// all the codecs of all the media sections have it. Hence it depends on the
+	// whole capabilities of the endpoint rather than on the codecs of this
+	// Consumer. RTX codecs may lack it since many endpoints announce them without
+	// any RTCP feedback.
+	const useCcfb =
+		enableBwe &&
+		remoteRtpCapabilities.codecs!.every(
+			codec => isRtxCodec(codec) || codec.rtcpFeedback!.some(isCcfb)
+		);
+
+	for (const codec of consumerParams.codecs) {
+		codec.rtcpFeedback = codec.rtcpFeedback!.filter(fb => !isCcfb(fb));
+
+		if (useCcfb) {
+			codec.rtcpFeedback.push({ type: 'ack', parameter: 'ccfb' });
+		}
+	}
+
 	// A transport that doesn't run bandwidth estimation must not negotiate it.
 	// Dropping its header extensions is enough, since the RTCP feedback below is
 	// reduced out of them.
@@ -918,10 +938,23 @@ export function getConsumerRtpParameters({
 				ext.uri !==
 					'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01'
 		);
+	} else if (useCcfb) {
+		consumerParams.headerExtensions = consumerParams.headerExtensions.filter(
+			ext =>
+				ext.uri !==
+				'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01'
+		);
 	}
 
-	// Reduce codecs' RTCP feedback. Use Transport-CC if available, REMB otherwise.
-	if (
+	// Reduce codecs' RTCP feedback. Use congestion control feedback if available,
+	// Transport-CC otherwise, and REMB as last resort.
+	if (useCcfb) {
+		for (const codec of consumerParams.codecs) {
+			codec.rtcpFeedback = codec.rtcpFeedback!.filter(
+				fb => fb.type !== 'transport-cc' && fb.type !== 'goog-remb'
+			);
+		}
+	} else if (
 		consumerParams.headerExtensions.some(
 			ext =>
 				ext.uri ===
@@ -1063,6 +1096,7 @@ export function getPipeConsumerRtpParameters({
 			fb =>
 				fb.type !== 'goog-remb' &&
 				fb.type !== 'transport-cc' &&
+				!isCcfb(fb) &&
 				(enableRtx || fb.type !== 'nack' || Boolean(fb.parameter))
 		);
 
@@ -1122,9 +1156,16 @@ export function disableBweInRtpParameters(rtpParameters: RtpParameters): void {
 
 	for (const codec of rtpParameters.codecs) {
 		codec.rtcpFeedback = codec.rtcpFeedback?.filter(
-			fb => fb.type !== 'transport-cc' && fb.type !== 'goog-remb'
+			fb => fb.type !== 'transport-cc' && fb.type !== 'goog-remb' && !isCcfb(fb)
 		);
 	}
+}
+
+/**
+ * Congestion control feedback (RFC 8888).
+ */
+function isCcfb(fb: RtcpFeedback): boolean {
+	return fb.type === 'ack' && fb.parameter === 'ccfb';
 }
 
 function isRtxCodec(codec: RtpCodecCapability | RtpCodecParameters): boolean {

@@ -26,6 +26,17 @@ fn rtcp_feedback_serde() {
         assert_eq!(result.as_str(), transport_cc_str);
     }
     {
+        let ack_ccfb_str = r#"{"type":"ack","parameter":"ccfb"}"#;
+
+        assert_eq!(
+            serde_json::from_str::<RtcpFeedback>(ack_ccfb_str).unwrap(),
+            RtcpFeedback::AckCcfb
+        );
+
+        let result = serde_json::to_string(&RtcpFeedback::AckCcfb).unwrap();
+        assert_eq!(result.as_str(), ack_ccfb_str);
+    }
+    {
         let nack_bar_str = r#"{"type":"nack","parameter":"bar"}"#;
 
         assert_eq!(

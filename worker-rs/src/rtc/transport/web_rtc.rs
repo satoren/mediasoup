@@ -10,6 +10,7 @@ use crate::logger::{ms_debug_tag, ms_error, ms_warn_tag};
 use crate::net::{PacketSource, SocketId};
 use crate::rtc::consts::{INCOMING_RTCP_PACKET_MAX_SIZE, INCOMING_RTP_PACKET_MAX_SIZE};
 use crate::rtc::dtls::{is_dtls, DtlsEvent, DtlsRole, DtlsState, DtlsTransport, SrtpKeys};
+use crate::rtc::ecn::Ecn;
 use crate::rtc::ice::{IceServer, IceServerEvent, IceState, StunPacket};
 use crate::rtc::keys::{RouterKey, TransportKey};
 use crate::rtc::port_manager::Protocol;
@@ -312,7 +313,13 @@ impl WebRtcTransport {
         std::mem::take(&mut self.pending_events)
     }
 
-    pub(crate) fn handle_packet(&mut self, source: &PacketSource, data: &[u8], now_us: i64) {
+    pub(crate) fn handle_packet(
+        &mut self,
+        source: &PacketSource,
+        ecn: Ecn,
+        data: &[u8],
+        now_us: i64,
+    ) {
         let tuple = self.listener.tuple(source);
 
         // NOTE: STUN packets do not count in the statistics.
@@ -325,7 +332,7 @@ impl WebRtcTransport {
             self.handle_rtcp(&tuple, data);
         } else if Packet::is_rtp(data) {
             self.data_received(data);
-            self.handle_rtp(&tuple, data);
+            self.handle_rtp(&tuple, ecn, data);
         } else if is_dtls(data) {
             self.data_received(data);
             self.handle_dtls(&tuple, data, now_us);
@@ -380,7 +387,7 @@ impl WebRtcTransport {
         }
     }
 
-    fn handle_rtp(&mut self, tuple: &TransportTuple, data: &[u8]) {
+    fn handle_rtp(&mut self, tuple: &TransportTuple, ecn: Ecn, data: &[u8]) {
         const FUNC: &str = "OnRtpDataReceived";
 
         if data.len() > INCOMING_RTP_PACKET_MAX_SIZE {
@@ -418,7 +425,8 @@ impl WebRtcTransport {
         if let Some(packet) = receive_rtp(Some(&mut srtp.recv), data, &mut self.pending_events) {
             // Trick for clients performing aggressive ICE regardless we are ICE-Lite.
             self.ice.may_force_selected_tuple(tuple);
-            self.pending_events.push(TransportEvent::Rtp(packet));
+            self.pending_events
+                .push(TransportEvent::Rtp { packet, ecn });
         }
     }
 
@@ -504,7 +512,12 @@ impl WebRtcTransport {
         match event {
             // NOTE: STUN packets do not count in the statistics.
             IceServerEvent::SendStunPacket { packet, tuple } => {
-                net.send(tuple.socket_id(), tuple.remote_address(), &packet);
+                net.send(
+                    tuple.socket_id(),
+                    tuple.remote_address(),
+                    Ecn::NotEct,
+                    &packet,
+                );
             }
             IceServerEvent::LocalUsernameFragmentAdded(fragment) => {
                 self.listener.add_username_fragment(fragment, self.key);
@@ -535,8 +548,7 @@ impl WebRtcTransport {
                     )),
                 );
                 // The new path may differ in IP version or in protocol.
-                self.pending_events
-                    .push(TransportEvent::PacketOverheadChanged);
+                self.pending_events.push(TransportEvent::PathChanged);
             }
             IceServerEvent::Connected => {
                 self.notify_ice_state(IceState::Connected);
@@ -601,9 +613,12 @@ impl WebRtcTransport {
             }
             DtlsEvent::SendData(data) => match self.ice.selected_tuple() {
                 Some(tuple) => {
-                    self.shared
-                        .net
-                        .send(tuple.socket_id(), tuple.remote_address(), &data);
+                    self.shared.net.send(
+                        tuple.socket_id(),
+                        tuple.remote_address(),
+                        Ecn::NotEct,
+                        &data,
+                    );
                     self.pending_events
                         .push(TransportEvent::PacketSent(data.len()));
                 }
@@ -615,7 +630,7 @@ impl WebRtcTransport {
         }
     }
 
-    pub(crate) fn send_rtp(&mut self, data: &mut Vec<u8>) -> SendOutcome {
+    pub(crate) fn send_rtp(&mut self, ecn: Ecn, data: &mut Vec<u8>) -> SendOutcome {
         let Some((srtp, tuple)) = self.sending_path() else {
             return SendOutcome::NotConnected;
         };
@@ -624,7 +639,7 @@ impl WebRtcTransport {
             return SendOutcome::EncryptionFailed;
         }
 
-        super::send(&self.shared, &tuple, data)
+        super::send(&self.shared, &tuple, ecn, data)
     }
 
     pub(crate) fn send_rtcp(&mut self, mut data: Vec<u8>) -> SendOutcome {
@@ -636,7 +651,7 @@ impl WebRtcTransport {
             return SendOutcome::EncryptionFailed;
         }
 
-        super::send(&self.shared, &tuple, &data)
+        super::send(&self.shared, &tuple, Ecn::NotEct, &data)
     }
 
     fn sending_path(&mut self) -> Option<(&mut SrtpSession, TransportTuple)> {

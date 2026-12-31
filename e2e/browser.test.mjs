@@ -45,6 +45,8 @@ const SIMULCAST = [
 const svc = scalabilityMode => [{ scalabilityMode, maxBitrate: 2000000 }];
 
 let browser;
+// It offers congestion control feedback (RFC 8888) instead of Transport-CC.
+let browserWithCcfb;
 /** By name of the file. */
 const clientCodes = {};
 
@@ -101,6 +103,7 @@ async function startCall(
 		protocol = 'udp',
 		loss,
 		client = 'client.mjs',
+		withCcfb = false,
 		workerDtlsRole = 'auto',
 	}
 ) {
@@ -115,7 +118,7 @@ async function startCall(
 		diedError = error;
 	});
 
-	const context = await browser.newContext();
+	const context = await (withCcfb ? browserWithCcfb : browser).newContext();
 
 	t.after(async () => {
 		await context.close();
@@ -141,6 +144,7 @@ async function startCall(
 					: { listenInfos: [{ protocol, ip: IP }] }),
 				enableSctp: true,
 				initialAvailableOutgoingBitrate: 1500000,
+				enableL4s: withCcfb,
 			});
 			const iceCandidates = transport.iceCandidates.map(candidate => ({
 				...candidate,
@@ -227,6 +231,7 @@ async function startCall(
 	await page.evaluate(options => window.start(options), {
 		mimeType,
 		encodings,
+		withCcfb,
 	});
 
 	const getState = () => page.evaluate(() => window.getState());
@@ -349,13 +354,20 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 			clientCodes[client] = outputFiles[0].text;
 		}
 
-		browser = await chromium.launch({
-			args: ['--autoplay-policy=no-user-gesture-required'],
+		const args = ['--autoplay-policy=no-user-gesture-required'];
+
+		browser = await chromium.launch({ args });
+		browserWithCcfb = await chromium.launch({
+			args: [
+				...args,
+				'--force-fieldtrials=WebRTC-RFC8888CongestionControlFeedback/Enabled,offer:true/',
+			],
 		});
 	});
 
 	after(async () => {
 		await browser?.close();
+		await browserWithCcfb?.close();
 	});
 
 	for (const protocol of ['udp', 'tcp']) {
@@ -451,6 +463,48 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 			await checkMediaFlows(getState);
 		});
 	}
+
+	test('congestion control feedback and L4S work in both directions', async t => {
+		const { transports, producers, consumers, getState } = await startCall(t, {
+			mimeType: 'video/VP8',
+			encodings: SIMULCAST,
+			withCcfb: true,
+		});
+		const getFeedback = ({ rtpParameters }) =>
+			rtpParameters.codecs[0].rtcpFeedback.map(({ type }) => type);
+
+		for (const kind of ['audio', 'video']) {
+			assert.ok(getFeedback(producers[kind]).includes('ack'));
+			assert.ok(getFeedback(consumers[kind]).includes('ack'));
+			assert.ok(!getFeedback(consumers[kind]).includes('transport-cc'));
+		}
+
+		await checkMediaFlows(getState);
+
+		// NOTE: The first one is the one that receives from the browser.
+		const [recvTransport, sendTransport] = transports.values();
+		const getTransportStats = async transport =>
+			(await transport.getStats()).find(({ type }) => type === 'transport');
+
+		await waitFor(
+			async () => ({
+				...(await getState()),
+				recv: await getTransportStats(recvTransport),
+				send: await getTransportStats(sendTransport),
+			}),
+			'feedback',
+			({ recv, send, ccfbReceived, packetsWithEct1 }) =>
+				recv.ccfbMessagesSent > 20 &&
+				recv.ccfbMessagesReceived === 0 &&
+				send.ccfbMessagesReceived > 20 &&
+				send.ccfbMessagesSent === 0 &&
+				// It is probed with the feedback.
+				send.availableOutgoingBitrate > 1500000 &&
+				ccfbReceived > 20 &&
+				packetsWithEct1 > 100
+		);
+		await checkMediaFlows(getState);
+	});
 
 	test('lost packets are retransmitted in both directions', async t => {
 		const call = await startCall(t, {

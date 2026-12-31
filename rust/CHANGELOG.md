@@ -8,6 +8,10 @@
   - **Breaking change:** Remove the `mediasoup-types` crate. Its types are those in `mediasoup::types`, as before.
 - **Breaking change:** The `dump()` methods return ids as strings, vectors rather than maps, and the fields that all the transports have in `base`. `rtp_parameters` is a `RtpParametersDump` in those of Producers and Consumers.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS and Windows). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
+  - `RtcpFeedback`: Add `AckCcfb`.
+  - `TransportStats`: Add `ccfb_messages_sent` and `ccfb_messages_received`.
+- `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enable_l4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). Video is paced in that case. It requires congestion control feedback (RFC 8888), and it has no effect in macOS nor Windows.
 - Add support for DTLS 1.3 in `WebRtcTransport`. DTLS 1.2 is still used with endpoints that do not support it. The negotiated version is in the `tls_version` stat.
 - Use the post-quantum key exchange X25519MLKEM768 in DTLS 1.3 with endpoints that support it. If the Worker is the DTLS client, the handshake may take another round trip. The negotiated group is in the `tls_group` stat.
 - Fix problems with endpoints that do not use mediasoup-client, whose payload types, header extension ids, MIDs and SCTP stream ids are not the ones of the Router. Nothing changes for mediasoup-client.

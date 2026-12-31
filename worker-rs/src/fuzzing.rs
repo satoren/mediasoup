@@ -7,6 +7,7 @@ use crate::fbs::rtc::rtp::types as rtp;
 use crate::fbs::rtc::transport_types::ListenInfo;
 use crate::net::{NetEvent, PacketSource, SocketId};
 use crate::rtc::dtls::{is_dtls, DtlsContext, DtlsRole, DtlsTransport};
+use crate::rtc::ecn::Ecn;
 use crate::rtc::ice::{IceServer, StunPacket};
 use crate::rtc::keys::{RouterKey, TransportKey};
 use crate::rtc::port_manager::Protocol;
@@ -328,7 +329,12 @@ fn producer_ssrc(codec: usize, layer: usize) -> u32 {
     (1000 * (codec + 1) + layer) as u32
 }
 
-fn rtp_parameters(codec: usize, ssrc_base: u32, encodings: usize) -> rtp::RtpParameters {
+fn rtp_parameters(
+    codec: usize,
+    ssrc_base: u32,
+    encodings: usize,
+    supports_ccfb: bool,
+) -> rtp::RtpParameters {
     let (mime_type, payload_type, clock_rate) = CODECS[codec];
     let is_video = codec < 4;
     let feedback = |type_: &str, parameter: &str| rtp::RtcpFeedback {
@@ -343,7 +349,11 @@ fn rtp_parameters(codec: usize, ssrc_base: u32, encodings: usize) -> rtp::RtpPar
             feedback("nack", ""),
             feedback("nack", "pli"),
             feedback("ccm", "fir"),
-            feedback("transport-cc", ""),
+            if supports_ccfb {
+                feedback("ack", "ccfb")
+            } else {
+                feedback("transport-cc", "")
+            },
         ]),
         ..Default::default()
     }];
@@ -361,6 +371,7 @@ fn rtp_parameters(codec: usize, ssrc_base: u32, encodings: usize) -> rtp::RtpPar
                     },
                 )),
             }]),
+            rtcp_feedback: supports_ccfb.then(|| vec![feedback("ack", "ccfb")]),
             ..Default::default()
         });
     }
@@ -413,7 +424,8 @@ fn num_encodings(codec: usize) -> usize {
 }
 
 impl Session {
-    fn new() -> Self {
+    /// Producers and Consumers support RFC 8888 or transport-cc.
+    fn new(supports_ccfb: bool) -> Self {
         thread_local! {
             static SHARED: Rc<Shared> = Rc::new(Shared::new_for_tests());
         }
@@ -437,7 +449,7 @@ impl Session {
         }
 
         for codec in 0..CODECS.len() {
-            session.produce_and_consume(codec);
+            session.produce_and_consume(codec, supports_ccfb);
         }
 
         session.request(
@@ -496,6 +508,7 @@ impl Session {
         let base = fbs::rtc::TransportOptions {
             enable_bwe: true,
             enable_sctp: true,
+            enable_l4s: true,
             max_send_message_size: 262_144,
             max_receive_message_size: 262_144,
             sctp_send_buffer_size: 262_144,
@@ -538,7 +551,7 @@ impl Session {
         self.transports.push(key);
     }
 
-    fn produce_and_consume(&mut self, codec: usize) {
+    fn produce_and_consume(&mut self, codec: usize, supports_ccfb: bool) {
         let encodings = num_encodings(codec);
         let payload_type = CODECS[codec].1;
         let kind = if codec < 4 {
@@ -553,7 +566,12 @@ impl Session {
             Body::TransportProduce(Box::new(fbs::rtc::TransportProduceRequest {
                 producer_id: format!("p{codec}"),
                 kind,
-                rtp_parameters: Box::new(rtp_parameters(codec, producer_ssrc(codec, 0), encodings)),
+                rtp_parameters: Box::new(rtp_parameters(
+                    codec,
+                    producer_ssrc(codec, 0),
+                    encodings,
+                    supports_ccfb,
+                )),
                 rtp_mapping: Box::new(fbs::rtc::ProducerRtpMapping {
                     codecs: vec![fbs::rtc::ProducerRtpCodecMapping {
                         payload_type,
@@ -577,7 +595,7 @@ impl Session {
             ("pc", rtp::RtpParametersType::Pipe, encodings),
         ] {
             let ssrc = producer_ssrc(codec, 0) + if num == 1 { 100_000 } else { 200_000 };
-            let mut parameters = rtp_parameters(codec, ssrc, num);
+            let mut parameters = rtp_parameters(codec, ssrc, num, supports_ccfb);
 
             if encodings > 1 && id == "c" {
                 parameters.encodings[0].scalability_mode = Some("L3T3".to_owned());
@@ -620,6 +638,8 @@ impl Session {
             NetEvent::Packet {
                 owner: SocketOwner::Transport(RouterKey::default(), key),
                 source,
+                // NOTE: Some packets are marked, always the same ones.
+                ecn: Ecn::from_bits(data.last().copied().unwrap_or(0)),
                 data,
             },
             self.now_us,
@@ -682,10 +702,11 @@ impl Session {
 
     /// Feedback about what Consumers send.
     fn receive_feedback(&mut self, input: &mut Input<'_>) {
-        const TYPES: [(u8, u8); 7] = [
+        const TYPES: [(u8, u8); 8] = [
             (200, 0),
             (201, 1),
             (205, 1),
+            (205, 11),
             (205, 15),
             (206, 1),
             (206, 4),
@@ -753,7 +774,7 @@ impl Session {
 /// Whole path of RTP, RTCP and SCTP packets through a Router.
 pub fn router(data: &[u8]) {
     let mut input = Input(data);
-    let mut session = Session::new();
+    let mut session = Session::new(input.u8() & 1 != 0);
 
     while !input.is_empty() {
         match input.u8() % 16 {

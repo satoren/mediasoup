@@ -132,6 +132,8 @@ pub enum RtcpFeedback {
     GoogRemb,
     /// transport-cc.
     TransportCc,
+    /// Congestion control feedback (RFC 8888).
+    AckCcfb,
     #[doc(hidden)]
     Unsupported,
 }
@@ -220,6 +222,7 @@ impl RtcpFeedback {
             ("ccm", "fir") => Ok(RtcpFeedback::CcmFir),
             ("goog-remb", "") => Ok(RtcpFeedback::GoogRemb),
             ("transport-cc", "") => Ok(RtcpFeedback::TransportCc),
+            ("ack", "ccfb") => Ok(RtcpFeedback::AckCcfb),
             ("unknown", "") => Ok(RtcpFeedback::Unsupported),
             _ => Err(RtcpFeedbackFromTypeParameterError::Unsupported),
         }
@@ -233,6 +236,7 @@ impl RtcpFeedback {
             RtcpFeedback::CcmFir => ("ccm", "fir"),
             RtcpFeedback::GoogRemb => ("goog-remb", ""),
             RtcpFeedback::TransportCc => ("transport-cc", ""),
+            RtcpFeedback::AckCcfb => ("ack", "ccfb"),
             RtcpFeedback::Unsupported => ("unknown", ""),
         }
     }

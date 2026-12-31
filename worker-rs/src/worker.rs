@@ -147,7 +147,7 @@ impl Worker {
         .into_iter()
         .flatten()
         .min()?;
-        let timeout_us = deadline_us - self.shared.clock.now_us();
+        let timeout_us = deadline_us.saturating_sub(self.shared.clock.now_us());
 
         Some(Duration::from_micros(timeout_us.max(0) as u64))
     }

@@ -546,7 +546,7 @@ impl LossBasedController {
             let sequence_number = packet.sent_packet.sequence_number;
             let size = packet.sent_packet.size as i64;
 
-            if packet.receive_time_us.is_some() {
+            if packet.received {
                 partial.lost_packets.remove(&sequence_number);
             } else {
                 partial.lost_packets.entry(sequence_number).or_insert(size);
@@ -955,7 +955,9 @@ mod tests {
                 size,
                 ..Default::default()
             },
+            received,
             receive_time_us: received.then_some(send_time_us + DURATION_US),
+            ..Default::default()
         }
     }
 

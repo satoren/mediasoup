@@ -3,8 +3,10 @@
 
 use super::web_rtc::{individual, options, Client};
 use super::*;
+use crate::rtc::ecn::Ecn;
 use crate::rtc::rtcp::{ExtendedReport, Fir, FirItem, Nack, NackItem, Pli};
 use crate::rtc::rtp::parameters::tests::{codec, rtx_codec};
+use crate::sys::udp_ecn;
 use crate::utils::time::Ntp;
 use base64ct::{Base64, Encoding};
 use rtc::rtp::types::{
@@ -12,6 +14,8 @@ use rtc::rtp::types::{
     RtpHeaderExtensionUriType as Uri, RtpParameters, RtpParametersType, RtpRtxParameters,
 };
 use rtc::srtp::types::SrtpParameters;
+use socket2::SockRef;
+use std::ops::Deref;
 
 const PAYLOAD_TYPE: u8 = 100;
 pub(super) const PRODUCER_SSRC: u32 = 1000;
@@ -25,10 +29,12 @@ pub(super) const EXTENSIONS: [(Uri, u8); 2] = [(Uri::AbsSendTime, 4), (Uri::Tran
 pub(super) enum Remote {
     WebRtc(Box<Client>),
     Plain {
-        socket: UdpSocket,
+        socket: mio::net::UdpSocket,
         /// If it does not use RTCP-mux.
-        rtcp_socket: Option<UdpSocket>,
+        rtcp_socket: Option<mio::net::UdpSocket>,
         srtp: Box<SrtpPeer>,
+        /// Marks of the packets in `srtp.rtp`, if they are wanted.
+        marks: Vec<Ecn>,
     },
 }
 
@@ -55,12 +61,23 @@ impl Remote {
                 socket,
                 rtcp_socket,
                 srtp,
+                marks,
             } => {
                 let mut buffer = [0; 65536];
 
                 for (is_rtcp, socket) in [(false, Some(&*socket)), (true, rtcp_socket.as_ref())] {
-                    while let Some(Ok(len)) = socket.map(|socket| socket.recv(&mut buffer)) {
+                    while let Some(Ok((len, _, ecn))) =
+                        socket.map(|socket| udp_ecn::recv_from(socket, &mut buffer))
+                    {
                         assert!(!is_rtcp || rtcp::is_rtcp(&buffer[..len]));
+
+                        // Only RTP is marked.
+                        if rtcp::is_rtcp(&buffer[..len]) {
+                            assert_eq!(ecn, Ecn::NotEct);
+                        } else {
+                            marks.push(ecn);
+                        }
+
                         assert!(srtp.receive(&buffer[..len]));
                     }
                 }
@@ -111,18 +128,33 @@ pub(super) fn feedback(type_: &str, parameter: &str) -> RtcpFeedback {
     }
 }
 
+fn to_non_blocking(socket: UdpSocket) -> mio::net::UdpSocket {
+    udp_ecn::enable_receiving(SockRef::from(&socket).deref()).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    mio::net::UdpSocket::from_std(socket)
+}
+
+/// `bwe_feedback` is the type and the optional parameter.
 fn rtp_parameters(ssrc: u32, bwe_feedback: &str) -> Box<RtpParameters> {
     let mut codec = codec("video/VP8", PAYLOAD_TYPE);
+    let (type_, parameter) = bwe_feedback.split_once(' ').unwrap_or((bwe_feedback, ""));
 
     codec.rtcp_feedback = Some(vec![
         feedback("nack", ""),
         feedback("nack", "pli"),
         feedback("ccm", "fir"),
-        feedback(bwe_feedback, ""),
+        feedback(type_, parameter),
     ]);
 
+    let mut rtx_codec = rtx_codec(PAYLOAD_TYPE + 1, PAYLOAD_TYPE.into());
+
+    if type_ == "ack" {
+        // It must be in all of them.
+        rtx_codec.rtcp_feedback = Some(vec![feedback(type_, parameter)]);
+    }
+
     Box::new(RtpParameters {
-        codecs: vec![codec, rtx_codec(PAYLOAD_TYPE + 1, PAYLOAD_TYPE.into())],
+        codecs: vec![codec, rtx_codec],
         header_extensions: EXTENSIONS
             .iter()
             // Those that need the other one are not used.
@@ -245,12 +277,11 @@ impl Tester {
             let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
 
             socket.connect(("127.0.0.1", port)).unwrap();
-            socket.set_nonblocking(true).unwrap();
-            socket
+            to_non_blocking(socket)
         };
         let socket = connect(dump.tuple.local_port());
         let rtcp_socket = dump.rtcp_tuple.map(|tuple| connect(tuple.local_port()));
-        let port = |socket: &UdpSocket| socket.local_addr().unwrap().port();
+        let port = |socket: &mio::net::UdpSocket| socket.local_addr().unwrap().port();
 
         self.ok(
             "t",
@@ -271,6 +302,7 @@ impl Tester {
             socket,
             rtcp_socket,
             srtp: Box::new(SrtpPeer::new(crypto_suite, &key, &their_key)),
+            marks: Vec::new(),
         }
     }
 
@@ -302,7 +334,9 @@ impl Tester {
         socket
             .connect(("127.0.0.1", dump.tuple.local_port()))
             .unwrap();
-        socket.set_nonblocking(true).unwrap();
+
+        let socket = to_non_blocking(socket);
+
         self.ok(
             "t",
             Request::PipeTransportConnect(Box::new(rtc::PipeTransportConnectRequest {
@@ -321,6 +355,7 @@ impl Tester {
             socket,
             rtcp_socket: None,
             srtp: Box::new(SrtpPeer::new(crypto_suite, &key, &their_key)),
+            marks: Vec::new(),
         }
     }
 

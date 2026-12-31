@@ -23,6 +23,7 @@ use crate::rtc::rtp::red;
 use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_recv::{RtpStreamRecv, RtpStreamRecvEvent};
 use crate::rtc::stats::Stats;
+use crate::rtc::transport::BweSupport;
 use crate::shared::Shared;
 use crate::types::{
     ProducerDump, ProducerType, RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec,
@@ -305,22 +306,8 @@ impl Producer {
         self.ssrcs.keys().chain(self.rtx_ssrcs.keys()).copied()
     }
 
-    pub(crate) fn supports_transport_cc(&self) -> bool {
-        supports_bwe(
-            &self.rtp_parameters,
-            &self.extension_mapping,
-            RtpHeaderExtensionUriType::TransportWideCc01,
-            "transport-cc",
-        )
-    }
-
-    pub(crate) fn supports_remb(&self) -> bool {
-        supports_bwe(
-            &self.rtp_parameters,
-            &self.extension_mapping,
-            RtpHeaderExtensionUriType::AbsSendTime,
-            "goog-remb",
-        )
+    pub(crate) fn bwe_support(&self) -> BweSupport {
+        bwe_support(&self.rtp_parameters, &self.extension_mapping)
     }
 
     pub(crate) fn dump(&self) -> ProducerDump {
@@ -1348,17 +1335,28 @@ pub(crate) fn stream_params(codec: &RtpCodecParameters, ssrc: u32, dtx: bool) ->
     params
 }
 
-pub(crate) fn supports_bwe(
-    parameters: &RtpParameters,
-    mapping: &ExtensionMapping,
-    uri: RtpHeaderExtensionUriType,
-    feedback: &str,
-) -> bool {
-    mapping.id(uri) != 0
-        && parameters
+/// Mechanisms for the bandwidth estimation that were negotiated.
+pub(crate) fn bwe_support(parameters: &RtpParameters, mapping: &ExtensionMapping) -> BweSupport {
+    use RtpHeaderExtensionUriType as Uri;
+
+    let has_feedback = |type_, parameter| {
+        parameters
             .codecs
             .iter()
-            .any(|codec| codec.has_rtcp_feedback(feedback, None))
+            .any(|codec| codec.has_rtcp_feedback(type_, parameter))
+    };
+
+    BweSupport {
+        transport_cc: mapping.id(Uri::TransportWideCc01) != 0 && has_feedback("transport-cc", None),
+        remb: mapping.id(Uri::AbsSendTime) != 0 && has_feedback("goog-remb", None),
+        // NOTE: It does not need any header extension, but browsers ignore it unless all the codecs have
+        // it, including RTX.
+        ccfb: !parameters.codecs.is_empty()
+            && parameters
+                .codecs
+                .iter()
+                .all(|codec| codec.has_rtcp_feedback("ack", Some("ccfb"))),
+    }
 }
 
 /// Whether it is time to report about the streams of a Producer or Consumer.
