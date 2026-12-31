@@ -2,31 +2,28 @@
 //! functions, in the same order, as `node/src/fbsConversions.ts`.
 
 use mediasoup_types::{
-    CertificateStats, CodecStats, ConsumerDump, ConsumerFirTraceInfo, ConsumerId,
-    ConsumerKeyFrameTraceInfo, ConsumerLayers, ConsumerPliTraceInfo, ConsumerRtpTraceInfo,
-    ConsumerScore, ConsumerTraceEventData, ConsumerTraceEventDirection, ConsumerTraceEventType,
-    ConsumerType, DataConsumerDump, DataConsumerId, DataConsumerStats, DataConsumerType,
-    DataProducerDump, DataProducerId, DataProducerStats, DataProducerType, DirectTransportDump,
-    DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsParameters, DtlsRole, DtlsState, IceCandidate,
-    IceCandidateTcpType, IceCandidateType, IceParameters, IceRole, IceState, InboundRtpStats,
-    MediaKind, MimeType, OutboundRtpStats, PipeTransportDump, PlainTransportDump, ProducerDump,
+    ConsumerDump, ConsumerFirTraceInfo, ConsumerId, ConsumerKeyFrameTraceInfo, ConsumerLayers,
+    ConsumerPliTraceInfo, ConsumerRtpTraceInfo, ConsumerScore, ConsumerTraceEventData,
+    ConsumerTraceEventDirection, ConsumerTraceEventType, ConsumerType, DataConsumerDump,
+    DataConsumerId, DataConsumerType, DataProducerDump, DataProducerId, DataProducerType,
+    DirectTransportDump, DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsParameters, DtlsRole,
+    DtlsState, IceCandidate, IceCandidateTcpType, IceCandidateType, IceParameters, IceRole,
+    IceState, MediaKind, MimeType, PipeTransportDump, PlainTransportDump, ProducerDump,
     ProducerFirTraceInfo, ProducerId, ProducerKeyFrameTraceInfo, ProducerPliTraceInfo,
     ProducerRtpTraceInfo, ProducerScore, ProducerSrTraceInfo, ProducerTraceEventData,
     ProducerTraceEventDirection, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
-    RemoteInboundRtpStats, RemoteOutboundRtpStats, Rotation, RouterDump, RouterId, RtcpFeedback,
-    RtcpParameters, RtpCodecParameters, RtpCodecParametersParameters,
-    RtpCodecParametersParametersValue, RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec,
-    RtpCodecsEncodingsMappingEncoding, RtpEncodingParameters, RtpEncodingParametersRtx,
-    RtpExtensionMapping, RtpHeaderExtensionParameters, RtpHeaderExtensionUri, RtpListenerDump,
-    RtpObserverId, RtpPacketDump, RtpParameters, RtpStreamDump, RtpStreamParams, SctpListenerDump,
-    SctpNegotiatedCapabilities, SctpParameters, SctpState, SctpStreamParameters,
-    SctpTransportStats, SctpZeroChecksum, SrtpCryptoSuite, SrtpParameters, Stats,
+    Rotation, RouterDump, RouterId, RtcpFeedback, RtcpParameters, RtpCodecParameters,
+    RtpCodecParametersParameters, RtpCodecParametersParametersValue, RtpCodecsEncodingsMapping,
+    RtpCodecsEncodingsMappingCodec, RtpCodecsEncodingsMappingEncoding, RtpEncodingParameters,
+    RtpEncodingParametersRtx, RtpExtensionMapping, RtpHeaderExtensionParameters,
+    RtpHeaderExtensionUri, RtpListenerDump, RtpObserverId, RtpPacketDump, RtpParameters,
+    RtpStreamDump, RtpStreamParams, SctpListenerDump, SctpNegotiatedCapabilities, SctpParameters,
+    SctpState, SctpStreamParameters, SctpZeroChecksum, SrtpCryptoSuite, SrtpParameters,
     TransportBweTraceInfo, TransportId, TransportListenInfo, TransportProtocol,
-    TransportSocketFlags, TransportStats, TransportStatsDtlsRole, TransportStatsSrtpCipher,
-    TransportStatsTlsVersion, TransportTraceEventData, TransportTraceEventDirection,
-    TransportTraceEventType, TransportTuple, TupleStats, WebRtcServerDump,
-    WebRtcServerDumpIceUsernameFragment, WebRtcServerDumpIpPort, WebRtcServerId,
-    WebRtcTransportDump, WorkerDump, WorkerDumpChannelMessageHandlers,
+    TransportSocketFlags, TransportTraceEventData, TransportTraceEventDirection,
+    TransportTraceEventType, TransportTuple, WebRtcServerDump, WebRtcServerDumpIceUsernameFragment,
+    WebRtcServerDumpIpPort, WebRtcServerId, WebRtcTransportDump, WorkerDump,
+    WorkerDumpChannelMessageHandlers,
 };
 use mediasoup_worker::fbs;
 use nohash_hasher::IntMap;
@@ -1760,292 +1757,6 @@ pub(crate) fn data_consumer_type_to_fbs(
         DataConsumerType::Sctp => fbs::rtc::data_consumer_types::Type::Sctp,
         DataConsumerType::Direct => fbs::rtc::data_consumer_types::Type::Direct,
     }
-}
-
-/// Parses every stats object in a `getStats()` response.
-pub(crate) fn stats_from_fbs(
-    response: fbs::rtc::StatsCollectorGetStatsResponseRef<'_>,
-) -> Result<Vec<Stats>, Box<dyn Error + Send + Sync>> {
-    response
-        .stats()?
-        .iter()
-        .map(|item| {
-            Ok(match item?.data()? {
-                fbs::rtc::StatsCollectorStatsDataRef::TransportStats(stat) => {
-                    Stats::Transport(TransportStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        packets_received: stat.packets_received()?,
-                        packets_sent: stat.packets_sent()?,
-                        bytes_received: stat.bytes_received()?,
-                        bytes_sent: stat.bytes_sent()?,
-                        recv_bitrate: stat.recv_bitrate()?,
-                        send_bitrate: stat.send_bitrate()?,
-                        rtp_bytes_received: stat.rtp_bytes_received()?,
-                        rtp_bytes_sent: stat.rtp_bytes_sent()?,
-                        recv_rtp_bitrate: stat.recv_rtp_bitrate()?,
-                        send_rtp_bitrate: stat.send_rtp_bitrate()?,
-                        retransmitted_rtp_bytes_received: stat
-                            .retransmitted_rtp_bytes_received()?,
-                        retransmitted_rtp_bytes_sent: stat.retransmitted_rtp_bytes_sent()?,
-                        recv_retransmitted_rtp_bitrate: stat.recv_retransmitted_rtp_bitrate()?,
-                        send_retransmitted_rtp_bitrate: stat.send_retransmitted_rtp_bitrate()?,
-                        probation_rtp_bytes_sent: stat.probation_rtp_bytes_sent()?,
-                        send_probation_rtp_bitrate: stat.send_probation_rtp_bitrate()?,
-                        available_outgoing_bitrate: stat.available_outgoing_bitrate()?,
-                        available_incoming_bitrate: stat.available_incoming_bitrate()?,
-                        round_trip_time: stat.round_trip_time()?,
-                        ice_role: stat.ice_role()?.map(ice_role_from_fbs),
-                        ice_local_username_fragment: stat
-                            .ice_local_username_fragment()?
-                            .map(|value| value.to_string()),
-                        ice_state: stat.ice_state()?.map(ice_state_from_fbs),
-                        selected_tuple_id: stat.selected_tuple_id()?.map(|value| value.to_string()),
-                        selected_tuple_changes: stat.selected_tuple_changes()?,
-                        dtls_state: stat.dtls_state()?.map(dtls_state_from_fbs),
-                        dtls_role: stat
-                            .dtls_role()?
-                            .map(|value| match value {
-                                "client" => Ok(TransportStatsDtlsRole::Client),
-                                "server" => Ok(TransportStatsDtlsRole::Server),
-                                "unknown" => Ok(TransportStatsDtlsRole::Unknown),
-                                _ => Err(format!("invalid dtlsRole: {value}")),
-                            })
-                            .transpose()?,
-                        tls_version: stat
-                            .tls_version()?
-                            .map(|value| match value {
-                                "FEFD" => Ok(TransportStatsTlsVersion::Fefd),
-                                "FEFC" => Ok(TransportStatsTlsVersion::Fefc),
-                                _ => Err(format!("invalid tlsVersion: {value}")),
-                            })
-                            .transpose()?,
-                        dtls_cipher: stat.dtls_cipher()?.map(|value| value.to_string()),
-                        tls_group: stat.tls_group()?.map(|value| value.to_string()),
-                        local_certificate_id: stat
-                            .local_certificate_id()?
-                            .map(|value| value.to_string()),
-                        remote_certificate_id: stat
-                            .remote_certificate_id()?
-                            .map(|value| value.to_string()),
-                        srtp_cipher: stat
-                            .srtp_cipher()?
-                            .map(|value| match value {
-                                "SRTP_AES128_CM_HMAC_SHA1_80" => {
-                                    Ok(TransportStatsSrtpCipher::SrtpAes128CmHmacSha180)
-                                }
-                                "SRTP_AES128_CM_HMAC_SHA1_32" => {
-                                    Ok(TransportStatsSrtpCipher::SrtpAes128CmHmacSha132)
-                                }
-                                "SRTP_AEAD_AES_128_GCM" => {
-                                    Ok(TransportStatsSrtpCipher::SrtpAeadAes128Gcm)
-                                }
-                                "SRTP_AEAD_AES_256_GCM" => {
-                                    Ok(TransportStatsSrtpCipher::SrtpAeadAes256Gcm)
-                                }
-                                _ => Err(format!("invalid srtpCipher: {value}")),
-                            })
-                            .transpose()?,
-                        sctp_state: stat.sctp_state()?.map(sctp_state_from_fbs),
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::TransportTupleStats(stat) => {
-                    Stats::Tuple(TupleStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        transport_id: stat.transport_id()?.to_string(),
-                        local_address: stat.local_address()?.to_string(),
-                        local_port: stat.local_port()?,
-                        remote_ip: stat.remote_ip()?.parse()?,
-                        remote_port: stat.remote_port()?,
-                        protocol: transport_protocol_from_fbs(stat.protocol()?),
-                        rtcp: stat.rtcp()?,
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::DtlsCertificateStats(stat) => {
-                    Stats::Certificate(CertificateStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        fingerprint: stat.fingerprint()?.to_string(),
-                        fingerprint_algorithm: dtls_fingerprint_algorithm_from_fbs(
-                            stat.fingerprint_algorithm()?,
-                        ),
-                        base64_certificate: stat.base64_certificate()?.to_string(),
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::SctpTransportStats(stat) => {
-                    Stats::SctpTransport(SctpTransportStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        transport_id: stat.transport_id()?.to_string(),
-                        state: sctp_state_from_fbs(stat.state()?),
-                        smoothed_round_trip_time: stat.smoothed_round_trip_time()?,
-                        congestion_window: stat.congestion_window()?,
-                        receiver_window: stat.receiver_window()?,
-                        mtu: stat.mtu()?,
-                        unack_data: stat.unack_data()?,
-                        packets_sent: stat.packets_sent()?,
-                        packets_received: stat.packets_received()?,
-                        messages_sent: stat.messages_sent()?,
-                        messages_received: stat.messages_received()?,
-                        retransmitted_packets_sent: stat.retransmitted_packets_sent()?,
-                        retransmitted_bytes_sent: stat.retransmitted_bytes_sent()?,
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::InboundRtpStats(stat) => {
-                    let recv_bitrate_by_layer = match stat.recv_bitrate_by_layer()? {
-                        Some(entries) if !entries.is_empty() => Some(
-                            entries
-                                .iter()
-                                .map(|entry| {
-                                    let entry = entry?;
-
-                                    Ok((entry.layer()?.to_string(), entry.bitrate()?))
-                                })
-                                .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-                        ),
-                        _ => None,
-                    };
-
-                    Stats::InboundRtp(InboundRtpStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        ssrc: stat.ssrc()?,
-                        kind: media_kind_from_fbs(stat.kind()?),
-                        transport_id: stat.transport_id()?.to_string(),
-                        codec_id: stat.codec_id()?.to_string(),
-                        remote_id: stat.remote_id()?.map(|value| value.to_string()),
-                        mid: stat.mid()?.map(|value| value.to_string()),
-                        rid: stat.rid()?.map(|value| value.to_string()),
-                        rtx_ssrc: stat.rtx_ssrc()?,
-                        packets_received: stat.packets_received()?,
-                        bytes_received: stat.bytes_received()?,
-                        header_bytes_received: stat.header_bytes_received()?,
-                        packets_lost: stat.packets_lost()?,
-                        fraction_lost: stat.fraction_lost()?,
-                        jitter: stat.jitter()?,
-                        packets_discarded: stat.packets_discarded()?,
-                        packets_failed_decryption: stat.packets_failed_decryption()?,
-                        retransmitted_packets_received: stat.retransmitted_packets_received()?,
-                        retransmitted_bytes_received: stat.retransmitted_bytes_received()?,
-                        packets_repaired: stat.packets_repaired()?,
-                        nack_count: stat.nack_count()?,
-                        pli_count: stat.pli_count()?,
-                        fir_count: stat.fir_count()?,
-                        last_packet_received_timestamp: stat.last_packet_received_timestamp()?,
-                        voice_activity_flag: stat.voice_activity_flag()?,
-                        score: stat.score()?,
-                        recv_bitrate: stat.recv_bitrate()?,
-                        recv_bitrate_by_layer,
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::RemoteOutboundRtpStats(stat) => {
-                    Stats::RemoteOutboundRtp(RemoteOutboundRtpStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        ssrc: stat.ssrc()?,
-                        kind: media_kind_from_fbs(stat.kind()?),
-                        transport_id: stat.transport_id()?.to_string(),
-                        codec_id: stat.codec_id()?.to_string(),
-                        local_id: stat.local_id()?.to_string(),
-                        packets_sent: stat.packets_sent()?,
-                        bytes_sent: stat.bytes_sent()?,
-                        remote_timestamp: stat.remote_timestamp()?,
-                        reports_sent: stat.reports_sent()?,
-                        round_trip_time: stat.round_trip_time()?,
-                        total_round_trip_time: stat.total_round_trip_time()?,
-                        round_trip_time_measurements: stat.round_trip_time_measurements()?,
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::OutboundRtpStats(stat) => {
-                    Stats::OutboundRtp(OutboundRtpStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        ssrc: stat.ssrc()?,
-                        kind: media_kind_from_fbs(stat.kind()?),
-                        transport_id: stat.transport_id()?.to_string(),
-                        codec_id: stat.codec_id()?.to_string(),
-                        remote_id: stat.remote_id()?.map(|value| value.to_string()),
-                        mid: stat.mid()?.map(|value| value.to_string()),
-                        rid: stat.rid()?.map(|value| value.to_string()),
-                        rtx_ssrc: stat.rtx_ssrc()?,
-                        active: stat.active()?,
-                        scalability_mode: stat.scalability_mode()?.map(|value| value.to_string()),
-                        last_packet_sent_timestamp: stat.last_packet_sent_timestamp()?,
-                        voice_activity_flag: stat.voice_activity_flag()?,
-                        packets_sent: stat.packets_sent()?,
-                        bytes_sent: stat.bytes_sent()?,
-                        header_bytes_sent: stat.header_bytes_sent()?,
-                        retransmitted_packets_sent: stat.retransmitted_packets_sent()?,
-                        retransmitted_bytes_sent: stat.retransmitted_bytes_sent()?,
-                        packets_discarded_on_send: stat.packets_discarded_on_send()?,
-                        bytes_discarded_on_send: stat.bytes_discarded_on_send()?,
-                        nack_count: stat.nack_count()?,
-                        pli_count: stat.pli_count()?,
-                        fir_count: stat.fir_count()?,
-                        score: stat.score()?,
-                        send_bitrate: stat.send_bitrate()?,
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::RemoteInboundRtpStats(stat) => {
-                    Stats::RemoteInboundRtp(RemoteInboundRtpStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        ssrc: stat.ssrc()?,
-                        kind: media_kind_from_fbs(stat.kind()?),
-                        transport_id: stat.transport_id()?.to_string(),
-                        codec_id: stat.codec_id()?.to_string(),
-                        local_id: stat.local_id()?.to_string(),
-                        packets_received: stat.packets_received()?,
-                        packets_lost: stat.packets_lost()?,
-                        fraction_lost: stat.fraction_lost()?,
-                        reports_received: stat.reports_received()?,
-                        jitter: stat.jitter()?,
-                        round_trip_time: stat.round_trip_time()?,
-                        total_round_trip_time: stat.total_round_trip_time()?,
-                        round_trip_time_measurements: stat.round_trip_time_measurements()?,
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::CodecStats(stat) => {
-                    Stats::Codec(CodecStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        transport_id: stat.transport_id()?.to_string(),
-                        payload_type: stat.payload_type()?,
-                        mime_type: MimeType::from_str(stat.mime_type()?)?,
-                        clock_rate: stat.clock_rate()?,
-                        channels: stat.channels()?,
-                        sdp_fmtp_line: stat.sdp_fmtp_line()?.map(|value| value.to_string()),
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::DataProducerStats(stat) => {
-                    Stats::DataProducer(DataProducerStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        label: stat.label()?.to_string(),
-                        protocol: stat.protocol()?.to_string(),
-                        sctp_stream_id: stat.sctp_stream_id()?,
-                        sctp_state: stat.sctp_state()?.map(sctp_state_from_fbs),
-                        messages_received: stat.messages_received()?,
-                        bytes_received: stat.bytes_received()?,
-                    })
-                }
-                fbs::rtc::StatsCollectorStatsDataRef::DataConsumerStats(stat) => {
-                    Stats::DataConsumer(DataConsumerStats {
-                        id: stat.id()?.to_string(),
-                        timestamp: stat.timestamp()?,
-                        label: stat.label()?.to_string(),
-                        protocol: stat.protocol()?.to_string(),
-                        sctp_stream_id: stat.sctp_stream_id()?,
-                        sctp_state: stat.sctp_state()?.map(sctp_state_from_fbs),
-                        messages_sent: stat.messages_sent()?,
-                        bytes_sent: stat.bytes_sent()?,
-                        buffered_amount: stat.buffered_amount()?,
-                    })
-                }
-            })
-        })
-        .collect()
 }
 
 /// Write a vector of tables, each item converted by `item_to_fbs()` into anything that writes the

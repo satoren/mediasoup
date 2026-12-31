@@ -5,6 +5,7 @@ mod replay_window;
 mod session;
 
 pub(crate) use crate::fbs::rtc::srtp::types::SrtpCryptoSuite;
+use mediasoup_types::TransportStatsSrtpCipher;
 pub(crate) use session::SrtpSession;
 
 impl SrtpCryptoSuite {
@@ -26,6 +27,17 @@ impl SrtpCryptoSuite {
             Self::AeadAes128Gcm => "SRTP_AEAD_AES_128_GCM",
             Self::AesCm128HmacSha180 => "SRTP_AES128_CM_HMAC_SHA1_80",
             Self::AesCm128HmacSha132 => "SRTP_AES128_CM_HMAC_SHA1_32",
+        }
+    }
+}
+
+impl From<SrtpCryptoSuite> for TransportStatsSrtpCipher {
+    fn from(crypto_suite: SrtpCryptoSuite) -> Self {
+        match crypto_suite {
+            SrtpCryptoSuite::AeadAes256Gcm => Self::SrtpAeadAes256Gcm,
+            SrtpCryptoSuite::AeadAes128Gcm => Self::SrtpAeadAes128Gcm,
+            SrtpCryptoSuite::AesCm128HmacSha180 => Self::SrtpAes128CmHmacSha180,
+            SrtpCryptoSuite::AesCm128HmacSha132 => Self::SrtpAes128CmHmacSha132,
         }
     }
 }

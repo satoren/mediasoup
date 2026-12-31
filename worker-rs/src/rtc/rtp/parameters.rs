@@ -2,6 +2,7 @@
 
 use crate::error::{ms_new_type_error, Error, Result};
 use crate::fbs::rtc::rtp::types as fbs;
+use mediasoup_types::{CodecStats, MimeType, MimeTypeAudio, MimeTypeVideo};
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
@@ -86,62 +87,37 @@ impl fmt::Display for KeyValueParameters {
     }
 }
 
-macro_rules! mime_subtypes {
-    ($($variant:ident => $name:literal),+ $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub(crate) enum MimeSubtype {
-            $($variant),+
-        }
-
-        impl MimeSubtype {
-            const ALL: &[(Self, &str)] = &[$((Self::$variant, $name)),+];
-        }
-    };
-}
-
-mime_subtypes! {
-    Opus => "opus",
-    Multiopus => "multiopus",
-    Pcma => "PCMA",
-    Pcmu => "PCMU",
-    Isac => "ISAC",
-    G722 => "G722",
-    Ilbc => "iLBC",
-    Silk => "SILK",
-    Vp8 => "VP8",
-    Vp9 => "VP9",
-    H264 => "H264",
-    Av1 => "AV1",
-    Cn => "CN",
-    TelephoneEvent => "telephone-event",
-    Rtx => "rtx",
-    Ulpfec => "ulpfec",
-    XUlpfecuc => "x-ulpfecuc",
-    Flexfec => "flexfec",
-    Red => "red",
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct CodecMimeType {
-    pub(crate) kind: MediaKind,
-    pub(crate) subtype: MimeSubtype,
-}
+pub(crate) struct CodecMimeType(pub(crate) MimeType);
 
 impl CodecMimeType {
+    pub(crate) fn kind(self) -> MediaKind {
+        match self.0 {
+            MimeType::Audio(_) => MediaKind::Audio,
+            MimeType::Video(_) => MediaKind::Video,
+        }
+    }
+
+    pub(crate) fn is_rtx(self) -> bool {
+        matches!(
+            self.0,
+            MimeType::Audio(MimeTypeAudio::Rtx) | MimeType::Video(MimeTypeVideo::Rtx)
+        )
+    }
+
     pub(crate) fn is_media_codec(self) -> bool {
-        use MimeSubtype::*;
+        use {MimeTypeAudio as Audio, MimeTypeVideo as Video};
 
         !matches!(
-            self.subtype,
-            Cn | TelephoneEvent | Rtx | Ulpfec | XUlpfecuc | Flexfec | Red
+            self.0,
+            MimeType::Audio(Audio::Cn | Audio::TelephoneEvent | Audio::Rtx | Audio::Red)
+                | MimeType::Video(Video::Rtx | Video::Ulpfec | Video::Red)
         )
     }
 
     /// Whether key frames can be told in it, and hence layers can be selected.
     pub(crate) fn can_be_key_frame(self) -> bool {
-        use MimeSubtype::*;
-
-        self.kind == MediaKind::Video && matches!(self.subtype, Vp8 | Vp9 | H264 | Av1)
+        self.kind() == MediaKind::Video && self.is_media_codec()
     }
 
     pub(crate) fn is_valid_type(self, type_: RtpParametersType) -> bool {
@@ -156,52 +132,20 @@ impl FromStr for CodecMimeType {
     type Err = Error;
 
     fn from_str(mime_type: &str) -> Result<Self> {
-        const FUNC: &str = "RtpCodecMimeType";
-
-        let (kind, subtype) = mime_type
-            .split_once('/')
-            .filter(|(kind, subtype)| !kind.is_empty() && !subtype.is_empty())
-            .ok_or_else(|| ms_new_type_error!(FUNC, "wrong codec MIME"))?;
-        let kind = match kind.to_ascii_lowercase().as_str() {
-            "audio" => MediaKind::Audio,
-            "video" => MediaKind::Video,
-            kind => {
-                return Err(ms_new_type_error!(FUNC, "unknown codec MIME type '{kind}'"));
-            }
-        };
-        let (subtype, _) = MimeSubtype::ALL
-            .iter()
-            .find(|(_, name)| name.eq_ignore_ascii_case(subtype))
-            .ok_or_else(|| {
-                ms_new_type_error!(
-                    FUNC,
-                    "unknown codec MIME subtype '{}'",
-                    subtype.to_ascii_lowercase()
-                )
-            })?;
-
-        Ok(Self {
-            kind,
-            subtype: *subtype,
-        })
+        // The type is case insensitive too.
+        mime_type
+            .to_ascii_lowercase()
+            .parse()
+            .map(Self)
+            .map_err(|_| {
+                ms_new_type_error!("RtpCodecMimeType", "unknown codec MIME type '{mime_type}'")
+            })
     }
 }
 
 impl fmt::Display for CodecMimeType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (_, subtype) = MimeSubtype::ALL
-            .iter()
-            .find(|(subtype, _)| *subtype == self.subtype)
-            .ok_or(fmt::Error)?;
-
-        write!(f, "{}/{subtype}", media_kind_str(self.kind))
-    }
-}
-
-pub(crate) fn media_kind_str(kind: MediaKind) -> &'static str {
-    match kind {
-        MediaKind::Audio => "audio",
-        MediaKind::Video => "video",
+        f.write_str(self.0.as_str())
     }
 }
 
@@ -250,7 +194,7 @@ impl RtpCodecParameters {
             return Err(ms_new_type_error!(FUNC, "invalid clockRate 0"));
         }
 
-        if codec.mime_type.subtype == MimeSubtype::Rtx && codec.apt().is_none() {
+        if codec.mime_type.is_rtx() && codec.apt().is_none() {
             return Err(ms_new_type_error!(
                 FUNC,
                 "missing apt parameter in RTX codec"
@@ -265,7 +209,7 @@ impl RtpCodecParameters {
             mime_type: self.mime_type.to_string(),
             payload_type: self.payload_type,
             clock_rate: self.clock_rate,
-            channels: self.fbs_channels(),
+            channels: self.audio_channels(),
             parameters: Some(self.parameters.to_fbs()),
             rtcp_feedback: Some(self.rtcp_feedback.clone()),
         }
@@ -277,21 +221,21 @@ impl RtpCodecParameters {
         timestamp: i64,
         transport_stats_id: &str,
         owner_id: &str,
-    ) -> fbs::CodecStats {
-        fbs::CodecStats {
+    ) -> CodecStats {
+        CodecStats {
             id: format!("codec-{}-{owner_id}", self.payload_type),
             timestamp,
             transport_id: transport_stats_id.to_owned(),
             payload_type: self.payload_type,
-            mime_type: self.mime_type.to_string(),
+            mime_type: self.mime_type.0,
             clock_rate: self.clock_rate,
-            channels: self.fbs_channels(),
+            channels: self.audio_channels(),
             sdp_fmtp_line: Some(self.parameters.to_string()).filter(|line| !line.is_empty()),
         }
     }
 
-    fn fbs_channels(&self) -> Option<u8> {
-        (self.mime_type.kind == MediaKind::Audio).then_some(self.channels)
+    fn audio_channels(&self) -> Option<u8> {
+        (self.mime_type.kind() == MediaKind::Audio).then_some(self.channels)
     }
 
     pub(crate) fn has_rtcp_feedback(&self, type_: &str, parameter: Option<&str>) -> bool {
@@ -619,8 +563,7 @@ impl RtpParameters {
         encoding: &RtpEncodingParameters,
     ) -> Option<&RtpCodecParameters> {
         self.codecs.iter().find(|codec| {
-            codec.mime_type.subtype == MimeSubtype::Rtx
-                && codec.apt() == Some(u32::from(encoding.codec_payload_type))
+            codec.mime_type.is_rtx() && codec.apt() == Some(u32::from(encoding.codec_payload_type))
         })
     }
 }
@@ -635,7 +578,7 @@ fn validate_codecs(codecs: &[RtpCodecParameters]) -> Result<()> {
             return Err(ms_new_type_error!(FUNC, "duplicated payloadType"));
         }
 
-        if codec.mime_type.subtype != MimeSubtype::Rtx {
+        if !codec.mime_type.is_rtx() {
             continue;
         }
 
@@ -645,10 +588,9 @@ fn validate_codecs(codecs: &[RtpCodecParameters]) -> Result<()> {
             .ok_or_else(|| {
                 ms_new_type_error!(FUNC, "apt in RTX codec points to a non existing codec")
             })?;
-        let wrong = match retransmitted.mime_type.subtype {
-            MimeSubtype::Rtx => "RTX",
-            MimeSubtype::Ulpfec => "ULPFEC",
-            MimeSubtype::Flexfec => "FLEXFEC",
+        let wrong = match retransmitted.mime_type.0 {
+            _ if retransmitted.mime_type.is_rtx() => "RTX",
+            MimeType::Video(MimeTypeVideo::Ulpfec) => "ULPFEC",
             _ => continue,
         };
 
@@ -803,7 +745,15 @@ pub(crate) mod tests {
             assert_eq!(mime_type.is_media_codec(), is_media);
         }
 
-        for input in ["", "audio", "audio/", "/opus", "foo/opus", "audio/foo"] {
+        for input in [
+            "",
+            "audio",
+            "audio/",
+            "/opus",
+            "foo/opus",
+            "audio/foo",
+            "video/opus",
+        ] {
             assert!(input.parse::<CodecMimeType>().is_err(), "{input}");
         }
     }
@@ -894,7 +844,7 @@ pub(crate) mod tests {
             assert!(rtp_parameters(codecs, encodings()).is_err());
         }
 
-        for (subtype, name) in [("rtx", "RTX"), ("ulpfec", "ULPFEC"), ("flexfec", "FLEXFEC")] {
+        for (subtype, name) in [("rtx", "RTX"), ("ulpfec", "ULPFEC")] {
             let mut retransmitted = codec(&format!("video/{subtype}"), 102);
 
             // Only RTX needs it.

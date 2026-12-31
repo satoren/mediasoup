@@ -1,5 +1,6 @@
 use super::*;
 use base64ct::{Base64, Encoding};
+use mediasoup_types::TransportStatsSrtpCipher as SrtpCipher;
 use rtc::srtp::types::{SrtpCryptoSuite, SrtpParameters};
 use rtc::PlainTransportConnectRequest as PlainConnect;
 use ErrorKind::{Generic, Type};
@@ -343,15 +344,15 @@ fn plain_connect() {
     let is_rtcp: Vec<_> = stats
         .iter()
         .filter_map(|stats| match stats {
-            rtc::StatsCollectorStatsData::TransportTupleStats(tuple) => tuple.rtcp,
+            Stats::Tuple(tuple) => tuple.rtcp,
             _ => None,
         })
         .collect();
 
     assert_eq!(is_rtcp, [false, true]);
     assert_eq!(
-        tester.transport_stats("t").srtp_cipher.as_deref(),
-        Some("SRTP_AEAD_AES_128_GCM")
+        tester.transport_stats("t").srtp_cipher,
+        Some(SrtpCipher::SrtpAeadAes128Gcm)
     );
 }
 
@@ -652,17 +653,25 @@ fn srtp_crypto_suites() {
     let mut tester = Tester::new();
 
     for (crypto_suite, key_len, name) in [
-        (SrtpCryptoSuite::AeadAes256Gcm, 44, "SRTP_AEAD_AES_256_GCM"),
-        (SrtpCryptoSuite::AeadAes128Gcm, 28, "SRTP_AEAD_AES_128_GCM"),
+        (
+            SrtpCryptoSuite::AeadAes256Gcm,
+            44,
+            SrtpCipher::SrtpAeadAes256Gcm,
+        ),
+        (
+            SrtpCryptoSuite::AeadAes128Gcm,
+            28,
+            SrtpCipher::SrtpAeadAes128Gcm,
+        ),
         (
             SrtpCryptoSuite::AesCm128HmacSha180,
             30,
-            "SRTP_AES128_CM_HMAC_SHA1_80",
+            SrtpCipher::SrtpAes128CmHmacSha180,
         ),
         (
             SrtpCryptoSuite::AesCm128HmacSha132,
             30,
-            "SRTP_AES128_CM_HMAC_SHA1_32",
+            SrtpCipher::SrtpAes128CmHmacSha132,
         ),
     ] {
         let dump = tester.create_plain(rtc::PlainTransportOptions {
@@ -688,10 +697,7 @@ fn srtp_crypto_suites() {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(
-            tester.transport_stats("t").srtp_cipher.as_deref(),
-            Some(name)
-        );
+        assert_eq!(tester.transport_stats("t").srtp_cipher, Some(name));
         tester.close_transport("t");
     }
 }

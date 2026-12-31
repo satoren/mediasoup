@@ -28,9 +28,9 @@ fn xr(ssrc: u32, report: rtcp::ExtendedReport) -> rtcp::Xr {
     }
 }
 
-fn inbound(stats: &[Stats]) -> &fbs::rtp::InboundRtpStats {
+fn inbound(stats: &[Stats]) -> &mediasoup_types::InboundRtpStats {
     match &stats[0] {
-        Stats::InboundRtpStats(stats) => stats,
+        Stats::InboundRtp(stats) => stats,
         stats => panic!("{stats:?}"),
     }
 }
@@ -110,9 +110,9 @@ fn receiver_reports() {
         .any(|log| log.ends_with("no Consumer found for received report block [ssrc:4321]")));
 
     let stats = tester.stats("consumer");
-    let Some(Stats::RemoteInboundRtpStats(stats)) = stats
+    let Some(Stats::RemoteInboundRtp(stats)) = stats
         .iter()
-        .find(|stats| matches!(stats, Stats::RemoteInboundRtpStats(_)))
+        .find(|stats| matches!(stats, Stats::RemoteInboundRtp(_)))
     else {
         panic!("{stats:?}");
     };
@@ -128,7 +128,7 @@ fn receiver_reports() {
 
     // It is also the one of the Transport.
     match &tester.stats("recv")[0] {
-        Stats::TransportStats(stats) => assert_eq!(to_ms(stats.round_trip_time), Some(50)),
+        Stats::Transport(stats) => assert_eq!(to_ms(stats.round_trip_time), Some(50)),
         stats => panic!("{stats:?}"),
     }
 
@@ -173,7 +173,7 @@ fn extended_reports_tell_the_rtt() {
         )
     };
     let transport_rtt = |tester: &mut Tester| match &tester.stats("send")[0] {
-        Stats::TransportStats(stats) => to_ms(stats.round_trip_time),
+        Stats::Transport(stats) => to_ms(stats.round_trip_time),
         stats => panic!("{stats:?}"),
     };
 
@@ -188,7 +188,7 @@ fn extended_reports_tell_the_rtt() {
     tester.receive_rtcp("send", sender_report(SSRC, 5000, 90_000));
 
     let stats = tester.stats("producer");
-    let Some(Stats::RemoteOutboundRtpStats(stats)) = stats.get(1) else {
+    let Some(Stats::RemoteOutboundRtp(stats)) = stats.get(1) else {
         panic!("{stats:?}");
     };
 

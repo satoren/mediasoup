@@ -4,6 +4,7 @@ use crate::rtc::dtls::negotiation::Negotiation;
 use crate::rtc::dtls::{DtlsCertificate, DtlsContext, DtlsFingerprint, DtlsRole, DtlsState};
 use crate::rtc::srtp::SrtpCryptoSuite;
 use dimpl::{CertificateError, Dtls, Error, Output, SecurityError, SrtpProfile};
+use mediasoup_types::TransportStatsTlsVersion;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -115,8 +116,9 @@ impl DtlsTransport {
 
     /// Version in uppercase hexadecimal, as the `tlsVersion` stat of W3C. `None` until the
     /// handshake is done.
-    pub(crate) fn negotiated_version(&self) -> Option<&'static str> {
-        self.session_with_handshake_done().map(|_| "FEFD")
+    pub(crate) fn negotiated_version(&self) -> Option<TransportStatsTlsVersion> {
+        self.session_with_handshake_done()
+            .map(|_| TransportStatsTlsVersion::Fefd)
     }
 
     /// Standard (IANA) name of the cipher suite. `None` until the handshake is done.
@@ -752,7 +754,10 @@ mod tests {
                 local.transport.remote_certificate(),
                 Some(remote.transport.local_certificate())
             );
-            assert_eq!(local.transport.negotiated_version(), Some("FEFD"));
+            assert_eq!(
+                local.transport.negotiated_version(),
+                Some(TransportStatsTlsVersion::Fefd)
+            );
             assert_eq!(
                 local.transport.negotiated_cipher(),
                 Some("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
@@ -1383,7 +1388,10 @@ mod tests {
                 let keys = peer.keys.as_ref().unwrap();
 
                 assert_eq!(keys.crypto_suite, crypto_suite);
-                assert_eq!(peer.transport.negotiated_version(), Some("FEFD"));
+                assert_eq!(
+                    peer.transport.negotiated_version(),
+                    Some(TransportStatsTlsVersion::Fefd)
+                );
                 assert_eq!(peer.transport.negotiated_cipher(), Some(cipher));
                 assert_eq!(peer.transport.negotiated_group(), Some(group));
                 // They must not be revealed by accident.

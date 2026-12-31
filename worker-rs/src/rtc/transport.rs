@@ -30,6 +30,7 @@ use crate::rtc::stats::Stats;
 use crate::rtc::subchannels_codec;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::Shared;
+use mediasoup_types::TransportStats;
 use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
@@ -309,7 +310,7 @@ impl Transport {
     pub(crate) fn stats(&mut self, now_us: i64) -> Vec<Stats> {
         let timestamp = self.shared.clock.epoch_ms();
         let id = self.stats_id();
-        let mut transport_stats = fbs::TransportStats {
+        let mut transport_stats = TransportStats {
             id: id.clone(),
             timestamp,
             packets_received: self.traffic.packets_received,
@@ -326,7 +327,7 @@ impl Transport {
         self.bwe.fill_stats(&mut transport_stats);
 
         if let Some(sctp) = &self.sctp {
-            transport_stats.sctp_state = sctp.stream_info(None).state;
+            transport_stats.sctp_state = sctp.stream_info(None).state.map(Into::into);
         }
 
         match &self.kind {
@@ -334,12 +335,12 @@ impl Transport {
             TransportKind::Plain(plain) => {
                 transport_stats.srtp_cipher = plain
                     .crypto_suite_in_use()
-                    .map(|crypto_suite| crypto_suite.protection_profile().to_owned());
+                    .map(|crypto_suite| crypto_suite.into());
                 others.extend(
                     plain
                         .tuple_stats(timestamp, &id)
                         .into_iter()
-                        .map(|stats| Stats::TransportTupleStats(Box::new(stats))),
+                        .map(Stats::Tuple),
                 );
             }
             TransportKind::WebRtc(web_rtc) => {
@@ -348,7 +349,7 @@ impl Transport {
             }
         }
 
-        let mut stats = vec![Stats::TransportStats(Box::new(transport_stats))];
+        let mut stats = vec![Stats::Transport(transport_stats)];
 
         stats.append(&mut others);
 
@@ -357,7 +358,7 @@ impl Transport {
             .as_ref()
             .and_then(|sctp| sctp.stats(timestamp, self.id(), &id))
         {
-            stats.push(Stats::SctpTransportStats(Box::new(sctp_stats)));
+            stats.push(Stats::SctpTransport(sctp_stats));
         }
 
         stats

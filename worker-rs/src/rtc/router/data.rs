@@ -284,7 +284,7 @@ impl Router {
                     .state;
                 let stats = producer.stats(self.shared.clock.epoch_ms(), state);
 
-                request.accept_with(stats_response(vec![stats]));
+                request.accept_with_data(stats_response(vec![stats]));
             }
             ChannelRequestBodyRef::DataProducerPause(_)
             | ChannelRequestBodyRef::DataProducerResume(_) => {
@@ -320,7 +320,7 @@ impl Router {
             ChannelRequestBodyRef::DataConsumerGetStats(_) => {
                 let stats = consumer.stats(self.shared.clock.epoch_ms(), stream);
 
-                request.accept_with(stats_response(vec![stats]));
+                request.accept_with_data(stats_response(vec![stats]));
             }
             ChannelRequestBodyRef::DataConsumerPause(_) => {
                 consumer.paused = true;

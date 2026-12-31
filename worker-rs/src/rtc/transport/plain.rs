@@ -17,6 +17,7 @@ use crate::rtc::srtp::SrtpCryptoSuite;
 use crate::rtc::transport_tuple::{StoredTuple, TransportTuple};
 use crate::shared::{Shared, SocketOwner};
 use crate::utils::ip::parse_ip;
+use mediasoup_types::TupleStats;
 use std::net::SocketAddr;
 use std::rc::Rc;
 
@@ -214,13 +215,9 @@ impl PlainTransport {
         }
     }
 
-    pub(crate) fn tuple_stats(
-        &self,
-        timestamp: i64,
-        transport_stats_id: &str,
-    ) -> Vec<fbs::TransportTupleStats> {
+    pub(crate) fn tuple_stats(&self, timestamp: i64, transport_stats_id: &str) -> Vec<TupleStats> {
         let rtp = self.rtp.tuple.as_ref().map(|stored| {
-            stored.to_fbs_stats(
+            stored.stats(
                 timestamp,
                 transport_stats_id,
                 self.rtcp.as_ref().map(|_| false),
@@ -230,7 +227,7 @@ impl PlainTransport {
             .rtcp
             .as_ref()
             .and_then(|rtcp| rtcp.tuple.as_ref())
-            .map(|stored| stored.to_fbs_stats(timestamp, transport_stats_id, Some(true)));
+            .map(|stored| stored.stats(timestamp, transport_stats_id, Some(true)));
 
         rtp.into_iter().chain(rtcp).collect()
     }

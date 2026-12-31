@@ -261,7 +261,7 @@ fn stats() {
     );
 
     let stats = tester.stats("producer");
-    let [Stats::InboundRtpStats(inbound), Stats::RemoteOutboundRtpStats(remote_outbound), Stats::CodecStats(codec)] =
+    let [Stats::InboundRtp(inbound), Stats::RemoteOutboundRtp(remote_outbound), Stats::Codec(codec)] =
         &stats[..]
     else {
         panic!("{stats:?}");
@@ -285,12 +285,12 @@ fn stats() {
     assert_eq!(inbound.recv_bitrate_by_layer, None);
     assert_eq!(remote_outbound.local_id, inbound.id);
     assert_eq!(codec.id, "codec-100-producer");
-    assert_eq!(codec.mime_type, "video/VP8");
+    assert_eq!(codec.mime_type.as_str(), "video/VP8");
     assert_eq!((codec.payload_type, codec.clock_rate), (100, 90_000));
     assert_eq!(codec.sdp_fmtp_line, None);
 
     let stats = tester.stats("consumer");
-    let [Stats::OutboundRtpStats(outbound), Stats::CodecStats(codec)] = &stats[..] else {
+    let [Stats::OutboundRtp(outbound), Stats::Codec(codec)] = &stats[..] else {
         panic!("{stats:?}");
     };
 
@@ -320,7 +320,7 @@ fn stats() {
         .unwrap();
 
     match &tester.stats("consumer")[0] {
-        Stats::OutboundRtpStats(stats) => assert!(!stats.active),
+        Stats::OutboundRtp(stats) => assert!(!stats.active),
         stats => panic!("{stats:?}"),
     }
 }
@@ -347,7 +347,7 @@ fn codecs_are_told_once() {
         assert_eq!(
             stats
                 .iter()
-                .filter(|stats| matches!(stats, Stats::CodecStats(_)))
+                .filter(|stats| matches!(stats, Stats::Codec(_)))
                 .count(),
             1
         );
@@ -370,7 +370,7 @@ fn packets_that_the_socket_does_not_take() {
     tester.receive(&packet(SSRC, 1, &vp8(true)));
 
     match &tester.stats("consumer")[0] {
-        Stats::OutboundRtpStats(stats) => {
+        Stats::OutboundRtp(stats) => {
             assert_eq!(stats.packets_sent, 1);
             assert_eq!(stats.packets_discarded_on_send, 1);
             assert_eq!(stats.bytes_discarded_on_send, 4);
@@ -403,23 +403,20 @@ fn bitrate_by_layer() {
         }
 
         let stats = tester.stats("producer");
-        let Stats::InboundRtpStats(stats) = &stats[0] else {
+        let Stats::InboundRtp(stats) = &stats[0] else {
             panic!("{stats:?}");
         };
         let bitrates = stats.recv_bitrate_by_layer.as_ref().unwrap();
-        let [lower, higher] = &bitrates[..] else {
-            panic!("{bitrates:?}");
-        };
 
-        assert_eq!((&lower.layer[..], &higher.layer[..]), ("0.0", "1.0"));
-        assert!(lower.bitrate > 0);
-        assert!(stats.recv_bitrate.abs_diff(lower.bitrate * 4) <= 8);
+        assert!(bitrates.keys().eq(["0.0", "1.0"]), "{bitrates:?}");
 
-        let expected = lower.bitrate * if includes_lower { 4 } else { 3 };
+        let (lower, higher) = (bitrates["0.0"], bitrates["1.0"]);
 
-        assert!(
-            higher.bitrate.abs_diff(expected) <= 8,
-            "{mode} {bitrates:?}"
-        );
+        assert!(lower > 0);
+        assert!(stats.recv_bitrate.abs_diff(lower * 4) <= 8);
+
+        let expected = lower * if includes_lower { 4 } else { 3 };
+
+        assert!(higher.abs_diff(expected) <= 8, "{mode} {bitrates:?}");
     }
 }

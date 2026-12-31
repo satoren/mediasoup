@@ -1,3 +1,4 @@
+use super::{ResponseData, WorkerMessage};
 use crate::fbs::channel as fbs;
 use crate::logger::ms_error_std;
 use planus::Builder;
@@ -7,7 +8,7 @@ const MS_CLASS: &str = "Channel::ChannelSocket";
 
 const MESSAGE_MAX_LEN: usize = 8_388_604;
 
-type OnMessage = Box<dyn FnMut(&[u8])>;
+type OnMessage = Box<dyn FnMut(WorkerMessage<'_>)>;
 
 struct Inner {
     on_message: OnMessage,
@@ -23,7 +24,7 @@ pub(crate) struct ChannelSocket {
 
 impl ChannelSocket {
     /// `on_message` is called with each message.
-    pub(crate) fn new(on_message: impl FnMut(&[u8]) + 'static) -> Self {
+    pub(crate) fn new(on_message: impl FnMut(WorkerMessage<'_>) + 'static) -> Self {
         Self {
             inner: RefCell::new(Inner {
                 on_message: Box::new(on_message),
@@ -65,7 +66,13 @@ impl ChannelSocket {
             return;
         }
 
-        on_message(message);
+        on_message(WorkerMessage::Serialized(message));
+    }
+
+    pub(crate) fn respond(&self, id: u32, data: ResponseData) {
+        if !self.closed.get() {
+            (self.inner.borrow_mut().on_message)(WorkerMessage::Response { id, data });
+        }
     }
 
     /// Nothing else is sent.
@@ -87,6 +94,9 @@ mod tests {
             let logs = Rc::clone(&logs);
 
             move |message| {
+                let WorkerMessage::Serialized(message) = message else {
+                    panic!("unexpected response");
+                };
                 let message = fbs::ChannelSocketMessageRef::read_as_root(message).unwrap();
                 let Ok(fbs::ChannelSocketMessageBodyRef::ChannelSocketLog(log)) = message.data()
                 else {

@@ -384,7 +384,7 @@ impl Producer {
             .request(fbs::rtc::ProducerGetStatsRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::stats_from_fbs(response.body()?).map_err(RequestError::ResponseConversion)
+        Ok(response.into_data())
     }
 
     /// Pauses the producer (no RTP is sent to its associated consumers).  Calls

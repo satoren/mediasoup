@@ -32,10 +32,3 @@ table DtlsParameters {
     role: DtlsRole = AUTO;
 }
 
-table DtlsCertificateStats {
-    id: string (required);
-    timestamp: int64;
-    fingerprint: string (required);
-    fingerprint_algorithm: DtlsFingerprintAlgorithm;
-    base64_certificate: string (required);
-}

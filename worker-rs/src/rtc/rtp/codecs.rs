@@ -22,9 +22,10 @@ pub(crate) mod vp9;
 pub(crate) use encoding_context::{EncodingContext, EncodingContextParams};
 
 use super::packet::Packet;
-use super::parameters::{CodecMimeType, MediaKind, MimeSubtype};
+use super::parameters::CodecMimeType;
 use dependency_descriptor::DependencyDescriptor;
 use dependency_descriptor_payload_descriptor::DependencyDescriptorPayloadDescriptor;
+use mediasoup_types::{MimeType, MimeTypeAudio, MimeTypeVideo};
 use picture_id_unwrapper::PictureIdUnwrapper;
 
 /// What the codecs need from a RTP packet.
@@ -82,12 +83,14 @@ pub(crate) enum CodecKind {
 impl CodecKind {
     /// `None` if nothing is known about the payload of the codec.
     pub(crate) fn new(mime_type: CodecMimeType) -> Option<Self> {
-        match (mime_type.kind, mime_type.subtype) {
-            (MediaKind::Audio, MimeSubtype::Opus | MimeSubtype::Multiopus) => Some(Self::Opus),
-            (MediaKind::Video, MimeSubtype::Vp8) => Some(Self::Vp8),
-            (MediaKind::Video, MimeSubtype::Vp9) => Some(Self::Vp9),
-            (MediaKind::Video, MimeSubtype::H264) => Some(Self::H264),
-            (MediaKind::Video, MimeSubtype::Av1) => Some(Self::Av1),
+        match mime_type.0 {
+            MimeType::Audio(MimeTypeAudio::Opus | MimeTypeAudio::MultiChannelOpus) => {
+                Some(Self::Opus)
+            }
+            MimeType::Video(MimeTypeVideo::Vp8) => Some(Self::Vp8),
+            MimeType::Video(MimeTypeVideo::Vp9) => Some(Self::Vp9),
+            MimeType::Video(MimeTypeVideo::H264) => Some(Self::H264),
+            MimeType::Video(MimeTypeVideo::AV1) => Some(Self::Av1),
             _ => None,
         }
     }
@@ -523,7 +526,6 @@ mod tests {
             ("video/H264", Some(CodecKind::H264)),
             ("video/AV1", Some(CodecKind::Av1)),
             ("audio/PCMA", None),
-            ("video/opus", None),
             ("video/rtx", None),
         ] {
             assert_eq!(CodecKind::new(mime_type.parse().unwrap()), expected);

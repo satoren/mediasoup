@@ -42,7 +42,6 @@ import { ConsumerSetPriorityRequest as FbsConsumerSetPriorityRequest } from './f
 import { ConsumerSetPriorityResponse as FbsConsumerSetPriorityResponse } from './fbs/rtc/consumer-set-priority-response';
 import { TraceEventType as FbsConsumerTraceEventType } from './fbs/rtc/consumer-types/trace-event-type';
 import { ConsumerTraceNotification as FbsConsumerTraceNotification } from './fbs/rtc/consumer-trace-notification';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
 import { TransportCloseConsumerRequestT as FbsTransportCloseConsumerRequestT } from './fbs/rtc/transport-close-consumer-request';
 
 type ConsumerInternal = TransportInternal & {
@@ -277,22 +276,15 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 	> {
 		logger.debug('getStats()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<
+			(OutboundRtpStats | RemoteInboundRtpStats | CodecStats)[]
+		>(
 			FbsChannelRequestBody.ConsumerGetStats,
 			FbsConsumerGetStatsRequest.createConsumerGetStatsRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.consumerId
 		);
-
-		/* Decode Response. */
-		const data = new FbsStatsCollectorGetStatsResponse();
-
-		response.body(data);
-
-		return fbsConversions.statsFromFbs<
-			OutboundRtpStats | RemoteInboundRtpStats | CodecStats
-		>(data);
 	}
 
 	async pause(): Promise<void> {

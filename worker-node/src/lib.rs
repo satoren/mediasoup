@@ -4,7 +4,7 @@
 use mediasoup_worker::fbs::channel::{
     ChannelNotification, ChannelNotificationBody, ChannelSocketMessage, ChannelSocketMessageBody,
 };
-use mediasoup_worker::{Waker, WorkerInput};
+use mediasoup_worker::{ResponseData, Waker, WorkerInput, WorkerMessage};
 use napi::bindgen_prelude::{Buffer, FnArgs, Function, Uint8ArraySlice};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Error, Result, Status};
@@ -33,8 +33,11 @@ struct Requests {
 /// What the Worker sent and JavaScript did not take yet.
 #[derive(Default)]
 struct Output {
-    /// Whole messages, each one with its size prefix.
+    /// Whole messages, each one with its size prefix. An empty one stands for the next response in
+    /// `responses`, so that JavaScript processes everything in the order in which it was sent.
     data: Vec<u8>,
+    /// Responses that are not serialized, along with the id of their request.
+    responses: Vec<(u32, ResponseData)>,
     exit_code: Option<i32>,
 }
 
@@ -66,7 +69,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type OnOutputArgs = FnArgs<(Option<Buffer>, Option<i32>)>;
+type OnOutputArgs = FnArgs<(Option<Buffer>, Option<String>, Option<i32>)>;
 type OnOutput = ThreadsafeFunction<(), (), OnOutputArgs, Status, false>;
 
 /// Gives the messages to the Worker.
@@ -124,10 +127,18 @@ fn run(args: &[String], version: &str, shared: &Arc<Shared>, on_output: OnOutput
             // Otherwise JavaScript was already told, and it takes everything at once.
             let must_notify = output.data.is_empty();
 
+            let bytes = match message {
+                WorkerMessage::Serialized(bytes) => bytes,
+                WorkerMessage::Response { id, data } => {
+                    output.responses.push((id, data));
+                    &[]
+                }
+            };
+
             output
                 .data
-                .extend_from_slice(&(message.len() as u32).to_le_bytes());
-            output.data.extend_from_slice(message);
+                .extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            output.data.extend_from_slice(bytes);
             drop(output);
 
             if must_notify {
@@ -150,7 +161,8 @@ pub struct NativeWorker {
 #[napi]
 impl NativeWorker {
     /// `on_output` is called with the messages sent by the Worker since the previous call, if any,
-    /// each one with its size prefix, and with the exit code if it terminated.
+    /// each one with its size prefix, with the responses that the empty ones stand for as a JSON
+    /// array of `[id, data]`, if any, and with the exit code if it terminated.
     #[napi(constructor)]
     pub fn new(
         args: Vec<String>,
@@ -164,12 +176,22 @@ impl NativeWorker {
             on_output
                 .build_threadsafe_function::<()>()
                 .build_callback(move |_| {
-                    let mut output = lock(&shared.output);
-                    let data = mem::take(&mut output.data);
+                    // NOTE: The lock is released before serializing the responses, so that the
+                    // Worker does not wait for it.
+                    let Output {
+                        data,
+                        responses,
+                        exit_code,
+                    } = mem::take(&mut *lock(&shared.output));
+                    let responses = (!responses.is_empty())
+                        .then(|| serde_json::to_string(&responses))
+                        .transpose()
+                        .map_err(|error| Error::from_reason(error.to_string()))?;
 
                     Ok(FnArgs::from((
                         (!data.is_empty()).then(|| Buffer::from(data)),
-                        output.exit_code.take(),
+                        responses,
+                        exit_code,
                     )))
                 })?
         };

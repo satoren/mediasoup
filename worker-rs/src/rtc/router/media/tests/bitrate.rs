@@ -311,7 +311,7 @@ fn losses_lower_the_available_bitrate() {
         }
 
         match &simulcast.tester.stats("plain")[0] {
-            Stats::TransportStats(stats) => stats.available_outgoing_bitrate.unwrap(),
+            Stats::Transport(stats) => stats.available_outgoing_bitrate.unwrap(),
             stats => panic!("{stats:?}"),
         }
     };
@@ -362,7 +362,7 @@ fn round_trip_time() {
         tester.receive_rtcp("plain", packet(ntp.to_compact()));
 
         match &tester.stats("plain")[0] {
-            Stats::TransportStats(stats) => {
+            Stats::Transport(stats) => {
                 let rtt = stats.round_trip_time.unwrap() * 1000.0;
 
                 assert!((rtt - rtt_ms as f64).abs() <= 1.0, "{rtt} {rtt_ms}");

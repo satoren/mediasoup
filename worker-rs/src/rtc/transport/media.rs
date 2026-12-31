@@ -1,4 +1,3 @@
-use crate::fbs::rtc as fbs;
 use crate::rtc::consts::{MAX_NUMBER_OF_RTCP_RECEIVER_REFERENCE_TIMES, MAX_VIDEO_RTCP_INTERVAL_US};
 use crate::rtc::keys::ConsumerKey;
 use crate::rtc::remote_capture_time_estimator::RemoteCaptureTimeEstimator;
@@ -7,6 +6,7 @@ use crate::rtc::rtp::rtp_rate_calculator::{RtpRateCalculator, DEFAULT_WINDOW_US}
 use crate::rtc::rtt_calculator::RttCalculator;
 use crate::utils::crypto::{random_index, random_string, random_u32};
 use crate::utils::time::Ntp;
+use mediasoup_types::TransportStats;
 use std::collections::HashMap;
 
 const RTX_WINDOW_US: i64 = 1_000_000;
@@ -106,7 +106,7 @@ impl Media {
             .collect()
     }
 
-    pub(super) fn fill_stats(&mut self, stats: &mut fbs::TransportStats, now_us: i64) {
+    pub(super) fn fill_stats(&mut self, stats: &mut TransportStats, now_us: i64) {
         let take = |calculator: &mut RtpRateCalculator| {
             (
                 calculator.bytes(),

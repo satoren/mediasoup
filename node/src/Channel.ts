@@ -22,9 +22,7 @@ const logger = new Logger('Channel');
 type Sent = {
 	id: number;
 	method: string;
-	resolve: (
-		data: FbsChannelRequestResponse | PromiseLike<FbsChannelRequestResponse>
-	) => void;
+	resolve: (data: unknown) => void;
 	reject: (error: Error) => void;
 	close: () => void;
 };
@@ -100,9 +98,16 @@ export class Channel extends EnhancedEventEmitter {
 
 	/**
 	 * Processes messages (responses, notifications and logs) sent by the worker,
-	 * each one with its size prefix. Messages are never split.
+	 * each one with its size prefix. Messages are never split. An empty message
+	 * stands for the next one in `responses`, which is a JSON array of
+	 * `[id, data]`.
 	 */
-	receive(data: Buffer): void {
+	receive(data: Buffer, responses: string | null): void {
+		const pendingResponses = (responses ? JSON.parse(responses) : []) as [
+			number,
+			unknown,
+		][];
+		let nextResponse = 0;
 		const dataView = new DataView(
 			data.buffer,
 			data.byteOffset,
@@ -118,6 +123,14 @@ export class Channel extends EnhancedEventEmitter {
 			const payload = data.subarray(payloadStart, payloadEnd);
 
 			msgStart = payloadEnd;
+
+			if (payload.byteLength === 0) {
+				const [id, responseData] = pendingResponses[nextResponse++]!;
+
+				this.processSuccess(id, responseData);
+
+				continue;
+			}
 
 			this.processMessage(payload);
 		}
@@ -165,11 +178,16 @@ export class Channel extends EnhancedEventEmitter {
 		this.#nativeWorker.send(message);
 	}
 
-	async request(
+	/**
+	 * Sends a request. `T` is the type of its response, which is not checked: the
+	 * object with the data for those requests that get it as is, and the
+	 * FlatBuffers response for any other.
+	 */
+	async request<T = FbsChannelRequestResponse>(
 		method: FbsChannelRequestBody,
 		bodyOffset: number,
 		handlerId?: string
-	): Promise<FbsChannelRequestResponse> {
+	): Promise<T> {
 		logger.debug(`request() [method:${FbsChannelRequestBody[method]}]`);
 
 		if (this.#closed) {
@@ -221,7 +239,7 @@ export class Channel extends EnhancedEventEmitter {
 						return;
 					}
 
-					pResolve(data2);
+					pResolve(data2 as T);
 				},
 				reject: error => {
 					if (!this.#sents.delete(id)) {
@@ -299,23 +317,17 @@ export class Channel extends EnhancedEventEmitter {
 	}
 
 	private processResponse(response: FbsChannelRequestResponse): void {
-		const sent = this.#sents.get(response.id());
+		const error = response.error();
 
-		if (!sent) {
-			logger.error(
-				`received response does not match any sent request [id:${response.id()}]`
-			);
+		if (!error) {
+			this.processSuccess(response.id(), response);
 
 			return;
 		}
 
-		const error = response.error();
+		const sent = this.getSent(response.id());
 
-		if (!error) {
-			logger.debug(`request succeeded [method:${sent.method}, id:${sent.id}]`);
-
-			sent.resolve(response);
-
+		if (!sent) {
 			return;
 		}
 
@@ -342,6 +354,30 @@ export class Channel extends EnhancedEventEmitter {
 				sent.reject(new Error(reason));
 			}
 		}
+	}
+
+	private processSuccess(id: number, data: unknown): void {
+		const sent = this.getSent(id);
+
+		if (!sent) {
+			return;
+		}
+
+		logger.debug(`request succeeded [method:${sent.method}, id:${sent.id}]`);
+
+		sent.resolve(data);
+	}
+
+	private getSent(id: number): Sent | undefined {
+		const sent = this.#sents.get(id);
+
+		if (!sent) {
+			logger.error(
+				`received response does not match any sent request [id:${id}]`
+			);
+		}
+
+		return sent;
 	}
 
 	private processNotification(notification: FbsChannelNotification): void {

@@ -638,7 +638,7 @@ impl Router {
                 request.accept_with(self.dump_transport(key));
             }
             ChannelRequestBodyRef::TransportGetStats(_) => {
-                request.accept_with(stats_response(self.transports[key].stats(now_us)));
+                request.accept_with_data(stats_response(self.transports[key].stats(now_us)));
             }
             ChannelRequestBodyRef::PlainTransportConnect(body) => {
                 self.connect_transport(key, request, ConnectRequest::Plain(body))?;

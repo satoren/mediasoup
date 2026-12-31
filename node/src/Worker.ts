@@ -421,9 +421,13 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	}
 
 	// NOTE: Arrow method on purpose.
-	private onOutput = (data: Buffer | null, exitCode: number | null): void => {
+	private onOutput = (
+		data: Buffer | null,
+		responses: string | null,
+		exitCode: number | null
+	): void => {
 		if (data) {
-			this.#channel.receive(data);
+			this.#channel.receive(data, responses);
 		}
 
 		if (exitCode !== null) {

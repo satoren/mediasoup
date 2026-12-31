@@ -8,6 +8,7 @@ compile_error!("only Unix platforms are supported for now");
 mod channel;
 mod clock;
 mod error;
+mod fbs_conversions;
 #[cfg(fuzzing)]
 pub mod fuzzing;
 mod logger;
@@ -21,7 +22,7 @@ mod timers;
 mod utils;
 mod worker;
 
-pub use channel::{Waker, WorkerInput};
+pub use channel::{ResponseData, Waker, WorkerInput, WorkerMessage};
 pub use planus_codegen::*;
 
 mod planus_codegen {
@@ -52,7 +53,7 @@ pub fn run(
     args: &[String],
     version: &str,
     input: impl WorkerInput,
-    on_message: impl FnMut(&[u8]) + 'static,
+    on_message: impl FnMut(WorkerMessage<'_>) + 'static,
 ) -> i32 {
     let channel = Rc::new(ChannelSocket::new(on_message));
 

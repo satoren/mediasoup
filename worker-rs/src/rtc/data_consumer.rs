@@ -10,6 +10,7 @@ use crate::rtc::keys::{DataProducerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
+use mediasoup_types::DataConsumerStats;
 use std::collections::BTreeSet;
 use std::mem;
 use std::rc::Rc;
@@ -152,17 +153,17 @@ impl DataConsumer {
     }
 
     pub(crate) fn stats(&self, timestamp: i64, stream: SctpStreamInfo) -> Stats {
-        Stats::DataConsumerStats(Box::new(fbs::DataConsumerStats {
+        Stats::DataConsumer(DataConsumerStats {
             id: format!("data-consumer-{}", self.id()),
             timestamp,
             label: self.label.clone(),
             protocol: self.protocol.clone(),
             sctp_stream_id: self.stream_id(),
-            sctp_state: stream.state.filter(|_| self.stream_parameters.is_some()),
+            sctp_state: self.stream_parameters.and(stream.state).map(Into::into),
             messages_sent: self.messages_sent,
             bytes_sent: self.bytes_sent,
             buffered_amount: stream.buffered_amount,
-        }))
+        })
     }
 
     fn is_active(&self) -> bool {

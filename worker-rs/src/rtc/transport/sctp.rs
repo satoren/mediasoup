@@ -8,6 +8,7 @@ use crate::rtc::sctp::{
     Association, AssociationState, Message, SctpOptions, SctpStreamParameters, SendMessageOptions,
     ZeroChecksumMethod,
 };
+use mediasoup_types::SctpTransportStats;
 use std::collections::HashMap;
 
 const MS_CLASS: &str = "RTC::Transport";
@@ -198,18 +199,18 @@ impl Sctp {
         timestamp: i64,
         transport_id: &str,
         transport_stats_id: &str,
-    ) -> Option<fbs::SctpTransportStats> {
+    ) -> Option<SctpTransportStats> {
         let state = self.association.association_state();
         let metrics = self
             .association
             .metrics()
             .filter(|_| state == AssociationState::Connected)?;
 
-        Some(fbs::SctpTransportStats {
+        Some(SctpTransportStats {
             id: format!("sctp-transport-{transport_id}"),
             timestamp,
             transport_id: transport_stats_id.to_owned(),
-            state: state.to_fbs(),
+            state: state.to_fbs().into(),
             smoothed_round_trip_time: metrics.srtt_ms.map(|srtt_ms| srtt_ms as f64 / 1000.0),
             congestion_window: metrics.cwnd_bytes as u64,
             receiver_window: metrics.peer_rwnd_bytes,

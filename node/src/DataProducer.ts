@@ -23,7 +23,6 @@ import { DataProducerGetStatsRequest as FbsDataProducerGetStatsRequest } from '.
 import { DataProducerPauseRequest as FbsDataProducerPauseRequest } from './fbs/rtc/data-producer-pause-request';
 import { DataProducerResumeRequest as FbsDataProducerResumeRequest } from './fbs/rtc/data-producer-resume-request';
 import { DataProducerSendNotification as FbsDataProducerSendNotification } from './fbs/rtc/data-producer-send-notification';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
 import { TransportCloseDataProducerRequestT as FbsTransportCloseDataProducerRequestT } from './fbs/rtc/transport-close-data-producer-request';
 
 type DataProducerInternal = TransportInternal & {
@@ -203,20 +202,13 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 	async getStats(): Promise<DataProducerStats[]> {
 		logger.debug('getStats()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<DataProducerStats[]>(
 			FbsChannelRequestBody.DataProducerGetStats,
 			FbsDataProducerGetStatsRequest.createDataProducerGetStatsRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.dataProducerId
 		);
-
-		/* Decode Response. */
-		const data = new FbsStatsCollectorGetStatsResponse();
-
-		response.body(data);
-
-		return fbsConversions.statsFromFbs<DataProducerStats>(data);
 	}
 
 	async pause(): Promise<void> {

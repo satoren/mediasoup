@@ -73,22 +73,7 @@ import type {
 	SctpNegotiatedCapabilities,
 	SctpStreamParameters,
 } from './sctpTypes';
-import type {
-	TransportStats,
-	TupleStats,
-	CertificateStats,
-	SctpTransportStats,
-	InboundRtpStats,
-	RemoteOutboundRtpStats,
-	OutboundRtpStats,
-	RemoteInboundRtpStats,
-	CodecStats,
-	DataProducerStats,
-	DataConsumerStats,
-	Stats,
-} from './statsTypes';
 import type { RtpCodecsEncodingsMapping } from './ortc';
-import { DtlsCertificateStats as FbsDtlsCertificateStats } from './fbs/rtc/dtls/types/dtls-certificate-stats';
 import type { ConsumerDump as FbsConsumerDump } from './fbs/rtc/consumer-dump';
 import { ConsumerFirTraceInfo as FbsConsumerFirTraceInfo } from './fbs/rtc/consumer-fir-trace-info';
 import { ConsumerKeyFrameTraceInfo as FbsConsumerKeyFrameTraceInfo } from './fbs/rtc/consumer-key-frame-trace-info';
@@ -101,10 +86,8 @@ import { TraceEventType as FbsConsumerTraceEventType } from './fbs/rtc/consumer-
 import { ConsumerTraceInfo as FbsConsumerTraceInfo } from './fbs/rtc/consumer-trace-info';
 import type { ConsumerTraceNotification as FbsConsumerTraceNotification } from './fbs/rtc/consumer-trace-notification';
 import type { DataConsumerDump as FbsDataConsumerDump } from './fbs/rtc/data-consumer-dump';
-import { DataConsumerStats as FbsDataConsumerStats } from './fbs/rtc/data-consumer-stats';
 import { Type as FbsDataConsumerType } from './fbs/rtc/data-consumer-types/type';
 import type { DataProducerDump as FbsDataProducerDump } from './fbs/rtc/data-producer-dump';
-import { DataProducerStats as FbsDataProducerStats } from './fbs/rtc/data-producer-stats';
 import { Type as FbsDataProducerType } from './fbs/rtc/data-producer-types/type';
 import type { DirectTransportDump as FbsDirectTransportDump } from './fbs/rtc/direct-transport-dump';
 import { DtlsFingerprint as FbsDtlsFingerprint } from './fbs/rtc/dtls/types/dtls-fingerprint';
@@ -145,19 +128,14 @@ import type { RtpListenerDump as FbsRtpListenerDump } from './fbs/rtc/rtp-listen
 import type { RtpListenerMidEntry as FbsRtpListenerMidEntry } from './fbs/rtc/rtp-listener-mid-entry';
 import type { RtpListenerRidEntry as FbsRtpListenerRidEntry } from './fbs/rtc/rtp-listener-rid-entry';
 import type { RtpListenerSsrcEntry as FbsRtpListenerSsrcEntry } from './fbs/rtc/rtp-listener-ssrc-entry';
-import { CodecStats as FbsCodecStats } from './fbs/rtc/rtp/types/codec-stats';
 import type { ExtensionMapping as FbsRtpExtensionMapping } from './fbs/rtc/rtp/types/extension-mapping';
-import { InboundRtpStats as FbsInboundRtpStats } from './fbs/rtc/rtp/inbound-rtp-stats';
 import { MediaKind as FbsMediaKind } from './fbs/rtc/rtp/types/media-kind';
-import { OutboundRtpStats as FbsOutboundRtpStats } from './fbs/rtc/rtp/outbound-rtp-stats';
 import type { PacketDump as FbsRtpPacketDump } from './fbs/rtc/rtp/packet-dump';
 import { KeyValueParametersDouble as FbsRtpKeyValueParametersDouble } from './fbs/rtc/rtp/types/key-value-parameters-double';
 import { KeyValueParametersEntry as FbsRtpKeyValueParametersEntry } from './fbs/rtc/rtp/types/key-value-parameters-entry';
 import { KeyValueParametersInteger as FbsRtpKeyValueParametersInteger } from './fbs/rtc/rtp/types/key-value-parameters-integer';
 import { KeyValueParametersString as FbsRtpKeyValueParametersString } from './fbs/rtc/rtp/types/key-value-parameters-string';
 import { KeyValueParametersValue as FbsRtpKeyValueParametersValue } from './fbs/rtc/rtp/types/key-value-parameters-value';
-import { RemoteInboundRtpStats as FbsRemoteInboundRtpStats } from './fbs/rtc/rtp/remote-inbound-rtp-stats';
-import { RemoteOutboundRtpStats as FbsRemoteOutboundRtpStats } from './fbs/rtc/rtp/remote-outbound-rtp-stats';
 import { RtcpFeedback as FbsRtcpFeedback } from './fbs/rtc/rtp/types/rtcp-feedback';
 import { RtcpParameters as FbsRtcpParameters } from './fbs/rtc/rtp/types/rtcp-parameters';
 import { RtpCodecParameters as FbsRtpCodecParameters } from './fbs/rtc/rtp/types/rtp-codec-parameters';
@@ -176,15 +154,10 @@ import { SctpStreamParameters as FbsSctpStreamParameters } from './fbs/rtc/sctp/
 import { SctpZeroChecksum as FbsSctpZeroChecksum } from './fbs/rtc/sctp/types/sctp-zero-checksum';
 import type { SctpListenerDump as FbsSctpListenerDump } from './fbs/rtc/sctp-listener-dump';
 import type { SctpListenerStreamIdEntry as FbsSctpListenerStreamIdEntry } from './fbs/rtc/sctp-listener-stream-id-entry';
-import { SctpTransportStats as FbsSctpTransportStats } from './fbs/rtc/sctp-transport-stats';
 import { SrtpCryptoSuite as FbsSrtpCryptoSuite } from './fbs/rtc/srtp/types/srtp-crypto-suite';
 import { SrtpParameters as FbsSrtpParameters } from './fbs/rtc/srtp/types/srtp-parameters';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
-import { StatsCollectorStatsData as FbsStatsCollectorStatsData } from './fbs/rtc/stats-collector-stats-data';
 import type { TransportBaseDump as FbsTransportBaseDump } from './fbs/rtc/transport-base-dump';
 import { TransportBweTraceInfo as FbsTransportBweTraceInfo } from './fbs/rtc/transport-bwe-trace-info';
-import { TransportStats as FbsTransportStats } from './fbs/rtc/transport-stats';
-import { TransportTupleStats as FbsTransportTupleStats } from './fbs/rtc/transport-tuple-stats';
 import { ListenInfoT as FbsTransportListenInfoT } from './fbs/rtc/transport-types/listen-info';
 import { PortRangeT as FbsTransportPortRangeT } from './fbs/rtc/transport-types/port-range';
 import { TransportProbationTraceInfo as FbsTransportProbationTraceInfo } from './fbs/rtc/transport-probation-trace-info';
@@ -2364,402 +2337,6 @@ export function dataConsumerTypeToFbs(
 }
 
 /**
- * Parses every stats object in a `getStats()` response.
- *
- * @remarks
- * - `T` is the type of the stats objects that the caller expects in the
- *   response. It is not checked.
- */
-export function statsFromFbs<T extends Stats>(
-	binary: FbsStatsCollectorGetStatsResponse
-): T[] {
-	const stats: Stats[] = [];
-
-	for (let i = 0; i < binary.statsLength(); ++i) {
-		const item = binary.stats(i)!;
-		const type = item.dataType();
-
-		switch (type) {
-			case FbsStatsCollectorStatsData.TransportStats: {
-				const stat: FbsTransportStats = item.data(new FbsTransportStats());
-				const availableOutgoingBitrate = stat.availableOutgoingBitrate();
-				const availableIncomingBitrate = stat.availableIncomingBitrate();
-				const iceRole = stat.iceRole();
-				const iceState = stat.iceState();
-				const dtlsState = stat.dtlsState();
-				const sctpState = stat.sctpState();
-				const transportStats: TransportStats = {
-					id: stat.id()!,
-					type: 'transport',
-					timestamp: Number(stat.timestamp()),
-					packetsReceived: Number(stat.packetsReceived()),
-					packetsSent: Number(stat.packetsSent()),
-					bytesReceived: Number(stat.bytesReceived()),
-					bytesSent: Number(stat.bytesSent()),
-					recvBitrate: Number(stat.recvBitrate()),
-					sendBitrate: Number(stat.sendBitrate()),
-					rtpBytesReceived: Number(stat.rtpBytesReceived()),
-					rtpBytesSent: Number(stat.rtpBytesSent()),
-					recvRtpBitrate: Number(stat.recvRtpBitrate()),
-					sendRtpBitrate: Number(stat.sendRtpBitrate()),
-					retransmittedRtpBytesReceived: Number(
-						stat.retransmittedRtpBytesReceived()
-					),
-					retransmittedRtpBytesSent: Number(stat.retransmittedRtpBytesSent()),
-					recvRetransmittedRtpBitrate: Number(
-						stat.recvRetransmittedRtpBitrate()
-					),
-					sendRetransmittedRtpBitrate: Number(
-						stat.sendRetransmittedRtpBitrate()
-					),
-					probationRtpBytesSent: Number(stat.probationRtpBytesSent()),
-					sendProbationRtpBitrate: Number(stat.sendProbationRtpBitrate()),
-					availableOutgoingBitrate:
-						availableOutgoingBitrate === null
-							? undefined
-							: Number(availableOutgoingBitrate),
-					availableIncomingBitrate:
-						availableIncomingBitrate === null
-							? undefined
-							: Number(availableIncomingBitrate),
-					roundTripTime: stat.roundTripTime() ?? undefined,
-					iceRole: iceRole === null ? undefined : iceRoleFromFbs(iceRole),
-					iceLocalUsernameFragment:
-						stat.iceLocalUsernameFragment() ?? undefined,
-					iceState: iceState === null ? undefined : iceStateFromFbs(iceState),
-					selectedTupleId: stat.selectedTupleId() ?? undefined,
-					selectedTupleChanges: stat.selectedTupleChanges() ?? undefined,
-					dtlsState:
-						dtlsState === null ? undefined : dtlsStateFromFbs(dtlsState),
-					dtlsRole:
-						(stat.dtlsRole() as TransportStats['dtlsRole'] | null) ?? undefined,
-					tlsVersion:
-						(stat.tlsVersion() as TransportStats['tlsVersion'] | null) ??
-						undefined,
-					dtlsCipher: stat.dtlsCipher() ?? undefined,
-					tlsGroup: stat.tlsGroup() ?? undefined,
-					localCertificateId: stat.localCertificateId() ?? undefined,
-					remoteCertificateId: stat.remoteCertificateId() ?? undefined,
-					srtpCipher:
-						(stat.srtpCipher() as TransportStats['srtpCipher'] | null) ??
-						undefined,
-					sctpState:
-						sctpState === null ? undefined : sctpStateFromFbs(sctpState),
-				};
-
-				stats.push(transportStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.TransportTupleStats: {
-				const stat: FbsTransportTupleStats = item.data(
-					new FbsTransportTupleStats()
-				);
-				const tupleStats: TupleStats = {
-					id: stat.id()!,
-					type: 'tuple',
-					timestamp: Number(stat.timestamp()),
-					transportId: stat.transportId()!,
-					localAddress: stat.localAddress()!,
-					localPort: stat.localPort(),
-					remoteIp: stat.remoteIp()!,
-					remotePort: stat.remotePort(),
-					protocol: transportProtocolFromFbs(stat.protocol()),
-					rtcp: stat.rtcp() ?? undefined,
-				};
-
-				stats.push(tupleStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.DtlsCertificateStats: {
-				const stat: FbsDtlsCertificateStats = item.data(
-					new FbsDtlsCertificateStats()
-				);
-				const certificateStats: CertificateStats = {
-					id: stat.id()!,
-					type: 'certificate',
-					timestamp: Number(stat.timestamp()),
-					fingerprint: stat.fingerprint()!,
-					fingerprintAlgorithm: dtlsFingerprintAlgorithmFromFbs(
-						stat.fingerprintAlgorithm()
-					),
-					base64Certificate: stat.base64Certificate()!,
-				};
-
-				stats.push(certificateStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.SctpTransportStats: {
-				const stat: FbsSctpTransportStats = item.data(
-					new FbsSctpTransportStats()
-				);
-				const sctpTransportStats: SctpTransportStats = {
-					id: stat.id()!,
-					type: 'sctp-transport',
-					timestamp: Number(stat.timestamp()),
-					transportId: stat.transportId()!,
-					state: sctpStateFromFbs(stat.state()),
-					smoothedRoundTripTime: stat.smoothedRoundTripTime() ?? undefined,
-					congestionWindow: Number(stat.congestionWindow()),
-					receiverWindow: stat.receiverWindow(),
-					mtu: stat.mtu(),
-					unackData: Number(stat.unackData()),
-					packetsSent: Number(stat.packetsSent()),
-					packetsReceived: Number(stat.packetsReceived()),
-					messagesSent: Number(stat.messagesSent()),
-					messagesReceived: Number(stat.messagesReceived()),
-					retransmittedPacketsSent: Number(stat.retransmittedPacketsSent()),
-					retransmittedBytesSent: Number(stat.retransmittedBytesSent()),
-				};
-
-				stats.push(sctpTransportStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.InboundRtpStats: {
-				const stat: FbsInboundRtpStats = item.data(new FbsInboundRtpStats());
-				let recvBitrateByLayer: Record<string, number> | undefined;
-
-				if (stat.recvBitrateByLayerLength() > 0) {
-					recvBitrateByLayer = {};
-
-					for (let j = 0; j < stat.recvBitrateByLayerLength(); ++j) {
-						const entry = stat.recvBitrateByLayer(j)!;
-
-						recvBitrateByLayer[entry.layer()!] = Number(entry.bitrate());
-					}
-				}
-
-				const inboundRtpStats: InboundRtpStats = {
-					id: stat.id()!,
-					type: 'inbound-rtp',
-					timestamp: Number(stat.timestamp()),
-					ssrc: stat.ssrc(),
-					kind: mediaKindFromFbs(stat.kind()),
-					transportId: stat.transportId()!,
-					codecId: stat.codecId()!,
-					remoteId: stat.remoteId() ?? undefined,
-					mid: stat.mid() ?? undefined,
-					rid: stat.rid() ?? undefined,
-					rtxSsrc: stat.rtxSsrc() ?? undefined,
-					packetsReceived: Number(stat.packetsReceived()),
-					bytesReceived: Number(stat.bytesReceived()),
-					headerBytesReceived: Number(stat.headerBytesReceived()),
-					packetsLost: Number(stat.packetsLost()),
-					fractionLost: stat.fractionLost(),
-					jitter: stat.jitter(),
-					packetsDiscarded: Number(stat.packetsDiscarded()),
-					packetsFailedDecryption: Number(stat.packetsFailedDecryption()),
-					retransmittedPacketsReceived: toOptionalNumber(
-						stat.retransmittedPacketsReceived()
-					),
-					retransmittedBytesReceived: toOptionalNumber(
-						stat.retransmittedBytesReceived()
-					),
-					packetsRepaired: Number(stat.packetsRepaired()),
-					nackCount: Number(stat.nackCount()),
-					pliCount: Number(stat.pliCount()),
-					firCount: Number(stat.firCount()),
-					lastPacketReceivedTimestamp: toOptionalNumber(
-						stat.lastPacketReceivedTimestamp()
-					),
-					voiceActivityFlag: stat.voiceActivityFlag() ?? undefined,
-					score: stat.score(),
-					recvBitrate: Number(stat.recvBitrate()),
-					recvBitrateByLayer,
-				};
-
-				stats.push(inboundRtpStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.RemoteOutboundRtpStats: {
-				const stat: FbsRemoteOutboundRtpStats = item.data(
-					new FbsRemoteOutboundRtpStats()
-				);
-				const remoteOutboundRtpStats: RemoteOutboundRtpStats = {
-					id: stat.id()!,
-					type: 'remote-outbound-rtp',
-					timestamp: Number(stat.timestamp()),
-					ssrc: stat.ssrc(),
-					kind: mediaKindFromFbs(stat.kind()),
-					transportId: stat.transportId()!,
-					codecId: stat.codecId()!,
-					localId: stat.localId()!,
-					packetsSent: Number(stat.packetsSent()),
-					bytesSent: Number(stat.bytesSent()),
-					remoteTimestamp: toOptionalNumber(stat.remoteTimestamp()),
-					reportsSent: Number(stat.reportsSent()),
-					roundTripTime: stat.roundTripTime() ?? undefined,
-					totalRoundTripTime: stat.totalRoundTripTime() ?? undefined,
-					roundTripTimeMeasurements: toOptionalNumber(
-						stat.roundTripTimeMeasurements()
-					),
-				};
-
-				stats.push(remoteOutboundRtpStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.OutboundRtpStats: {
-				const stat: FbsOutboundRtpStats = item.data(new FbsOutboundRtpStats());
-				const outboundRtpStats: OutboundRtpStats = {
-					id: stat.id()!,
-					type: 'outbound-rtp',
-					timestamp: Number(stat.timestamp()),
-					ssrc: stat.ssrc(),
-					kind: mediaKindFromFbs(stat.kind()),
-					transportId: stat.transportId()!,
-					codecId: stat.codecId()!,
-					remoteId: stat.remoteId() ?? undefined,
-					mid: stat.mid() ?? undefined,
-					rid: stat.rid() ?? undefined,
-					rtxSsrc: stat.rtxSsrc() ?? undefined,
-					active: stat.active(),
-					scalabilityMode: stat.scalabilityMode() ?? undefined,
-					lastPacketSentTimestamp: toOptionalNumber(
-						stat.lastPacketSentTimestamp()
-					),
-					voiceActivityFlag: stat.voiceActivityFlag() ?? undefined,
-					packetsSent: Number(stat.packetsSent()),
-					bytesSent: Number(stat.bytesSent()),
-					headerBytesSent: Number(stat.headerBytesSent()),
-					retransmittedPacketsSent: Number(stat.retransmittedPacketsSent()),
-					retransmittedBytesSent: Number(stat.retransmittedBytesSent()),
-					packetsDiscardedOnSend: Number(stat.packetsDiscardedOnSend()),
-					bytesDiscardedOnSend: Number(stat.bytesDiscardedOnSend()),
-					nackCount: Number(stat.nackCount()),
-					pliCount: Number(stat.pliCount()),
-					firCount: Number(stat.firCount()),
-					score: stat.score(),
-					sendBitrate: Number(stat.sendBitrate()),
-				};
-
-				stats.push(outboundRtpStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.RemoteInboundRtpStats: {
-				const stat: FbsRemoteInboundRtpStats = item.data(
-					new FbsRemoteInboundRtpStats()
-				);
-				const remoteInboundRtpStats: RemoteInboundRtpStats = {
-					id: stat.id()!,
-					type: 'remote-inbound-rtp',
-					timestamp: Number(stat.timestamp()),
-					ssrc: stat.ssrc(),
-					kind: mediaKindFromFbs(stat.kind()),
-					transportId: stat.transportId()!,
-					codecId: stat.codecId()!,
-					localId: stat.localId()!,
-					packetsReceived: Number(stat.packetsReceived()),
-					packetsLost: Number(stat.packetsLost()),
-					fractionLost: stat.fractionLost(),
-					reportsReceived: Number(stat.reportsReceived()),
-					jitter: stat.jitter(),
-					roundTripTime: stat.roundTripTime() ?? undefined,
-					totalRoundTripTime: stat.totalRoundTripTime() ?? undefined,
-					roundTripTimeMeasurements: toOptionalNumber(
-						stat.roundTripTimeMeasurements()
-					),
-				};
-
-				stats.push(remoteInboundRtpStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.CodecStats: {
-				const stat: FbsCodecStats = item.data(new FbsCodecStats());
-				const codecStats: CodecStats = {
-					id: stat.id()!,
-					type: 'codec',
-					timestamp: Number(stat.timestamp()),
-					transportId: stat.transportId()!,
-					payloadType: stat.payloadType(),
-					mimeType: stat.mimeType()!,
-					clockRate: stat.clockRate(),
-					channels: stat.channels() ?? undefined,
-					sdpFmtpLine: stat.sdpFmtpLine() ?? undefined,
-				};
-
-				stats.push(codecStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.DataProducerStats: {
-				const stat: FbsDataProducerStats = item.data(
-					new FbsDataProducerStats()
-				);
-				const sctpStreamId = stat.sctpStreamId();
-				const sctpState = stat.sctpState();
-				const dataProducerStats: DataProducerStats = {
-					id: stat.id()!,
-					type: 'data-producer',
-					timestamp: Number(stat.timestamp()),
-					label: stat.label()!,
-					protocol: stat.protocol()!,
-					sctpStreamId: sctpStreamId ?? undefined,
-					sctpState:
-						sctpState != null ? sctpStateFromFbs(sctpState) : undefined,
-					messagesReceived: Number(stat.messagesReceived()),
-					bytesReceived: Number(stat.bytesReceived()),
-				};
-
-				stats.push(dataProducerStats);
-
-				break;
-			}
-
-			case FbsStatsCollectorStatsData.DataConsumerStats: {
-				const stat: FbsDataConsumerStats = item.data(
-					new FbsDataConsumerStats()
-				);
-				const sctpStreamId = stat.sctpStreamId();
-				const sctpState = stat.sctpState();
-				const dataConsumerStats: DataConsumerStats = {
-					id: stat.id()!,
-					type: 'data-consumer',
-					timestamp: Number(stat.timestamp()),
-					label: stat.label()!,
-					protocol: stat.protocol()!,
-					sctpStreamId: sctpStreamId ?? undefined,
-					sctpState:
-						sctpState != null ? sctpStateFromFbs(sctpState) : undefined,
-					messagesSent: Number(stat.messagesSent()),
-					bytesSent: Number(stat.bytesSent()),
-					bufferedAmount: stat.bufferedAmount(),
-				};
-
-				stats.push(dataConsumerStats);
-
-				break;
-			}
-
-			default: {
-				throw new TypeError(`unknown stats type [type:${type}]`);
-			}
-		}
-	}
-
-	for (const stat of stats) {
-		removeNullishKeys(stat);
-	}
-
-	return stats as T[];
-}
-
-/**
  * Parse flatbuffers vector into an array of the given T.
  */
 export function vectorFromFbs<T>(
@@ -2780,39 +2357,4 @@ export function vectorFromFbs<T>(
 	}
 
 	return array;
-}
-
-/**
- * Removes, at any depth, every key whose value is `null` or `undefined`, since
- * a stats object has no key for a field that is not present.
- *
- * @remarks
- * - The FlatBuffers getters of an optional field return `null` when the field
- *   is not present, and future versions will return `undefined`, so both are
- *   removed.
- * - Items of an array are not removed even if they are `null` or `undefined`,
- *   since that would change the position of the following ones.
- */
-function removeNullishKeys(object: object): void {
-	for (const [key, value] of Object.entries(object)) {
-		if (value === null || value === undefined) {
-			delete (object as Record<string, unknown>)[key];
-		} else if (Array.isArray(value)) {
-			for (const item of value) {
-				if (typeof item === 'object' && item !== null) {
-					removeNullishKeys(item as object);
-				}
-			}
-		} else if (typeof value === 'object') {
-			removeNullishKeys(value as object);
-		}
-	}
-}
-
-/**
- * Converts an optional numeric field of FlatBuffers into a number, or into
- * `undefined` if the field is not present.
- */
-function toOptionalNumber(value: bigint | number | null): number | undefined {
-	return value != null ? Number(value) : undefined;
 }

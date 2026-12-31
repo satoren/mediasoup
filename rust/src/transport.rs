@@ -238,7 +238,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             .request(fbs::rtc::TransportGetStatsRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::stats_from_fbs(response.body()?).map_err(RequestError::ResponseConversion)
+        Ok(response.into_data())
     }
 
     async fn set_max_incoming_bitrate_impl(&self, bitrate: u64) -> Result<(), RequestError> {

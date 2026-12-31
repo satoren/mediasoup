@@ -34,6 +34,10 @@ slotmap = "1.1.1"
 socket2 = { version = "0.6.5", features = ["all"] }
 subtle = "2.6"
 
+# NOTE: rust-scripts.mjs expects it in its own section.
+[dependencies.mediasoup-types]
+path = "../rust/types"
+version = "1.0.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

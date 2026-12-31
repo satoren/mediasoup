@@ -60,6 +60,9 @@ impl Tester {
         };
         let thread = thread::spawn(move || {
             run(&args, "test", input, move |message| {
+                let WorkerMessage::Serialized(message) = message else {
+                    panic!("unexpected response");
+                };
                 let message = ChannelSocketMessageRef::read_as_root(message)
                     .and_then(ChannelSocketMessage::try_from)
                     .unwrap();

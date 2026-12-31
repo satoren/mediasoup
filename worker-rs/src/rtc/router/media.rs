@@ -335,7 +335,7 @@ impl Router {
                 )));
             }
             ChannelRequestBodyRef::ProducerGetStats(_) => {
-                request.accept_with(stats_response(producer.stats(now_us)));
+                request.accept_with_data(stats_response(producer.stats(now_us)));
             }
             ChannelRequestBodyRef::ProducerPause(_) => {
                 if producer.pause() {
@@ -399,7 +399,7 @@ impl Router {
                 )));
             }
             ChannelRequestBodyRef::ConsumerGetStats(_) => {
-                request.accept_with(stats_response(consumer.stats(now_us)));
+                request.accept_with_data(stats_response(consumer.stats(now_us)));
             }
             ChannelRequestBodyRef::ConsumerPause(_) => {
                 consumer.pause(producer, now_us);

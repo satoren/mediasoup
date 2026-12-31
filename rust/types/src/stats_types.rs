@@ -12,7 +12,7 @@ use std::net::IpAddr;
 /// Stats of a transport.
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#transportstats-dict*>.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransportStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.

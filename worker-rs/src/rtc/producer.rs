@@ -358,7 +358,7 @@ impl Producer {
                         codec.stats(timestamp, &self.transport_stats_id, self.registration.id());
                     let id = codec_stats.id.clone();
 
-                    stats.push(Stats::CodecStats(Box::new(codec_stats)));
+                    stats.push(Stats::Codec(codec_stats));
 
                     id
                 });

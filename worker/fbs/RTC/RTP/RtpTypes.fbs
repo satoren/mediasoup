@@ -42,17 +42,6 @@ table RtpCodecParameters {
     rtcp_feedback: [RtcpFeedback];
 }
 
-table CodecStats {
-    id: string (required);
-    timestamp: int64;
-    transport_id: string (required);
-    payload_type: uint8;
-    mime_type: string (required);
-    clock_rate: uint32;
-    channels: uint8 = null;
-    sdp_fmtp_line: string;
-}
-
 table RtpRtxParameters {
     ssrc: uint32;
 }

@@ -20,6 +20,7 @@ use crate::rtc::transport_tuple::TransportTuple;
 use crate::rtc::web_rtc_listener::{CandidateOptions, WebRtcListener};
 use crate::shared::{Shared, SocketOwner};
 use crate::utils::crypto::random_string;
+use mediasoup_types::{IceRole, TransportStats};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::WebRtcTransport";
@@ -172,10 +173,10 @@ impl WebRtcTransport {
         }
     }
 
-    pub(crate) fn fill_stats(&self, stats: &mut fbs::TransportStats) {
-        stats.ice_role = Some(fbs::ice::types::IceRole::Controlled);
+    pub(crate) fn fill_stats(&self, stats: &mut TransportStats) {
+        stats.ice_role = Some(IceRole::Controlled);
         stats.ice_local_username_fragment = Some(self.ice.username_fragment().to_owned());
-        stats.ice_state = Some(self.ice.state());
+        stats.ice_state = Some(self.ice.state().into());
         stats.selected_tuple_id = self.ice.selected_tuple().and_then(|selected| {
             self.ice
                 .tuples()
@@ -184,15 +185,9 @@ impl WebRtcTransport {
                 .map(|stored| stored.stats_id().to_owned())
         });
         stats.selected_tuple_changes = Some(self.ice.selected_tuple_changes());
-        stats.dtls_state = Some(self.dtls.state());
-        stats.dtls_role = Some(
-            self.dtls
-                .local_role()
-                .unwrap_or(DtlsRole::Auto)
-                .stats_name()
-                .to_owned(),
-        );
-        stats.tls_version = self.dtls.negotiated_version().map(str::to_owned);
+        stats.dtls_state = Some(self.dtls.state().into());
+        stats.dtls_role = Some(self.dtls.local_role().unwrap_or(DtlsRole::Auto).into());
+        stats.tls_version = self.dtls.negotiated_version();
         stats.dtls_cipher = self.dtls.negotiated_cipher().map(str::to_owned);
         stats.tls_group = self.dtls.negotiated_group().map(str::to_owned);
         stats.local_certificate_id = Some(self.dtls.local_certificate().stats_id.clone());
@@ -203,7 +198,7 @@ impl WebRtcTransport {
         stats.srtp_cipher = self
             .srtp
             .as_ref()
-            .map(|srtp| srtp.send.crypto_suite().protection_profile().to_owned());
+            .map(|srtp| srtp.send.crypto_suite().into());
     }
 
     /// Stats objects other than the one of the Transport.
@@ -213,13 +208,7 @@ impl WebRtcTransport {
             .ice
             .tuples()
             .iter()
-            .map(|stored| {
-                Stats::TransportTupleStats(Box::new(stored.to_fbs_stats(
-                    timestamp,
-                    transport_stats_id,
-                    None,
-                )))
-            })
+            .map(|stored| Stats::Tuple(stored.stats(timestamp, transport_stats_id, None)))
             .collect();
         // NOTE: A remote certificate equal to the local one is the same stats object.
         let remote = self
@@ -231,9 +220,7 @@ impl WebRtcTransport {
             [Some(local), remote]
                 .into_iter()
                 .flatten()
-                .map(|certificate| {
-                    Stats::DtlsCertificateStats(Box::new(certificate.to_fbs_stats(timestamp)))
-                }),
+                .map(|certificate| Stats::Certificate(certificate.stats(timestamp))),
         );
         stats
     }

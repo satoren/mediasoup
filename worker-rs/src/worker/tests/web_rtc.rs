@@ -1,6 +1,7 @@
 use super::*;
 use crate::rtc::dtls::{DtlsEvent, DtlsRole, DtlsState, DtlsTransport};
 use crate::rtc::ice::{IceState, StunClass, StunPacket, StunPacketBuilder};
+use mediasoup_types::TransportStatsDtlsRole;
 use rtc::dtls::types::{DtlsFingerprint, DtlsParameters};
 use rtc::ice::types::IceParameters;
 use rtc::rtp::types::{
@@ -567,7 +568,7 @@ fn whole_connection() {
 
     let stats = tester.transport_stats("t");
 
-    assert_eq!(stats.dtls_role.as_deref(), Some("server"));
+    assert_eq!(stats.dtls_role, Some(TransportStatsDtlsRole::Server));
     assert_eq!(stats.selected_tuple_changes, Some(1));
     assert!(stats.selected_tuple_id.is_some());
     assert!(stats.remote_certificate_id.is_some());
@@ -795,9 +796,13 @@ fn dtls_client_role_and_failure() {
             this.has_sent(|body| *body == expected)
         });
         assert_eq!(
-            tester.transport_stats("t").dtls_role.as_deref(),
+            tester.transport_stats("t").dtls_role,
             // It has none once failed.
-            Some(if is_right { "client" } else { "unknown" })
+            Some(if is_right {
+                TransportStatsDtlsRole::Client
+            } else {
+                TransportStatsDtlsRole::Unknown
+            })
         );
 
         if !is_right {

@@ -30,7 +30,7 @@ const CRATES = [
 		name: 'mediasoup-types',
 		manifest: 'rust/types/Cargo.toml',
 		changelog: 'rust/types/CHANGELOG.md',
-		dependents: ['rust/Cargo.toml'],
+		dependents: ['rust/Cargo.toml', 'worker-rs/Cargo.toml'],
 	},
 ];
 // The 'mediasoup' crate.

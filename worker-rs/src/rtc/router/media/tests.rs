@@ -9,7 +9,7 @@ mod streams;
 mod timers;
 
 use super::*;
-use crate::channel::ChannelSocket;
+use crate::channel::{ChannelSocket, ResponseData, WorkerMessage};
 use crate::fbs::channel::{
     ChannelNotificationBody, ChannelRequest as FbsRequest, ChannelRequestBody as Body,
     ChannelRequestRef, ChannelSocketMessage, ChannelSocketMessageBody, ChannelSocketMessageRef,
@@ -78,6 +78,8 @@ struct Tester {
     shared: Rc<Shared>,
     /// Messages sent through the channel.
     messages: Rc<RefCell<Vec<ChannelSocketMessage>>>,
+    /// Those that are not serialized.
+    responses: Rc<RefCell<Vec<ResponseData>>>,
     now_us: i64,
 }
 
@@ -93,15 +95,20 @@ impl Tester {
     /// It has a Transport for Producers ('send') and other for Consumers ('recv').
     fn new() -> Self {
         let messages = Rc::new(RefCell::new(Vec::new()));
+        let responses = Rc::new(RefCell::new(Vec::new()));
         let channel = ChannelSocket::new({
             let messages = Rc::clone(&messages);
+            let responses = Rc::clone(&responses);
 
-            move |message| {
-                let message = ChannelSocketMessageRef::read_as_root(message)
-                    .and_then(TryInto::try_into)
-                    .unwrap();
+            move |message| match message {
+                WorkerMessage::Serialized(message) => {
+                    let message = ChannelSocketMessageRef::read_as_root(message)
+                        .and_then(TryInto::try_into)
+                        .unwrap();
 
-                messages.borrow_mut().push(message);
+                    messages.borrow_mut().push(message);
+                }
+                WorkerMessage::Response { data, .. } => responses.borrow_mut().push(data),
             }
         });
         let shared = Rc::new(Shared::with_channel_for_tests(channel));
@@ -116,6 +123,7 @@ impl Tester {
             now_us: shared.clock.now_us(),
             shared,
             messages,
+            responses,
         };
 
         for id in ["send", "recv"] {
@@ -340,10 +348,8 @@ impl Tester {
 
         self.request(id, body).unwrap();
 
-        match self.take().responses.pop() {
-            Some(ChannelRequestResponseBody::StatsCollectorGetStatsResponse(response)) => {
-                response.stats.into_iter().map(|stats| stats.data).collect()
-            }
+        match self.responses.borrow_mut().pop() {
+            Some(ResponseData::Stats(stats)) => stats,
             response => panic!("not stats: {response:?}"),
         }
     }

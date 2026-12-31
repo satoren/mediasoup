@@ -424,7 +424,7 @@ impl Consumer {
             .request(fbs::rtc::ConsumerGetStatsRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::stats_from_fbs(response.body()?).map_err(RequestError::ResponseConversion)
+        Ok(response.into_data())
     }
 
     /// Pauses the consumer (no RTP is sent to the consuming endpoint).

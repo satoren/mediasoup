@@ -326,8 +326,7 @@ impl DataProducer {
             .request(fbs::rtc::DataProducerGetStatsRequest::builder(), self.id())
             .await?;
 
-        Ok(fbs_conversions::stats_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)?
+        Ok(Ok(response.into_data())?
             .into_iter()
             .map(|stats| match stats {
                 Stats::DataProducer(stats) => stats,

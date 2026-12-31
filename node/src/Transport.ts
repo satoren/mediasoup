@@ -52,7 +52,6 @@ import { DataConsumerDump as FbsDataConsumerDump } from './fbs/rtc/data-consumer
 import { DataProducerDump as FbsDataProducerDump } from './fbs/rtc/data-producer-dump';
 import { RouterCloseTransportRequestT as FbsRouterCloseTransportRequestT } from './fbs/rtc/router-close-transport-request';
 import { RtpParametersType as FbsRtpParametersType } from './fbs/rtc/rtp/types/rtp-parameters-type';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
 import { TransportConsumeDataRequest as FbsTransportConsumeDataRequest } from './fbs/rtc/transport-consume-data-request';
 import { TransportConsumeRequest as FbsTransportConsumeRequest } from './fbs/rtc/transport-consume-request';
 import { TransportConsumeResponse as FbsTransportConsumeResponse } from './fbs/rtc/transport-consume-response';
@@ -386,22 +385,15 @@ export abstract class TransportImpl<
 	> {
 		logger.debug('getStats()');
 
-		const response = await this.channel.request(
+		return this.channel.request<
+			(TransportStats | TupleStats | CertificateStats | SctpTransportStats)[]
+		>(
 			FbsChannelRequestBody.TransportGetStats,
 			FbsTransportGetStatsRequest.createTransportGetStatsRequest(
 				this.channel.bufferBuilder
 			),
 			this.internal.transportId
 		);
-
-		/* Decode Response. */
-		const data = new FbsStatsCollectorGetStatsResponse();
-
-		response.body(data);
-
-		return fbsConversions.statsFromFbs<
-			TransportStats | TupleStats | CertificateStats | SctpTransportStats
-		>(data);
 	}
 
 	abstract connect(params: unknown): Promise<void>;

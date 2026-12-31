@@ -1,5 +1,5 @@
 use super::methods::method_name;
-use super::ChannelSocket;
+use super::{ChannelSocket, ResponseData};
 use crate::error::{Error, ErrorKind};
 use crate::fbs::channel as fbs;
 use std::cell::Cell;
@@ -40,6 +40,11 @@ impl<'a> ChannelRequest<'a> {
         self.reply(Some(body), None);
     }
 
+    pub(crate) fn accept_with_data(&self, data: ResponseData) {
+        self.set_replied();
+        self.channel.respond(self.id, data);
+    }
+
     pub(crate) fn reject(&self, error: &Error) {
         self.reply(
             None,
@@ -59,8 +64,7 @@ impl<'a> ChannelRequest<'a> {
         body: Option<fbs::ChannelRequestResponseBody>,
         error: Option<Box<fbs::ChannelRequestError>>,
     ) {
-        assert!(!self.replied.replace(true), "request already replied");
-
+        self.set_replied();
         self.channel
             .send(fbs::ChannelSocketMessageBody::ChannelRequestResponse(
                 Box::new(fbs::ChannelRequestResponse {
@@ -69,5 +73,9 @@ impl<'a> ChannelRequest<'a> {
                     error,
                 }),
             ));
+    }
+
+    fn set_replied(&self) {
+        assert!(!self.replied.replace(true), "request already replied");
     }
 }

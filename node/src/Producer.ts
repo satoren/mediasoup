@@ -37,7 +37,6 @@ import { ProducerSendNotification as FbsProducerSendNotification } from './fbs/r
 import type { TraceEventType as FbsProducerTraceEventType } from './fbs/rtc/producer-types/trace-event-type';
 import { ProducerTraceNotification as FbsProducerTraceNotification } from './fbs/rtc/producer-trace-notification';
 import { ProducerVideoOrientationChangeNotification as FbsProducerVideoOrientationChangeNotification } from './fbs/rtc/producer-video-orientation-change-notification';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
 import { TransportCloseProducerRequestT as FbsTransportCloseProducerRequestT } from './fbs/rtc/transport-close-producer-request';
 
 type ProducerInternal = TransportInternal & {
@@ -235,22 +234,15 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	> {
 		logger.debug('getStats()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<
+			(InboundRtpStats | RemoteOutboundRtpStats | CodecStats)[]
+		>(
 			FbsChannelRequestBody.ProducerGetStats,
 			FbsProducerGetStatsRequest.createProducerGetStatsRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.producerId
 		);
-
-		/* Decode Response. */
-		const data = new FbsStatsCollectorGetStatsResponse();
-
-		response.body(data);
-
-		return fbsConversions.statsFromFbs<
-			InboundRtpStats | RemoteOutboundRtpStats | CodecStats
-		>(data);
 	}
 
 	async pause(): Promise<void> {

@@ -11,7 +11,6 @@ include "../RTC/Producer.fbs";
 include "../RTC/Consumer.fbs";
 include "../RTC/DataProducer.fbs";
 include "../RTC/DataConsumer.fbs";
-include "../RTC/StatsCollector.fbs";
 
 namespace FBS.Channel;
 
@@ -115,8 +114,7 @@ union ChannelRequestResponseBody {
     DataConsumerSendResponse: FBS.RTC.DataConsumerSendResponse,
     DataConsumerSetSubchannelsResponse: FBS.RTC.DataConsumerSetSubchannelsResponse,
     DataConsumerAddSubchannelResponse: FBS.RTC.DataConsumerAddSubchannelResponse,
-    DataConsumerRemoveSubchannelResponse: FBS.RTC.DataConsumerRemoveSubchannelResponse,
-    StatsCollectorGetStatsResponse: FBS.RTC.StatsCollectorGetStatsResponse
+    DataConsumerRemoveSubchannelResponse: FBS.RTC.DataConsumerRemoveSubchannelResponse
 }
 
 // NOTE (windows): ERROR is a macro defined in wingdi.h.

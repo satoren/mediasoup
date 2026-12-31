@@ -17,12 +17,17 @@ type NativeAddon = {
 		version: string,
 		/**
 		 * Called with all the messages sent by the worker since the previous call,
-		 * each one with its size prefix, and with the exit code once the worker
-		 * terminates.
+		 * each one with its size prefix, with the responses that the empty ones
+		 * stand for (as a JSON array of `[id, data]`), and with the exit code once
+		 * the worker terminates.
 		 *
 		 * NOTE: It's never called synchronously.
 		 */
-		onOutput: (data: Buffer | null, exitCode: number | null) => void
+		onOutput: (
+			data: Buffer | null,
+			responses: string | null,
+			exitCode: number | null
+		) => void
 	) => NativeWorker;
 };
 

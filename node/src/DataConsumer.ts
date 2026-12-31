@@ -36,7 +36,6 @@ import { DataConsumerSendResponse as FbsDataConsumerSendResponse } from './fbs/r
 import { DataConsumerSetBufferedAmountLowThresholdRequest as FbsDataConsumerSetBufferedAmountLowThresholdRequest } from './fbs/rtc/data-consumer-set-buffered-amount-low-threshold-request';
 import { DataConsumerSetSubchannelsRequestT as FbsDataConsumerSetSubchannelsRequestT } from './fbs/rtc/data-consumer-set-subchannels-request';
 import { DataConsumerSetSubchannelsResponse as FbsDataConsumerSetSubchannelsResponse } from './fbs/rtc/data-consumer-set-subchannels-response';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
 import { TransportCloseDataConsumerRequestT as FbsTransportCloseDataConsumerRequestT } from './fbs/rtc/transport-close-data-consumer-request';
 
 type DataConsumerInternal = TransportInternal & {
@@ -242,20 +241,13 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 	async getStats(): Promise<DataConsumerStats[]> {
 		logger.debug('getStats()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<DataConsumerStats[]>(
 			FbsChannelRequestBody.DataConsumerGetStats,
 			FbsDataConsumerGetStatsRequest.createDataConsumerGetStatsRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.dataConsumerId
 		);
-
-		/* Decode Response. */
-		const data = new FbsStatsCollectorGetStatsResponse();
-
-		response.body(data);
-
-		return fbsConversions.statsFromFbs<DataConsumerStats>(data);
 	}
 
 	async pause(): Promise<void> {

@@ -1,6 +1,5 @@
 use super::*;
 use rtc::sctp::types::{SctpState, SctpStreamParameters};
-use rtc::StatsCollectorStatsData as Stats;
 
 fn stream(stream_id: u16) -> Option<Box<SctpStreamParameters>> {
     Some(Box::new(SctpStreamParameters {
@@ -150,9 +149,9 @@ impl Tester {
         )
     }
 
-    fn data_consumer_stats(&mut self, id: &str) -> rtc::DataConsumerStats {
+    fn data_consumer_stats(&mut self, id: &str) -> mediasoup_types::DataConsumerStats {
         match self.stats(id).remove(0) {
-            Stats::DataConsumerStats(stats) => *stats,
+            Stats::DataConsumer(stats) => stats,
             other => panic!("not DataConsumer stats: {other:?}"),
         }
     }
@@ -243,7 +242,7 @@ fn direct_messages() {
         assert_eq!(tester.take_sent(), expected);
     }
 
-    let Stats::DataProducerStats(stats) = tester.stats("dp").remove(0) else {
+    let Stats::DataProducer(stats) = tester.stats("dp").remove(0) else {
         panic!("not DataProducer stats");
     };
 
@@ -664,9 +663,9 @@ fn messages_over_sctp() {
         assert!(matches!(
             &stats[..],
             [
-                Stats::TransportStats(_),
-                Stats::TransportTupleStats(_),
-                Stats::SctpTransportStats(sctp),
+                Stats::Transport(_),
+                Stats::Tuple(_),
+                Stats::SctpTransport(sctp),
             ] if sctp.id == "sctp-transport-a" && sctp.transport_id == "transport-a"
         ));
 
