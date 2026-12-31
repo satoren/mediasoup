@@ -1,13 +1,6 @@
 use super::*;
-use crate::rtc::dtls::{DtlsEvent, DtlsRole, DtlsState, DtlsTransport};
-use crate::rtc::ice::{IceState, StunClass, StunPacket, StunPacketBuilder};
-use crate::types::TransportStatsDtlsRole;
-use rtc::dtls::types::{DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsParameters};
-use rtc::ice::types::IceParameters;
-use rtc::rtp::types::{
-    MediaKind, RtcpParameters, RtpCodecParameters, RtpEncodingParameters, RtpParameters,
-};
-use rtc::WebRtcTransportListen as Listen;
+use crate::rtc::dtls::{DtlsEvent, DtlsTransport};
+use crate::rtc::ice::{StunClass, StunPacket, StunPacketBuilder};
 use std::io::Read;
 use std::io::Write;
 use std::net::TcpStream;
@@ -16,19 +9,18 @@ use ErrorKind::{Generic, Type};
 const RTP: [u8; 14] = [0x80, 100, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9, 1, 2];
 
 pub(super) fn individual(listen_infos: Vec<ListenInfo>) -> Listen {
-    Listen::WebRtcTransportListenIndividual(Box::new(rtc::WebRtcTransportListenIndividual {
-        listen_infos,
-    }))
+    Listen::Individual { listen_infos }
 }
 
 fn server(id: &str) -> Listen {
-    Listen::WebRtcTransportListenServer(Box::new(rtc::WebRtcTransportListenServer {
+    Listen::Server {
         web_rtc_server_id: id.to_owned(),
-    }))
+    }
 }
 
-pub(super) fn options(listen: Listen) -> rtc::WebRtcTransportOptions {
-    rtc::WebRtcTransportOptions {
+pub(super) fn options(id: &str, listen: Listen) -> RouterCreateWebRtcTransportRequest {
+    RouterCreateWebRtcTransportRequest {
+        transport_id: id.to_owned(),
         base: transport_options(),
         listen,
         enable_udp: true,
@@ -40,37 +32,25 @@ pub(super) fn options(listen: Listen) -> rtc::WebRtcTransportOptions {
 }
 
 fn ice_state(ice_state: IceState) -> Notification {
-    Notification::WebRtcTransportIceStateChange(Box::new(
-        rtc::WebRtcTransportIceStateChangeNotification { ice_state },
-    ))
+    Notification::WebRtcTransportIceStateChange { ice_state }
 }
 
 fn dtls_state(dtls_state: DtlsState, remote_cert: Option<String>) -> Notification {
-    Notification::WebRtcTransportDtlsStateChange(Box::new(
-        rtc::WebRtcTransportDtlsStateChangeNotification {
-            dtls_state,
-            remote_cert,
-        },
-    ))
+    Notification::WebRtcTransportDtlsStateChange {
+        dtls_state,
+        remote_cert,
+    }
 }
 
 impl Tester {
     pub(super) fn try_web_rtc(
         &mut self,
-        id: &str,
-        options: rtc::WebRtcTransportOptions,
+        options: RouterCreateWebRtcTransportRequest,
     ) -> Reply<types::WebRtcTransportDump> {
-        let request = Request::RouterCreateWebRtcTransport(Box::new(
-            rtc::RouterCreateWebRtcTransportRequest {
-                transport_id: id.to_owned(),
-                options: Box::new(options),
-            },
-        ));
+        let request = Request::RouterCreateWebRtcTransport(Box::new(options));
 
-        self.request("router", request)?;
-
-        match self.last_data.take() {
-            Some(ResponseData::WebRtcTransportDump(dump)) => Ok(*dump),
+        match self.request("router", request)? {
+            ResponseData::WebRtcTransportDump(dump) => Ok(*dump),
             other => panic!("not a dump: {other:?}"),
         }
     }
@@ -80,11 +60,11 @@ impl Tester {
         id: &str,
         listen: Listen,
     ) -> types::WebRtcTransportDump {
-        self.try_web_rtc(id, options(listen)).unwrap()
+        self.try_web_rtc(options(id, listen)).unwrap()
     }
 
     pub(super) fn web_rtc_dump(&mut self, id: &str) -> types::WebRtcTransportDump {
-        match self.data(id, Request::TransportDump(Box::default())) {
+        match self.ok(id, Request::TransportDump) {
             ResponseData::WebRtcTransportDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
@@ -93,15 +73,15 @@ impl Tester {
     fn create_server(&mut self, listen_infos: Vec<ListenInfo>) {
         self.ok(
             "",
-            Request::WorkerCreateWebRtcServer(Box::new(fbs::WorkerCreateWebRtcServerRequest {
+            Request::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
                 web_rtc_server_id: "server".to_owned(),
                 listen_infos,
-            })),
+            }),
         );
     }
 
     fn server_dump(&mut self) -> types::WebRtcServerDump {
-        match self.data("server", Request::WebRtcServerDump(Box::default())) {
+        match self.ok("server", Request::WebRtcServerDump) {
             ResponseData::WebRtcServerDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
@@ -115,15 +95,16 @@ impl Tester {
     ) -> Reply<DtlsRole> {
         let response = self.request(
             id,
-            Request::WebRtcTransportConnect(Box::new(rtc::WebRtcTransportConnectRequest {
-                dtls_parameters: Box::new(DtlsParameters { fingerprints, role }),
-            })),
+            Request::WebRtcTransportConnect(WebRtcTransportConnectRequest {
+                dtls_parameters: DtlsParameters {
+                    role: Some(role),
+                    fingerprints,
+                },
+            }),
         )?;
 
         match response {
-            Some(Response::WebRtcTransportConnectResponse(response)) => {
-                Ok(response.dtls_local_role)
-            }
+            ResponseData::WebRtcTransportConnect { dtls_local_role } => Ok(dtls_local_role),
             other => panic!("wrong response: {other:?}"),
         }
     }
@@ -132,10 +113,10 @@ impl Tester {
     fn produce_audio(&mut self, id: &str) {
         self.ok(
             id,
-            Request::TransportProduce(Box::new(rtc::TransportProduceRequest {
+            Request::TransportProduce(Box::new(TransportProduceRequest {
                 producer_id: "p".to_owned(),
                 kind: MediaKind::Audio,
-                rtp_parameters: Box::new(RtpParameters {
+                rtp_parameters: RtpParameters {
                     codecs: vec![RtpCodecParameters {
                         mime_type: "audio/opus".to_owned(),
                         payload_type: 100,
@@ -146,31 +127,33 @@ impl Tester {
                         ssrc: Some(9),
                         ..Default::default()
                     }],
-                    rtcp: Box::new(RtcpParameters {
+                    rtcp: RtcpParameters {
                         cname: Some("cname".to_owned()),
-                        reduced_size: true,
-                    }),
+                        reduced_size: Some(true),
+                    },
                     ..Default::default()
-                }),
-                rtp_mapping: Box::new(rtc::ProducerRtpMapping {
-                    codecs: vec![rtc::ProducerRtpCodecMapping {
+                },
+                rtp_mapping: RtpCodecsEncodingsMapping {
+                    codecs: vec![RtpCodecsEncodingsMappingCodec {
                         payload_type: 100,
                         mapped_payload_type: 100,
                     }],
-                    encodings: vec![rtc::ProducerRtpEncodingMapping {
+                    encodings: vec![RtpCodecsEncodingsMappingEncoding {
                         ssrc: Some(9),
                         mapped_ssrc: 1009,
                         ..Default::default()
                     }],
-                }),
-                ..Default::default()
+                },
+                paused: false,
+                key_frame_request_delay: 0,
+                enable_mediasoup_packet_id_header_extension: false,
             })),
         );
     }
 
     fn restart_ice(&mut self, id: &str) -> IceParameters {
-        match self.ok(id, Request::WebRtcTransportRestartIce(Box::default())) {
-            Some(Response::WebRtcTransportRestartIceResponse(response)) => *response.ice_parameters,
+        match self.ok(id, Request::WebRtcTransportRestartIce) {
+            ResponseData::WebRtcTransportRestartIce(parameters) => parameters,
             other => panic!("wrong response: {other:?}"),
         }
     }
@@ -218,18 +201,18 @@ pub(super) struct Client {
 }
 
 impl Client {
-    pub(super) fn new(dump: &types::WebRtcTransportDump, protocol: Protocol) -> Self {
+    pub(super) fn new(dump: &types::WebRtcTransportDump, protocol: TransportProtocol) -> Self {
         Self::with_dtls_context(dump, protocol, Rc::new(DtlsContext::generate().unwrap()))
     }
 
     pub(super) fn with_dtls_context(
         dump: &types::WebRtcTransportDump,
-        protocol: Protocol,
+        protocol: TransportProtocol,
         dtls_context: Rc<DtlsContext>,
     ) -> Self {
         let transport_protocol = match protocol {
-            Protocol::Udp => types::TransportProtocol::Udp,
-            Protocol::Tcp => types::TransportProtocol::Tcp,
+            TransportProtocol::Udp => types::TransportProtocol::Udp,
+            TransportProtocol::Tcp => types::TransportProtocol::Tcp,
         };
         let candidate = dump
             .ice_candidates
@@ -238,14 +221,14 @@ impl Client {
             .unwrap();
         let address = SocketAddr::from(([127, 0, 0, 1], candidate.port));
         let socket = match protocol {
-            Protocol::Udp => {
+            TransportProtocol::Udp => {
                 let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
 
                 socket.connect(address).unwrap();
                 socket.set_nonblocking(true).unwrap();
                 Socket::Udp(socket)
             }
-            Protocol::Tcp => {
+            TransportProtocol::Tcp => {
                 let stream = TcpStream::connect(address).unwrap();
 
                 stream.set_nonblocking(true).unwrap();
@@ -285,7 +268,11 @@ impl Client {
     }
 
     /// Leaves the current socket, which closes it.
-    pub(super) fn change_socket(&mut self, dump: &types::WebRtcTransportDump, protocol: Protocol) {
+    pub(super) fn change_socket(
+        &mut self,
+        dump: &types::WebRtcTransportDump,
+        protocol: TransportProtocol,
+    ) {
         self.socket = Self::new(dump, protocol).socket;
     }
 
@@ -398,10 +385,10 @@ fn server_candidates() {
     };
 
     tester.create_server(vec![
-        info(Protocol::Udp, None, true),
-        info(Protocol::Tcp, Some("foo.bar"), false),
-        info(Protocol::Udp, Some("9.9.9.1"), true),
-        info(Protocol::Tcp, Some(""), true),
+        info(TransportProtocol::Udp, None, true),
+        info(TransportProtocol::Tcp, Some("foo.bar"), false),
+        info(TransportProtocol::Udp, Some("9.9.9.1"), true),
+        info(TransportProtocol::Tcp, Some(""), true),
     ]);
 
     let server_dump = tester.server_dump();
@@ -451,16 +438,13 @@ fn server_candidates() {
     .enumerate()
     {
         let dump = tester
-            .try_web_rtc(
-                &format!("t{i}"),
-                rtc::WebRtcTransportOptions {
-                    enable_udp,
-                    enable_tcp,
-                    prefer_udp,
-                    prefer_tcp,
-                    ..options(server("server"))
-                },
-            )
+            .try_web_rtc(RouterCreateWebRtcTransportRequest {
+                enable_udp,
+                enable_tcp,
+                prefer_udp,
+                prefer_tcp,
+                ..options(&format!("t{i}"), server("server"))
+            })
             .unwrap();
         let candidates: Vec<_> = dump
             .ice_candidates
@@ -482,26 +466,29 @@ fn server_candidates() {
 
     for (options, kind, text) in [
         (
-            rtc::WebRtcTransportOptions {
+            RouterCreateWebRtcTransportRequest {
                 enable_udp: false,
                 enable_tcp: false,
-                ..options(server("server"))
+                ..options("t", server("server"))
             },
             Type,
             "empty iceCandidates",
         ),
         (
-            options(server("other")),
+            options("t", server("other")),
             Generic,
             "wrong webRtcServerId (no associated WebRtcServer found)",
         ),
         (
-            options(individual(vec![listen_info(Protocol::Udp); 101])),
+            options(
+                "t",
+                individual(vec![listen_info(TransportProtocol::Udp); 101]),
+            ),
             Type,
             "too many listenInfos [max:100]",
         ),
     ] {
-        assert_error(tester.try_web_rtc("t", options), kind, text);
+        assert_error(tester.try_web_rtc(options), kind, text);
     }
 
     let mut server_dump = tester.server_dump();
@@ -513,13 +500,13 @@ fn server_candidates() {
     // Closing the server closes its Transports.
     tester.ok(
         "",
-        Request::WorkerCloseWebRtcServer(Box::new(fbs::WorkerCloseWebRtcServerRequest {
+        Request::WorkerCloseWebRtcServer(WebRtcServerIdRequest {
             web_rtc_server_id: "server".to_owned(),
-        })),
+        }),
     );
     assert_eq!(tester.router_dump().transport_ids, [""; 0]);
     assert_error(
-        tester.request("t0", Request::TransportDump(Box::default())),
+        tester.request("t0", Request::TransportDump),
         ErrorKind::NotFound,
         "Channel request handler with ID t0 not found [method:transport.dump]",
     );
@@ -528,8 +515,8 @@ fn server_candidates() {
 #[test]
 fn whole_connection() {
     let mut tester = Tester::new();
-    let dump = tester.create_web_rtc("t", individual(vec![listen_info(Protocol::Udp)]));
-    let mut client = Client::new(&dump, Protocol::Udp);
+    let dump = tester.create_web_rtc("t", individual(vec![listen_info(TransportProtocol::Udp)]));
+    let mut client = Client::new(&dump, TransportProtocol::Udp);
     let fingerprint = client.dtls.local_certificate().fingerprint.clone();
 
     // It can be connected after a wrong attempt.
@@ -560,8 +547,8 @@ fn whole_connection() {
     // Order of the notifications.
     let notifications = tester.run_until(|this| {
         this.has_sent(|body| {
-            matches!(body, Notification::WebRtcTransportDtlsStateChange(notification)
-                if notification.dtls_state == DtlsState::Connected)
+            matches!(body, Notification::WebRtcTransportDtlsStateChange { dtls_state, .. }
+                if *dtls_state == DtlsState::Connected)
         })
         .map(|()| this.take_notifications("t"))
     });
@@ -569,20 +556,10 @@ fn whole_connection() {
 
     assert_eq!(tuple.remote_port(), Some(client.port()));
 
-    let tuple = Box::new(rtc::TransportTuple {
-        local_address: tuple.local_address().clone(),
-        local_port: tuple.local_port(),
-        remote_ip: tuple.remote_ip().map(|ip| ip.to_string()),
-        remote_port: tuple.remote_port(),
-        protocol: Protocol::Udp,
-    });
-
     assert_eq!(
         notifications[..4],
         [
-            Notification::WebRtcTransportIceSelectedTupleChange(Box::new(
-                rtc::WebRtcTransportIceSelectedTupleChangeNotification { tuple }
-            )),
+            Notification::WebRtcTransportIceSelectedTupleChange { tuple },
             ice_state(IceState::Completed),
             dtls_state(DtlsState::Connecting, None),
             dtls_state(
@@ -594,7 +571,7 @@ fn whole_connection() {
     // Everything after it is about SCTP, which starts once connected.
     assert!(notifications[4..]
         .iter()
-        .all(|body| matches!(body, Notification::TransportSctpStateChange(_))));
+        .all(|body| matches!(body, Notification::TransportSctpStateChange { .. })));
 
     let dump = tester.web_rtc_dump("t");
 
@@ -636,7 +613,7 @@ fn whole_connection() {
     );
 
     // Others cannot disturb it.
-    let mut other = Client::new(&dump, Protocol::Udp);
+    let mut other = Client::new(&dump, TransportProtocol::Udp);
 
     other.ice.password = "wrong".to_owned();
     other.bind();
@@ -678,10 +655,13 @@ fn whole_connection() {
 fn reconnection_over_tcp() {
     let mut tester = Tester::new();
 
-    tester.create_server(vec![listen_info(Protocol::Udp), listen_info(Protocol::Tcp)]);
+    tester.create_server(vec![
+        listen_info(TransportProtocol::Udp),
+        listen_info(TransportProtocol::Tcp),
+    ]);
 
     let dump = tester.create_web_rtc("t", server("server"));
-    let mut client = Client::new(&dump, Protocol::Tcp);
+    let mut client = Client::new(&dump, TransportProtocol::Tcp);
 
     tester.connect_client("t", &mut client);
     tester.run_until(|this| {
@@ -690,7 +670,7 @@ fn reconnection_over_tcp() {
     tester.take_sent();
 
     // The closure of its connection disconnects ICE, but not DTLS.
-    client.change_socket(&dump, Protocol::Udp);
+    client.change_socket(&dump, TransportProtocol::Udp);
     tester.run_until(|this| {
         (this.web_rtc_dump("t").ice_state == types::IceState::Disconnected).then_some(())
     });
@@ -721,8 +701,8 @@ fn reconnection_over_tcp() {
 
     assert!(matches!(
         &notifications[..],
-        [Notification::WebRtcTransportIceSelectedTupleChange(change), state]
-            if change.tuple.remote_port == Some(client.port())
+        [Notification::WebRtcTransportIceSelectedTupleChange { tuple }, state]
+            if tuple.remote_port() == Some(client.port())
                 && *state == ice_state(IceState::Completed)
     ));
 
@@ -734,7 +714,7 @@ fn reconnection_over_tcp() {
         client.ice.username_fragment
     );
 
-    let mut late = Client::new(&dump, Protocol::Udp);
+    let mut late = Client::new(&dump, TransportProtocol::Udp);
 
     late.ice = previous;
     late.bind();
@@ -746,9 +726,9 @@ fn reconnection_over_tcp() {
     assert!(!client.closed);
     tester.ok(
         "",
-        Request::WorkerCloseWebRtcServer(Box::new(fbs::WorkerCloseWebRtcServerRequest {
+        Request::WorkerCloseWebRtcServer(WebRtcServerIdRequest {
             web_rtc_server_id: "server".to_owned(),
-        })),
+        }),
     );
     tester.run_until(|_| {
         client.process();
@@ -759,8 +739,8 @@ fn reconnection_over_tcp() {
 #[test]
 fn closed_by_the_remote_side() {
     let mut tester = Tester::new();
-    let dump = tester.create_web_rtc("t", individual(vec![listen_info(Protocol::Udp)]));
-    let mut client = Client::new(&dump, Protocol::Udp);
+    let dump = tester.create_web_rtc("t", individual(vec![listen_info(TransportProtocol::Udp)]));
+    let mut client = Client::new(&dump, TransportProtocol::Udp);
 
     tester.connect_client("t", &mut client);
     tester.run_until(|this| {
@@ -789,8 +769,8 @@ fn closed_by_the_remote_side() {
 #[test]
 fn dtls_starts_as_soon_as_possible() {
     let mut tester = Tester::new();
-    let dump = tester.create_web_rtc("t", individual(vec![listen_info(Protocol::Udp)]));
-    let mut client = Client::new(&dump, Protocol::Udp);
+    let dump = tester.create_web_rtc("t", individual(vec![listen_info(TransportProtocol::Udp)]));
+    let mut client = Client::new(&dump, TransportProtocol::Udp);
 
     // Without nominating its address.
     let request = client.binding_request().protect(Some(&client.ice.password));
@@ -824,9 +804,10 @@ fn dtls_client_role_and_failure() {
     // Whether the fingerprint given to the Worker is the one of the client.
     for is_right in [true, false] {
         let mut tester = Tester::new();
-        let dump = tester.create_web_rtc("t", individual(vec![listen_info(Protocol::Udp)]));
-        let mut client = Client::new(&dump, Protocol::Udp);
-        let other = Client::new(&dump, Protocol::Udp);
+        let dump =
+            tester.create_web_rtc("t", individual(vec![listen_info(TransportProtocol::Udp)]));
+        let mut client = Client::new(&dump, TransportProtocol::Udp);
+        let other = Client::new(&dump, TransportProtocol::Udp);
         let certificate = if is_right { &client } else { &other }
             .dtls
             .local_certificate()
@@ -876,10 +857,10 @@ fn dtls_client_role_and_failure() {
 fn packets_that_are_ignored() {
     let mut tester = Tester::new();
 
-    tester.create_server(vec![listen_info(Protocol::Udp)]);
+    tester.create_server(vec![listen_info(TransportProtocol::Udp)]);
 
     let dump = tester.create_web_rtc("t", server("server"));
-    let mut client = Client::new(&dump, Protocol::Udp);
+    let mut client = Client::new(&dump, TransportProtocol::Udp);
     let rtcp = [&[0x80, 201, 0, 1][..], &[0; 4]].concat();
 
     for (packet, log) in [

@@ -89,7 +89,7 @@ impl DtlsCertificate {
             id: self.stats_id.clone(),
             timestamp: timestamp_ms,
             fingerprint: self.fingerprint.value.clone(),
-            fingerprint_algorithm: self.fingerprint.algorithm.into(),
+            fingerprint_algorithm: self.fingerprint.algorithm,
             base64_certificate: self.base64.clone(),
         }
     }

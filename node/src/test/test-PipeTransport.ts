@@ -717,6 +717,27 @@ test('pipeTransport.connect() with valid SRTP parameters succeeds', async () => 
 	).resolves.toBeUndefined();
 }, 2000);
 
+test('pipeTransport.connect() without a valid port rejects and can be retried', async () => {
+	const pipeTransport = await ctx.router1!.createPipeTransport({
+		listenInfo: {
+			protocol: 'udp',
+			ip: '127.0.0.1',
+			portRange: { min: 2000, max: 3000 },
+		},
+	});
+
+	for (const port of [undefined, '9999']) {
+		await expect(
+			// @ts-expect-error --- Testing purposes.
+			pipeTransport.connect({ ip: '127.0.0.2', port })
+		).rejects.toThrow(TypeError);
+	}
+
+	await pipeTransport.connect({ ip: '127.0.0.2', port: 9999 });
+
+	expect(pipeTransport.tuple.remotePort).toBe(9999);
+}, 2000);
+
 test('pipeTransport.connect() with srtpParameters fails if enableSrtp is unset', async () => {
 	const pipeTransport = await ctx.router1!.createPipeTransport({
 		listenInfo: {

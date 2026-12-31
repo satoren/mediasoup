@@ -24,7 +24,7 @@ This fork is not published in NPM nor in crates.io: the `mediasoup` packages in 
 
 ### Node.js
 
-Create the package from a clone of this repository and install it in your application. This step also needs Python and a C++ compiler, since `flatc` is built to generate the TypeScript code.
+Create the package from a clone of this repository and install it in your application.
 
 ```bash
 git clone https://github.com/satoren/mediasoup.git

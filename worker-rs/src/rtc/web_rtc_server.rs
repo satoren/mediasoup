@@ -1,7 +1,6 @@
-use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData};
+use crate::channel::{ChannelRequest, HandlerId, Registration};
 use crate::error::{ms_new_error, ms_new_type_error, Result};
-use crate::fbs::channel::ChannelRequestBodyRef;
-use crate::fbs::rtc as fbs;
+use crate::protocol::{ListenInfo, RequestBody, ResponseData};
 use crate::rtc::keys::WebRtcServerKey;
 use crate::rtc::port_manager::Protocol;
 use crate::rtc::web_rtc_listener::WebRtcListener;
@@ -23,7 +22,7 @@ impl WebRtcServer {
         shared: &Rc<Shared>,
         key: WebRtcServerKey,
         id: &str,
-        listen_infos: planus::Vector<'_, planus::Result<fbs::transport_types::ListenInfoRef<'_>>>,
+        listen_infos: &[ListenInfo],
     ) -> Result<Self> {
         if listen_infos.is_empty() {
             return Err(ms_new_type_error!(
@@ -55,10 +54,14 @@ impl WebRtcServer {
         self.registration.id()
     }
 
-    pub(crate) fn handle_request(&mut self, request: &ChannelRequest<'_>) -> Result<()> {
-        match request.body {
-            ChannelRequestBodyRef::WebRtcServerDump(_) => {
-                request.accept_with_data(ResponseData::WebRtcServerDump(Box::new(self.dump())));
+    pub(crate) fn handle_request(
+        &mut self,
+        request: &ChannelRequest<'_>,
+        body: &RequestBody,
+    ) -> Result<()> {
+        match body {
+            RequestBody::WebRtcServerDump => {
+                request.accept_with(ResponseData::WebRtcServerDump(Box::new(self.dump())));
 
                 Ok(())
             }

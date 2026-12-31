@@ -369,22 +369,12 @@ fn senders_that_leave() {
 /// The sender must know what the worst receiver loses, since it is who adds the redundancy.
 #[test]
 fn worst_loss_is_reported_with_in_band_fec() {
-    use crate::fbs::rtc::rtp::types::{
-        KeyValueParametersEntry, KeyValueParametersInteger, KeyValueParametersValue,
-    };
-
     for (use_in_band_fec, expected) in [(0, 0), (1, 128)] {
         let mut tester = Tester::new();
         let mut request = produce_request("audio/opus", encodings(1));
 
-        request.rtp_parameters.codecs[0].parameters = Some(vec![KeyValueParametersEntry {
-            key: "useinbandfec".to_owned(),
-            value: KeyValueParametersValue::KeyValueParametersInteger(Box::new(
-                KeyValueParametersInteger {
-                    value: use_in_band_fec,
-                },
-            )),
-        }]);
+        request.rtp_parameters.codecs[0].parameters =
+            KeyValueParameters(vec![integer_parameter("useinbandfec", use_in_band_fec)]);
         tester.produce(request);
         tester.consume(consume_request("audio/opus", 1));
 

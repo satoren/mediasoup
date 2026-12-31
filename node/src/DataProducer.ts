@@ -14,14 +14,7 @@ import type { SctpStreamParameters } from './sctpTypes';
 import type { DataProducerStats } from './statsTypes';
 import type { AppData } from './types';
 import * as utils from './utils';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
-import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { DataProducerDumpRequest as FbsDataProducerDumpRequest } from './fbs/rtc/data-producer-dump-request';
-import { DataProducerGetStatsRequest as FbsDataProducerGetStatsRequest } from './fbs/rtc/data-producer-get-stats-request';
-import { DataProducerPauseRequest as FbsDataProducerPauseRequest } from './fbs/rtc/data-producer-pause-request';
-import { DataProducerResumeRequest as FbsDataProducerResumeRequest } from './fbs/rtc/data-producer-resume-request';
-import { DataProducerSendNotification as FbsDataProducerSendNotification } from './fbs/rtc/data-producer-send-notification';
-import { TransportCloseDataProducerRequestT as FbsTransportCloseDataProducerRequestT } from './fbs/rtc/transport-close-data-producer-request';
+import * as protocolConversions from './protocolConversions';
 
 type DataProducerInternal = TransportInternal & {
 	dataProducerId: string;
@@ -141,17 +134,10 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 		// Remove notification subscriptions.
 		this.#channel.removeAllListeners(this.#internal.dataProducerId);
 
-		/* Build Request. */
-		const requestOffset = new FbsTransportCloseDataProducerRequestT(
-			this.#internal.dataProducerId
-		).pack(this.#channel.bufferBuilder);
-
 		this.#channel
-			.request(
-				FbsChannelRequestBody.TransportCloseDataProducer,
-				requestOffset,
-				this.#internal.transportId
-			)
+			.request('transport.closeDataProducer', this.#internal.transportId, {
+				dataProducerId: this.#internal.dataProducerId,
+			})
 			.catch(() => {});
 
 		this.emit('@close');
@@ -181,11 +167,8 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 	async dump(): Promise<DataProducerDump> {
 		logger.debug('dump()');
 
-		return this.#channel.request<DataProducerDump>(
-			FbsChannelRequestBody.DataProducerDump,
-			FbsDataProducerDumpRequest.createDataProducerDumpRequest(
-				this.#channel.bufferBuilder
-			),
+		return this.#channel.request(
+			'dataProducer.dump',
 			this.#internal.dataProducerId
 		);
 	}
@@ -193,11 +176,8 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 	async getStats(): Promise<DataProducerStats[]> {
 		logger.debug('getStats()');
 
-		return this.#channel.request<DataProducerStats[]>(
-			FbsChannelRequestBody.DataProducerGetStats,
-			FbsDataProducerGetStatsRequest.createDataProducerGetStatsRequest(
-				this.#channel.bufferBuilder
-			),
+		return this.#channel.request(
+			'dataProducer.getStats',
 			this.#internal.dataProducerId
 		);
 	}
@@ -206,10 +186,7 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 		logger.debug('pause()');
 
 		await this.#channel.request(
-			FbsChannelRequestBody.DataProducerPause,
-			FbsDataProducerPauseRequest.createDataProducerPauseRequest(
-				this.#channel.bufferBuilder
-			),
+			'dataProducer.pause',
 			this.#internal.dataProducerId
 		);
 
@@ -227,10 +204,7 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 		logger.debug('resume()');
 
 		await this.#channel.request(
-			FbsChannelRequestBody.DataProducerResume,
-			FbsDataProducerResumeRequest.createDataProducerResumeRequest(
-				this.#channel.bufferBuilder
-			),
+			'dataProducer.resume',
 			this.#internal.dataProducerId
 		);
 
@@ -315,37 +289,20 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 			message = Buffer.alloc(1);
 		}
 
-		const builder = this.#channel.bufferBuilder;
-
-		const subchannelsOffset =
-			FbsDataProducerSendNotification.createSubchannelsVector(
-				builder,
-				subchannels ?? []
-			);
-
 		if (typeof message === 'string') {
 			message = Buffer.from(message);
 		}
 
-		const dataOffset = FbsDataProducerSendNotification.createDataVector(
-			builder,
-			message
-		);
-
-		const notificationOffset =
-			FbsDataProducerSendNotification.createDataProducerSendNotification(
-				builder,
-				ppid,
-				dataOffset,
-				subchannelsOffset,
-				requiredSubchannel ?? null,
-				ignoredSubchannel ?? null
-			);
-
 		this.#channel.notify(
-			FbsChannelNotificationBody.DataProducerSend,
-			notificationOffset,
-			this.#internal.dataProducerId
+			'dataProducer.send',
+			this.#internal.dataProducerId,
+			{
+				ppid: protocolConversions.toUint32(ppid),
+				subchannels,
+				requiredSubchannel,
+				ignoredSubchannel,
+			},
+			message
 		);
 	}
 

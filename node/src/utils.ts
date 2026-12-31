@@ -44,8 +44,8 @@ export function generateSsrc(): number {
 }
 
 /**
- * Whether the given value is a number that can be safely given to an uint64
- * field in FlatBuffers: an integer, not negative and not bigger than
+ * Whether the given value is a number that can be safely given to the
+ * worker as an uint64: an integer, not negative and not bigger than
  * Number.MAX_SAFE_INTEGER (which always fits in an uint64).
  */
 export function isSafeUnsignedInteger(value: unknown): value is number {
@@ -53,8 +53,8 @@ export function isSafeUnsignedInteger(value: unknown): value is number {
 }
 
 /**
- * Whether the given value is a number that can be safely given to an uint16
- * field in FlatBuffers: an integer between 0 and 65535.
+ * Whether the given value is a number that can be safely given to the
+ * worker as an uint16: an integer between 0 and 65535.
  */
 export function isSafeUint16(value: unknown): value is number {
 	return (
@@ -66,8 +66,8 @@ export function isSafeUint16(value: unknown): value is number {
 }
 
 /**
- * Whether the given value is a number that can be safely given to an int32
- * field in FlatBuffers: an integer between -2^31 and 2^31 - 1.
+ * Whether the given value is a number that can be safely given to the
+ * worker as an int32: an integer between -2^31 and 2^31 - 1.
  */
 export function isSafeInt32(value: unknown): value is number {
 	return (

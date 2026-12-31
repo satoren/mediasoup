@@ -1,14 +1,7 @@
-## Meson.
-/worker/out
-/worker/subprojects/*
-!/worker/subprojects/*.wrap
-
 ## Node.
 /node_modules
 /e2e/node_modules
 /node/lib
-# flatc generated files.
-/node/src/fbs
 
 ## Rust.
 /rust/examples-frontend/*/node_modules
@@ -17,11 +10,8 @@
 
 ## Worker.
 /worker/prebuild
-# Python invoke.
-/worker/pip_invoke
 # Build artifacts.
-/worker/**/Debug
-/worker/**/Release
+/worker/out
 
 ## Others.
 /coverage

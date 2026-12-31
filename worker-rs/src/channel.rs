@@ -4,14 +4,11 @@
 //! them to a shared [`ChannelSocket`].
 
 mod input;
-mod message;
-mod methods;
 mod producer;
 mod registrator;
 mod request;
 
 pub use input::{Waker, WorkerInput};
-pub use message::{ResponseData, WorkerMessage};
 pub(crate) use producer::ChannelSocket;
 pub(crate) use registrator::{ChannelMessageRegistrator, HandlerId, Registration, RouterEntity};
 pub(crate) use request::ChannelRequest;

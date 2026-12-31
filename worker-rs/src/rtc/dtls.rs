@@ -4,10 +4,8 @@ mod certificate;
 mod negotiation;
 mod transport;
 
-pub(crate) use crate::fbs::rtc::dtls::types::{
-    DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsRole, DtlsState,
-};
 use crate::types::TransportStatsDtlsRole;
+pub(crate) use crate::types::{DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsRole, DtlsState};
 pub(crate) use certificate::{DtlsCertificate, DtlsContext};
 pub(crate) use transport::{DtlsEvent, DtlsTransport, SrtpKeys};
 

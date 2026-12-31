@@ -4,11 +4,10 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{Channel, SubscriptionHandler};
+use crate::channel::{expect_response, Channel, SubscriptionHandler};
 use crate::consumer::Consumer;
 use crate::data_consumer::DataConsumer;
 use crate::data_producer::DataProducer;
-use crate::fbs_conversions;
 use crate::producer::Producer;
 use crate::router::Router;
 use crate::transport::{Transport, TransportChildren, TransportGeneric, TransportImpl};
@@ -16,7 +15,7 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerOptions, DataConsumerOptions,
     DataConsumerType, DataProducerOptions, DataProducerType, PlainTransportDump,
@@ -24,7 +23,6 @@ use mediasoup_worker::types::{
     SctpNegotiatedCapabilities, SctpParameters, SctpState, SrtpParameters, Stats, TransportId,
     TransportTraceEventData, TransportTraceEventType, TransportTuple, TransportType,
 };
-use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -109,21 +107,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::RouterCloseTransportRequest, _, _>(
-                        fbs::rtc::RouterCloseTransportRequest::builder()
-                            .transport_id(self.id.to_string()),
-                        self.router.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    RequestBody::RouterCloseTransport(TransportIdRequest {
+                        transport_id: self.id.to_string(),
+                    }),
+                    self.router.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::rtc::RouterCloseTransportRequest>(
-                            pending_request,
-                        )
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!("transport closing failed on drop: Channel already closed");
                             }
@@ -386,62 +379,38 @@ impl PlainTransport {
             let handlers = Arc::clone(&handlers);
             let data = Arc::clone(&data);
 
-            channel.subscribe_to_notifications(id.into(), move |notification| {
-                let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification.body()? {
-                        fbs::channel::ChannelNotificationBodyRef::PlainTransportTuple(body) => {
-                            let tuple = fbs_conversions::transport_tuple_from_fbs(body.tuple()?)?;
+            channel.subscribe_to_notifications(id.into(), move |notification| match notification {
+                WorkerNotification::PlainTransportTuple { tuple } => {
+                    data.tuple.lock().clone_from(tuple);
 
-                            *data.tuple.lock() = tuple.clone();
+                    handlers.tuple.call_simple(tuple);
+                }
+                WorkerNotification::PlainTransportRtcpTuple { tuple } => {
+                    data.rtcp_tuple.lock().replace(tuple.clone());
 
-                            handlers.tuple.call_simple(&tuple);
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::PlainTransportRtcpTuple(body) => {
-                            let rtcp_tuple =
-                                fbs_conversions::transport_tuple_from_fbs(body.tuple()?)?;
+                    handlers.rtcp_tuple.call_simple(tuple);
+                }
+                WorkerNotification::TransportSctpStateChange { sctp_state } => {
+                    let sctp_state = *sctp_state;
 
-                            data.rtcp_tuple.lock().replace(rtcp_tuple.clone());
+                    data.sctp_state.lock().replace(sctp_state);
 
-                            handlers.rtcp_tuple.call_simple(&rtcp_tuple);
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::TransportSctpStateChange(body) => {
-                            let sctp_state =
-                                fbs_conversions::sctp_state_from_fbs(body.sctp_state()?);
-
-                            data.sctp_state.lock().replace(sctp_state);
-
-                            handlers.sctp_state_change.call(|callback| {
-                                callback(sctp_state);
-                            });
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::TransportSctpNegotiatedCapabilities(
-                            body,
-                        ) => {
-                            let negotiated_capabilities =
-                                fbs_conversions::sctp_negotiated_capabilities_from_fbs(
-                                    body.negotiated_capabilities()?,
-                                )?;
-
-                            data.sctp_negotiated_capabilities
-                                .lock()
-                                .replace(negotiated_capabilities);
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::TransportTrace(body) => {
-                            let trace_event_data =
-                                fbs_conversions::transport_trace_event_data_from_fbs(body)?;
-
-                            handlers.trace.call_simple(&trace_event_data);
-                        }
-                        _ => {
-                            error!("ignoring unknown notification");
-                        }
-                    }
-
-                    Ok(())
-                })();
-
-                if let Err(error) = result {
-                    error!("failed to parse notification: {error}");
+                    handlers.sctp_state_change.call(|callback| {
+                        callback(sctp_state);
+                    });
+                }
+                WorkerNotification::TransportSctpNegotiatedCapabilities {
+                    negotiated_capabilities,
+                } => {
+                    data.sctp_negotiated_capabilities
+                        .lock()
+                        .replace(*negotiated_capabilities);
+                }
+                WorkerNotification::TransportTrace(trace) => {
+                    handlers.trace.call_simple(trace);
+                }
+                _ => {
+                    error!("ignoring unknown notification");
                 }
             })
         };
@@ -633,50 +602,36 @@ impl PlainTransport {
     ) -> Result<(), RequestError> {
         debug!("connect()");
 
-        let ip = remote_parameters.ip.map(|ip| ip.to_string());
         let response = self
             .inner
             .channel
             .request(
-                fbs::rtc::PlainTransportConnectRequest::builder()
-                    .ip(ip.as_deref())
-                    .port(remote_parameters.port)
-                    .rtcp_port(remote_parameters.rtcp_port)
-                    .srtp_parameters(
-                        remote_parameters
-                            .srtp_parameters
-                            .as_ref()
-                            .map(fbs_conversions::srtp_parameters_to_fbs),
-                    ),
+                RequestBody::PlainTransportConnect(PlainTransportConnectRequest {
+                    ip: remote_parameters.ip.map(|ip| ip.to_string()),
+                    port: remote_parameters.port,
+                    rtcp_port: remote_parameters.rtcp_port,
+                    srtp_parameters: remote_parameters.srtp_parameters,
+                }),
                 self.inner.id,
             )
             .await?;
-        let body = response.body()?;
+        let response =
+            expect_response!(response, ResponseData::PlainTransportConnect(response) => response);
+        let data = &self.inner.data;
 
-        (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-            if let Some(tuple) = body.tuple()? {
-                *self.inner.data.tuple.lock() = fbs_conversions::transport_tuple_from_fbs(tuple)?;
-            }
+        if let Some(tuple) = response.tuple {
+            *data.tuple.lock() = tuple;
+        }
 
-            if let Some(rtcp_tuple) = body.rtcp_tuple()? {
-                self.inner
-                    .data
-                    .rtcp_tuple
-                    .lock()
-                    .replace(fbs_conversions::transport_tuple_from_fbs(rtcp_tuple)?);
-            }
+        if let Some(rtcp_tuple) = response.rtcp_tuple {
+            data.rtcp_tuple.lock().replace(rtcp_tuple);
+        }
 
-            if let Some(srtp_parameters) = body.srtp_parameters()? {
-                self.inner
-                    .data
-                    .srtp_parameters
-                    .lock()
-                    .replace(fbs_conversions::srtp_parameters_from_fbs(srtp_parameters)?);
-            }
+        if let Some(srtp_parameters) = response.srtp_parameters {
+            data.srtp_parameters.lock().replace(srtp_parameters);
+        }
 
-            Ok(())
-        })()
-        .map_err(RequestError::ResponseConversion)
+        Ok(())
     }
 
     /// Set maximum incoming bitrate for media streams sent by the remote endpoint over this

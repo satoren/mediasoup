@@ -1,5 +1,0 @@
-namespace FBS.RTC;
-
-// Requests to Worker.
-
-table WebRtcServerDumpRequest {}

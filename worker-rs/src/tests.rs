@@ -2,13 +2,10 @@
 //! libraries do.
 
 use super::*;
-use crate::channel::ResponseData;
-use crate::fbs::channel::{
-    ChannelNotification, ChannelNotificationBody as Notification, ChannelRequest,
-    ChannelRequestBody as Request, ChannelRequestResponseBody as Response, ChannelSocketMessage,
-    ChannelSocketMessageBody as Message, ChannelSocketMessageRef,
+use crate::protocol::{
+    OwnerMessage, OwnerMessageBody, OwnerNotification, RequestBody as Request, ResponseData,
+    RouterIdRequest, WorkerNotification,
 };
-use planus::ReadAsRoot;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -19,74 +16,56 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 struct Pending {
-    messages: VecDeque<Vec<u8>>,
+    messages: VecDeque<OwnerMessage>,
     /// It is known once the Worker reads for first time.
     waker: Option<Waker>,
 }
 
 struct Input {
     pending: Arc<Mutex<Pending>>,
-    current: Vec<u8>,
 }
 
 impl WorkerInput for Input {
-    fn next(&mut self, waker: &Waker) -> Option<&[u8]> {
+    fn next(&mut self, waker: &Waker) -> Option<OwnerMessage> {
         let mut pending = self.pending.lock().unwrap();
 
         pending.waker = Some(waker.clone());
-        self.current = pending.messages.pop_front()?;
-
-        Some(&self.current)
+        pending.messages.pop_front()
     }
 }
 
 struct Tester {
     pending: Arc<Mutex<Pending>>,
-    sent: Receiver<Message>,
-    /// Responses that are not serialized.
-    responses: Receiver<(u32, ResponseData)>,
+    sent: Receiver<WorkerMessage>,
     thread: Option<JoinHandle<i32>>,
 }
 
 impl Tester {
     /// `messages` are available before the Worker starts.
-    fn new(args: &[&str], messages: Vec<Message>) -> Self {
+    fn new(args: &[&str], messages: Vec<OwnerMessage>) -> Self {
         let (sender, sent) = mpsc::channel();
-        let (response_sender, responses) = mpsc::channel();
         let pending = Arc::new(Mutex::new(Pending {
-            messages: messages.into_iter().map(serialize).collect(),
+            messages: messages.into(),
             waker: None,
         }));
         let args: Vec<_> = args.iter().map(ToString::to_string).collect();
         let input = Input {
             pending: Arc::clone(&pending),
-            current: Vec::new(),
         };
         let thread = thread::spawn(move || {
             run(&args, "test", input, move |message| {
-                let message = match message {
-                    WorkerMessage::Serialized(message) => message,
-                    WorkerMessage::Response { id, data } => {
-                        return response_sender.send((id, data)).unwrap();
-                    }
-                };
-                let message = ChannelSocketMessageRef::read_as_root(message)
-                    .and_then(ChannelSocketMessage::try_from)
-                    .unwrap();
-
-                sender.send(message.data).unwrap();
+                sender.send(message).unwrap();
             })
         });
 
         Self {
             pending,
             sent,
-            responses,
             thread: Some(thread),
         }
     }
 
-    fn receive(&self) -> Message {
+    fn receive(&self) -> WorkerMessage {
         self.sent.recv_timeout(TIMEOUT).unwrap()
     }
 
@@ -97,12 +76,8 @@ impl Tester {
         pending.waker.as_ref().unwrap().wake()
     }
 
-    fn give(&self, message: Message) {
-        self.pending
-            .lock()
-            .unwrap()
-            .messages
-            .push_back(serialize(message));
+    fn give(&self, message: OwnerMessage) {
+        self.pending.lock().unwrap().messages.push_back(message);
     }
 
     /// Those sent that were not received yet, once it terminated.
@@ -110,7 +85,7 @@ impl Tester {
         self.sent
             .try_iter()
             .filter_map(|message| match message {
-                Message::ChannelSocketLog(log) => Some(log.data),
+                WorkerMessage::Log(log) => Some(log),
                 _ => None,
             })
             .collect()
@@ -122,51 +97,49 @@ impl Tester {
     }
 }
 
-fn serialize(data: Message) -> Vec<u8> {
-    planus::Builder::new()
-        .finish(ChannelSocketMessage { data }, None)
-        .to_vec()
-}
-
-fn request(id: u32, body: Request) -> Message {
-    Message::ChannelRequest(Box::new(ChannelRequest {
-        id,
+fn message(body: OwnerMessageBody) -> OwnerMessage {
+    OwnerMessage {
         handler_id: String::new(),
         body,
-    }))
+    }
 }
 
-fn create_router(id: u32, router_id: &str) -> Message {
+fn request(id: u32, body: Request) -> OwnerMessage {
+    message(OwnerMessageBody::Request { id, body })
+}
+
+fn create_router(id: u32, router_id: &str) -> OwnerMessage {
     request(
         id,
-        Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
+        Request::WorkerCreateRouter(RouterIdRequest {
             router_id: router_id.to_owned(),
-        })),
+        }),
     )
 }
 
-fn close() -> Message {
-    Message::ChannelNotification(Box::new(ChannelNotification {
-        handler_id: String::new(),
-        body: Notification::WorkerClose(Box::default()),
-    }))
+fn close() -> OwnerMessage {
+    message(OwnerMessageBody::Notification(
+        OwnerNotification::WorkerClose,
+    ))
 }
 
-fn assert_running(message: &Message) {
-    assert!(
-        matches!(message, Message::ChannelNotification(notification)
-            if matches!(notification.body, Notification::WorkerRunning(_))
-                && notification.handler_id == std::process::id().to_string()),
-        "{message:?}"
+fn assert_running(message: &WorkerMessage) {
+    assert_eq!(
+        *message,
+        WorkerMessage::Notification {
+            handler_id: std::process::id().to_string(),
+            body: WorkerNotification::WorkerRunning,
+        }
     );
 }
 
-/// Id and body of a response that must not be an error.
-fn response(message: Message) -> (u32, Option<Response>) {
+/// Id and data of a response that must not be an error.
+fn response(message: WorkerMessage) -> (u32, ResponseData) {
     match message {
-        Message::ChannelRequestResponse(response) if response.error.is_none() => {
-            (response.id, response.body)
-        }
+        WorkerMessage::Response {
+            id,
+            result: Ok(data),
+        } => (id, data),
         message => panic!("unexpected message: {message:?}"),
     }
 }
@@ -179,7 +152,7 @@ fn worker_in_a_thread() {
     for (tester, id) in testers.iter().zip(["a", "b"]) {
         assert_running(&tester.receive());
         // Those given before it started are not missed.
-        assert_eq!(response(tester.receive()), (1, None));
+        assert_eq!(response(tester.receive()), (1, ResponseData::Empty));
 
         // Several messages at once.
         for request_id in 2..=100 {
@@ -189,14 +162,16 @@ fn worker_in_a_thread() {
         assert!(tester.wake());
 
         for request_id in 2..=100 {
-            assert_eq!(response(tester.receive()), (request_id, None));
+            assert_eq!(
+                response(tester.receive()),
+                (request_id, ResponseData::Empty)
+            );
         }
 
-        tester.give(request(101, Request::WorkerDump(Box::default())));
+        tester.give(request(101, Request::WorkerDump));
         assert!(tester.wake());
 
-        let Ok((101, ResponseData::WorkerDump(dump))) = tester.responses.recv_timeout(TIMEOUT)
-        else {
+        let (101, ResponseData::WorkerDump(dump)) = response(tester.receive()) else {
             panic!("not a dump");
         };
 
@@ -219,7 +194,7 @@ fn worker_in_a_thread() {
 
     running.give(create_router(200, "c"));
     assert!(running.wake());
-    assert_eq!(response(running.receive()), (200, None));
+    assert_eq!(response(running.receive()), (200, ResponseData::Empty));
     running.give(close());
     assert!(running.wake());
     assert_eq!(running.exit_code(), EXIT_OK);
@@ -301,7 +276,7 @@ fn exit_codes() {
             tester
                 .sent
                 .try_iter()
-                .any(|message| matches!(message, Message::ChannelNotification(_))),
+                .any(|message| matches!(message, WorkerMessage::Notification { .. })),
             expected == EXIT_OK
         );
     }
@@ -313,7 +288,7 @@ fn panics_abort_the_worker() {
     struct PanickingInput;
 
     impl WorkerInput for PanickingInput {
-        fn next(&mut self, _waker: &Waker) -> Option<&[u8]> {
+        fn next(&mut self, _waker: &Waker) -> Option<OwnerMessage> {
             panic!("on purpose");
         }
     }

@@ -15,25 +15,18 @@ import type { Transport } from './TransportTypes';
 import type {
 	WebRtcTransportOptions,
 	WebRtcTransport,
-	WebRtcTransportDump,
 } from './WebRtcTransportTypes';
 import { WebRtcTransportImpl } from './WebRtcTransport';
 import type {
 	PlainTransportOptions,
 	PlainTransport,
-	PlainTransportDump,
 } from './PlainTransportTypes';
 import { PlainTransportImpl } from './PlainTransport';
-import type {
-	PipeTransportOptions,
-	PipeTransport,
-	PipeTransportDump,
-} from './PipeTransportTypes';
+import type { PipeTransportOptions, PipeTransport } from './PipeTransportTypes';
 import { PipeTransportImpl } from './PipeTransport';
 import type {
 	DirectTransportOptions,
 	DirectTransport,
-	DirectTransportDump,
 } from './DirectTransportTypes';
 import { DirectTransportImpl } from './DirectTransport';
 import type { Producer } from './ProducerTypes';
@@ -56,26 +49,7 @@ import { NotFoundError } from './errors';
 import type { AppData } from './types';
 import * as utils from './utils';
 import * as ortc from './ortc';
-import * as fbsConversions from './fbsConversions';
-import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { ActiveSpeakerObserverOptionsT as FbsActiveSpeakerObserverOptionsT } from './fbs/rtc/active-speaker-observer-options';
-import { AudioLevelObserverOptionsT as FbsAudioLevelObserverOptionsT } from './fbs/rtc/audio-level-observer-options';
-import { DirectTransportOptionsT as FbsDirectTransportOptionsT } from './fbs/rtc/direct-transport-options';
-import { PipeTransportOptionsT as FbsPipeTransportOptionsT } from './fbs/rtc/pipe-transport-options';
-import { PlainTransportOptionsT as FbsPlainTransportOptionsT } from './fbs/rtc/plain-transport-options';
-import { RouterCreateActiveSpeakerObserverRequestT as FbsRouterCreateActiveSpeakerObserverRequestT } from './fbs/rtc/router-create-active-speaker-observer-request';
-import { RouterCreateAudioLevelObserverRequestT as FbsRouterCreateAudioLevelObserverRequestT } from './fbs/rtc/router-create-audio-level-observer-request';
-import { RouterCreateDirectTransportRequestT as FbsRouterCreateDirectTransportRequestT } from './fbs/rtc/router-create-direct-transport-request';
-import { RouterCreatePipeTransportRequestT as FbsRouterCreatePipeTransportRequestT } from './fbs/rtc/router-create-pipe-transport-request';
-import { RouterCreatePlainTransportRequestT as FbsRouterCreatePlainTransportRequestT } from './fbs/rtc/router-create-plain-transport-request';
-import { RouterCreateWebRtcTransportRequestT as FbsRouterCreateWebRtcTransportRequestT } from './fbs/rtc/router-create-web-rtc-transport-request';
-import { RouterDumpRequest as FbsRouterDumpRequest } from './fbs/rtc/router-dump-request';
-import { TransportOptionsT as FbsTransportOptionsT } from './fbs/rtc/transport-options';
-import { WebRtcTransportListen as FbsWebRtcTransportListen } from './fbs/rtc/web-rtc-transport-listen';
-import { WebRtcTransportListenIndividualT as FbsWebRtcTransportListenIndividualT } from './fbs/rtc/web-rtc-transport-listen-individual';
-import { WebRtcTransportListenServerT as FbsWebRtcTransportListenServerT } from './fbs/rtc/web-rtc-transport-listen-server';
-import { WebRtcTransportOptionsT as FbsWebRtcTransportOptionsT } from './fbs/rtc/web-rtc-transport-options';
-import { WorkerCloseRouterRequestT as FbsWorkerCloseRouterRequestT } from './fbs/worker-close-router-request';
+import * as protocolConversions from './protocolConversions';
 
 export type RouterInternal = {
 	routerId: string;
@@ -212,13 +186,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		this.#closed = true;
 
-		/* Build Request. */
-		const requestOffset = new FbsWorkerCloseRouterRequestT(
-			this.#internal.routerId
-		).pack(this.#channel.bufferBuilder);
-
 		this.#channel
-			.request(FbsChannelRequestBody.WorkerCloseRouter, requestOffset)
+			.request('worker.closeRouter', '', { routerId: this.#internal.routerId })
 			.catch(() => {});
 
 		// Close every Transport.
@@ -282,11 +251,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		logger.debug('dump()');
 
 		// Send the request and wait for the response.
-		return this.#channel.request<RouterDump>(
-			FbsChannelRequestBody.RouterDump,
-			FbsRouterDumpRequest.createRouterDumpRequest(this.#channel.bufferBuilder),
-			this.#internal.routerId
-		);
+		return this.#channel.request('router.dump', this.#internal.routerId);
 	}
 
 	async createWebRtcTransport<
@@ -371,71 +336,54 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const transportId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		let webRtcTransportListenServer:
-			FbsWebRtcTransportListenServerT | undefined;
-		let webRtcTransportListenIndividual:
-			FbsWebRtcTransportListenIndividualT | undefined;
-
-		if (webRtcServer) {
-			webRtcTransportListenServer = new FbsWebRtcTransportListenServerT(
-				webRtcServer.id
-			);
-		} else {
-			webRtcTransportListenIndividual = new FbsWebRtcTransportListenIndividualT(
-				listenInfos!.map(listenInfo =>
-					fbsConversions.transportListenInfoToFbs(listenInfo)
-				)
-			);
-		}
-
-		const baseTransportOptions = new FbsTransportOptionsT(
-			/* direct */ undefined,
-			enableBwe,
-			initialAvailableOutgoingBitrate !== undefined
-				? BigInt(initialAvailableOutgoingBitrate)
-				: undefined,
-			maxIncomingBitrate !== undefined ? BigInt(maxIncomingBitrate) : undefined,
-			maxOutgoingBitrate !== undefined ? BigInt(maxOutgoingBitrate) : undefined,
-			minOutgoingBitrate !== undefined ? BigInt(minOutgoingBitrate) : undefined,
-			enableL4s,
-			enableSctp,
-			maxSendMessageSize,
-			maxReceiveMessageSize,
-			sctpSendBufferSize,
-			sctpPerStreamSendQueueLimit,
-			sctpMaxReceiverWindowBufferSize,
-			sctpDefaultStreamBufferedAmountLowThreshold,
-			fbsConversions.sctpZeroChecksumToFbs(sctpZeroChecksum),
-			/* isDataChannel */ true
+		const webRtcTransportData = await this.#channel.request(
+			'router.createWebRtcTransport',
+			this.#internal.routerId,
+			{
+				transportId,
+				base: {
+					enableBwe: Boolean(enableBwe),
+					initialAvailableOutgoingBitrate,
+					maxIncomingBitrate,
+					maxOutgoingBitrate,
+					minOutgoingBitrate,
+					enableL4s: Boolean(enableL4s),
+					enableSctp: Boolean(enableSctp),
+					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
+					maxReceiveMessageSize: protocolConversions.toUint32(
+						maxReceiveMessageSize
+					),
+					sctpSendBufferSize: protocolConversions.toUint32(sctpSendBufferSize),
+					sctpPerStreamSendQueueLimit: protocolConversions.toUint32(
+						sctpPerStreamSendQueueLimit
+					),
+					sctpMaxReceiverWindowBufferSize: protocolConversions.toUint32(
+						sctpMaxReceiverWindowBufferSize
+					),
+					sctpDefaultStreamBufferedAmountLowThreshold:
+						protocolConversions.toUint32(
+							sctpDefaultStreamBufferedAmountLowThreshold
+						),
+					sctpZeroChecksum:
+						protocolConversions.checkSctpZeroChecksum(sctpZeroChecksum),
+					isDataChannel: true,
+				},
+				listen: webRtcServer
+					? { server: { webRtcServerId: webRtcServer.id } }
+					: {
+							individual: {
+								listenInfos: listenInfos!.map(
+									protocolConversions.listenInfoToJson
+								),
+							},
+						},
+				enableUdp: Boolean(enableUdp),
+				enableTcp: Boolean(enableTcp),
+				preferUdp: Boolean(preferUdp),
+				preferTcp: Boolean(preferTcp),
+				iceConsentTimeout: protocolConversions.toUint8(iceConsentTimeout),
+			}
 		);
-
-		const webRtcTransportOptions = new FbsWebRtcTransportOptionsT(
-			baseTransportOptions,
-			webRtcServer
-				? FbsWebRtcTransportListen.WebRtcTransportListenServer
-				: FbsWebRtcTransportListen.WebRtcTransportListenIndividual,
-			webRtcServer
-				? webRtcTransportListenServer
-				: webRtcTransportListenIndividual,
-			enableUdp,
-			enableTcp,
-			preferUdp,
-			preferTcp,
-			iceConsentTimeout
-		);
-
-		const requestOffset = new FbsRouterCreateWebRtcTransportRequestT(
-			transportId,
-			webRtcTransportOptions
-		).pack(this.#channel.bufferBuilder);
-
-		const webRtcTransportData =
-			await this.#channel.request<WebRtcTransportDump>(
-				FbsChannelRequestBody.RouterCreateWebRtcTransport,
-				requestOffset,
-				this.#internal.routerId
-			);
 
 		const transport: WebRtcTransport<WebRtcTransportAppData> =
 			new WebRtcTransportImpl({
@@ -546,48 +494,46 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const transportId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const baseTransportOptions = new FbsTransportOptionsT(
-			/* direct */ undefined,
-			enableBwe,
-			initialAvailableOutgoingBitrate !== undefined
-				? BigInt(initialAvailableOutgoingBitrate)
-				: undefined,
-			maxIncomingBitrate !== undefined ? BigInt(maxIncomingBitrate) : undefined,
-			maxOutgoingBitrate !== undefined ? BigInt(maxOutgoingBitrate) : undefined,
-			minOutgoingBitrate !== undefined ? BigInt(minOutgoingBitrate) : undefined,
-			enableL4s,
-			enableSctp,
-			maxSendMessageSize,
-			maxReceiveMessageSize,
-			sctpSendBufferSize,
-			sctpPerStreamSendQueueLimit,
-			sctpMaxReceiverWindowBufferSize,
-			sctpDefaultStreamBufferedAmountLowThreshold,
-			fbsConversions.sctpZeroChecksumToFbs(sctpZeroChecksum),
-			/* isDataChannel */ false
-		);
-
-		const plainTransportOptions = new FbsPlainTransportOptionsT(
-			baseTransportOptions,
-			fbsConversions.transportListenInfoToFbs(listenInfo),
-			rtcpListenInfo
-				? fbsConversions.transportListenInfoToFbs(rtcpListenInfo)
-				: undefined,
-			comedia,
-			enableSrtp,
-			fbsConversions.srtpCryptoSuiteToFbs(srtpCryptoSuite)
-		);
-
-		const requestOffset = new FbsRouterCreatePlainTransportRequestT(
-			transportId,
-			plainTransportOptions
-		).pack(this.#channel.bufferBuilder);
-
-		const plainTransportData = await this.#channel.request<PlainTransportDump>(
-			FbsChannelRequestBody.RouterCreatePlainTransport,
-			requestOffset,
-			this.#internal.routerId
+		const plainTransportData = await this.#channel.request(
+			'router.createPlainTransport',
+			this.#internal.routerId,
+			{
+				transportId,
+				base: {
+					enableBwe: Boolean(enableBwe),
+					initialAvailableOutgoingBitrate,
+					maxIncomingBitrate,
+					maxOutgoingBitrate,
+					minOutgoingBitrate,
+					enableL4s: Boolean(enableL4s),
+					enableSctp: Boolean(enableSctp),
+					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
+					maxReceiveMessageSize: protocolConversions.toUint32(
+						maxReceiveMessageSize
+					),
+					sctpSendBufferSize: protocolConversions.toUint32(sctpSendBufferSize),
+					sctpPerStreamSendQueueLimit: protocolConversions.toUint32(
+						sctpPerStreamSendQueueLimit
+					),
+					sctpMaxReceiverWindowBufferSize: protocolConversions.toUint32(
+						sctpMaxReceiverWindowBufferSize
+					),
+					sctpDefaultStreamBufferedAmountLowThreshold:
+						protocolConversions.toUint32(
+							sctpDefaultStreamBufferedAmountLowThreshold
+						),
+					sctpZeroChecksum:
+						protocolConversions.checkSctpZeroChecksum(sctpZeroChecksum),
+				},
+				listenInfo: protocolConversions.listenInfoToJson(listenInfo),
+				rtcpListenInfo: rtcpListenInfo
+					? protocolConversions.listenInfoToJson(rtcpListenInfo)
+					: undefined,
+				comedia: Boolean(comedia),
+				enableSrtp: Boolean(enableSrtp),
+				srtpCryptoSuite:
+					protocolConversions.checkSrtpCryptoSuite(srtpCryptoSuite),
+			}
 		);
 
 		const transport: PlainTransport<PlainTransportAppData> =
@@ -659,42 +605,36 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const transportId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const baseTransportOptions = new FbsTransportOptionsT(
-			/* direct */ undefined,
-			/* enableBwe */ false,
-			/* initialAvailableOutgoingBitrate */ undefined,
-			/* maxIncomingBitrate */ undefined,
-			/* maxOutgoingBitrate */ undefined,
-			/* minOutgoingBitrate */ undefined,
-			/* enableL4s */ undefined,
-			enableSctp,
-			maxSendMessageSize,
-			maxReceiveMessageSize,
-			sctpSendBufferSize,
-			sctpPerStreamSendQueueLimit,
-			sctpMaxReceiverWindowBufferSize,
-			sctpDefaultStreamBufferedAmountLowThreshold,
-			fbsConversions.sctpZeroChecksumToFbs(sctpZeroChecksum),
-			/* isDataChannel */ false
-		);
-
-		const pipeTransportOptions = new FbsPipeTransportOptionsT(
-			baseTransportOptions,
-			fbsConversions.transportListenInfoToFbs(listenInfo),
-			enableRtx,
-			enableSrtp
-		);
-
-		const requestOffset = new FbsRouterCreatePipeTransportRequestT(
-			transportId,
-			pipeTransportOptions
-		).pack(this.#channel.bufferBuilder);
-
-		const pipeTransportData = await this.#channel.request<PipeTransportDump>(
-			FbsChannelRequestBody.RouterCreatePipeTransport,
-			requestOffset,
-			this.#internal.routerId
+		const pipeTransportData = await this.#channel.request(
+			'router.createPipeTransport',
+			this.#internal.routerId,
+			{
+				transportId,
+				base: {
+					enableBwe: false,
+					enableSctp: Boolean(enableSctp),
+					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
+					maxReceiveMessageSize: protocolConversions.toUint32(
+						maxReceiveMessageSize
+					),
+					sctpSendBufferSize: protocolConversions.toUint32(sctpSendBufferSize),
+					sctpPerStreamSendQueueLimit: protocolConversions.toUint32(
+						sctpPerStreamSendQueueLimit
+					),
+					sctpMaxReceiverWindowBufferSize: protocolConversions.toUint32(
+						sctpMaxReceiverWindowBufferSize
+					),
+					sctpDefaultStreamBufferedAmountLowThreshold:
+						protocolConversions.toUint32(
+							sctpDefaultStreamBufferedAmountLowThreshold
+						),
+					sctpZeroChecksum:
+						protocolConversions.checkSctpZeroChecksum(sctpZeroChecksum),
+				},
+				listenInfo: protocolConversions.listenInfoToJson(listenInfo),
+				enableRtx: Boolean(enableRtx),
+				enableSrtp: Boolean(enableSrtp),
+			}
 		);
 
 		const transport: PipeTransport<PipeTransportAppData> =
@@ -757,41 +697,20 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const transportId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const baseTransportOptions = new FbsTransportOptionsT(
-			/* direct */ true,
-			/* enableBwe */ false,
-			/* initialAvailableOutgoingBitrate */ undefined,
-			/* maxIncomingBitrate */ undefined,
-			/* maxOutgoingBitrate */ undefined,
-			/* minOutgoingBitrate */ undefined,
-			/* enableL4s */ undefined,
-			/* enableSctp */ undefined,
-			maxSendMessageSize,
-			maxReceiveMessageSize,
-			/* sctpSendBufferSize */ undefined,
-			/* sctpPerStreamSendQueueLimit */ undefined,
-			/* sctpMaxReceiverWindowBufferSize */ undefined,
-			/* sctpDefaultStreamBufferedAmountLowThreshold */ undefined,
-			/* sctpZeroChecksum */ undefined,
-			/* isDataChannel */ undefined
+		const directTransportData = await this.#channel.request(
+			'router.createDirectTransport',
+			this.#internal.routerId,
+			{
+				transportId,
+				base: {
+					enableBwe: false,
+					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
+					maxReceiveMessageSize: protocolConversions.toUint32(
+						maxReceiveMessageSize
+					),
+				},
+			}
 		);
-
-		const directTransportOptions = new FbsDirectTransportOptionsT(
-			baseTransportOptions
-		);
-
-		const requestOffset = new FbsRouterCreateDirectTransportRequestT(
-			transportId,
-			directTransportOptions
-		).pack(this.#channel.bufferBuilder);
-
-		const directTransportData =
-			await this.#channel.request<DirectTransportDump>(
-				FbsChannelRequestBody.RouterCreateDirectTransport,
-				requestOffset,
-				this.#internal.routerId
-			);
 
 		const transport: DirectTransport<DirectTransportAppData> =
 			new DirectTransportImpl({
@@ -1123,20 +1042,10 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const rtpObserverId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const activeRtpObserverOptions = new FbsActiveSpeakerObserverOptionsT(
-			interval
-		);
-
-		const requestOffset = new FbsRouterCreateActiveSpeakerObserverRequestT(
-			rtpObserverId,
-			activeRtpObserverOptions
-		).pack(this.#channel.bufferBuilder);
-
 		await this.#channel.request(
-			FbsChannelRequestBody.RouterCreateActiveSpeakerObserver,
-			requestOffset,
-			this.#internal.routerId
+			'router.createActiveSpeakerObserver',
+			this.#internal.routerId,
+			{ rtpObserverId, interval: protocolConversions.toUint16(interval) }
 		);
 
 		const activeSpeakerObserver: ActiveSpeakerObserver<ActiveSpeakerObserverAppData> =
@@ -1192,22 +1101,15 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const rtpObserverId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const audioLevelObserverOptions = new FbsAudioLevelObserverOptionsT(
-			maxEntries,
-			threshold,
-			interval
-		);
-
-		const requestOffset = new FbsRouterCreateAudioLevelObserverRequestT(
-			rtpObserverId,
-			audioLevelObserverOptions
-		).pack(this.#channel.bufferBuilder);
-
 		await this.#channel.request(
-			FbsChannelRequestBody.RouterCreateAudioLevelObserver,
-			requestOffset,
-			this.#internal.routerId
+			'router.createAudioLevelObserver',
+			this.#internal.routerId,
+			{
+				rtpObserverId,
+				maxEntries: protocolConversions.toUint16(maxEntries),
+				threshold: protocolConversions.toInt8(threshold),
+				interval: protocolConversions.toUint16(interval),
+			}
 		);
 
 		const audioLevelObserver: AudioLevelObserver<AudioLevelObserverAppData> =
