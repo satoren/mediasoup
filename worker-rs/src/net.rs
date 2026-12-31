@@ -6,6 +6,7 @@ use crate::logger::ms_warn_tag;
 use crate::rtc::consts::TCP_FRAMING_SIZE;
 use crate::rtc::port_manager::Protocol;
 use crate::timers::Timers;
+use buffer_pool::BufferPool;
 use datagrams::Receiver;
 use mio::event::{Event, Source};
 use mio::net::{TcpListener, TcpStream, UdpSocket};
@@ -19,6 +20,7 @@ use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
 
+mod buffer_pool;
 mod datagrams;
 
 const MS_CLASS: &str = "Net";
@@ -131,6 +133,8 @@ pub(crate) struct Net<O> {
     deadlines: RefCell<Timers<SocketId>>,
     read_buffer: RefCell<Vec<u8>>,
     receiver: RefCell<Receiver>,
+    /// Memory of what is in the queues of the UDP sockets.
+    buffer_pool: RefCell<BufferPool>,
     /// Sockets with packets that wait for [`Net::flush()`].
     unsent: RefCell<Vec<SocketId>>,
     num_unsent_packets: Cell<usize>,
@@ -146,6 +150,8 @@ impl<O: Copy> Net<O> {
             deadlines: RefCell::default(),
             read_buffer: RefCell::new(vec![0; READ_BUFFER_LEN]),
             receiver: RefCell::new(Receiver::new()),
+            // Not more than those are usually needed.
+            buffer_pool: RefCell::new(BufferPool::new(MAX_UNSENT_PACKETS)),
             unsent: RefCell::default(),
             num_unsent_packets: Cell::new(0),
         }
@@ -219,7 +225,7 @@ impl<O: Copy> Net<O> {
 
         match &entry.kind {
             Kind::Udp(udp) => {
-                udp.flush();
+                udp.flush(&mut self.buffer_pool.borrow_mut());
             }
             Kind::TcpServer(_) => {
                 let connections: Vec<_> = self
@@ -286,7 +292,7 @@ impl<O: Copy> Net<O> {
                     }
                 }
 
-                udp.enqueue(remote_address, data)
+                udp.enqueue(remote_address, data, &mut self.buffer_pool.borrow_mut())
             }
             Kind::TcpConnection(connection) => connection.enqueue(data),
             Kind::TcpServer(_) => false,
@@ -382,7 +388,7 @@ impl<O: Copy> Net<O> {
     fn flush_entry(&self, id: SocketId, entry: &Entry<O>) {
         match &entry.kind {
             Kind::Udp(udp) => {
-                let blocked = !udp.flush();
+                let blocked = !udp.flush(&mut self.buffer_pool.borrow_mut());
 
                 if blocked != entry.blocked.get() {
                     let interest = if blocked {
@@ -660,7 +666,7 @@ impl Udp {
         }
     }
 
-    fn enqueue(&self, remote_address: SocketAddr, data: &[u8]) -> bool {
+    fn enqueue(&self, remote_address: SocketAddr, data: &[u8], pool: &mut BufferPool) -> bool {
         if self.queued_len.get() + data.len() > MAX_QUEUED_LEN {
             return false;
         }
@@ -668,13 +674,13 @@ impl Udp {
         self.queued_len.set(self.queued_len.get() + data.len());
         self.queue
             .borrow_mut()
-            .push_back((remote_address, data.to_vec()));
+            .push_back((remote_address, pool.copy(data)));
 
         true
     }
 
     /// Returns whether there is nothing else to send, same as the one below.
-    fn flush(&self) -> bool {
+    fn flush(&self, pool: &mut BufferPool) -> bool {
         let mut queue = self.queue.borrow_mut();
 
         while !queue.is_empty() {
@@ -693,6 +699,7 @@ impl Udp {
 
             for (_, data) in queue.drain(..sent) {
                 self.queued_len.set(self.queued_len.get() - data.len());
+                pool.recycle(data);
             }
         }
 
