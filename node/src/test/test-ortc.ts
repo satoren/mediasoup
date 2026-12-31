@@ -745,7 +745,7 @@ test('codecs, RTCP feedback fields and RTP header extensions unknown to mediasou
 				clockRate: 0,
 				channels: 1,
 			},
-			// @ts-expect-error --- The payload type is not told.
+			// The payload type is not told.
 			{
 				kind: 'video',
 				mimeType: 'video/vp8',
@@ -802,7 +802,7 @@ test('getProducerRtpParametersMapping() with empty codec parameters succeeds', (
 		]);
 		const getMapping = (
 			value: unknown
-		): mediasoup.types.RtpCodecsEncodingsMapping => {
+		): ReturnType<typeof ortc.getProducerRtpParametersMapping> => {
 			const rtpParameters: mediasoup.types.RtpParameters = {
 				codecs: [
 					{
