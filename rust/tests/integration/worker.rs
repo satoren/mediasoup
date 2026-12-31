@@ -1,7 +1,10 @@
 use futures_lite::future;
 use mediasoup::prelude::*;
 use parking_lot::Mutex;
+use std::collections::HashSet;
 use std::env;
+use std::net::{IpAddr, Ipv4Addr};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 fn init() {
@@ -69,6 +72,141 @@ fn create_worker_succeeds() {
 }
 
 #[test]
+fn create_worker_with_num_threads_succeeds() {
+    init();
+
+    future::block_on(async move {
+        let worker = WorkerManager::new()
+            .create_worker({
+                let mut settings = WorkerSettings::default();
+
+                settings.num_threads = NonZeroUsize::new(3).unwrap();
+
+                settings
+            })
+            .await
+            .expect("Failed to create worker");
+        let webrtc_server = worker
+            .create_webrtc_server(WebRtcServerOptions::new(WebRtcServerListenInfos::new(
+                TransportListenInfo {
+                    protocol: TransportProtocol::Udp,
+                    ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    announced_address: None,
+                    expose_internal_ip: None,
+                    port: None,
+                    port_range: None,
+                    flags: None,
+                    send_buffer_size: None,
+                    recv_buffer_size: None,
+                    tcp_validation_timeout_ms: None,
+                },
+            )))
+            .await
+            .expect("Failed to create WebRTC server");
+
+        // Each thread has its own port.
+        let ports = webrtc_server
+            .dump()
+            .await
+            .expect("Failed to dump WebRTC server")
+            .udp_sockets
+            .iter()
+            .map(|socket| socket.port)
+            .collect::<HashSet<_>>();
+
+        assert_eq!(ports.len(), 3);
+
+        let mut transports = vec![];
+
+        for _ in 0..3 {
+            let router = worker
+                .create_router(RouterOptions::default())
+                .await
+                .expect("Failed to create router");
+            let transport = router
+                .create_webrtc_transport(WebRtcTransportOptions::new_with_server(
+                    webrtc_server.id(),
+                ))
+                .await
+                .expect("Failed to create WebRTC transport");
+
+            assert!(ports.contains(&transport.ice_candidates()[0].port));
+            transports.push(transport);
+        }
+
+        let dump = worker.dump().await.expect("Failed to dump worker");
+
+        assert_eq!(dump.router_ids.len(), 3);
+        assert_eq!(dump.webrtc_server_ids, vec![webrtc_server.id()]);
+
+        // Enough transports to need several threads.
+        let router = worker
+            .create_router(RouterOptions::default())
+            .await
+            .expect("Failed to create router");
+        let mut direct_transports = vec![];
+
+        for _ in 0..60 {
+            direct_transports.push(
+                router
+                    .create_direct_transport(DirectTransportOptions::default())
+                    .await
+                    .expect("Failed to create Direct transport"),
+            );
+        }
+
+        let data_producer = direct_transports[0]
+            .produce_data(DataProducerOptions::new_direct())
+            .await
+            .expect("Failed to produce data");
+        let mut data_consumers = vec![];
+        let mut messages = vec![];
+
+        for direct_transport in &direct_transports {
+            let data_consumer = direct_transport
+                .consume_data(DataConsumerOptions::new_direct(data_producer.id(), None))
+                .await
+                .expect("Failed to consume data");
+            let (message_tx, message_rx) = async_oneshot::oneshot::<Vec<u8>>();
+            let handler = data_consumer.on_message({
+                let message_tx = Mutex::new(Some(message_tx));
+
+                move |message, _ppid| {
+                    if let Some(mut message_tx) = message_tx.lock().take() {
+                        let _ = message_tx.send(message.to_vec());
+                    }
+                }
+            });
+
+            data_consumers.push((data_consumer, handler));
+            messages.push(message_rx);
+        }
+
+        let DataProducer::Direct(direct_data_producer) = &data_producer else {
+            panic!("Expected direct data producer");
+        };
+
+        direct_data_producer
+            .send("hello", None, None, None, None)
+            .expect("Failed to send message");
+
+        for message in messages {
+            assert_eq!(message.await.expect("Failed to receive message"), b"hello");
+        }
+
+        let dump = router.dump().await.expect("Failed to dump router");
+
+        // Nothing else than what was created.
+        assert_eq!(dump.transport_ids.len(), 60);
+        assert_eq!(dump.map_data_producer_id_data_consumer_ids.len(), 1);
+        assert_eq!(
+            dump.map_data_producer_id_data_consumer_ids[&data_producer.id()].len(),
+            60
+        );
+    });
+}
+
+#[test]
 fn create_worker_with_wrong_settings_fails() {
     init();
 
@@ -97,6 +235,18 @@ fn create_worker_with_wrong_settings_fails() {
                     certificate: "tests/integration/data/dtls-cert.pem".into(),
                     private_key: "/notfound/priv.pem".into(),
                 });
+
+                settings
+            })
+            .await
+            .is_err());
+
+        // Zero is not possible.
+        assert!(worker_manager
+            .create_worker({
+                let mut settings = WorkerSettings::default();
+
+                settings.num_threads = NonZeroUsize::MAX;
 
                 settings
             })

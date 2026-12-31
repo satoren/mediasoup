@@ -16,8 +16,8 @@ use crate::rtc::rtcp;
 use crate::rtc::rtp::codecs::{CodecKind, PayloadDescriptorHandlers};
 use crate::rtc::rtp::packet::{Extension, Packet, VideoOrientation};
 use crate::rtc::rtp::parameters::{
-    ExtensionMapping, MediaKind, RtpCodecParameters, RtpHeaderExtensionUriType, RtpParameters,
-    RtpParametersType,
+    ExtensionMapping, MediaKind, MimeSubtype, RtpCodecParameters, RtpEncodingParameters,
+    RtpHeaderExtensionParameters, RtpHeaderExtensionUriType, RtpParameters, RtpParametersType,
 };
 use crate::rtc::rtp::red;
 use crate::rtc::rtp::rtp_stream::RtpStreamParams;
@@ -104,6 +104,8 @@ pub(crate) struct Producer {
     rtx_ssrcs: HashMap<u32, usize>,
     /// By encoding, being 0 for those without stream.
     scores: Vec<u8>,
+    /// Whether it is a copy of one in other thread, which tells the scores.
+    has_remote_scores: bool,
     key_frame_request_manager: Option<KeyFrameRequestManager>,
     enable_mediasoup_packet_id: bool,
     /// Sender SSRC of the RTCP packets of its Transport.
@@ -239,6 +241,7 @@ impl Producer {
             ssrcs: HashMap::new(),
             rtx_ssrcs: HashMap::new(),
             scores: vec![0; num_encodings],
+            has_remote_scores: false,
             key_frame_request_manager,
             enable_mediasoup_packet_id: data.enable_mediasoup_packet_id_header_extension()?,
             rtcp_ssrc,
@@ -286,6 +289,138 @@ impl Producer {
     /// By encoding.
     pub(crate) fn scores(&self) -> &[u8] {
         &self.scores
+    }
+
+    /// From now on the scores are just the given ones, by encoding.
+    pub(crate) fn set_remote_scores(&mut self, scores: Vec<u8>, now_us: i64) {
+        self.has_remote_scores = true;
+        self.scores = scores;
+        self.scores.resize(self.streams.streams.len(), 0);
+
+        for (stream, score) in self.streams.streams.iter_mut().zip(&self.scores) {
+            if let Some(stream) = stream {
+                stream.set_remote_score(*score);
+            }
+        }
+
+        self.process_events(now_us);
+    }
+
+    /// Codecs of the packets given to Consumers. There is no RTX nor NACK since nothing is lost between
+    /// threads.
+    fn mapped_rtp_parameters(&self) -> RtpParameters {
+        use mapped_extension_id::*;
+        use RtpHeaderExtensionUriType as Uri;
+
+        /// The rest are written by Transports.
+        const EXTENSIONS: [(Uri, u8); 6] = [
+            (Uri::SsrcAudioLevel, SSRC_AUDIO_LEVEL),
+            (Uri::DependencyDescriptor, DEPENDENCY_DESCRIPTOR),
+            (Uri::VideoOrientation, VIDEO_ORIENTATION),
+            (Uri::AbsCaptureTime, ABS_CAPTURE_TIME),
+            (Uri::PlayoutDelay, PLAYOUT_DELAY),
+            (Uri::MediasoupPacketId, MEDIASOUP_PACKET_ID),
+        ];
+
+        let map = |payload_type| self.codecs_mapping.get(&payload_type).copied();
+
+        RtpParameters {
+            mid: String::new(),
+            codecs: self
+                .rtp_parameters
+                .codecs
+                .iter()
+                .filter(|codec| codec.mime_type.subtype != MimeSubtype::Rtx)
+                .filter_map(|codec| {
+                    let mut codec = codec.clone();
+
+                    codec.payload_type = map(codec.payload_type)?;
+                    codec.rtcp_feedback.retain(|feedback| {
+                        matches!(
+                            (feedback.type_.as_str(), feedback.parameter.as_deref()),
+                            ("nack", Some("pli")) | ("ccm", Some("fir"))
+                        )
+                    });
+
+                    Some(codec)
+                })
+                .collect(),
+            encodings: self
+                .rtp_parameters
+                .encodings
+                .iter()
+                .zip(self.mapped_ssrcs())
+                .map(|(encoding, mapped_ssrc)| RtpEncodingParameters {
+                    ssrc: Some(mapped_ssrc),
+                    rid: String::new(),
+                    codec_payload_type: map(encoding.codec_payload_type)
+                        .unwrap_or(encoding.codec_payload_type),
+                    rtx_ssrc: None,
+                    ..encoding.clone()
+                })
+                .collect(),
+            header_extensions: EXTENSIONS
+                .into_iter()
+                .filter(|(uri, _)| {
+                    self.extension_mapping.id(*uri) != 0
+                        || (*uri == Uri::MediasoupPacketId && self.enable_mediasoup_packet_id)
+                })
+                .map(|(uri, id)| RtpHeaderExtensionParameters::new(uri, id))
+                .collect(),
+            rtcp: self.rtp_parameters.rtcp.clone(),
+            msid: String::new(),
+        }
+    }
+
+    /// Request that creates a Consumer whose packets are the ones that its copy in other thread must
+    /// receive.
+    pub(crate) fn consume_request_for_copy(
+        &self,
+        consumer_id: &str,
+    ) -> fbs::TransportConsumeRequest {
+        let rtp_parameters = self.mapped_rtp_parameters().to_fbs();
+
+        fbs::TransportConsumeRequest {
+            consumer_id: consumer_id.to_owned(),
+            producer_id: self.id().to_owned(),
+            kind: self.kind,
+            type_: RtpParametersType::Pipe,
+            consumable_rtp_encodings: rtp_parameters.encodings.clone(),
+            rtp_parameters: Box::new(rtp_parameters),
+            ..Default::default()
+        }
+    }
+
+    /// Request that creates a copy of it in other thread. It takes the packets of the Consumer created
+    /// with [`Self::consume_request_for_copy()`], whose payload types and SSRCs are already mapped.
+    pub(crate) fn copy_request(&self) -> fbs::TransportProduceRequest {
+        let rtp_parameters = self.mapped_rtp_parameters();
+
+        fbs::TransportProduceRequest {
+            producer_id: self.id().to_owned(),
+            kind: self.kind,
+            rtp_mapping: Box::new(fbs::ProducerRtpMapping {
+                codecs: rtp_parameters
+                    .codecs
+                    .iter()
+                    .map(|codec| fbs::ProducerRtpCodecMapping {
+                        payload_type: codec.payload_type,
+                        mapped_payload_type: codec.payload_type,
+                    })
+                    .collect(),
+                encodings: self
+                    .mapped_ssrcs()
+                    .map(|mapped_ssrc| fbs::ProducerRtpEncodingMapping {
+                        rid: None,
+                        ssrc: Some(mapped_ssrc),
+                        mapped_ssrc,
+                    })
+                    .collect(),
+            }),
+            rtp_parameters: Box::new(rtp_parameters.to_fbs()),
+            paused: self.paused,
+            ..Default::default()
+        }
     }
 
     fn active_streams(&self) -> impl Iterator<Item = &RtpStreamRecv> {
@@ -971,7 +1106,12 @@ impl Producer {
             stream.pause();
         }
 
-        self.scores[index] = stream.score();
+        if self.has_remote_scores {
+            stream.set_remote_score(self.scores[index]);
+        } else {
+            self.scores[index] = stream.score();
+        }
+
         self.streams.streams[index] = Some(stream);
         self.ssrcs.insert(ssrc, index);
         self.notify_score();
@@ -1268,7 +1408,7 @@ impl Producer {
     }
 
     fn notify(&self, body: ChannelNotificationBody) {
-        self.shared.channel.notify(self.id().to_owned(), body);
+        self.registration.notify(body);
     }
 }
 

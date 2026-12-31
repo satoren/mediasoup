@@ -59,6 +59,26 @@ impl ListenInfo {
     pub(crate) fn protocol(&self) -> Protocol {
         self.protocol
     }
+
+    /// Each thread needs its own port. If a single one is given, they use it and the next ones.
+    pub(crate) fn set_thread(&mut self, thread: usize) -> Result<()> {
+        let has_range = self.port_range.0 != 0 && self.port_range.1 != 0;
+
+        if self.port != 0 && !has_range {
+            self.port = u16::try_from(thread)
+                .ok()
+                .and_then(|thread| self.port.checked_add(thread))
+                .ok_or_else(|| {
+                    ms_new_type_error!(
+                        "ListenInfo",
+                        "no port for all threads [port:{}, thread:{thread}]",
+                        self.port
+                    )
+                })?;
+        }
+
+        Ok(())
+    }
 }
 
 /// UDP socket or TCP server, which is closed when dropped.

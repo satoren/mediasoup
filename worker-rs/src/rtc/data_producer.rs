@@ -13,6 +13,8 @@ const MS_CLASS: &str = "RTC::DataProducer";
 pub(crate) struct DataProducer {
     pub(crate) transport: TransportKey,
     pub(crate) consumers: Vec<DataConsumerKey>,
+    /// Transports of the links with the threads that have a copy of it.
+    pub(crate) links: Vec<TransportKey>,
     /// `None` if its type is direct.
     pub(crate) stream_parameters: Option<SctpStreamParameters>,
     pub(crate) paused: bool,
@@ -45,6 +47,7 @@ impl DataProducer {
         Ok(Self {
             transport,
             consumers: Vec::new(),
+            links: Vec::new(),
             stream_parameters,
             paused: data.paused()?,
             registration,
@@ -58,6 +61,18 @@ impl DataProducer {
 
     pub(crate) fn id(&self) -> &str {
         self.registration.id()
+    }
+
+    /// Request that creates a copy of it in other thread.
+    pub(crate) fn copy_request(&self) -> fbs::TransportProduceDataRequest {
+        fbs::TransportProduceDataRequest {
+            data_producer_id: self.id().to_owned(),
+            type_: Type::Direct,
+            sctp_stream_parameters: None,
+            label: Some(self.label.clone()),
+            protocol: Some(self.protocol.clone()),
+            paused: self.paused,
+        }
     }
 
     pub(crate) fn dump(&self) -> fbs::DataProducerDump {

@@ -49,6 +49,8 @@ enum Sent {
 struct Tester {
     worker: Worker,
     poll: Poll,
+    /// The other threads, which are run by the same one in the tests.
+    others: Vec<(Worker, Poll)>,
     channel: StdUnixStream,
     /// Bytes read from the channel that are not a whole message yet.
     received: Vec<u8>,
@@ -61,14 +63,30 @@ impl Tester {
     /// It has a Router called 'router'.
     fn new() -> Self {
         // So that the whole suite can also be run with it.
-        Self::with_udp_gso(
-            std::env::var_os("MEDIASOUP_EXPERIMENTAL_UDP_GSO").is_some_and(|value| value == "1"),
-        )
+        let num_threads = std::env::var("MEDIASOUP_TEST_THREADS")
+            .map_or(1, |num_threads| num_threads.parse().unwrap());
+
+        Self::with_options(is_udp_gso_enabled(), num_threads, num_threads > 1)
     }
 
     fn with_udp_gso(udp_gso: bool) -> Self {
+        Self::with_options(udp_gso, 1, false)
+    }
+
+    /// Each Transport is handled by the thread that follows the one of the previous Transport, being
+    /// the first one the main thread.
+    fn with_threads(num_threads: usize) -> Self {
+        Self::with_options(is_udp_gso_enabled(), num_threads, num_threads > 1)
+    }
+
+    /// `linked` tells whether threads can be told something, even if there is just one.
+    fn with_options(udp_gso: bool, num_threads: usize, linked: bool) -> Self {
         let (ours, theirs) = StdUnixStream::pair().unwrap();
-        let poll = Poll::new().unwrap();
+        let mut polls: VecDeque<_> = (0..num_threads).map(|_| Poll::new().unwrap()).collect();
+        let threads = Threads::new(
+            &create_wakers(&polls).unwrap(),
+            Placement::RoundRobin(AtomicUsize::new(0)),
+        );
 
         ours.set_nonblocking(true).unwrap();
         theirs.set_nonblocking(true).unwrap();
@@ -80,19 +98,36 @@ impl Tester {
         settings::set_configuration(&[]).unwrap();
         settings::enable_all_logs();
 
-        let mut shared = Shared::new(
-            channel,
-            poll.registry().try_clone().unwrap(),
-            DtlsContext::generate().unwrap(),
-        );
+        let create_worker = |poll: &Poll, channel, index| {
+            let mut shared = Shared::new(
+                channel,
+                poll.registry().try_clone().unwrap(),
+                DtlsContext::generate().unwrap(),
+                if linked {
+                    ThreadLinks::new(Arc::clone(&threads), index)
+                } else {
+                    ThreadLinks::default()
+                },
+            );
 
-        if udp_gso {
-            shared.net.enable_udp_gso();
-        }
+            if udp_gso {
+                shared.net.enable_udp_gso();
+            }
 
+            Worker::new(Rc::new(shared))
+        };
+        let poll = polls.pop_front().unwrap();
         let mut this = Self {
-            worker: Worker::new(Rc::new(shared)),
+            worker: create_worker(&poll, channel, MAIN_THREAD),
             poll,
+            others: (MAIN_THREAD + 1..)
+                .zip(polls)
+                .map(|(index, poll)| {
+                    let channel = ChannelSocket::from_main_thread(Arc::clone(&threads));
+
+                    (create_worker(&poll, Rc::new(channel), index), poll)
+                })
+                .collect(),
             channel: ours,
             received: Vec::new(),
             sent: Vec::new(),
@@ -184,7 +219,25 @@ impl Tester {
             .finish(ChannelSocketMessage { data }, None)
             .to_vec();
 
-        self.worker.handle_message(&message);
+        self.worker.dispatch_message(&message);
+        self.read_channel();
+    }
+
+    /// Makes all threads handle what the others told them, without waiting for anything else.
+    fn settle_threads(&mut self) {
+        if self.others.is_empty() {
+            return;
+        }
+
+        // Enough for what goes through all threads and comes back.
+        for _ in 0..self.others.len() + 3 {
+            for (worker, _) in &mut self.others {
+                worker.handle_thread_messages();
+            }
+
+            self.worker.handle_thread_messages();
+        }
+
         self.read_channel();
     }
 
@@ -198,6 +251,7 @@ impl Tester {
                 body,
             },
         )));
+        self.settle_threads();
 
         self.last_reply.take().expect("no reply")
     }
@@ -213,6 +267,7 @@ impl Tester {
                 body,
             },
         )));
+        self.settle_threads();
     }
 
     /// Everything sent since the last call.
@@ -245,8 +300,16 @@ impl Tester {
             self.worker.handle_net_event(event);
         }
 
-        self.worker.handle_links();
+        for (worker, poll) in &mut self.others {
+            poll.poll(&mut events, Some(Duration::ZERO)).unwrap();
+            worker.handle_timeout();
 
+            for event in &events {
+                worker.handle_net_event(event);
+            }
+        }
+
+        self.settle_threads();
         self.read_channel();
     }
 
@@ -322,6 +385,10 @@ impl Tester {
             })),
         );
     }
+}
+
+fn is_udp_gso_enabled() -> bool {
+    std::env::var_os("MEDIASOUP_EXPERIMENTAL_UDP_GSO").is_some_and(|value| value == "1")
 }
 
 fn listen_info(protocol: Protocol) -> ListenInfo {

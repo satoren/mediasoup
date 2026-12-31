@@ -1,7 +1,7 @@
 //! RTP and RTCP: what goes through Producers, Consumers and RtpObservers.
 
 use super::{unknown_method, Router, Work};
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::channel::{ChannelRequest, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};
 use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
@@ -18,6 +18,7 @@ use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
 use crate::rtc::rtp::rtp_stream_send::Loss;
 use crate::rtc::stats::stats_response;
 use crate::rtc::transport::{entity_not_found, SendOutcome};
+use crate::threads::LinkMessage;
 use crate::utils::time::Ntp;
 use std::rc::Rc;
 
@@ -70,14 +71,11 @@ impl Router {
             ));
         }
 
+        let register = self.registrar(transport_key);
         let transport = &mut self.transports[transport_key];
-        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
+        let shared = Rc::clone(&self.shared);
         let key = self.producers.try_insert_with_key(|key| {
-            let registration = Registration::new(
-                &shared,
-                id,
-                HandlerId::RouterEntity(router_key, RouterEntity::Producer(key)),
-            )?;
+            let registration = register(id, RouterEntity::Producer(key))?;
             let producer = Producer::new(
                 &shared,
                 registration,
@@ -134,6 +132,11 @@ impl Router {
             if let Some(consumer) = self.consumers.remove(*consumer_key) {
                 consumer.producer_closed();
                 self.detach_consumer(*consumer_key, &consumer);
+
+                if self.is_link(consumer.transport) {
+                    self.pending_work
+                        .push_back(Work::CloseLink(consumer.transport));
+                }
             }
         }
 
@@ -141,9 +144,7 @@ impl Router {
             let observer = &mut self.rtp_observers[*observer_key];
 
             if let Some(body) = observer.inner.remove_producer(key, now_us) {
-                self.shared
-                    .channel
-                    .notify(observer.registration.id().to_owned(), body);
+                observer.registration.notify(body);
             }
         }
 
@@ -180,7 +181,10 @@ impl Router {
         let id = body.consumer_id()?;
         let producer_id = body.producer_id()?;
 
-        if self.consumers.values().any(|consumer| consumer.id() == id) {
+        // NOTE: Those of links are internal, so all of them have the same id.
+        if !self.is_link(transport_key)
+            && self.consumers.values().any(|consumer| consumer.id() == id)
+        {
             return Err(ms_new_error!(
                 "CheckNoConsumer",
                 "a Consumer with same consumerId already exists [method:{method}]"
@@ -197,14 +201,11 @@ impl Router {
                     "Producer not found [producerId:{producer_id}]"
                 )
             })?;
+        let register = self.registrar(transport_key);
         let transport = &mut self.transports[transport_key];
-        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
+        let shared = Rc::clone(&self.shared);
         let key = self.consumers.try_insert_with_key(|key| {
-            let registration = Registration::new(
-                &shared,
-                id,
-                HandlerId::RouterEntity(router_key, RouterEntity::Consumer(key)),
-            )?;
+            let registration = register(id, RouterEntity::Consumer(key))?;
 
             Consumer::new(
                 &shared,
@@ -255,9 +256,11 @@ impl Router {
             return;
         };
 
-        self.producers[consumer.producer]
-            .consumers
-            .retain(|other| *other != key);
+        let producer = &mut self.producers[consumer.producer];
+
+        producer.consumers.retain(|other| *other != key);
+        self.pending_work
+            .push_back(Work::MayCloseCopy(producer.transport));
         self.detach_consumer(key, &consumer);
     }
 
@@ -338,19 +341,11 @@ impl Router {
                 request.accept_with(stats_response(producer.stats(now_us)));
             }
             ChannelRequestBodyRef::ProducerPause(_) => {
-                if producer.pause() {
-                    self.producer_paused_changed(key, true, now_us);
-                }
-
+                self.set_producer_paused(key, true, now_us);
                 request.accept();
             }
             ChannelRequestBodyRef::ProducerResume(_) => {
-                if producer.resume(now_us) {
-                    self.producer_paused_changed(key, false, now_us);
-                    self.producers[key].request_key_frames_after_resumed(now_us);
-                    self.flush_producer(key, now_us);
-                }
-
+                self.set_producer_paused(key, false, now_us);
                 request.accept();
             }
             ChannelRequestBodyRef::ProducerEnableTraceEvent(body) => {
@@ -363,7 +358,22 @@ impl Router {
         Ok(())
     }
 
+    pub(super) fn set_producer_paused(&mut self, key: ProducerKey, paused: bool, now_us: i64) {
+        let producer = &mut self.producers[key];
+
+        if paused {
+            if producer.pause() {
+                self.producer_paused_changed(key, true, now_us);
+            }
+        } else if producer.resume(now_us) {
+            self.producer_paused_changed(key, false, now_us);
+            self.producers[key].request_key_frames_after_resumed(now_us);
+            self.flush_producer(key, now_us);
+        }
+    }
+
     fn producer_paused_changed(&mut self, key: ProducerKey, paused: bool, now_us: i64) {
+        self.tell_copies(key, || LinkMessage::Paused(paused));
         self.with_consumers_of(key, now_us, |consumer, producer| {
             consumer.set_producer_paused(producer, paused, now_us);
         });
@@ -479,6 +489,7 @@ impl Router {
         while let Some(event) = self.producers[key].poll_event() {
             match event {
                 ProducerEvent::NewRtpStream { mapped_ssrc } => {
+                    self.tell_scores_to_copies(key);
                     self.with_consumers_of(key, now_us, |consumer, producer| {
                         consumer.producer_new_rtp_stream(producer, mapped_ssrc, now_us);
                     });
@@ -488,6 +499,7 @@ impl Router {
                     score,
                     previous_score,
                 } => {
+                    self.tell_scores_to_copies(key);
                     self.with_consumers_of(key, now_us, |consumer, producer| {
                         consumer.producer_rtp_stream_score(
                             producer,

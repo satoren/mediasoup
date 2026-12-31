@@ -144,6 +144,7 @@ impl Inner {
             log_level,
             log_tags,
             dtls_files,
+            num_threads,
             thread_initializer,
             app_data,
             ..
@@ -176,6 +177,8 @@ impl Inner {
                     .expect("Paths are only expected to be utf8")
             ));
         }
+
+        spawn_args.push(format!("--numThreads={num_threads}"));
 
         let id = WorkerId::new();
         debug!(

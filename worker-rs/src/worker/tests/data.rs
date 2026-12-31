@@ -281,7 +281,8 @@ fn pause_and_close() {
         DataConsumerDataProducerResume as Resume,
     };
 
-    let mut tester = Tester::new();
+    // NOTE: With more threads the notifications may come after the reply.
+    let mut tester = Tester::with_threads(1);
 
     for id in ["t1", "t2"] {
         tester.ok("router", create_direct(id));

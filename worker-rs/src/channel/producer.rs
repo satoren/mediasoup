@@ -2,6 +2,7 @@ use super::{MESSAGE_MAX_LEN, SIZE_PREFIX_LEN};
 use crate::fbs::channel as fbs;
 use crate::ffi::{ChannelWriteCtx, ChannelWriteFn};
 use crate::logger::ms_error_std;
+use crate::threads::{Message, Threads, MAIN_THREAD};
 use mio::unix::SourceFd;
 use mio::{Interest, Registry, Token};
 use planus::Builder;
@@ -9,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsRawFd;
+use std::sync::Arc;
 
 const MS_CLASS: &str = "Channel::ChannelSocket";
 
@@ -25,6 +27,41 @@ enum Transport {
         write_fn: ChannelWriteFn,
         ctx: ChannelWriteCtx,
     },
+    /// The main thread writes the messages of the others.
+    MainThread {
+        threads: Arc<Threads>,
+        /// Given to it when flushed. If it were given at once, the owner of the Worker could react to a
+        /// message before the other threads know what was sent to them while handling it.
+        pending: Vec<Message>,
+    },
+}
+
+impl Transport {
+    fn write(&mut self, message: &[u8]) {
+        match self {
+            Self::Pipe { file, pending } => {
+                // Keep the order if there is something still pending.
+                let written = if pending.is_empty() {
+                    write_until_blocked(file, message)
+                } else {
+                    Ok(0)
+                };
+
+                match written {
+                    Ok(written) => pending.extend_from_slice(&message[written..]),
+                    // The other side is gone, which the reading side will notice.
+                    Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+                    Err(error) => ms_error_std!("Send", "write failed: {error}"),
+                }
+            }
+            Self::Callback { write_fn, ctx } => {
+                // SAFETY: The caller of `mediasoup_worker_run()` guarantees that both are valid
+                // until it returns, and `message` is valid during the call.
+                unsafe { write_fn(message.as_ptr(), message.len() as u32, *ctx) };
+            }
+            Self::MainThread { pending, .. } => pending.push(Message::Output(message.to_vec())),
+        }
+    }
 }
 
 struct Inner {
@@ -53,6 +90,14 @@ impl ChannelSocket {
         Self::new(Transport::Callback { write_fn, ctx })
     }
 
+    /// For any thread but the main one.
+    pub(crate) fn from_main_thread(threads: Arc<Threads>) -> Self {
+        Self::new(Transport::MainThread {
+            threads,
+            pending: Vec::new(),
+        })
+    }
+
     fn new(transport: Transport) -> Self {
         Self {
             inner: RefCell::new(Inner {
@@ -70,7 +115,7 @@ impl ChannelSocket {
             Transport::Pipe { file, .. } => {
                 registry.register(&mut SourceFd(&file.as_raw_fd()), token, Interest::WRITABLE)
             }
-            Transport::Callback { .. } => Ok(()),
+            Transport::Callback { .. } | Transport::MainThread { .. } => Ok(()),
         }
     }
 
@@ -110,40 +155,31 @@ impl ChannelSocket {
         buffer.clear();
         buffer.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         buffer.extend_from_slice(payload);
+        transport.write(buffer);
+    }
 
-        match transport {
-            Transport::Pipe { file, pending } => {
-                // Keep the order if there is something still pending.
-                let written = if pending.is_empty() {
-                    write_until_blocked(file, buffer)
-                } else {
-                    Ok(0)
-                };
-
-                match written {
-                    Ok(written) => pending.extend_from_slice(&buffer[written..]),
-                    // The other side is gone, which the reading side will notice.
-                    Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
-                    Err(error) => ms_error_std!("Send", "write failed: {error}"),
-                }
-            }
-            Transport::Callback { write_fn, ctx } => {
-                // SAFETY: The caller of `mediasoup_worker_run()` guarantees that both are valid
-                // until it returns, and `buffer` is valid during the call.
-                unsafe { write_fn(buffer.as_ptr(), buffer.len() as u32, *ctx) };
-            }
+    /// Writes a message of other thread, which includes its size prefix.
+    pub(crate) fn write(&self, message: &[u8]) {
+        if !self.closed.get() {
+            self.inner.borrow_mut().transport.write(message);
         }
     }
 
     /// Writes as much pending data as possible.
     pub(crate) fn flush(&self) {
-        if let Transport::Pipe { file, pending } = &mut self.inner.borrow_mut().transport {
-            match write_until_blocked(file, pending) {
+        match &mut self.inner.borrow_mut().transport {
+            Transport::Pipe { file, pending } => match write_until_blocked(file, pending) {
                 Ok(written) => drop(pending.drain(..written)),
                 Err(error) => {
                     ms_error_std!("flush", "write failed: {error}");
 
                     pending.clear();
+                }
+            },
+            Transport::Callback { .. } => {}
+            Transport::MainThread { threads, pending } => {
+                if !pending.is_empty() {
+                    threads.send_now(MAIN_THREAD, pending.drain(..));
                 }
             }
         }
@@ -268,7 +304,7 @@ mod tests {
     fn num_pending(channel: &ChannelSocket) -> usize {
         match &channel.inner.borrow().transport {
             Transport::Pipe { pending, .. } => pending.len(),
-            Transport::Callback { .. } => unreachable!(),
+            Transport::Callback { .. } | Transport::MainThread { .. } => unreachable!(),
         }
     }
 

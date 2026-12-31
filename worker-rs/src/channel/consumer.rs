@@ -6,6 +6,7 @@ use mio::{Interest, Registry, Token, Waker};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::os::fd::AsRawFd;
+use std::sync::Arc;
 use std::{ptr, slice};
 
 const MS_CLASS: &str = "Channel::ConsumerSocket";
@@ -60,23 +61,33 @@ impl ConsumerSocket {
         }
     }
 
-    /// Makes the event loop tell when [`Self::read()`] must be called.
-    pub(crate) fn register(&mut self, registry: &Registry, token: Token) -> io::Result<()> {
+    /// Makes the event loop tell when [`Self::read()`] must be called, by means of `token` or `waker`.
+    ///
+    /// NOTE: An event loop can only have one `Waker`, so it is shared with other uses.
+    pub(crate) fn register(
+        &mut self,
+        registry: &Registry,
+        token: Token,
+        waker: &Arc<Waker>,
+    ) -> io::Result<()> {
         match &mut self.transport {
             Transport::Pipe { file, .. } => {
                 registry.register(&mut SourceFd(&file.as_raw_fd()), token, Interest::READABLE)
             }
             Transport::Callback { handle, .. } => {
-                let waker = Waker::new(registry, token)?;
-
                 // The other side only knows the handle once we call it to read, so do it as soon
                 // as the loop starts.
                 waker.wake()?;
-                *handle = Some(AsyncHandle::new(waker));
+                *handle = Some(AsyncHandle::new(Arc::clone(waker)));
 
                 Ok(())
             }
         }
+    }
+
+    /// Whether the waker given to [`Self::register()`] tells that there may be something to read.
+    pub(crate) fn uses_waker(&self) -> bool {
+        matches!(self.transport, Transport::Callback { .. })
     }
 
     /// Reads until there is nothing left, calling `on_message` with each message (without its size

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::os::raw::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Opaque handle to be given to [`uv_async_send()`]. The name is the one used by the C++ worker.
 #[repr(transparent)]
@@ -58,10 +58,10 @@ pub(crate) const NULL_HANDLE: UvAsyncT = UvAsyncT(ptr::null());
 ///
 /// NOTE: Handles are keys of this map rather than pointers since the other side may use them from
 /// another thread at the very moment in which the Worker terminates.
-static WAKERS: Mutex<Option<HashMap<usize, Waker>>> = Mutex::new(None);
+static WAKERS: Mutex<Option<HashMap<usize, Arc<Waker>>>> = Mutex::new(None);
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(1);
 
-fn lock_wakers() -> MutexGuard<'static, Option<HashMap<usize, Waker>>> {
+fn lock_wakers() -> MutexGuard<'static, Option<HashMap<usize, Arc<Waker>>>> {
     WAKERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -69,7 +69,7 @@ fn lock_wakers() -> MutexGuard<'static, Option<HashMap<usize, Waker>>> {
 pub(crate) struct AsyncHandle(usize);
 
 impl AsyncHandle {
-    pub(crate) fn new(waker: Waker) -> Self {
+    pub(crate) fn new(waker: Arc<Waker>) -> Self {
         let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
 
         lock_wakers()

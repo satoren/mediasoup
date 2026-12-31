@@ -7,7 +7,7 @@ use crate::fbs::channel::{
     ChannelNotificationBody, ChannelNotificationBodyRef, ChannelRequestBodyRef,
     ChannelRequestResponseBody, ChannelSocketMessageBodyRef, ChannelSocketMessageRef,
 };
-use crate::logger::{ms_error, ms_error_std};
+use crate::logger::{self, ms_error, ms_error_std};
 use crate::net::NetEvent;
 use crate::rtc::dtls::DtlsContext;
 use crate::rtc::keys::{RouterKey, WebRtcServerKey};
@@ -15,37 +15,73 @@ use crate::rtc::router::Router;
 use crate::rtc::web_rtc_server::WebRtcServer;
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
+use crate::threads::{
+    LoadMeter, Message, Placement, RemoteProducer, ThreadLinks, Threads, MAIN_THREAD,
+};
 use mio::event::Event;
 use mio::net::UnixStream;
-use mio::{Events, Interest, Poll, Token};
+use mio::{Events, Interest, Poll, Token, Waker};
 use planus::ReadAsRoot;
 use signal_hook::consts::{SIGALRM, SIGHUP, SIGINT, SIGPIPE, SIGTERM, SIGUSR1, SIGUSR2};
 use slotmap::SlotMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::time::Duration;
-use std::{io, mem, process};
+use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use std::{io, iter, mem, panic, process};
 
+mod dispatch;
 #[cfg(test)]
 mod tests;
+
+use dispatch::creates_transport;
 
 const MS_CLASS: &str = "Worker";
 
 const CHANNEL_CONSUMER_TOKEN: Token = Token(0);
 const CHANNEL_PRODUCER_TOKEN: Token = Token(1);
 const SIGNAL_TOKEN: Token = Token(2);
+/// There may be messages of other threads or, if it is not a pipe, in the channel.
+const WAKER_TOKEN: Token = Token(3);
 
 const EVENTS_CAPACITY: usize = 1024;
 
-/// Runs a Worker until it is closed.
+/// Runs a Worker until it is closed. `args` are the ones already given to
+/// [`settings::set_configuration()`].
 pub(crate) fn run(
+    args: &[String],
     channel: &Rc<ChannelSocket>,
     mut consumer: ConsumerSocket,
     handle_signals: bool,
 ) -> io::Result<()> {
-    let mut poll = Poll::new()?;
-    let mut events = Events::with_capacity(EVENTS_CAPACITY);
+    // NOTE: It is just to run any test with several threads, so it is not a setting.
+    let test_threads = std::env::var("MEDIASOUP_TEST_THREADS")
+        .ok()
+        .and_then(|value| value.parse().ok());
+    let num_threads = test_threads.unwrap_or_else(settings::num_threads);
+    let mut polls = (0..num_threads)
+        .map(|_| Poll::new())
+        .collect::<io::Result<VecDeque<_>>>()?;
+    let wakers = create_wakers(&polls)?;
+    let threads = if num_threads > 1 {
+        Some(Threads::new(
+            &wakers,
+            if test_threads.is_some() {
+                Placement::RoundRobin(AtomicUsize::new(0))
+            } else {
+                Placement::Load
+            },
+        ))
+    } else {
+        None
+    };
+    let (Some(poll), Some(waker)) = (polls.pop_front(), wakers.first()) else {
+        return Err(io::Error::other("no threads"));
+    };
 
-    consumer.register(poll.registry(), CHANNEL_CONSUMER_TOKEN)?;
+    consumer.register(poll.registry(), CHANNEL_CONSUMER_TOKEN, waker)?;
     channel.register(poll.registry(), CHANNEL_PRODUCER_TOKEN)?;
 
     // NOTE: It must be kept alive in order to receive signals.
@@ -57,23 +93,13 @@ pub(crate) fn run(
         None
     };
 
-    let dtls_context = match settings::dtls_files() {
-        Some((certificate, private_key)) => DtlsContext::from_files(&certificate, &private_key),
-        None => DtlsContext::generate(),
-    }
-    .map_err(|error| io::Error::other(error.to_string()))?;
-    let mut shared = Shared::new(
-        Rc::clone(channel),
-        poll.registry().try_clone()?,
-        dtls_context,
-    );
+    let mut event_loop = EventLoop::new(poll, Rc::clone(channel), threads.clone(), MAIN_THREAD)?;
+    // NOTE: If something fails or panics from now on, they are terminated when it is dropped.
+    let mut other_threads = OtherThreads::default();
 
-    // NOTE: Experimental, so it is not a setting yet.
-    if std::env::var_os("MEDIASOUP_EXPERIMENTAL_UDP_GSO").is_some_and(|value| value == "1") {
-        shared.net.enable_udp_gso();
+    if let Some(threads) = threads {
+        other_threads.spawn(args, &threads, polls)?;
     }
-
-    let mut worker = Worker::new(Rc::new(shared));
 
     // Tell the other side that we are running.
     channel.notify(
@@ -81,43 +107,207 @@ pub(crate) fn run(
         ChannelNotificationBody::WorkerRunning(Box::new(fbs::WorkerRunningNotification {})),
     );
 
-    while !worker.closed {
-        match poll.poll(&mut events, worker.poll_timeout()) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+    event_loop.run(Some(&mut consumer))?;
+
+    let result = other_threads.join();
+
+    // What they sent until the end.
+    event_loop.worker.handle_thread_messages();
+    channel.close();
+
+    result
+}
+
+/// The one of each event loop, which can only have one.
+fn create_wakers<'a>(polls: impl IntoIterator<Item = &'a Poll>) -> io::Result<Vec<Arc<Waker>>> {
+    polls
+        .into_iter()
+        .map(|poll| Waker::new(poll.registry(), WAKER_TOKEN).map(Arc::new))
+        .collect()
+}
+
+/// Threads of a Worker other than the main one, which are terminated when this is dropped.
+#[derive(Default)]
+struct OtherThreads {
+    threads: Option<Arc<Threads>>,
+    handles: Vec<JoinHandle<io::Result<()>>>,
+}
+
+impl OtherThreads {
+    /// Takes the event loop of each one.
+    fn spawn(
+        &mut self,
+        args: &[String],
+        threads: &Arc<Threads>,
+        polls: impl IntoIterator<Item = Poll>,
+    ) -> io::Result<()> {
+        self.threads = Some(Arc::clone(threads));
+
+        for (index, poll) in (MAIN_THREAD + 1..).zip(polls) {
+            let (args, threads) = (args.to_vec(), Arc::clone(threads));
+            let handle = thread::Builder::new()
+                .name(format!("mediasoup-{index}"))
+                .spawn(move || run_other_thread(&args, &threads, index, poll))?;
+
+            self.handles.push(handle);
         }
 
-        worker.handle_timeout();
+        Ok(())
+    }
 
-        for event in &events {
-            match event.token() {
-                CHANNEL_CONSUMER_TOKEN => {
-                    let status = consumer.read(|message| {
-                        worker.handle_message(message);
+    /// Waits for them to terminate, and panics if any of them did it.
+    fn join(&mut self) -> io::Result<()> {
+        if let Some(threads) = &self.threads {
+            for thread in MAIN_THREAD + 1..threads.count() {
+                threads.send_now(thread, iter::once(Message::Close));
+            }
+        }
 
-                        !worker.closed
-                    });
+        // NOTE: All of them must be joined.
+        let results: Vec<_> = self.handles.drain(..).map(JoinHandle::join).collect();
 
-                    if status == ReadStatus::Closed && !worker.closed {
-                        // It may mean that the process that owns us abruptly died, so we must die.
-                        ms_error_std!("OnChannelClosed", "channel remotely closed, closing myself");
-
-                        worker.close();
-                    }
+        for result in results {
+            result.unwrap_or_else(|error| {
+                if thread::panicking() {
+                    Ok(())
+                } else {
+                    panic::resume_unwind(error)
                 }
-                CHANNEL_PRODUCER_TOKEN => channel.flush(),
-                SIGNAL_TOKEN => worker.close(),
-                _ => worker.handle_net_event(event),
-            }
+            })?;
+        }
 
-            if worker.closed {
-                break;
-            }
+        Ok(())
+    }
+}
+
+impl Drop for OtherThreads {
+    fn drop(&mut self) {
+        if !self.handles.is_empty() {
+            let _ = self.join();
+        }
+    }
+}
+
+fn run_other_thread(
+    args: &[String],
+    threads: &Arc<Threads>,
+    index: usize,
+    poll: Poll,
+) -> io::Result<()> {
+    /// If this thread terminates the Worker cannot go on.
+    struct Guard<'a> {
+        threads: &'a Threads,
+        channel: &'a ChannelSocket,
+    }
+
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            self.channel.flush();
+            // NOTE: It is ignored if the Worker is already being closed.
+            self.threads
+                .send_now(MAIN_THREAD, iter::once(Message::Failed));
         }
     }
 
-    Ok(())
+    let channel = Rc::new(ChannelSocket::from_main_thread(Arc::clone(threads)));
+    let _guard = Guard {
+        threads,
+        channel: &channel,
+    };
+
+    logger::set_channel(Some(Rc::clone(&channel)));
+    settings::set_configuration(args).map_err(|error| io::Error::other(error.to_string()))?;
+
+    EventLoop::new(poll, Rc::clone(&channel), Some(Arc::clone(threads)), index)?.run(None)
+}
+
+/// The one of a thread.
+struct EventLoop {
+    poll: Poll,
+    worker: Worker,
+}
+
+impl EventLoop {
+    fn new(
+        poll: Poll,
+        channel: Rc<ChannelSocket>,
+        threads: Option<Arc<Threads>>,
+        index: usize,
+    ) -> io::Result<Self> {
+        let dtls_context = match settings::dtls_files() {
+            Some((certificate, private_key)) => DtlsContext::from_files(&certificate, &private_key),
+            None => DtlsContext::generate(),
+        }
+        .map_err(|error| io::Error::other(error.to_string()))?;
+        let mut shared = Shared::new(
+            channel,
+            poll.registry().try_clone()?,
+            dtls_context,
+            threads.map_or_else(ThreadLinks::default, |threads| {
+                ThreadLinks::new(threads, index)
+            }),
+        );
+
+        // NOTE: Experimental, so it is not a setting yet.
+        if std::env::var_os("MEDIASOUP_EXPERIMENTAL_UDP_GSO").is_some_and(|value| value == "1") {
+            shared.net.enable_udp_gso();
+        }
+
+        Ok(Self {
+            poll,
+            worker: Worker::new(Rc::new(shared)),
+        })
+    }
+
+    /// Runs until the Worker is closed. Only the main thread has `consumer`.
+    fn run(&mut self, mut consumer: Option<&mut ConsumerSocket>) -> io::Result<()> {
+        let Self { poll, worker } = self;
+        let mut events = Events::with_capacity(EVENTS_CAPACITY);
+        let mut load_meter = LoadMeter::new();
+
+        while !worker.closed {
+            match poll.poll(&mut events, worker.poll_timeout()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+
+            let busy_since = Instant::now();
+
+            worker.handle_timeout();
+
+            for event in &events {
+                match event.token() {
+                    CHANNEL_CONSUMER_TOKEN => {
+                        if let Some(consumer) = &mut consumer {
+                            worker.read_channel(consumer);
+                        }
+                    }
+                    CHANNEL_PRODUCER_TOKEN => worker.shared.channel.flush(),
+                    SIGNAL_TOKEN => worker.close(),
+                    WAKER_TOKEN => {
+                        worker.handle_thread_messages();
+
+                        match &mut consumer {
+                            Some(consumer) if consumer.uses_waker() && !worker.closed => {
+                                worker.read_channel(consumer);
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => worker.handle_net_event(event),
+                }
+
+                if worker.closed {
+                    break;
+                }
+            }
+
+            load_meter.update(busy_since, &worker.shared.threads);
+        }
+
+        Ok(())
+    }
 }
 
 fn ignore_signals() -> io::Result<()> {
@@ -153,15 +343,19 @@ struct Worker {
     shared: Rc<Shared>,
     routers: SlotMap<RouterKey, Router>,
     web_rtc_servers: SlotMap<WebRtcServerKey, WebRtcServer>,
+    /// Requests waiting for a Producer of other thread.
+    parked_messages: HashMap<RemoteProducer, Vec<Vec<u8>>>,
     closed: bool,
 }
 
+/// Everything handled by a thread.
 impl Worker {
     fn new(shared: Rc<Shared>) -> Self {
         Self {
             shared,
             routers: SlotMap::default(),
             web_rtc_servers: SlotMap::default(),
+            parked_messages: HashMap::new(),
             closed: false,
         }
     }
@@ -178,7 +372,12 @@ impl Worker {
         }
 
         self.web_rtc_servers.clear();
-        self.shared.channel.close();
+        self.flush_threads();
+
+        // NOTE: Otherwise it is closed once all threads are terminated.
+        if self.shared.threads.threads().is_none() {
+            self.shared.channel.close();
+        }
     }
 
     /// Time to wait for events.
@@ -212,7 +411,31 @@ impl Worker {
                 .handle_pending_reads(now_us, |event| self.handle_packet(event, now_us));
             self.handle_timers(now_us);
         });
-        shared.links.flush();
+        self.flush_threads();
+    }
+
+    fn read_channel(&mut self, consumer: &mut ConsumerSocket) {
+        let status = consumer.read(|message| {
+            self.dispatch_message(message);
+
+            !self.closed
+        });
+
+        if status == ReadStatus::Closed && !self.closed {
+            // It may mean that the process that owns us abruptly died, so we must die.
+            ms_error_std!("OnChannelClosed", "channel remotely closed, closing myself");
+
+            self.close();
+        }
+    }
+
+    /// Gives to the other threads what was sent to them.
+    fn flush_threads(&self) {
+        self.shared.threads.flush();
+
+        if self.shared.threads.index() != MAIN_THREAD {
+            self.shared.channel.flush();
+        }
     }
 
     fn handle_timers(&mut self, now_us: i64) {
@@ -240,23 +463,7 @@ impl Worker {
                 .net
                 .handle_event(event, now_us, |event| self.handle_packet(event, now_us));
         });
-        shared.links.flush();
-    }
-
-    /// Handles what was sent by other threads.
-    #[cfg_attr(not(test), expect(dead_code, reason = "threads are not created yet"))]
-    fn handle_links(&mut self) {
-        let shared = Rc::clone(&self.shared);
-        let now_us = shared.clock.now_us();
-
-        shared.net.batched(|| {
-            shared.links.receive(|(router, transport), data| {
-                if let Some(router) = self.routers.get_mut(router) {
-                    router.handle_link_packet(transport, data, now_us);
-                }
-            });
-        });
-        shared.links.flush();
+        self.flush_threads();
     }
 
     fn handle_packet(&mut self, event: NetEvent<'_, SocketOwner>, now_us: i64) {
@@ -300,6 +507,13 @@ impl Worker {
                 match ChannelRequest::new(&shared.channel, request) {
                     Ok(request) => {
                         if let Err(error) = self.handle_request(&request) {
+                            if let (Some(threads), true) =
+                                (shared.threads.threads(), creates_transport(&request.body))
+                            {
+                                threads
+                                    .transport_removed(request.handler_id, shared.threads.index());
+                            }
+
                             request.reject(&error);
                         }
                     }
@@ -314,8 +528,6 @@ impl Worker {
             Ok(_) => ms_error!(FUNC, "discarding wrong Channel data"),
             Err(error) => ms_error!(FUNC, "discarding wrong Channel data: {error}"),
         }
-
-        self.shared.links.flush();
     }
 
     fn handle_request(&mut self, request: &ChannelRequest<'_>) -> Result<()> {
@@ -352,23 +564,7 @@ impl Worker {
                 request.accept();
             }
             ChannelRequestBodyRef::WorkerCloseRouter(body) => {
-                let router_id = body.router_id()?;
-                let key = self
-                    .routers
-                    .iter()
-                    .find(|(_, router)| router.id() == router_id)
-                    .map(|(key, _)| key)
-                    .ok_or_else(|| {
-                        ms_new_not_found_error!(
-                            "AssertAndGetRouterById",
-                            "Router not found [method:{method}]"
-                        )
-                    })?;
-
-                if let Some(mut router) = self.routers.remove(key) {
-                    router.close();
-                }
-
+                self.close_router(body.router_id()?, method)?;
                 request.accept();
             }
             ChannelRequestBodyRef::WorkerCreateWebRtcServer(body) => {
@@ -391,28 +587,7 @@ impl Worker {
                 request.accept();
             }
             ChannelRequestBodyRef::WorkerCloseWebRtcServer(body) => {
-                let web_rtc_server_id = body.web_rtc_server_id()?;
-                let key = self
-                    .web_rtc_servers
-                    .iter()
-                    .find(|(_, server)| server.id() == web_rtc_server_id)
-                    .map(|(key, _)| key)
-                    .ok_or_else(|| {
-                        ms_new_not_found_error!(
-                            "AssertAndGetWebRtcServerById",
-                            "WebRtcServer not found [method:{method}]"
-                        )
-                    })?;
-
-                // NOTE: Its WebRtcTransports must be closed first since they may need to send DTLS
-                // alerts through its sockets.
-                for (router, transport) in self.web_rtc_servers[key].listener.transports() {
-                    if let Some(router) = self.routers.get_mut(router) {
-                        router.listen_server_closed(transport);
-                    }
-                }
-
-                self.web_rtc_servers.remove(key);
+                self.close_web_rtc_server(body.web_rtc_server_id()?, method)?;
                 request.accept();
             }
             // Any other request must be delivered to the corresponding handler.
@@ -442,6 +617,52 @@ impl Worker {
                 }
             }
         }
+
+        Ok(())
+    }
+
+    fn close_router(&mut self, id: &str, method: &str) -> Result<()> {
+        let key = self
+            .routers
+            .iter()
+            .find(|(_, router)| router.id() == id)
+            .map(|(key, _)| key)
+            .ok_or_else(|| {
+                ms_new_not_found_error!(
+                    "AssertAndGetRouterById",
+                    "Router not found [method:{method}]"
+                )
+            })?;
+
+        if let Some(mut router) = self.routers.remove(key) {
+            router.close();
+        }
+
+        Ok(())
+    }
+
+    fn close_web_rtc_server(&mut self, id: &str, method: &str) -> Result<()> {
+        let key = self
+            .web_rtc_servers
+            .iter()
+            .find(|(_, server)| server.id() == id)
+            .map(|(key, _)| key)
+            .ok_or_else(|| {
+                ms_new_not_found_error!(
+                    "AssertAndGetWebRtcServerById",
+                    "WebRtcServer not found [method:{method}]"
+                )
+            })?;
+
+        // NOTE: Its WebRtcTransports must be closed first since they may need to send DTLS alerts
+        // through its sockets.
+        for (router, transport) in self.web_rtc_servers[key].listener.transports() {
+            if let Some(router) = self.routers.get_mut(router) {
+                router.listen_server_closed(transport);
+            }
+        }
+
+        self.web_rtc_servers.remove(key);
 
         Ok(())
     }

@@ -1,4 +1,5 @@
 mod data;
+mod links;
 mod media;
 mod observers;
 
@@ -8,7 +9,6 @@ use crate::fbs::channel::{
     ChannelNotificationBodyRef, ChannelRequestBodyRef, ChannelRequestResponseBody,
 };
 use crate::fbs::rtc as fbs;
-use crate::links::{Inbox, LinkId};
 use crate::logger::ms_warn_tag;
 use crate::net::NetEvent;
 use crate::rtc::consts::INCOMING_RTCP_PACKET_MAX_SIZE;
@@ -24,17 +24,15 @@ use crate::rtc::rtcp;
 use crate::rtc::rtp_observer::RtpObserver;
 use crate::rtc::stats::stats_response;
 use crate::rtc::transport::{
-    ConnectRequest, EntityIds, LinkTransport, PlainTransport, Transport, TransportEvent,
-    TransportKind, WebRtcTransport,
+    ConnectRequest, EntityIds, PlainTransport, Transport, TransportEvent, TransportKind,
+    WebRtcTransport,
 };
 use crate::shared::{Shared, SocketOwner};
 use media::trace_events;
 use observers::RegisteredRtpObserver;
-use planus::ReadAsRoot;
 use slotmap::SlotMap;
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::Arc;
 
 const MS_CLASS: &str = "RTC::Router";
 
@@ -49,6 +47,10 @@ enum Work {
     DistributeBitrate(TransportKey),
     /// Handle the events of its bandwidth estimation.
     FlushBwe(TransportKey),
+    /// Close the link, since the Producer that goes through it has been closed.
+    CloseLink(TransportKey),
+    /// Close the link if nobody uses the copy of the Producer that comes through it.
+    MayCloseCopy(TransportKey),
 }
 
 /// Owns all its entities, since it moves media and data from the Transport of a Producer to those
@@ -80,6 +82,12 @@ impl Router {
             rtp_observers: SlotMap::default(),
             pending_work: VecDeque::new(),
         })
+    }
+
+    /// Including the ones of the links with other threads.
+    #[cfg(test)]
+    pub(crate) fn num_transports(&self) -> usize {
+        self.transports.len()
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -158,7 +166,7 @@ impl Router {
                 let key = self
                     .transports
                     .iter()
-                    .find(|(_, transport)| transport.id() == id)
+                    .find(|(_, transport)| transport.link().is_none() && transport.id() == id)
                     .map(|(key, _)| key)
                     .ok_or_else(|| {
                         ms_new_not_found_error!(
@@ -291,6 +299,12 @@ impl Router {
                         self.flush_transport(key, now_us);
                     }
                 }
+                Work::CloseLink(key) => {
+                    if self.transports.contains_key(key) {
+                        self.close_transport(key, now_us);
+                    }
+                }
+                Work::MayCloseCopy(key) => self.close_copy_if_unused(key, now_us),
             }
         }
     }
@@ -301,6 +315,8 @@ impl Router {
             transport_ids: self
                 .transports
                 .values()
+                // NOTE: Links are internal.
+                .filter(|transport| transport.link().is_none())
                 .map(|transport| transport.id().to_owned())
                 .collect(),
             rtp_observer_ids: self
@@ -316,13 +332,16 @@ impl Router {
                     consumer_ids: producer
                         .consumers
                         .iter()
-                        .map(|key| self.consumers[*key].id().to_owned())
+                        .map(|key| &self.consumers[*key])
+                        .filter(|consumer| !self.is_link(consumer.transport))
+                        .map(|consumer| consumer.id().to_owned())
                         .collect(),
                 })
                 .collect(),
             map_consumer_id_producer_id: self
                 .consumers
                 .values()
+                .filter(|consumer| !self.is_link(consumer.transport))
                 .map(|consumer| fbs::RouterConsumerIdProducerIdEntry {
                     consumer_id: consumer.id().to_owned(),
                     producer_id: self.producers[consumer.producer].id().to_owned(),
@@ -376,7 +395,7 @@ impl Router {
         if self
             .transports
             .values()
-            .any(|transport| transport.id() == id)
+            .any(|transport| transport.link().is_none() && transport.id() == id)
         {
             return Err(ms_new_error!(
                 "CheckNoTransport",
@@ -388,11 +407,15 @@ impl Router {
 
         let key = self.transports.try_insert_with_key(|key| {
             let kind = create_kind(SocketOwner::Transport(router_key, key))?;
-            let registration = Registration::new(
-                &shared,
-                id,
-                HandlerId::RouterEntity(router_key, RouterEntity::Transport(key)),
-            )?;
+            let registration = if matches!(kind, TransportKind::Link(_)) {
+                Registration::new_internal(&shared, id)
+            } else {
+                Registration::new(
+                    &shared,
+                    id,
+                    HandlerId::RouterEntity(router_key, RouterEntity::Transport(key)),
+                )?
+            };
 
             Transport::new(&shared, registration, options, kind)
         })?;
@@ -406,46 +429,10 @@ impl Router {
         Ok(key)
     }
 
-    /// Creates one of the ends of a link with a Router in other thread, which must use the same
-    /// `link_id`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "threads are not created yet"))]
-    pub(crate) fn create_link_transport(
-        &mut self,
-        id: &str,
-        link_id: LinkId,
-        remote: Arc<Inbox>,
-    ) -> Result<()> {
-        let mut builder = planus::Builder::new();
-        let options = builder.finish(fbs::TransportOptions::default(), None);
-        let shared = Rc::clone(&self.shared);
-
-        self.create_transport(
-            "link",
-            id,
-            fbs::TransportOptionsRef::read_as_root(options)?,
-            |owner| {
-                let SocketOwner::Transport(router, transport) = owner else {
-                    unreachable!("Transports own their sockets");
-                };
-
-                LinkTransport::new(&shared, link_id, remote, (router, transport))
-                    .map(TransportKind::Link)
-            },
-        )?;
-
-        Ok(())
-    }
-
-    /// Handles a packet sent by a Router in other thread.
-    pub(crate) fn handle_link_packet(&mut self, key: TransportKey, data: Vec<u8>, now_us: i64) {
-        // It may have been closed by a previous packet.
-        let Some(transport) = self.transports.get_mut(key) else {
-            return;
-        };
-
-        transport.handle_link_packet(data);
-        self.handle_transport_events(key, now_us);
-        self.settle(now_us);
+    fn transport_removed(&self, transport: &Transport) {
+        if let (Some(threads), None) = (self.shared.threads.threads(), transport.link()) {
+            threads.transport_removed(self.id(), self.shared.threads.index());
+        }
     }
 
     /// To be called when its WebRtcServer is being closed.
@@ -464,6 +451,10 @@ impl Router {
 
         for transport in self.transports.values_mut() {
             transport.close(now_us);
+        }
+
+        for transport in self.transports.values() {
+            self.transport_removed(transport);
         }
     }
 
@@ -499,7 +490,14 @@ impl Router {
             self.close_data_consumer(key, now_us);
         }
 
-        self.transports.remove(key);
+        for producer in self.data_producers.values_mut() {
+            producer.links.retain(|link| *link != key);
+        }
+
+        if let Some(transport) = self.transports.remove(key) {
+            self.transport_removed(&transport);
+        }
+
         self.schedule(RouterEntity::Transport(key), None);
     }
 

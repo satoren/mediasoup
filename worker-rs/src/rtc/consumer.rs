@@ -1181,7 +1181,7 @@ impl Consumer {
     }
 
     fn notify(&self, body: ChannelNotificationBody) {
-        self.shared.channel.notify(self.id().to_owned(), body);
+        self.registration.notify(body);
     }
 }
 

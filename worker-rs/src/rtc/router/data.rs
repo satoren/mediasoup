@@ -1,7 +1,7 @@
 //! Data messages: what goes through DataProducers and DataConsumers.
 
 use super::{unknown_method, Router, Work};
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::channel::{ChannelRequest, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, ErrorKind, Result};
 use crate::fbs::channel::{
     ChannelNotificationBody, ChannelRequestBodyRef, ChannelRequestResponseBody,
@@ -15,7 +15,7 @@ use crate::rtc::keys::{DataConsumerKey, DataProducerKey, TransportKey};
 use crate::rtc::sctp::{AssociationEvent, Message};
 use crate::rtc::stats::stats_response;
 use crate::rtc::transport::{entity_not_found, SendMessageStatus, Transport};
-use std::rc::Rc;
+use crate::threads::LinkMessage;
 
 const MS_CLASS: &str = "RTC::Router";
 
@@ -27,6 +27,7 @@ impl Router {
         method: &str,
         body: fbs::TransportProduceDataRequestRef<'_>,
     ) -> Result<DataProducerKey> {
+        let register = self.registrar(transport_key);
         let transport = &mut self.transports[transport_key];
 
         transport.assert_supports_data("")?;
@@ -45,13 +46,8 @@ impl Router {
         }
 
         let max_message_size = transport.max_receive_message_size;
-        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
         let key = self.data_producers.try_insert_with_key(|key| {
-            let registration = Registration::new(
-                &shared,
-                id,
-                HandlerId::RouterEntity(router_key, RouterEntity::DataProducer(key)),
-            )?;
+            let registration = register(id, RouterEntity::DataProducer(key))?;
             let producer = DataProducer::new(registration, transport_key, body, max_message_size)?;
 
             transport
@@ -74,6 +70,9 @@ impl Router {
         let Some(producer) = self.data_producers.remove(key) else {
             return;
         };
+        self.pending_work
+            .extend(producer.links.iter().copied().map(Work::CloseLink));
+
         let transport = &mut self.transports[producer.transport];
 
         transport.data_producers.retain(|other| *other != key);
@@ -104,6 +103,7 @@ impl Router {
         method: &str,
         body: fbs::TransportConsumeDataRequestRef<'_>,
     ) -> Result<DataConsumerKey> {
+        let register = self.registrar(transport_key);
         let transport = &mut self.transports[transport_key];
 
         transport.assert_supports_data("")?;
@@ -132,15 +132,9 @@ impl Router {
                     "DataProducer not found [dataProducerId:{producer_id}]"
                 )
             })?;
-        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
         let key = self.data_consumers.try_insert_with_key(|key| {
-            let registration = Registration::new(
-                &shared,
-                id,
-                HandlerId::RouterEntity(router_key, RouterEntity::DataConsumer(key)),
-            )?;
+            let registration = register(id, RouterEntity::DataConsumer(key))?;
             let consumer = DataConsumer::new(
-                &shared,
                 registration,
                 transport_key,
                 producer_key,
@@ -183,9 +177,11 @@ impl Router {
     fn remove_data_consumer(&mut self, key: DataConsumerKey) -> Option<DataConsumer> {
         let consumer = self.data_consumers.remove(key)?;
 
-        self.data_producers[consumer.producer]
-            .consumers
-            .retain(|other| *other != key);
+        let producer = &mut self.data_producers[consumer.producer];
+
+        producer.consumers.retain(|other| *other != key);
+        self.pending_work
+            .push_back(Work::MayCloseCopy(producer.transport));
 
         Some(consumer)
     }
@@ -288,19 +284,27 @@ impl Router {
             }
             ChannelRequestBodyRef::DataProducerPause(_)
             | ChannelRequestBodyRef::DataProducerResume(_) => {
-                producer.paused =
-                    matches!(request.body, ChannelRequestBodyRef::DataProducerPause(_));
+                let paused = matches!(request.body, ChannelRequestBodyRef::DataProducerPause(_));
 
-                for consumer_key in &producer.consumers {
-                    self.data_consumers[*consumer_key].set_producer_paused(producer.paused);
-                }
-
+                self.set_data_producer_paused(key, paused);
                 request.accept();
             }
             _ => return Err(unknown_method(request.method)),
         }
 
         Ok(())
+    }
+
+    pub(super) fn set_data_producer_paused(&mut self, key: DataProducerKey, paused: bool) {
+        let producer = &mut self.data_producers[key];
+
+        producer.paused = paused;
+
+        for consumer_key in &producer.consumers {
+            self.data_consumers[*consumer_key].set_producer_paused(paused);
+        }
+
+        self.tell_data_copies(key, || LinkMessage::Paused(paused));
     }
 
     pub(super) fn handle_data_consumer_request(
@@ -436,6 +440,10 @@ impl Router {
         if !producer.receive_message(&message) {
             return;
         }
+
+        self.tell_data_copies(key, || LinkMessage::Data(message.clone(), filter.clone()));
+
+        let producer = &self.data_producers[key];
 
         // The last one takes the message itself, so there is no need to clone it for it.
         let mut pending = None;

@@ -88,7 +88,11 @@ impl WebRtcListener {
         let sockets = infos
             .iter()
             .map(|info| {
-                let info = ListenInfo::from_fbs(info?)?;
+                let mut info = ListenInfo::from_fbs(info?)?;
+
+                if matches!(owner, SocketOwner::WebRtcServer(_)) {
+                    info.set_thread(shared.threads.index())?;
+                }
 
                 Ok(Socket {
                     socket: ListenSocket::new(shared, &info, owner)?,

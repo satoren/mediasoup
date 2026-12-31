@@ -1,110 +1,76 @@
-//! Prototype of a Router whose Transports are handled by several threads, see [`crate::links`].
+//! Workers with several threads. Any other test can also be run with them, see the README.
 //!
-//! Each thread runs its own Worker. The one that has the Transport of a Producer sends its media once
-//! to each of the others, which have a copy of the Producer for their Consumers.
+//! Here each Transport is handled by the thread that follows the one of the previous Transport, being
+//! the first one the main thread.
 
+use super::data::{consume_data, produce_data, send_message};
 use super::gso::{media, thread_cpu, Pattern, FPS};
 use super::media::{key_frame, rtp_parameters, CONSUMER_SSRC, MAPPED_SSRC, PRODUCER_SSRC};
 use super::web_rtc::{server, Client};
 use super::*;
-use crate::links::{Inbox, LinkId};
-use rtc::rtp::types::{MediaKind, RtpEncodingParameters, RtpParameters, RtpParametersType};
+use crate::rtc::router::Router;
+use rtc::rtp::types::{MediaKind, RtpEncodingParameters, RtpParametersType};
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{mpsc, Arc, Barrier};
-use std::thread;
+use std::sync::Barrier;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const LINKS_TOKEN: Token = Token(3);
-
-/// As the Node library does with PipeTransports, there is neither RTX nor NACK.
-fn link_rtp_parameters() -> Box<RtpParameters> {
-    let mut parameters = rtp_parameters(CONSUMER_SSRC, "goog-remb");
-
-    parameters.codecs.truncate(1);
-    parameters.codecs[0]
-        .rtcp_feedback
-        .as_mut()
-        .unwrap()
-        .retain(|feedback| {
-            feedback.type_ != "goog-remb" && feedback.parameter.as_deref() != Some("")
-        });
-    parameters.header_extensions.clear();
-    parameters.encodings[0].rtx = None;
-    parameters
-}
-
 impl Tester {
-    fn open_links(&mut self) -> Arc<Inbox> {
-        self.worker
-            .shared
-            .links
-            .open(self.poll.registry(), LINKS_TOKEN)
-            .unwrap()
-    }
-
-    fn create_link(&mut self, id: &str, link_id: LinkId, remote: &Arc<Inbox>) {
-        let router = self.worker.routers.values_mut().next().unwrap();
-
-        router
-            .create_link_transport(id, link_id, Arc::clone(remote))
-            .unwrap();
-    }
-
-    /// Sends a Producer through a link.
-    fn consume_for_link(&mut self, link: &str, producer: &str) {
-        self.ok(
-            link,
-            Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
-                consumer_id: format!("c{link}"),
-                producer_id: producer.to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters: link_rtp_parameters(),
-                type_: RtpParametersType::Pipe,
-                consumable_rtp_encodings: vec![RtpEncodingParameters {
-                    ssrc: Some(MAPPED_SSRC),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })),
-        );
-    }
-
-    /// Creates the copy of a Producer that comes through a link. Its id is the one of the link
-    /// preceded by 'p'.
-    fn produce_from_link(&mut self, link: &str) {
-        let rtp_parameters = link_rtp_parameters();
-        let payload_type = rtp_parameters.codecs[0].payload_type;
-
-        self.ok(
-            link,
-            Request::TransportProduce(Box::new(rtc::TransportProduceRequest {
-                producer_id: format!("p{link}"),
-                kind: MediaKind::Video,
-                rtp_parameters,
-                rtp_mapping: Box::new(rtc::ProducerRtpMapping {
-                    codecs: vec![rtc::ProducerRtpCodecMapping {
-                        payload_type,
-                        mapped_payload_type: payload_type,
-                    }],
-                    encodings: vec![rtc::ProducerRtpEncodingMapping {
-                        ssrc: Some(CONSUMER_SSRC),
-                        mapped_ssrc: MAPPED_SSRC,
-                        ..Default::default()
-                    }],
-                }),
-                ..Default::default()
-            })),
-        );
-    }
-
     fn connect_to_server(&mut self, id: &str) -> Client {
         let dump = self.create_web_rtc(id, server("server"));
         let mut client = Client::new(&dump, Protocol::Udp);
 
         self.connect_client(id, &mut client);
         client
+    }
+
+    /// Transports of the first Router in each thread, including the ones of the links.
+    fn transports_by_thread(&self) -> Vec<usize> {
+        iter::once(&self.worker)
+            .chain(self.others.iter().map(|(worker, _)| worker))
+            .map(|worker| {
+                let router = worker.routers.values().find(|it| it.id() == "router");
+
+                router.map_or(0, Router::num_transports)
+            })
+            .collect()
+    }
+
+    fn try_consume(&mut self, transport: &str, consumer: &str, producer: &str) -> Reply<()> {
+        self.request(
+            transport,
+            Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
+                consumer_id: consumer.to_owned(),
+                producer_id: producer.to_owned(),
+                kind: MediaKind::Video,
+                rtp_parameters: rtp_parameters(CONSUMER_SSRC, "goog-remb"),
+                consumable_rtp_encodings: vec![RtpEncodingParameters {
+                    ssrc: Some(MAPPED_SSRC),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+        )
+        .map(drop)
+    }
+
+    fn close_producer(&mut self, transport: &str, producer: &str) {
+        self.ok(
+            transport,
+            Request::TransportCloseProducer(Box::new(rtc::TransportCloseProducerRequest {
+                producer_id: producer.to_owned(),
+            })),
+        );
+    }
+
+    fn close_consumer(&mut self, transport: &str, consumer: &str) {
+        self.ok(
+            transport,
+            Request::TransportCloseConsumer(Box::new(rtc::TransportCloseConsumerRequest {
+                consumer_id: consumer.to_owned(),
+            })),
+        );
     }
 }
 
@@ -120,35 +86,21 @@ fn received_media(client: &Client) -> Vec<&Packet> {
 
 #[test]
 fn media_and_key_frame_requests() {
-    let create = || {
-        let mut tester = Tester::with_udp_gso(false);
-        let inbox = tester.open_links();
+    let mut tester = Tester::with_threads(3);
 
-        tester.create_server(vec![listen_info(Protocol::Udp)]);
-        (tester, inbox)
-    };
-    let ((mut home, home_inbox), (mut other, other_inbox)) = (create(), create());
-    let mut sender = home.connect_to_server("s");
-    let mut receiver = other.connect_to_server("r");
+    tester.create_server(vec![listen_info(Protocol::Udp)]);
 
-    home.produce("s", "goog-remb");
-    home.create_link("link", LinkId(1), &other_inbox);
-    home.consume_for_link("link", "ps");
-    other.create_link("link", LinkId(1), &home_inbox);
-    other.produce_from_link("link");
-    other.consume("r", "plink", RtpParametersType::Simple, "goog-remb");
+    let mut sender = tester.connect_to_server("s");
+    let mut receivers = ["r1", "r2", "r3"].map(|id| tester.connect_to_server(id));
 
-    let mut run_until = |home: &mut Tester,
-                         sender: &mut Client,
-                         receiver: &mut Client,
-                         condition: &dyn Fn(&Client, &Client) -> bool| {
-        home.run_until(|_| {
-            other.step();
-            sender.process();
-            receiver.process();
-            condition(sender, receiver).then_some(())
-        });
-    };
+    tester.produce("s", "goog-remb");
+
+    for id in ["r1", "r2", "r3"] {
+        tester.consume(id, "ps", RtpParametersType::Simple, "goog-remb");
+    }
+
+    // There is a link with each of the other threads.
+    assert_eq!(tester.transports_by_thread(), [4, 2, 2]);
 
     let sent: Vec<_> = (1..=3).map(|seq| key_frame(seq, 500)).collect();
 
@@ -158,12 +110,19 @@ fn media_and_key_frame_requests() {
         sender.send(&data);
     }
 
-    run_until(&mut home, &mut sender, &mut receiver, &|_, receiver| {
-        received_media(receiver).len() == sent.len()
+    tester.run_until(|_| {
+        sender.process();
+        receivers.iter_mut().for_each(Client::process);
+        receivers
+            .iter()
+            .all(|receiver| received_media(receiver).len() == sent.len())
+            .then_some(())
     });
 
-    for (received, sent) in received_media(&receiver).iter().zip(&sent) {
-        assert_eq!(received.payload(), sent.payload());
+    for receiver in &receivers {
+        for (received, sent) in received_media(receiver).iter().zip(&sent) {
+            assert_eq!(received.payload(), sent.payload());
+        }
     }
 
     // It goes through both threads. Those sent because of the new streams do not count.
@@ -176,92 +135,301 @@ fn media_and_key_frame_requests() {
         media_ssrc: CONSUMER_SSRC,
     }));
 
-    let data = receiver.srtp.as_mut().unwrap().protect_rtcp(&pli.to_vec());
-
-    receiver.send(&data);
-    run_until(&mut home, &mut sender, &mut receiver, &|sender, _| {
-        sender.srtp.as_ref().unwrap().rtcp.iter().any(
-            |packet| matches!(packet, rtcp::Packet::Pli(pli) if pli.media_ssrc == PRODUCER_SSRC),
-        )
-    });
-
-    // What is sent to a link already closed is ignored.
-    home.close_transport("link");
-    receiver.srtp.as_mut().unwrap().rtp.clear();
-
-    let data = sender
+    let data = receivers[0]
         .srtp
         .as_mut()
         .unwrap()
-        .protect_rtp(key_frame(4, 500).data());
+        .protect_rtcp(&pli.to_vec());
 
-    sender.send(&data);
-    home.run_for_a_while();
-    receiver.process();
-    assert!(received_media(&receiver).is_empty());
+    receivers[0].send(&data);
+    tester.run_until(|_| {
+        sender.process();
+        sender
+            .srtp
+            .as_ref()
+            .unwrap()
+            .rtcp
+            .iter()
+            .any(|packet| {
+                matches!(packet, rtcp::Packet::Pli(pli) if pli.media_ssrc == PRODUCER_SSRC)
+            })
+            .then_some(())
+    });
+}
+
+/// Links are created when needed and closed when they are not.
+#[test]
+fn links_are_closed() {
+    let mut tester = Tester::with_threads(2);
+
+    // In the first thread, in the second one, and so on.
+    for id in ["a", "b", "c", "d"] {
+        tester.create_direct(id);
+    }
+
+    assert_eq!(tester.transports_by_thread(), [2, 2]);
+    tester.produce("a", "goog-remb");
+    assert_eq!(tester.transports_by_thread(), [2, 2]);
+
+    // Consumers of the same thread share it, and the ones in the thread of the Producer do not need it.
+    tester.try_consume("b", "cb", "pa").unwrap();
+    assert_eq!(tester.transports_by_thread(), [3, 3]);
+    tester.try_consume("d", "cd", "pa").unwrap();
+    tester.try_consume("c", "cc", "pa").unwrap();
+    assert_eq!(tester.transports_by_thread(), [3, 3]);
+
+    // Nothing of them is visible.
+    let dump = tester.router_dump();
+
+    assert_eq!(dump.transport_ids, ["a", "c", "b", "d"]);
+    assert_eq!(dump.map_producer_id_consumer_ids.len(), 1);
+    assert_eq!(
+        dump.map_producer_id_consumer_ids[0].consumer_ids,
+        ["cc", "cb", "cd"]
+    );
+
+    // Until its last Consumer is closed.
+    tester.close_consumer("b", "cb");
+    assert_eq!(tester.transports_by_thread(), [3, 3]);
+    tester.close_transport("d");
+    assert_eq!(tester.transports_by_thread(), [2, 1]);
+
+    // If the request fails it is not left behind.
+    tester.try_consume("c", "cc", "pa").unwrap_err();
+    tester.try_consume("b", "cc", "pa").unwrap_err();
+    assert_eq!(tester.transports_by_thread(), [2, 1]);
+
+    // It is closed along with the Producer, whose id can be used again in any thread.
+    tester.try_consume("b", "cb", "pa").unwrap();
+    assert_eq!(tester.transports_by_thread(), [3, 2]);
+    tester.take_sent();
+    tester.close_producer("a", "pa");
+    assert_eq!(
+        tester.take_notifications("cb"),
+        [Notification::ConsumerProducerClose(Box::default())]
+    );
+    assert_eq!(tester.transports_by_thread(), [2, 1]);
+
+    // RtpObservers need it too. They are in the main thread.
+    let speaker = || rtc::RtpObserverAddProducerRequest {
+        producer_id: "pb".to_owned(),
+    };
+
+    tester.produce("b", "goog-remb");
+    tester.ok(
+        "router",
+        Request::RouterCreateActiveSpeakerObserver(Box::new(
+            rtc::RouterCreateActiveSpeakerObserverRequest {
+                rtp_observer_id: "o".to_owned(),
+                options: Box::new(rtc::ActiveSpeakerObserverOptions { interval: 300 }),
+            },
+        )),
+    );
+    // It is a video.
+    tester
+        .request("o", Request::RtpObserverAddProducer(Box::new(speaker())))
+        .unwrap_err();
+    assert_eq!(tester.transports_by_thread(), [2, 1]);
+}
+
+#[test]
+fn data_goes_through_links() {
+    let mut tester = Tester::with_threads(2);
+
+    for id in ["a", "b", "c", "d"] {
+        tester.create_direct(id);
+    }
+
+    tester.produce_data("a", produce_data("dp", None));
+
+    for id in ["b", "c", "d"] {
+        tester.consume_data(id, consume_data(&format!("dc{id}"), "dp", None));
+    }
+
+    assert_eq!(tester.transports_by_thread(), [3, 3]);
+    tester.take_sent();
+
+    let received = |tester: &mut Tester, data: &[u8]| {
+        tester.send_data("dp", send_message(data));
+        tester
+            .take_sent()
+            .iter()
+            .filter(|sent| {
+                matches!(sent, Sent::Notification(_, Notification::DataConsumerMessage(message))
+                    if message.data == data)
+            })
+            .count()
+    };
+
+    let notified = |tester: &mut Tester| -> Vec<_> {
+        tester
+            .take_sent()
+            .into_iter()
+            .filter_map(|sent| match sent {
+                Sent::Notification(_, body) => Some(body),
+                Sent::Reply(_) => None,
+            })
+            .collect()
+    };
+
+    assert_eq!(received(&mut tester, b"hi"), 3);
+    tester.ok("dp", Request::DataProducerPause(Box::default()));
+
+    assert_eq!(
+        notified(&mut tester),
+        vec![Notification::DataConsumerDataProducerPause(Box::default()); 3]
+    );
+    assert_eq!(received(&mut tester, b"lost"), 0);
+    tester.ok("dp", Request::DataProducerResume(Box::default()));
+    assert_eq!(received(&mut tester, b"bye"), 3);
+
+    tester.close_transport("a");
+
+    assert_eq!(
+        notified(&mut tester),
+        vec![Notification::DataConsumerDataProducerClose(Box::default()); 3]
+    );
+    assert_eq!(tester.transports_by_thread(), [1, 2]);
 }
 
 /// Knowing the id of a Producer is not enough to consume it from other Router, wherever it is.
 #[test]
 fn routers_are_isolated() {
-    let mut home = Tester::with_udp_gso(false);
-    let mut other = Tester::with_udp_gso(false);
-    let (home_inbox, other_inbox) = (home.open_links(), other.open_links());
+    let mut tester = Tester::with_threads(2);
 
-    home.create_direct("s");
-    home.produce("s", "goog-remb");
-    home.create_link("link", LinkId(1), &other_inbox);
-    home.consume_for_link("link", "ps");
-    other.create_link("link", LinkId(1), &home_inbox);
-    other.produce_from_link("link");
-    // The one of the link can consume it.
-    other.create_direct("allowed");
-    other.consume("allowed", "plink", RtpParametersType::Simple, "goog-remb");
+    tester.create_direct("s");
+    tester.create_direct("allowed");
+    tester.produce("s", "goog-remb");
+    // Now there is a copy of it in the other thread.
+    tester.try_consume("allowed", "c", "ps").unwrap();
+    tester.create_router("router2");
 
-    for tester in [&mut home, &mut other] {
-        tester.create_router("router2");
+    for id in ["stranger1", "stranger2"] {
         tester.ok(
             "router2",
             Request::RouterCreateDirectTransport(Box::new(
                 rtc::RouterCreateDirectTransportRequest {
-                    transport_id: "stranger".to_owned(),
+                    transport_id: id.to_owned(),
                     options: Box::default(),
                 },
             )),
         );
+        assert_error(
+            tester.try_consume(id, "stolen", "ps"),
+            ErrorKind::NotFound,
+            "Producer not found [producerId:ps]",
+        );
+    }
+}
 
-        // The Producer and its copy in the other thread.
-        for producer in ["ps", "plink"] {
-            let reply = tester.request(
-                "stranger",
-                Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
-                    consumer_id: "stolen".to_owned(),
-                    producer_id: producer.to_owned(),
-                    kind: MediaKind::Video,
-                    rtp_parameters: rtp_parameters(CONSUMER_SSRC, "goog-remb"),
-                    consumable_rtp_encodings: vec![RtpEncodingParameters {
-                        ssrc: Some(MAPPED_SSRC),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                })),
-            );
+#[test]
+fn server_ports() {
+    let port = |num_threads: u16| {
+        // Several in a row that are free.
+        (20_000..60_000)
+            .step_by(7)
+            .find(|port| {
+                (0..num_threads).all(|thread| UdpSocket::bind(("127.0.0.1", port + thread)).is_ok())
+            })
+            .unwrap()
+    };
+    let mut tester = Tester::with_threads(3);
+    let port = port(3);
+    let info = |port| ListenInfo {
+        port,
+        ..listen_info(Protocol::Udp)
+    };
 
-            assert_error(
-                reply,
-                ErrorKind::NotFound,
-                &format!("Producer not found [producerId:{producer}]"),
-            );
-        }
+    tester.create_server(vec![info(port)]);
+
+    let ports: Vec<_> = tester
+        .server_dump()
+        .udp_sockets
+        .iter()
+        .map(|socket| socket.port)
+        .collect();
+
+    assert_eq!(ports, [port, port + 1, port + 2]);
+
+    // Each Transport tells the one of its thread.
+    for thread in 0..3 {
+        let dump = tester.create_web_rtc(&format!("t{thread}"), server("server"));
+
+        assert_eq!(dump.ice_candidates[0].port, port + thread);
     }
 
-    // Neither can a Router take the link of other one.
-    let mut routers = other.worker.routers.values_mut();
-    let stranger = routers.find(|router| router.id() == "router2").unwrap();
+    // If a thread cannot listen, nothing is left in the others.
+    let mut create = |id: &str, port| {
+        tester.request(
+            "",
+            Request::WorkerCreateWebRtcServer(Box::new(fbs::WorkerCreateWebRtcServerRequest {
+                web_rtc_server_id: id.to_owned(),
+                listen_infos: vec![info(port)],
+            })),
+        )
+    };
 
-    assert!(stranger
-        .create_link_transport("link2", LinkId(1), home_inbox)
-        .is_err());
+    assert_error(
+        create("late", 65_534),
+        ErrorKind::Type,
+        "no port for all threads [port:65534, thread:2]",
+    );
+    create("late", 0).unwrap();
+}
+
+#[test]
+fn routers_are_in_all_threads() {
+    let mut tester = Tester::with_threads(2);
+
+    // Its thread does not matter.
+    for id in ["a", "b"] {
+        tester.create_direct(id);
+        tester.produce_data(id, produce_data(&format!("dp{id}"), None));
+    }
+
+    tester.consume_data("a", consume_data("dca", "dpb", None));
+    tester.consume_data("b", consume_data("dcb", "dpa", None));
+    tester.ok(
+        "",
+        Request::WorkerCloseRouter(Box::new(fbs::WorkerCloseRouterRequest {
+            router_id: "router".to_owned(),
+        })),
+    );
+
+    for id in ["a", "b", "dpa", "dpb", "dca"] {
+        tester
+            .request(id, Request::TransportDump(Box::default()))
+            .unwrap_err();
+    }
+
+    assert!(tester.worker.routers.is_empty());
+    assert!(tester.others[0].0.routers.is_empty());
+}
+
+/// If a thread fails, the main one is told and the error is known.
+#[test]
+fn a_thread_fails() {
+    let polls = [Poll::new().unwrap(), Poll::new().unwrap()];
+    let threads = Threads::new(&create_wakers(&polls).unwrap(), Placement::Load);
+    let main_thread = ThreadLinks::new(Arc::clone(&threads), MAIN_THREAD);
+    let [_, poll] = polls;
+    let mut other_threads = OtherThreads::default();
+
+    other_threads
+        .spawn(
+            &["".to_owned(), "--rtcMinPort=0".to_owned()],
+            &threads,
+            [poll],
+        )
+        .unwrap();
+
+    let error = other_threads.join().unwrap_err();
+
+    assert!(error.to_string().contains("rtcMinPort"), "{error}");
+    assert!(matches!(
+        main_thread.take().last(),
+        Some(crate::threads::Message::Failed)
+    ));
 }
 
 fn epoch_ns() -> u64 {
@@ -348,196 +516,87 @@ struct Config {
     duration: Duration,
 }
 
-/// What a thread has to tell once everything is connected.
-struct Ready {
-    senders: Vec<Sender>,
-    sinks: Vec<Sink>,
+/// The one of a thread, which is given to it once everything is connected.
+struct Movable(EventLoop);
+
+// SAFETY: What a thread has is never shared with others, except `Threads`, which is `Sync`. The thread
+// that creates it does not use it anymore.
+unsafe impl Send for Movable {}
+
+impl Movable {
+    /// Returns the CPU time used until the Worker is closed.
+    fn run(mut self, start: &Barrier) -> Duration {
+        settings::set_configuration(&[]).unwrap();
+        start.wait();
+
+        let cpu = thread_cpu();
+
+        self.0.run(None).unwrap();
+
+        let [user, system] = thread_cpu();
+
+        user + system - cpu[0] - cpu[1]
+    }
 }
 
-struct ThreadOutcome {
-    cpu: Duration,
-    /// Time not waiting for events. It is higher than the CPU time if the system had no free CPUs.
-    busy: Duration,
-    /// Packets received from the senders.
-    received: usize,
-}
-
-fn run_thread(
-    index: usize,
-    config: Config,
-    inboxes: &mpsc::Sender<(usize, Arc<Inbox>)>,
-    all_inboxes: &mpsc::Receiver<Vec<Arc<Inbox>>>,
-    ready: &mpsc::Sender<Ready>,
-    start: &Barrier,
-    is_done: &AtomicBool,
-) -> ThreadOutcome {
-    let mut tester = Tester::with_udp_gso(config.udp_gso);
-
-    inboxes.send((index, tester.open_links())).unwrap();
-
-    let all_inboxes = all_inboxes.recv().unwrap();
+fn run(config: Config) {
+    let mut tester = Tester::with_options(config.udp_gso, config.threads, true);
     let frames = (config.duration.as_secs_f64() * f64::from(FPS)) as usize;
     let (mut senders, mut sinks) = (Vec::new(), Vec::new());
 
     tester.create_server(vec![listen_info(Protocol::Udp)]);
 
+    // Producers, and the Consumers of each one, are evenly distributed among the threads.
     for producer in 0..config.producers {
-        let home = producer % config.threads;
-        let link_id = |other: usize| LinkId((producer * config.threads + other) as u64);
-        // Consumers are evenly distributed among the threads.
-        let consumers: Vec<_> = (0..config.consumers)
-            .filter(|consumer| (consumer + producer) % config.threads == index)
-            .collect();
-        let producer_id = if home == index {
-            let id = format!("s{producer}");
-            let mut client = tester.connect_to_server(&id);
-            // Those of different senders are not synchronized.
-            let start = Duration::from_secs(1) / FPS / config.producers as u32 * producer as u32;
+        let id = format!("s{producer}");
+        let mut client = tester.connect_to_server(&id);
+        // Those of different senders are not synchronized.
+        let start = Duration::from_secs(1) / FPS / config.producers as u32 * producer as u32;
 
-            tester.produce(&id, "goog-remb");
+        tester.produce(&id, "goog-remb");
+        senders.push(Sender {
+            producer,
+            socket: client.udp_socket(),
+            packets: media(&mut client, start, frames, config.pattern),
+        });
+    }
 
-            for (other, inbox) in all_inboxes.iter().enumerate() {
-                if other != index {
-                    let link = format!("l{producer}-{other}");
-
-                    tester.create_link(&link, link_id(other), inbox);
-                    tester.consume_for_link(&link, &format!("p{id}"));
-                }
-            }
-
-            senders.push(Sender {
-                producer,
-                socket: client.udp_socket(),
-                packets: media(&mut client, start, frames, config.pattern),
-            });
-
-            format!("p{id}")
-        } else {
-            let link = format!("l{producer}");
-
-            tester.create_link(&link, link_id(index), &all_inboxes[home]);
-            tester.produce_from_link(&link);
-
-            format!("p{link}")
-        };
-
-        for consumer in consumers {
+    for producer in 0..config.producers {
+        for consumer in 0..config.consumers {
             let id = format!("r{producer}-{consumer}");
             let client = tester.connect_to_server(&id);
 
-            tester.consume(&id, &producer_id, RtpParametersType::Simple, "goog-remb");
+            tester.consume(
+                &id,
+                &format!("ps{producer}"),
+                RtpParametersType::Simple,
+                "goog-remb",
+            );
             sinks.push(Sink::new(client.udp_socket(), producer));
         }
     }
 
-    let packets_received = |tester: &mut Tester| {
-        (0..config.producers)
-            .filter(|producer| producer % config.threads == index)
-            .map(|producer| {
-                let stats = tester.transport_stats(&format!("s{producer}"));
-
-                stats.packets_received as usize
-            })
-            .sum::<usize>()
-    };
-    // The ones needed to connect do not count.
-    let received = packets_received(&mut tester);
-
-    // Those of the tests are expensive.
-    settings::set_configuration(&[]).unwrap();
-    ready.send(Ready { senders, sinks }).unwrap();
-    start.wait();
-
-    let mut events = Events::with_capacity(EVENTS_CAPACITY);
-    let cpu = thread_cpu();
-    let mut busy = Duration::ZERO;
-
-    while !is_done.load(Relaxed) {
-        const MAX_TIMEOUT: Duration = Duration::from_millis(50);
-
-        let timeout = tester
-            .worker
-            .poll_timeout()
-            .map_or(MAX_TIMEOUT, |timeout| timeout.min(MAX_TIMEOUT));
-        let _ = tester.poll.poll(&mut events, Some(timeout));
-        let start = Instant::now();
-
-        tester.worker.handle_timeout();
-
-        for event in &events {
-            if event.token() == LINKS_TOKEN {
-                tester.worker.handle_links();
-            } else {
-                tester.worker.handle_net_event(event);
-            }
-        }
-
-        busy += start.elapsed();
-    }
-
-    let [user, system] = thread_cpu();
-
-    assert_eq!(tester.worker.shared.links.dropped(), 0);
-
-    let received = packets_received(&mut tester) - received;
-
-    ThreadOutcome {
-        cpu: user + system - cpu[0] - cpu[1],
-        busy,
-        received,
-    }
-}
-
-fn run(config: Config) {
-    let start = Barrier::new(config.threads + 1);
+    let Tester {
+        worker,
+        poll,
+        others,
+        channel,
+        ..
+    } = tester;
+    let threads = worker.shared.threads.threads().map(Arc::clone).unwrap();
+    let event_loops: Vec<_> = iter::once((worker, poll))
+        .chain(others)
+        .map(|(worker, poll)| Movable(EventLoop { poll, worker }))
+        .collect();
+    let start = Barrier::new(event_loops.len() + 1);
     let is_done = AtomicBool::new(false);
-    let (inbox_sender, inbox_receiver) = mpsc::channel();
-    let (ready_sender, ready_receiver) = mpsc::channel();
 
     thread::scope(|scope| {
-        let (threads, all_inboxes): (Vec<_>, Vec<_>) = (0..config.threads)
-            .map(|index| {
-                let (sender, receiver) = mpsc::channel();
-                let (inbox_sender, ready_sender) = (inbox_sender.clone(), ready_sender.clone());
-                let (start, is_done) = (&start, &is_done);
-                let thread = scope.spawn(move || {
-                    run_thread(
-                        index,
-                        config,
-                        &inbox_sender,
-                        &receiver,
-                        &ready_sender,
-                        start,
-                        is_done,
-                    )
-                });
-
-                (thread, sender)
-            })
-            .unzip();
-        let mut inboxes: Vec<_> = (0..config.threads)
-            .map(|_| inbox_receiver.recv().unwrap())
+        let start = &start;
+        let workers: Vec<_> = event_loops
+            .into_iter()
+            .map(|event_loop| scope.spawn(move || event_loop.run(start)))
             .collect();
-
-        inboxes.sort_by_key(|(index, _)| *index);
-
-        for sender in all_inboxes {
-            let inboxes = inboxes.iter().map(|(_, inbox)| Arc::clone(inbox)).collect();
-
-            sender.send(inboxes).unwrap();
-        }
-
-        let (mut senders, mut sinks) = (Vec::new(), Vec::new());
-
-        for _ in 0..config.threads {
-            let ready = ready_receiver.recv().unwrap();
-
-            senders.extend(ready.senders);
-            sinks.extend(ready.sinks);
-        }
-
-        senders.sort_by_key(|sender| sender.producer);
-
         let sent_ns: Vec<Vec<_>> = senders
             .iter()
             .map(|sender| sender.packets.iter().map(|_| AtomicU64::new(0)).collect())
@@ -578,20 +637,24 @@ fn run(config: Config) {
             socket.send(data).unwrap();
         }
 
+        let loads: Vec<_> = (0..config.threads)
+            .map(|thread| threads.current_load(thread))
+            .collect();
+
         thread::sleep(Duration::from_millis(300));
+
+        for thread in 0..config.threads {
+            threads.send_now(thread, iter::once(Message::Close));
+        }
+
         is_done.store(true, Relaxed);
 
-        let outcomes: Vec<_> = threads
+        let cpu: Vec<_> = workers
             .into_iter()
-            .map(|thread| thread.join().unwrap())
+            .map(|thread| {
+                thread.join().unwrap().as_secs_f64() / config.duration.as_secs_f64() * 100.0
+            })
             .collect();
-        let percent = |time: Duration| time.as_secs_f64() / config.duration.as_secs_f64() * 100.0;
-        let cpu: Vec<_> = outcomes.iter().map(|it| percent(it.cpu)).collect();
-        let busy = outcomes
-            .iter()
-            .map(|it| percent(it.busy))
-            .fold(0.0, f64::max);
-        let received_by_worker: usize = outcomes.iter().map(|it| it.received).sum();
         let sinks = receiver.join().unwrap();
         let expected = packets.len() * config.consumers;
         let received: usize = sinks.iter().map(|sink| sink.received_ns.len()).sum();
@@ -610,22 +673,22 @@ fn run(config: Config) {
         latencies_us.sort_unstable();
 
         let latency = |percent| latencies_us.get(latencies_us.len() * percent / 100);
-        let total: f64 = cpu.iter().sum();
 
+        // NOTE: The load is higher than the CPU time if the system has no free CPUs.
         println!(
-            "threads:{} {:?} gso:{} cpu total:{total:.0}% busiest:{:.0}% (wall:{busy:.0}%) cpu/packet:{:.2}us \
-             lost:{:.1}% (before the Worker:{:.1}%) latency p50:{:?}us p99:{:?}us",
+            "threads:{} {:?} gso:{} cpu total:{:.0}% loads:{loads:?} lost:{:.1}% \
+             latency p50:{:?}us p99:{:?}us",
             config.threads,
             config.pattern,
             config.udp_gso,
-            cpu.iter().copied().fold(0.0, f64::max),
-            total / 100.0 * config.duration.as_secs_f64() * 1e6 / received as f64,
+            cpu.iter().sum::<f64>(),
             (expected - received) as f64 / expected as f64 * 100.0,
-            (packets.len() - received_by_worker) as f64 / packets.len() as f64 * 100.0,
             latency(50),
             latency(99),
         );
     });
+
+    drop(channel);
 }
 
 #[test]

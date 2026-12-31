@@ -1,49 +1,62 @@
 use super::{SendOutcome, TransportEvent};
 use crate::error::{ms_new_error, Result};
-use crate::links::{Inbox, LinkId};
 use crate::logger::ms_warn_tag;
 use crate::rtc::keys::{RouterKey, TransportKey};
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::shared::Shared;
+use crate::threads::{LinkId, LinkMessage, Message};
 use std::rc::Rc;
-use std::sync::Arc;
 
 const MS_CLASS: &str = "RTC::LinkTransport";
 
-/// End of a link with a Router in other thread. It works as a PipeTransport, but packets are moved
-/// rather than sent through the network. It is always connected.
+/// End of a link with the same Router in other thread. It works as a PipeTransport, but packets are
+/// moved rather than sent through the network. It is always connected.
+///
+/// The end in the thread of the Producer has a Consumer of type pipe, and the other end has a copy of
+/// the Producer. None of them, nor the link itself, are known by the owner of the Worker.
 pub(crate) struct LinkTransport {
     id: LinkId,
-    remote: Arc<Inbox>,
+    /// The one of the other end.
+    thread: usize,
     shared: Rc<Shared>,
 }
 
 impl LinkTransport {
+    /// `id` is `None` if it is the first end.
     pub(crate) fn new(
         shared: &Rc<Shared>,
-        id: LinkId,
-        remote: Arc<Inbox>,
+        id: Option<LinkId>,
+        thread: usize,
         owner: (RouterKey, TransportKey),
     ) -> Result<Self> {
-        if !shared.links.add_end(id, owner) {
-            return Err(ms_new_error!(
-                "LinkTransport",
-                "a link with same id already exists"
-            ));
+        let id = match id {
+            Some(id) => shared.threads.add_other_end(id, owner).then_some(id),
+            None => shared.threads.add_end(owner),
         }
+        .ok_or_else(|| ms_new_error!("LinkTransport", "cannot create link"))?;
 
         Ok(Self {
             id,
-            remote,
+            thread,
             shared: Rc::clone(shared),
         })
     }
 
-    pub(super) fn send(&self, data: Vec<u8>) -> SendOutcome {
+    pub(crate) fn id(&self) -> LinkId {
+        self.id
+    }
+
+    pub(crate) fn send(&self, message: LinkMessage) {
+        self.shared
+            .threads
+            .send(self.thread, Message::Link(self.id, message));
+    }
+
+    pub(super) fn send_packet(&self, data: Vec<u8>) -> SendOutcome {
         let len = data.len();
 
-        self.shared.links.send(&self.remote, self.id, data);
+        self.send(LinkMessage::Packet(data));
 
         SendOutcome::Sent(len)
     }
@@ -69,6 +82,6 @@ impl LinkTransport {
 
 impl Drop for LinkTransport {
     fn drop(&mut self) {
-        self.shared.links.remove_end(self.id);
+        self.shared.threads.remove_end(self.id);
     }
 }

@@ -86,6 +86,7 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		rtcMaxPort,
 		dtlsCertificateFile,
 		dtlsPrivateKeyFile,
+		numThreads,
 		workerBin,
 		appData,
 	}: WorkerSettings<WorkerAppData>) {
@@ -134,6 +135,10 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 
 		if (typeof dtlsPrivateKeyFile === 'string' && dtlsPrivateKeyFile) {
 			spawnArgs.push(`--dtlsPrivateKeyFile=${dtlsPrivateKeyFile}`);
+		}
+
+		if (typeof numThreads === 'number') {
+			spawnArgs.push(`--numThreads=${numThreads}`);
 		}
 
 		logger.debug(`spawning worker process: ${spawnBin} ${spawnArgs.join(' ')}`);

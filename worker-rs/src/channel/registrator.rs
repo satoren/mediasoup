@@ -1,5 +1,5 @@
-use crate::error::{ms_new_error, Result};
-use crate::fbs::channel::ChannelMessageRegistratorDump;
+use crate::error::{ms_new_error, Error, Result};
+use crate::fbs::channel::{ChannelMessageRegistratorDump, ChannelNotificationBody};
 use crate::rtc::keys::{
     ConsumerKey, DataConsumerKey, DataProducerKey, ProducerKey, RouterKey, RtpObserverKey,
     TransportKey, WebRtcServerKey,
@@ -75,10 +75,7 @@ impl ChannelMessageRegistrator {
 
                 Ok(())
             }
-            Entry::Occupied(_) => Err(ms_new_error!(
-                "RegisterHandler",
-                "Channel request handler with ID {id} already exists"
-            )),
+            Entry::Occupied(_) => Err(already_exists(id)),
         }
     }
 
@@ -87,20 +84,65 @@ impl ChannelMessageRegistrator {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// The other side of the channel does not know it, so there are no messages to nor from it.
+    Internal,
+    /// All threads have their own one, see [`crate::threads`].
+    Thread,
+    /// It is only in this thread, and the others know it.
+    Worker,
+}
+
 /// Registration of an entity, which lasts until it is dropped.
 pub(crate) struct Registration {
     id: String,
     shared: Rc<Shared>,
+    scope: Scope,
 }
 
 impl Registration {
     pub(crate) fn new(shared: &Rc<Shared>, id: &str, handler: HandlerId) -> Result<Self> {
-        shared.registrator.register(id, handler)?;
+        let threads = shared.threads.threads();
+        let scope = match handler {
+            HandlerId::WebRtcServer(_) | HandlerId::Router(_) => Scope::Thread,
+            HandlerId::RouterEntity(..) => Scope::Worker,
+        };
+
+        if let (Scope::Worker, Some(threads)) = (scope, threads) {
+            if !threads.add_entity(id, shared.threads.index()) {
+                return Err(already_exists(id));
+            }
+        }
+
+        if let Err(error) = shared.registrator.register(id, handler) {
+            if let (Scope::Worker, Some(threads)) = (scope, threads) {
+                threads.remove_entity(id);
+            }
+
+            return Err(error);
+        }
 
         Ok(Self {
             id: id.to_owned(),
             shared: Rc::clone(shared),
+            scope,
         })
+    }
+
+    /// For something that is just used to communicate threads.
+    pub(crate) fn new_internal(shared: &Rc<Shared>, id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            shared: Rc::clone(shared),
+            scope: Scope::Internal,
+        }
+    }
+
+    pub(crate) fn notify(&self, body: ChannelNotificationBody) {
+        if self.scope != Scope::Internal {
+            self.shared.channel.notify(self.id.clone(), body);
+        }
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -110,12 +152,27 @@ impl Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
+        if self.scope == Scope::Internal {
+            return;
+        }
+
         self.shared
             .registrator
             .handlers
             .borrow_mut()
             .remove(&self.id);
+
+        if let (Scope::Worker, Some(threads)) = (self.scope, self.shared.threads.threads()) {
+            threads.remove_entity(&self.id);
+        }
     }
+}
+
+fn already_exists(id: &str) -> Error {
+    ms_new_error!(
+        "RegisterHandler",
+        "Channel request handler with ID {id} already exists"
+    )
 }
 
 #[cfg(test)]

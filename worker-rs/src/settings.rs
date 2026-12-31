@@ -80,6 +80,7 @@ struct Configuration {
     rtc_max_port: u16,
     dtls_certificate_file: String,
     dtls_private_key_file: String,
+    num_threads: usize,
 }
 
 impl Default for Configuration {
@@ -89,10 +90,13 @@ impl Default for Configuration {
             rtc_max_port: 59999,
             dtls_certificate_file: String::new(),
             dtls_private_key_file: String::new(),
+            num_threads: 1,
         }
     }
 }
 
+/// Just to detect wrong values.
+const MAX_THREADS: usize = 256;
 const DEFAULT_LOG_LEVEL: LogLevel = LogLevel::Error;
 
 thread_local! {
@@ -130,6 +134,10 @@ pub(crate) fn rtc_port_range() -> (u16, u16) {
     CONFIGURATION.with_borrow(|config| (config.rtc_min_port, config.rtc_max_port))
 }
 
+pub(crate) fn num_threads() -> usize {
+    CONFIGURATION.with_borrow(|config| config.num_threads)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommandLineOption {
     LogLevel,
@@ -138,6 +146,7 @@ enum CommandLineOption {
     RtcMaxPort,
     DtlsCertificateFile,
     DtlsPrivateKeyFile,
+    NumThreads,
 }
 
 const COMMAND_LINE_OPTIONS: &[(&str, CommandLineOption)] = &[
@@ -150,6 +159,7 @@ const COMMAND_LINE_OPTIONS: &[(&str, CommandLineOption)] = &[
         CommandLineOption::DtlsCertificateFile,
     ),
     ("dtlsPrivateKeyFile", CommandLineOption::DtlsPrivateKeyFile),
+    ("numThreads", CommandLineOption::NumThreads),
 ];
 
 /// Finds an option by its name or by an unambiguous prefix of it, as `getopt_long_only()` does.
@@ -196,6 +206,18 @@ fn parse_port(name: &str, value: &str) -> Result<u16> {
             "{name} must be between 1 and 65535 [value:{port}]"
         )),
     }
+}
+
+fn parse_num_threads(value: &str) -> Result<usize> {
+    parse_leading_int(value)
+        .and_then(|num_threads| usize::try_from(num_threads).ok())
+        .filter(|num_threads| (1..=MAX_THREADS).contains(num_threads))
+        .ok_or_else(|| {
+            ms_new_type_error!(
+                "SetConfiguration",
+                "numThreads must be between 1 and {MAX_THREADS} [value:{value}]"
+            )
+        })
 }
 
 /// Sets the configuration given by command line. The first argument is the program name.
@@ -253,6 +275,7 @@ pub(crate) fn set_configuration(args: &[String]) -> Result<()> {
             CommandLineOption::DtlsPrivateKeyFile => {
                 value.clone_into(&mut config.dtls_private_key_file)
             }
+            CommandLineOption::NumThreads => config.num_threads = parse_num_threads(value)?,
         }
     }
 
@@ -339,6 +362,7 @@ pub(crate) fn print_configuration() {
         ms_debug_tag!(Info, FUNC, "  logTags: {log_tags}");
         ms_debug_tag!(Info, FUNC, "  rtcMinPort: {}", config.rtc_min_port);
         ms_debug_tag!(Info, FUNC, "  rtcMaxPort: {}", config.rtc_max_port);
+        ms_debug_tag!(Info, FUNC, "  numThreads: {}", config.num_threads);
 
         if !config.dtls_certificate_file.is_empty() {
             ms_debug_tag!(
@@ -440,6 +464,10 @@ mod tests {
             &["--rtcMinPort="],
             &["--rtcMinPort=1000", "--rtcMaxPort=999"],
             &["--rtcMaxPort=65536"],
+            &["--numThreads=0"],
+            &["--numThreads=-1"],
+            &["--numThreads=257"],
+            &["--numThreads=many"],
             &["--dtlsCertificateFile=/notfound/cert.pem"],
             &["--dtlsPrivateKeyFile=/notfound/priv.pem"],
         ] {

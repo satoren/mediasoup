@@ -159,6 +159,8 @@ pub(crate) struct RtpStreamRecv {
     loss: ReceptionLoss,
     reported_packets_lost: i64,
     prior_score: PriorScoreCounters,
+    /// Whether the score is given by the thread that receives the stream from the remote side.
+    has_remote_score: bool,
     fir_sequence_number: u8,
     last_abs_capture_time: Option<AbsCaptureTime>,
     sender_report_timing: Option<SenderReportTiming>,
@@ -243,6 +245,7 @@ impl RtpStreamRecv {
             loss: ReceptionLoss::default(),
             reported_packets_lost: 0,
             prior_score: PriorScoreCounters::default(),
+            has_remote_score: false,
             fir_sequence_number: 0,
             last_abs_capture_time: None,
             sender_report_timing: None,
@@ -884,7 +887,18 @@ impl RtpStreamRecv {
         self.loss.packets_lost
     }
 
+    /// From now on its score is just the given one.
+    pub(crate) fn set_remote_score(&mut self, score: u8) {
+        self.has_remote_score = false;
+        self.reset_score(score);
+        self.has_remote_score = true;
+    }
+
     fn reset_score(&mut self, score: u8) {
+        if self.has_remote_score {
+            return;
+        }
+
         let change = self.stream.reset_score(score);
 
         self.events
@@ -906,7 +920,7 @@ impl RtpStreamRecv {
 
         self.prior_score = counters;
 
-        if self.inactive {
+        if self.inactive || self.has_remote_score {
             return;
         }
 

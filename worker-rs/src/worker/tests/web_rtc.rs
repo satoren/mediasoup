@@ -92,7 +92,7 @@ impl Tester {
         );
     }
 
-    fn server_dump(&mut self) -> rtc::WebRtcServerDump {
+    pub(super) fn server_dump(&mut self) -> rtc::WebRtcServerDump {
         match self.ok("server", Request::WebRtcServerDump(Box::default())) {
             Some(Response::WebRtcServerDump(dump)) => *dump,
             other => panic!("not a dump: {other:?}"),
@@ -359,7 +359,8 @@ impl Client {
 
 #[test]
 fn server_candidates() {
-    let mut tester = Tester::new();
+    // NOTE: Each thread has its own sockets.
+    let mut tester = Tester::with_threads(1);
     let info = |protocol, announced_address: Option<&str>, expose_internal_ip| ListenInfo {
         announced_address: announced_address.map(str::to_owned),
         expose_internal_ip,

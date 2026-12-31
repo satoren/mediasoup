@@ -7,6 +7,7 @@
   - **Breaking change:** Windows is not supported.
   - Remove the C++ worker and the `mediasoup-sys` crate.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- `WorkerSettings`: Add `num_threads` (default 1) to distribute the transports of a router among several threads, each one with its own port in WebRTC servers.
 
 ### 1.0.0
 

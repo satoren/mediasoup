@@ -9,10 +9,8 @@ use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataProducerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
-use crate::shared::Shared;
 use std::collections::BTreeSet;
 use std::mem;
-use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::DataConsumer";
 
@@ -24,7 +22,6 @@ pub(crate) struct DataConsumer {
     pub(crate) paused: bool,
     pub(crate) subchannels: BTreeSet<u16>,
     registration: Registration,
-    shared: Rc<Shared>,
     producer_id: String,
     label: String,
     protocol: String,
@@ -49,7 +46,6 @@ pub(crate) struct SctpStreamInfo {
 impl DataConsumer {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        shared: &Rc<Shared>,
         registration: Registration,
         transport: TransportKey,
         producer: DataProducerKey,
@@ -79,7 +75,6 @@ impl DataConsumer {
                 .map(|subchannels| subchannels.iter().collect())
                 .unwrap_or_default(),
             registration,
-            shared: Rc::clone(shared),
             producer_id: data.data_producer_id()?.to_owned(),
             label: data.label()?.unwrap_or_default().to_owned(),
             protocol: data.protocol()?.unwrap_or_default().to_owned(),
@@ -299,6 +294,6 @@ impl DataConsumer {
     }
 
     fn notify(&self, body: ChannelNotificationBody) {
-        self.shared.channel.notify(self.id().to_owned(), body);
+        self.registration.notify(body);
     }
 }

@@ -273,6 +273,58 @@ fn worker_in_a_thread() {
 }
 
 #[test]
+fn worker_with_threads() {
+    let mut tester = Tester::new(
+        &["--numThreads=3", "--logLevel=debug", "--logTag=info"],
+        vec![create_router(0, "r0")],
+    );
+    let receive = |tester: &Tester| loop {
+        match tester.receive() {
+            Message::ChannelSocketLog(_) => {}
+            message => break message,
+        }
+    };
+
+    assert_running(&receive(&tester));
+    assert_eq!(response(receive(&tester)), (0, None));
+
+    // Each one goes through all threads.
+    for request_id in 1..=100 {
+        tester.give(create_router(request_id, &format!("r{request_id}")));
+    }
+
+    tester.give(create_router(101, "r1"));
+    tester.give(request(102, Request::WorkerDump(Box::default())));
+    assert_eq!(tester.wake(), 0);
+
+    let mut responses: Vec<_> = (0..102)
+        .map(|_| match receive(&tester) {
+            Message::ChannelRequestResponse(response) => response,
+            message => panic!("unexpected message: {message:?}"),
+        })
+        .collect();
+
+    // Those that fail in the first thread are replied before.
+    responses.sort_by_key(|response| response.id);
+    assert!(responses[..100].iter().all(|it| it.error.is_none()));
+    assert!(responses[100].error.is_some());
+
+    let Some(Response::WorkerDump(dump)) = &responses[101].body else {
+        panic!("not a dump");
+    };
+
+    assert_eq!(dump.router_ids.len(), 101);
+    assert_eq!(
+        dump.channel_message_handlers.channel_request_handlers.len(),
+        101
+    );
+
+    tester.give(close());
+    assert_eq!(tester.wake(), 0);
+    assert_eq!(tester.exit_code(), EXIT_OK);
+}
+
+#[test]
 fn logs_go_through_the_channel() {
     let mut tester = Tester::new(&["--logLevel=debug", "--logTag=info"], vec![close()]);
 
@@ -286,6 +338,7 @@ fn logs_go_through_the_channel() {
         "  logTags: info",
         "  rtcMinPort: 10000",
         "  rtcMaxPort: 59999",
+        "  numThreads: 1",
     ] {
         assert!(
             logs.iter()
@@ -335,6 +388,8 @@ fn exit_codes() {
 
     for (args, expected) in [
         (vec!["--rtcMinPort=0".to_owned()], EXIT_SETTINGS_ERROR),
+        (vec!["--numThreads=0".to_owned()], EXIT_SETTINGS_ERROR),
+        (vec!["--numThreads=2".to_owned()], EXIT_OK),
         (args(certificate, "/notfound"), EXIT_SETTINGS_ERROR),
         (args(not_a_certificate, private_key), EXIT_UNKNOWN_ERROR),
         (args(certificate, private_key), EXIT_OK),

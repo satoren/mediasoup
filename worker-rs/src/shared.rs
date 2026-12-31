@@ -1,12 +1,12 @@
 use crate::channel::RouterEntity;
 use crate::channel::{ChannelMessageRegistrator, ChannelSocket};
 use crate::clock::Clock;
-use crate::links::Links;
 use crate::net::Net;
 use crate::rtc::dtls::DtlsContext;
 use crate::rtc::keys::{RouterKey, TransportKey, WebRtcServerKey};
 use crate::rtc::port_manager::PortManager;
 use crate::rtc::web_rtc_listener::WebRtcListener;
+use crate::threads::ThreadLinks;
 use crate::timers::Timers;
 use mio::Registry;
 use std::cell::RefCell;
@@ -26,7 +26,7 @@ pub(crate) struct Shared {
     pub(crate) registrator: ChannelMessageRegistrator,
     pub(crate) port_manager: RefCell<PortManager>,
     pub(crate) net: Net<SocketOwner>,
-    pub(crate) links: Links,
+    pub(crate) threads: ThreadLinks,
     pub(crate) clock: Clock,
     pub(crate) dtls_context: Rc<DtlsContext>,
     /// Those of the WebRtcServers, by id.
@@ -40,13 +40,14 @@ impl Shared {
         channel: Rc<ChannelSocket>,
         registry: Registry,
         dtls_context: DtlsContext,
+        threads: ThreadLinks,
     ) -> Self {
         Self {
             channel,
             registrator: ChannelMessageRegistrator::default(),
             port_manager: RefCell::default(),
             net: Net::new(registry),
-            links: Links::default(),
+            threads,
             clock: Clock::new(),
             dtls_context: Rc::new(dtls_context),
             web_rtc_listeners: RefCell::default(),
@@ -75,6 +76,7 @@ impl Shared {
             Rc::new(channel),
             poll.registry().try_clone().expect("cannot clone registry"),
             DtlsContext::generate().expect("cannot generate certificate"),
+            ThreadLinks::default(),
         )
     }
 }

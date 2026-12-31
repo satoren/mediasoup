@@ -11,7 +11,6 @@ mod error;
 mod ffi;
 #[cfg(fuzzing)]
 pub mod fuzzing;
-mod links;
 mod logger;
 mod net;
 mod rtc;
@@ -19,6 +18,7 @@ mod settings;
 mod shared;
 #[cfg(test)]
 mod tests;
+mod threads;
 mod timers;
 mod utils;
 mod worker;
@@ -188,7 +188,7 @@ fn run(
     logger::ms_debug_tag!(Info, FUNC, "{} bits architecture detected", usize::BITS);
     settings::print_configuration();
 
-    match worker::run(channel, consumer, handle_signals) {
+    match worker::run(args, channel, consumer, handle_signals) {
         Ok(()) => EXIT_OK,
         Err(error) => {
             logger::ms_error_std!(FUNC, "failure exit: {error}");

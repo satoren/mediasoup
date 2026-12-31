@@ -8,6 +8,7 @@
   - **Breaking change:** Windows is not supported.
   - Remove the C++ worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- `Worker`: Add `numThreads` setting (default 1) to distribute the Transports of a Router among several threads, each one with its own port in WebRtcServers.
 
 ### 3.40.0
 

@@ -31,6 +31,7 @@ use crate::rtc::stats::Stats;
 use crate::rtc::subchannels_codec;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::Shared;
+use crate::threads::LinkMessage;
 use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
@@ -141,7 +142,7 @@ impl Transport {
     ) -> Result<Self> {
         let sctp = if options.enable_sctp()? {
             let security = match &kind {
-                TransportKind::Direct => {
+                TransportKind::Direct | TransportKind::Link(_) => {
                     return Err(ms_new_type_error!(
                         "Transport",
                         "cannot enable SCTP in a direct Transport"
@@ -155,12 +156,6 @@ impl Transport {
                         0
                     },
                 },
-                TransportKind::Link(_) => {
-                    return Err(ms_new_type_error!(
-                        "Transport",
-                        "SCTP not supported between threads"
-                    ));
-                }
                 // It goes over DTLS.
                 TransportKind::WebRtc(_) => SctpSecurity {
                     require_authenticated_cookie: false,
@@ -222,6 +217,14 @@ impl Transport {
         matches!(&self.kind, TransportKind::Plain(plain) if plain.is_pipe())
     }
 
+    /// Whether it is an end of a link with other thread.
+    pub(crate) fn link(&self) -> Option<&LinkTransport> {
+        match &self.kind {
+            TransportKind::Link(link) => Some(link),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_connected(&self) -> bool {
         match &self.kind {
             TransportKind::Direct | TransportKind::Link(_) => true,
@@ -231,7 +234,7 @@ impl Transport {
     }
 
     pub(crate) fn assert_supports_data(&self, action: &str) -> Result<()> {
-        if self.sctp.is_none() && !self.is_direct() {
+        if self.sctp.is_none() && !self.is_direct() && self.link().is_none() {
             return Err(ms_new_error!(
                 "HandleRequest",
                 "{action}SCTP not enabled and not a direct Transport"
@@ -252,7 +255,7 @@ impl Transport {
             ));
         }
 
-        if !sctp && !self.is_direct() {
+        if !sctp && !self.is_direct() && self.link().is_none() {
             return Err(ms_new_type_error!(
                 FUNC,
                 "cannot create a {entity} of type 'direct', not a direct Transport"
@@ -308,7 +311,7 @@ impl Transport {
         }
 
         match &self.kind {
-            // NOTE: Links are internal, so they have no dump of their own.
+            // NOTE: Links are never dumped.
             TransportKind::Direct | TransportKind::Link(_) => {
                 ChannelRequestResponseBody::DirectTransportDump(Box::new(
                     fbs::DirectTransportDump { base },
@@ -507,7 +510,7 @@ impl Transport {
         let data = packet.data().to_vec();
         let outcome = match &mut self.kind {
             TransportKind::Direct => SendOutcome::NotConnected,
-            TransportKind::Link(link) => link.send(data),
+            TransportKind::Link(link) => link.send_packet(data),
             TransportKind::Plain(plain) => plain.send_rtp(data),
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(data),
         };
@@ -643,7 +646,7 @@ impl Transport {
 
                 SendOutcome::Sent(len)
             }
-            TransportKind::Link(link) => link.send(data),
+            TransportKind::Link(link) => link.send_packet(data),
             TransportKind::Plain(plain) => plain.send_rtcp(data),
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtcp(data),
         };
@@ -679,7 +682,7 @@ impl Transport {
 
                 SendOutcome::Sent(len)
             }
-            TransportKind::Link(link) => link.send(packet.into_data()),
+            TransportKind::Link(link) => link.send_packet(packet.into_data()),
             TransportKind::Plain(plain) => plain.send_rtp(packet.into_data()),
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(packet.into_data()),
         };
@@ -716,8 +719,10 @@ impl Transport {
             self.send_sctp(&data, now_us);
         }
 
-        if let TransportKind::WebRtc(web_rtc) = &mut self.kind {
-            web_rtc.close(now_us);
+        match &mut self.kind {
+            TransportKind::Direct | TransportKind::Plain(_) => {}
+            TransportKind::Link(link) => link.send(LinkMessage::Closed),
+            TransportKind::WebRtc(web_rtc) => web_rtc.close(now_us),
         }
     }
 
@@ -787,7 +792,7 @@ impl Transport {
     }
 
     pub(crate) fn notify(&self, body: ChannelNotificationBody) {
-        self.shared.channel.notify(self.id().to_owned(), body);
+        self.registration.notify(body);
     }
 }
 

@@ -9,6 +9,7 @@ mod streams;
 mod timers;
 
 use super::*;
+use crate::channel::HandlerId;
 use crate::fbs::channel::{
     ChannelNotificationBody, ChannelRequest as FbsRequest, ChannelRequestBody as Body,
     ChannelRequestRef, ChannelSocketMessage, ChannelSocketMessageBody, ChannelSocketMessageRef,

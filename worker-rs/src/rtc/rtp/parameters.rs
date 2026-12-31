@@ -441,6 +441,15 @@ pub(crate) struct RtpHeaderExtensionParameters {
 }
 
 impl RtpHeaderExtensionParameters {
+    pub(crate) fn new(uri: RtpHeaderExtensionUriType, id: u8) -> Self {
+        Self {
+            uri,
+            id,
+            encrypt: false,
+            parameters: KeyValueParameters::default(),
+        }
+    }
+
     fn from_fbs(data: fbs::RtpHeaderExtensionParameters) -> Result<Self> {
         if data.id == 0 {
             return Err(ms_new_type_error!(

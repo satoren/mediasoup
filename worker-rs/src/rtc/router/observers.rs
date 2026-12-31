@@ -1,4 +1,4 @@
-use super::{unknown_method, Router};
+use super::{unknown_method, Router, Work};
 use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, Result};
 use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestBodyRef};
@@ -65,8 +65,14 @@ impl Router {
         self.rtp_observers.remove(key);
 
         for producer in self.producers.values_mut() {
-            producer.observers.retain(|other| *other != key);
+            if producer.observers.contains(&key) {
+                producer.observers.retain(|other| *other != key);
+                self.pending_work
+                    .push_back(Work::MayCloseCopy(producer.transport));
+            }
         }
+
+        self.settle(self.shared.clock.now_us());
 
         Ok(())
     }
@@ -109,9 +115,12 @@ impl Router {
                     .remove_producer(producer_key, now_us);
 
                 self.notify_from_rtp_observer(key, notification);
-                self.producers[producer_key]
-                    .observers
-                    .retain(|other| *other != key);
+
+                let producer = &mut self.producers[producer_key];
+
+                producer.observers.retain(|other| *other != key);
+                self.pending_work
+                    .push_back(Work::MayCloseCopy(producer.transport));
             }
             _ => return Err(unknown_method(request.method)),
         }
@@ -153,9 +162,7 @@ impl Router {
         notification: Option<ChannelNotificationBody>,
     ) {
         if let Some(body) = notification {
-            self.shared
-                .channel
-                .notify(self.rtp_observers[key].registration.id().to_owned(), body);
+            self.rtp_observers[key].registration.notify(body);
         }
     }
 }
