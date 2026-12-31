@@ -22,12 +22,24 @@ use std::time::{Duration, Instant};
 /// Media and data waiting to be handled by a thread are dropped beyond it.
 const MAX_QUEUED_LEN: usize = 16 * 1024 * 1024;
 
-/// A Router whose Transports are in threads busier than this one goes on in other one.
-const MAX_LOAD_PERCENT: usize = 50;
-/// Same but about the Transports of the Router that a thread handles. They cannot be moved later, and the
-/// load that they are going to have is unknown when they are created: everybody may join a room before
-/// sending anything. It is about 10 participants, so small rooms do not need links.
-const MAX_ROUTER_TRANSPORTS: usize = 20;
+/// When a Router that is in a thread goes on in other one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) load_percent: usize,
+    /// Same but about the Transports of the Router that a thread handles. They cannot be moved later,
+    /// and the load that they are going to have is unknown when they are created: everybody may join a
+    /// room before sending anything.
+    pub(crate) router_transports: usize,
+}
+
+impl Limits {
+    /// The Transports are the ones of about 10 participants, so small rooms do not need links.
+    pub(crate) const DEFAULT: Self = Self {
+        load_percent: 50,
+        router_transports: 20,
+    };
+}
+
 const LOAD_WINDOW: Duration = Duration::from_millis(500);
 /// A thread with nothing to do does not update its load.
 const LOAD_VALIDITY: Duration = Duration::from_millis(1500);
@@ -193,7 +205,7 @@ struct Directory {
 /// How to choose the thread of a new Transport.
 pub(crate) enum Placement {
     /// Keep Routers in as few threads as possible, since links have a cost, unless they are busy.
-    Load,
+    Load(Limits),
     /// Each one in the next thread, to test links as much as possible.
     RoundRobin(AtomicUsize),
 }
@@ -304,7 +316,8 @@ impl Threads {
             // It is going to fail there.
             (Some(thread), _) => *thread,
             (None, Placement::RoundRobin(next)) => next.fetch_add(1, Relaxed) % self.count(),
-            (None, Placement::Load) => choose_thread(
+            (None, Placement::Load(limits)) => choose_thread(
+                *limits,
                 &(0..self.count())
                     .map(|thread| Candidate {
                         load: self.load(thread),
@@ -344,12 +357,13 @@ struct Candidate {
     total_transports: usize,
 }
 
-fn choose_thread(candidates: &[Candidate]) -> usize {
+fn choose_thread(limits: Limits, candidates: &[Candidate]) -> usize {
     let indexed = || candidates.iter().enumerate();
     // Fill the threads already used by the Router one by one.
     let used = indexed()
         .filter(|(_, it)| {
-            (1..MAX_ROUTER_TRANSPORTS).contains(&it.router_transports) && it.load < MAX_LOAD_PERCENT
+            (1..limits.router_transports).contains(&it.router_transports)
+                && it.load < limits.load_percent
         })
         .max_by_key(|(_, it)| it.router_transports);
 
@@ -520,7 +534,7 @@ mod tests {
         let polls = vec![Poll::new().unwrap(), Poll::new().unwrap()];
         let wakers =
             [0, 1].map(|i: usize| Arc::new(Waker::new(polls[i].registry(), TOKEN).unwrap()));
-        let threads = Threads::new(&wakers, Placement::Load);
+        let threads = Threads::new(&wakers, Placement::Load(Limits::DEFAULT));
         let [first, second] = [0, 1].map(|index| ThreadLinks::new(Arc::clone(&threads), index));
 
         (polls, threads, first, second)
@@ -609,6 +623,7 @@ mod tests {
     fn routers_use_as_few_threads_as_possible() {
         let choose = |candidates: &[(usize, usize, usize)]| {
             choose_thread(
+                Limits::DEFAULT,
                 &candidates
                     .iter()
                     .map(|(load, router_transports, total_transports)| Candidate {
@@ -619,7 +634,7 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
         };
-        let full = MAX_ROUTER_TRANSPORTS;
+        let full = Limits::DEFAULT.router_transports;
 
         // New ones go to the least busy thread and, if similar, to the one with less Transports.
         assert_eq!(choose(&[(30, 0, 1), (10, 0, 9)]), 1);
@@ -627,7 +642,10 @@ mod tests {
         // The rest of their Transports too, even if there are others less busy.
         assert_eq!(choose(&[(0, 0, 0), (40, 1, 9)]), 1);
         // Until there is no room.
-        assert_eq!(choose(&[(0, 0, 0), (MAX_LOAD_PERCENT, 1, 9)]), 0);
+        assert_eq!(
+            choose(&[(0, 0, 0), (Limits::DEFAULT.load_percent, 1, 9)]),
+            0
+        );
         assert_eq!(choose(&[(0, 0, 0), (0, full, full)]), 0);
         // The second one is also filled before using a third one.
         assert_eq!(choose(&[(0, full, full), (20, 5, 5), (0, 0, 0)]), 1);

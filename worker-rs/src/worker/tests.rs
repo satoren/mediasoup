@@ -6,6 +6,8 @@ mod data;
 mod gso;
 mod media;
 mod requests;
+#[cfg(target_os = "linux")]
+mod rooms;
 mod sctp;
 #[cfg(target_os = "linux")]
 mod threads;
@@ -26,7 +28,7 @@ use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream as StdUnixStream;
@@ -52,6 +54,8 @@ struct Tester {
     /// The other threads, which are run by the same one in the tests.
     others: Vec<(Worker, Poll)>,
     channel: StdUnixStream,
+    /// Whether the channel is the one of a Worker that runs by itself, instead of `worker`.
+    is_remote: bool,
     /// Bytes read from the channel that are not a whole message yet.
     received: Vec<u8>,
     sent: Vec<Sent>,
@@ -129,6 +133,7 @@ impl Tester {
                 })
                 .collect(),
             channel: ours,
+            is_remote: false,
             received: Vec::new(),
             sent: Vec::new(),
             logs: Vec::new(),
@@ -219,7 +224,19 @@ impl Tester {
             .finish(ChannelSocketMessage { data }, None)
             .to_vec();
 
-        self.worker.dispatch_message(&message);
+        if self.is_remote {
+            let len = (message.len() as u32).to_le_bytes();
+
+            // NOTE: The Worker always reads, so it is not blocked for long.
+            self.channel.set_nonblocking(false).unwrap();
+            self.channel
+                .write_all(&[&len[..], &message].concat())
+                .unwrap();
+            self.channel.set_nonblocking(true).unwrap();
+        } else {
+            self.worker.dispatch_message(&message);
+        }
+
         self.read_channel();
     }
 
@@ -252,6 +269,10 @@ impl Tester {
             },
         )));
         self.settle_threads();
+
+        if self.is_remote && self.last_reply.is_none() {
+            self.run_until(|this| this.last_reply.is_some().then_some(()));
+        }
 
         self.last_reply.take().expect("no reply")
     }
@@ -289,6 +310,13 @@ impl Tester {
     }
 
     fn step(&mut self) {
+        if self.is_remote {
+            thread::sleep(Duration::from_micros(200));
+            self.read_channel();
+
+            return;
+        }
+
         let mut events = Events::with_capacity(16);
 
         self.poll

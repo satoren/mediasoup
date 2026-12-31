@@ -410,7 +410,10 @@ fn routers_are_in_all_threads() {
 #[test]
 fn a_thread_fails() {
     let polls = [Poll::new().unwrap(), Poll::new().unwrap()];
-    let threads = Threads::new(&create_wakers(&polls).unwrap(), Placement::Load);
+    let threads = Threads::new(
+        &create_wakers(&polls).unwrap(),
+        Placement::Load(Limits::DEFAULT),
+    );
     let main_thread = ThreadLinks::new(Arc::clone(&threads), MAIN_THREAD);
     let [_, poll] = polls;
     let mut other_threads = OtherThreads::default();

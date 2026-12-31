@@ -16,7 +16,7 @@ use crate::rtc::web_rtc_server::WebRtcServer;
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
 use crate::threads::{
-    LoadMeter, Message, Placement, RemoteProducer, ThreadLinks, Threads, MAIN_THREAD,
+    Limits, LoadMeter, Message, Placement, RemoteProducer, ThreadLinks, Threads, MAIN_THREAD,
 };
 use mio::event::Event;
 use mio::net::UnixStream;
@@ -53,27 +53,43 @@ const EVENTS_CAPACITY: usize = 1024;
 pub(crate) fn run(
     args: &[String],
     channel: &Rc<ChannelSocket>,
-    mut consumer: ConsumerSocket,
+    consumer: ConsumerSocket,
     handle_signals: bool,
 ) -> io::Result<()> {
     // NOTE: It is just to run any test with several threads, so it is not a setting.
     let test_threads = std::env::var("MEDIASOUP_TEST_THREADS")
         .ok()
         .and_then(|value| value.parse().ok());
-    let num_threads = test_threads.unwrap_or_else(settings::num_threads);
+    let placement = if test_threads.is_some() {
+        Placement::RoundRobin(AtomicUsize::new(0))
+    } else {
+        Placement::Load(Limits::DEFAULT)
+    };
+
+    run_threads(
+        args,
+        channel,
+        consumer,
+        handle_signals,
+        test_threads.unwrap_or_else(settings::num_threads),
+        placement,
+    )
+}
+
+fn run_threads(
+    args: &[String],
+    channel: &Rc<ChannelSocket>,
+    mut consumer: ConsumerSocket,
+    handle_signals: bool,
+    num_threads: usize,
+    placement: Placement,
+) -> io::Result<()> {
     let mut polls = (0..num_threads)
         .map(|_| Poll::new())
         .collect::<io::Result<VecDeque<_>>>()?;
     let wakers = create_wakers(&polls)?;
     let threads = if num_threads > 1 {
-        Some(Threads::new(
-            &wakers,
-            if test_threads.is_some() {
-                Placement::RoundRobin(AtomicUsize::new(0))
-            } else {
-                Placement::Load
-            },
-        ))
+        Some(Threads::new(&wakers, placement))
     } else {
         None
     };
