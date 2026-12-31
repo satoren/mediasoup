@@ -900,52 +900,116 @@ pub struct RtpParameters {
 
 /// Ids of the RTP header extensions read from RTP packets. An extension that is not mapped has no
 /// id.
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RtpExtensionMapping {
     /// MID.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mid: Option<u8>,
     /// RID.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rid: Option<u8>,
     /// Repaired RID.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rrid: Option<u8>,
     /// abs-send-time.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub abs_send_time: Option<u8>,
     /// transport-wide-cc-01.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub transport_wide_cc01: Option<u8>,
     /// ssrc-audio-level.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ssrc_audio_level: Option<u8>,
     /// Dependency Descriptor.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dependency_descriptor: Option<u8>,
     /// video-orientation.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub video_orientation: Option<u8>,
     /// abs-capture-time.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub abs_capture_time: Option<u8>,
     /// playout-delay.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub playout_delay: Option<u8>,
     /// mediasoup packet id.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mediasoup_packet_id: Option<u8>,
 }
 
-#[derive(Debug, Default, Copy, Clone, Ord, PartialOrd, Eq, PartialEq)]
+#[derive(Debug, Default, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMappingCodec {
     pub payload_type: u8,
     pub mapped_payload_type: u8,
 }
 
-#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq)]
+#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMappingEncoding {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ssrc: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rid: Option<String>,
     pub mapped_ssrc: u32,
 }
 
-#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq)]
+#[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMapping {
     pub codecs: Vec<RtpCodecsEncodingsMappingCodec>,
     pub encodings: Vec<RtpCodecsEncodingsMappingEncoding>,
+}
+
+/// RTP parameters as the worker has them, which unlike [`RtpParameters`] keep the RTCP feedback that
+/// is not known.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[doc(hidden)]
+pub struct RtpParametersDump {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mid: Option<String>,
+    pub codecs: Vec<RtpCodecParametersDump>,
+    pub header_extensions: Vec<RtpHeaderExtensionParametersDump>,
+    pub encodings: Vec<RtpEncodingParameters>,
+    pub rtcp: RtcpParameters,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msid: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[doc(hidden)]
+pub struct RtpCodecParametersDump {
+    pub mime_type: MimeType,
+    pub payload_type: u8,
+    pub clock_rate: u32,
+    /// Just in audio codecs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u8>,
+    pub parameters: RtpCodecParametersParameters,
+    pub rtcp_feedback: Vec<RtcpFeedbackDump>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[doc(hidden)]
+pub struct RtcpFeedbackDump {
+    pub r#type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameter: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[doc(hidden)]
+pub struct RtpHeaderExtensionParametersDump {
+    pub uri: RtpHeaderExtensionUri,
+    pub id: u8,
+    pub encrypt: bool,
+    pub parameters: RtpCodecParametersParameters,
 }
 
 /// Provides information on the capabilities of a codec within the RTP capabilities. The list of
@@ -1247,7 +1311,8 @@ pub struct RtpPacketDump {
 }
 
 /// RTP stream dump.
-#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RtpStreamDump {
     /// Params.
     pub params: RtpStreamParams,
@@ -1256,7 +1321,8 @@ pub struct RtpStreamDump {
 }
 
 /// RTP stream params.
-#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RtpStreamParams {
     /// Encoding index.
     pub encoding_idx: u32,
@@ -1269,12 +1335,15 @@ pub struct RtpStreamParams {
     /// Clock rate.
     pub clock_rate: u32,
     /// RID.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rid: Option<String>,
     /// CNAME.
     pub cname: String,
     /// RTX SSRC.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rtx_ssrc: Option<u32>,
     /// RTX payload type.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rtx_payload_type: Option<u8>,
     /// Whether NACK is used.
     pub use_nack: bool,

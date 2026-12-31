@@ -31,4 +31,3 @@ table DtlsParameters {
     fingerprints: [DtlsFingerprint] (required);
     role: DtlsRole = AUTO;
 }
-

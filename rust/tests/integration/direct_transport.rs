@@ -1,5 +1,4 @@
 use futures_lite::future;
-use hash_hasher::HashedSet;
 use mediasoup::prelude::*;
 use mediasoup::router::NewTransport;
 use parking_lot::Mutex;
@@ -96,11 +95,10 @@ fn create_direct_transport_succeeds() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(direct_transport.id());
-            set
-        });
+        assert_eq!(
+            router_dump.transport_ids,
+            vec![direct_transport.id().to_string()]
+        );
 
         assert_eq!(*new_transport_ids.lock(), vec![direct_transport.id()]);
         assert!(!direct_transport.closed());
@@ -114,11 +112,11 @@ fn create_direct_transport_succeeds() {
             .await
             .expect("Failed to dump Direct transport");
 
-        assert_eq!(dump.id, direct_transport.id());
-        assert_eq!(dump.producer_ids, vec![]);
-        assert_eq!(dump.consumer_ids, vec![]);
-        assert_eq!(dump.data_producer_ids, vec![]);
-        assert_eq!(dump.data_consumer_ids, vec![]);
+        assert_eq!(dump.id, direct_transport.id().to_string());
+        assert!(dump.producer_ids.is_empty());
+        assert!(dump.consumer_ids.is_empty());
+        assert!(dump.data_producer_ids.is_empty());
+        assert!(dump.data_consumer_ids.is_empty());
     });
 }
 
@@ -749,6 +747,6 @@ fn drop_closes_direct_transport() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, HashedSet::default());
+        assert!(router_dump.transport_ids.is_empty());
     });
 }

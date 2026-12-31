@@ -4,8 +4,6 @@ include "DataConsumerTypes.fbs";
 include "DataProducer.fbs";
 include "DataProducerTypes.fbs";
 include "Producer.fbs";
-include "RtpListener.fbs";
-include "SctpListener.fbs";
 include "TransportTypes.fbs";
 include "RTP/Packet.fbs";
 include "RTP/RtpTypes.fbs";
@@ -29,31 +27,6 @@ table TransportOptions {
     sctp_default_stream_buffered_amount_low_threshold: uint32;
     sctp_zero_checksum: FBS.RTC.SCTP.Types.SctpZeroChecksum = NONE;
     is_data_channel: bool = false;
-}
-
-table TransportSsrcConsumerEntry {
-    ssrc: uint32;
-    consumer_id: string (required);
-}
-
-table TransportBaseDump {
-    id: string (required);
-    direct: bool = false;
-    producer_ids: [string] (required);
-    consumer_ids: [string] (required);
-    map_ssrc_consumer_id: [TransportSsrcConsumerEntry] (required);
-    map_rtx_ssrc_consumer_id: [TransportSsrcConsumerEntry] (required);
-    data_producer_ids: [string] (required);
-    data_consumer_ids: [string] (required);
-    recv_rtp_extension_mapping: FBS.RTC.RTP.Types.ExtensionMapping (required);
-    rtp_listener: RtpListenerDump (required);
-    max_send_message_size: uint32;
-    max_receive_message_size: uint32;
-    sctp_parameters: FBS.RTC.SCTP.Types.SctpParameters;
-    sctp_state: FBS.RTC.SCTP.Types.SctpState = null;
-    sctp_negotiated_capabilities: FBS.RTC.SCTP.Types.SctpNegotiatedCapabilities;
-    sctp_listener: SctpListenerDump;
-    trace_event_types: [FBS.RTC.TransportTypes.TraceEventType] (required);
 }
 
 // Requests to Worker.

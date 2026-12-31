@@ -22,7 +22,7 @@ use crate::logger;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
-use mediasoup_types::{Stats, TransportStats};
+use mediasoup_types::{self as types, Stats, TransportStats};
 use std::cell::RefCell;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::Instant;
@@ -194,6 +194,13 @@ impl Tester {
         self.request(handler_id, body).unwrap()
     }
 
+    /// Returns what was responded without serializing it.
+    fn data(&mut self, handler_id: &str, body: Request) -> ResponseData {
+        self.ok(handler_id, body);
+
+        self.last_data.take().expect("no data")
+    }
+
     fn notify(&mut self, handler_id: &str, body: Notification) {
         self.send(ChannelSocketMessageBody::ChannelNotification(Box::new(
             ChannelNotification {
@@ -278,10 +285,8 @@ impl Tester {
             Request::TransportGetStats(Box::default())
         };
 
-        self.ok(handler_id, request);
-
-        match self.last_data.take() {
-            Some(ResponseData::Stats(stats)) => stats,
+        match self.data(handler_id, request) {
+            ResponseData::Stats(stats) => stats,
             other => panic!("not stats: {other:?}"),
         }
     }
@@ -293,9 +298,9 @@ impl Tester {
         }
     }
 
-    fn router_dump(&mut self) -> rtc::RouterDump {
-        match self.ok("router", Request::RouterDump(Box::default())) {
-            Some(Response::RouterDump(dump)) => *dump,
+    fn router_dump(&mut self) -> types::RouterDump {
+        match self.data("router", Request::RouterDump(Box::default())) {
+            ResponseData::RouterDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
     }

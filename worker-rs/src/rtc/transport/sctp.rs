@@ -8,7 +8,9 @@ use crate::rtc::sctp::{
     Association, AssociationState, Message, SctpOptions, SctpStreamParameters, SendMessageOptions,
     ZeroChecksumMethod,
 };
-use mediasoup_types::SctpTransportStats;
+use mediasoup_types::{
+    DumpEntry, SctpListenerDump, SctpNegotiatedCapabilities, SctpTransportStats, TransportBaseDump,
+};
 use std::collections::HashMap;
 
 const MS_CLASS: &str = "RTC::Transport";
@@ -174,23 +176,25 @@ impl Sctp {
     /// `producer_id` translates the keys of the DataProducers.
     pub(super) fn fill_dump(
         &self,
-        dump: &mut fbs::TransportBaseDump,
+        dump: &mut TransportBaseDump,
         producer_id: impl Fn(DataProducerKey) -> String,
     ) {
-        dump.sctp_parameters = Some(Box::new(self.association.to_fbs()));
-        dump.sctp_state = Some(self.association.association_state().to_fbs());
-        dump.sctp_negotiated_capabilities =
-            Some(Box::new(self.association.negotiated_capabilities_to_fbs()));
-        dump.sctp_listener = Some(Box::new(fbs::SctpListenerDump {
+        dump.sctp_parameters = Some(self.association.dump_parameters());
+        dump.sctp_state = Some(self.association.association_state().to_fbs().into());
+        dump.sctp_negotiated_capabilities = Some(SctpNegotiatedCapabilities {
+            negotiated_max_outbound_streams: self.association.negotiated_max_outbound_streams(),
+            negotiated_max_inbound_streams: self.association.negotiated_max_inbound_streams(),
+        });
+        dump.sctp_listener = Some(SctpListenerDump {
             stream_id_table: self
                 .stream_producers
                 .iter()
-                .map(|(stream_id, producer)| fbs::SctpListenerStreamIdEntry {
-                    stream_id: *stream_id,
-                    data_producer_id: producer_id(*producer),
+                .map(|(stream_id, producer)| DumpEntry {
+                    key: *stream_id,
+                    value: producer_id(*producer),
                 })
                 .collect(),
-        }));
+        });
     }
 
     /// `None` unless it is connected.

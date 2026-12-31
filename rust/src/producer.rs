@@ -367,8 +367,7 @@ impl Producer {
             .request(fbs::rtc::ProducerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::producer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Returns current RTC statistics of the producer.

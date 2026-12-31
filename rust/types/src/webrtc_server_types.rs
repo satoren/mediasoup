@@ -1,8 +1,7 @@
 //! WebRtcServer types.
 
-use crate::transport_types::{TransportId, TransportListenInfo};
+use crate::transport_types::TransportListenInfo;
 use crate::AppData;
-use hash_hasher::HashedSet;
 use serde::Serialize;
 use std::net::IpAddr;
 use std::ops::Deref;
@@ -78,26 +77,31 @@ impl WebRtcServerOptions {
     }
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WebRtcServerDumpIpPort {
     pub ip: IpAddr,
     pub port: u16,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq, Hash)]
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WebRtcServerDumpIceUsernameFragment {
     pub local_ice_username_fragment: String,
-    pub webrtc_transport_id: TransportId,
+    #[serde(rename = "webRtcTransportId")]
+    pub webrtc_transport_id: String,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WebRtcServerDump {
-    pub id: WebRtcServerId,
+    pub id: String,
     pub udp_sockets: Vec<WebRtcServerDumpIpPort>,
     pub tcp_servers: Vec<WebRtcServerDumpIpPort>,
-    pub webrtc_transport_ids: HashedSet<TransportId>,
+    #[serde(rename = "webRtcTransportIds")]
+    pub webrtc_transport_ids: Vec<String>,
     pub local_ice_username_fragments: Vec<WebRtcServerDumpIceUsernameFragment>,
 }

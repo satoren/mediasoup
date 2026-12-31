@@ -1,11 +1,12 @@
-use crate::channel::{ChannelRequest, HandlerId, Registration};
+use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData};
 use crate::error::{ms_new_error, ms_new_type_error, Result};
-use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
+use crate::fbs::channel::ChannelRequestBodyRef;
 use crate::fbs::rtc as fbs;
 use crate::rtc::keys::WebRtcServerKey;
 use crate::rtc::port_manager::Protocol;
 use crate::rtc::web_rtc_listener::WebRtcListener;
 use crate::shared::{Shared, SocketOwner};
+use mediasoup_types::{WebRtcServerDump, WebRtcServerDumpIpPort};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::WebRtcServer";
@@ -57,9 +58,7 @@ impl WebRtcServer {
     pub(crate) fn handle_request(&mut self, request: &ChannelRequest<'_>) -> Result<()> {
         match request.body {
             ChannelRequestBodyRef::WebRtcServerDump(_) => {
-                request.accept_with(ChannelRequestResponseBody::WebRtcServerDump(Box::new(
-                    self.dump(),
-                )));
+                request.accept_with_data(ResponseData::WebRtcServerDump(Box::new(self.dump())));
 
                 Ok(())
             }
@@ -71,24 +70,24 @@ impl WebRtcServer {
         }
     }
 
-    fn dump(&self) -> fbs::WebRtcServerDump {
+    fn dump(&self) -> WebRtcServerDump {
         let dump_sockets = |protocol| {
             self.listener
                 .sockets()
                 .filter(|socket| socket.protocol() == protocol)
-                .map(|socket| fbs::WebRtcServerIpPort {
-                    ip: socket.local_ip().to_string(),
+                .map(|socket| WebRtcServerDumpIpPort {
+                    ip: socket.local_ip(),
                     port: socket.local_port(),
                 })
                 .collect()
         };
 
-        fbs::WebRtcServerDump {
+        WebRtcServerDump {
             id: self.id().to_owned(),
             udp_sockets: dump_sockets(Protocol::Udp),
             tcp_servers: dump_sockets(Protocol::Tcp),
-            web_rtc_transport_ids: self.listener.transport_ids(),
-            local_ice_username_fragments: self.listener.local_username_fragments_to_fbs(),
+            webrtc_transport_ids: self.listener.transport_ids(),
+            local_ice_username_fragments: self.listener.dump_local_username_fragments(),
         }
     }
 }

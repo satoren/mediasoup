@@ -2012,8 +2012,6 @@ dependencies = [
 name = "mediasoup-types"
 version = "1.0.0"
 dependencies = [
- "hash_hasher",
- "nohash-hasher",
  "serde",
  "serde_json",
  "serde_repr",

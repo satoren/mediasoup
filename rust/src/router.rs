@@ -337,8 +337,7 @@ impl Router {
             .request(fbs::rtc::RouterDumpRequest::builder(), self.inner.id)
             .await?;
 
-        fbs_conversions::router_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Create a [`WebRtcTransport`].
@@ -449,8 +448,7 @@ impl Router {
                 self.inner.id,
             )
             .await?;
-        let data = fbs_conversions::webrtc_transport_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)?;
+        let data = *response.into_data();
 
         let transport = WebRtcTransport::new(
             transport_id,
@@ -581,8 +579,7 @@ impl Router {
                 self.inner.id,
             )
             .await?;
-        let data = fbs_conversions::plain_transport_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)?;
+        let data = *response.into_data();
 
         let transport = PlainTransport::new(
             transport_id,
@@ -690,8 +687,7 @@ impl Router {
                 self.inner.id,
             )
             .await?;
-        let data = fbs_conversions::pipe_transport_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)?;
+        let data = *response.into_data();
 
         let transport = PipeTransport::new(
             transport_id,

@@ -6,6 +6,7 @@
   - **Breaking change:** The certificate in `WorkerDtlsFiles` must be an ECDSA one (P-256 or P-384). RSA ones are not supported.
   - **Breaking change:** Windows is not supported.
   - Remove the C++ worker and the `mediasoup-sys` crate.
+- **Breaking change:** The `dump()` methods return ids as strings, vectors rather than maps, and the fields that all the transports have in `base`.
 
 ### 1.0.0
 

@@ -1241,7 +1241,7 @@ fn too_large_received_messages_are_dropped() {
         },
         false,
     );
-    let parameters = association.to_fbs();
+    let parameters = association.dump_parameters();
 
     assert!(parameters.max_receiver_window_buffer_size > 1_111_000);
     assert_eq!(parameters.max_receive_message_size, 1_000_000);

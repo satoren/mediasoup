@@ -1,12 +1,12 @@
 //! What received and sent RTP streams have in common.
 
-use crate::fbs::rtc::rtp as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::rtc::rtcp::{self, SenderReport};
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::parameters::CodecMimeType;
 use crate::utils::number::SeqNumber;
 use crate::utils::time::Ntp;
+use mediasoup_types::RtpStreamDump;
 use std::collections::VecDeque;
 
 const MS_CLASS: &str = "RTC::RTP::RtpStream";
@@ -381,17 +381,17 @@ impl RtpStream {
         }
     }
 
-    pub(crate) fn dump(&self) -> fbs::RtpStreamDump {
+    pub(crate) fn dump(&self) -> RtpStreamDump {
         let params = &self.params;
 
-        fbs::RtpStreamDump {
-            params: Box::new(fbs::RtpStreamParams {
+        RtpStreamDump {
+            params: mediasoup_types::RtpStreamParams {
                 encoding_idx: params.encoding_idx as u32,
                 ssrc: params.ssrc,
                 payload_type: params.payload_type,
-                mime_type: params.mime_type.to_string(),
+                mime_type: params.mime_type.0,
                 clock_rate: params.clock_rate,
-                rid: self.fbs_rid(),
+                rid: self.rid_to_expose(),
                 cname: params.cname.clone(),
                 rtx_ssrc: self.rtx_ssrc(),
                 rtx_payload_type: self.rtx_payload_type(),
@@ -402,7 +402,7 @@ impl RtpStream {
                 use_dtx: params.use_dtx,
                 spatial_layers: params.spatial_layers,
                 temporal_layers: params.temporal_layers,
-            }),
+            },
             score: self.score,
         }
     }
@@ -491,7 +491,7 @@ impl RtpStream {
         self.score
     }
 
-    pub(super) fn fbs_rid(&self) -> Option<String> {
+    pub(super) fn rid_to_expose(&self) -> Option<String> {
         Some(self.params.rid.clone()).filter(|rid| !rid.is_empty())
     }
 

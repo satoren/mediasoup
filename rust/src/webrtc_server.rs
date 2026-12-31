@@ -11,7 +11,6 @@
 mod tests;
 
 use crate::channel::Channel;
-use crate::fbs_conversions;
 use crate::transport::Transport;
 use crate::webrtc_transport::WebRtcTransport;
 use crate::worker::Worker;
@@ -187,8 +186,7 @@ impl WebRtcServer {
             .request(fbs::rtc::WebRtcServerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::webrtc_server_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Callback is called when the worker this WebRTC server belongs to is closed for whatever

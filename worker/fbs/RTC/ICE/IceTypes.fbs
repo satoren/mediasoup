@@ -7,19 +7,6 @@ enum IceState: uint8 {
     DISCONNECTED
 }
 
-enum IceRole: uint8 {
-    CONTROLLED = 0,
-    CONTROLLING
-}
-
-enum IceCandidateType: uint8 {
-    HOST = 0
-}
-
-enum IceCandidateTcpType: uint8 {
-    PASSIVE = 0
-}
-
 table IceParameters {
     username_fragment: string (required);
     password: string (required);

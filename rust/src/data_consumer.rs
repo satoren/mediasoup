@@ -11,7 +11,6 @@ mod tests;
 
 use crate::channel::{Channel, SubscriptionHandler};
 use crate::data_producer::{DataProducer, WeakDataProducer};
-use crate::fbs_conversions;
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
@@ -457,8 +456,7 @@ impl DataConsumer {
             .request(fbs::rtc::DataConsumerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::data_consumer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Returns current statistics of the data consumer.

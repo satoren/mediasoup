@@ -21,7 +21,6 @@ import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/chann
 import { DataConsumerAddSubchannelRequest as FbsDataConsumerAddSubchannelRequest } from './fbs/rtc/data-consumer-add-subchannel-request';
 import { DataConsumerAddSubchannelResponse as FbsDataConsumerAddSubchannelResponse } from './fbs/rtc/data-consumer-add-subchannel-response';
 import { DataConsumerBufferedAmountLowNotification as FbsDataConsumerBufferedAmountLowNotification } from './fbs/rtc/data-consumer-buffered-amount-low-notification';
-import { DataConsumerDump as FbsDataConsumerDump } from './fbs/rtc/data-consumer-dump';
 import { DataConsumerDumpRequest as FbsDataConsumerDumpRequest } from './fbs/rtc/data-consumer-dump-request';
 import { DataConsumerGetBufferedAmountRequest as FbsDataConsumerGetBufferedAmountRequest } from './fbs/rtc/data-consumer-get-buffered-amount-request';
 import { DataConsumerGetBufferedAmountResponse as FbsDataConsumerGetBufferedAmountResponse } from './fbs/rtc/data-consumer-get-buffered-amount-response';
@@ -222,20 +221,13 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 	async dump(): Promise<DataConsumerDump> {
 		logger.debug('dump()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<DataConsumerDump>(
 			FbsChannelRequestBody.DataConsumerDump,
 			FbsDataConsumerDumpRequest.createDataConsumerDumpRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.dataConsumerId
 		);
-
-		/* Decode Response. */
-		const dumpResponse = new FbsDataConsumerDump();
-
-		response.body(dumpResponse);
-
-		return fbsConversions.dataConsumerDumpFromFbs(dumpResponse);
 	}
 
 	async getStats(): Promise<DataConsumerStats[]> {

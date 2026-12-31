@@ -36,8 +36,8 @@ struct Output {
     /// Whole messages, each one with its size prefix. An empty one stands for the next response in
     /// `responses`, so that JavaScript processes everything in the order in which it was sent.
     data: Vec<u8>,
-    /// Responses that are not serialized, along with the id of their request.
-    responses: Vec<(u32, ResponseData)>,
+    /// Items of a JSON array of `[id, data]`, each one followed by a comma.
+    responses: Vec<u8>,
     exit_code: Option<i32>,
 }
 
@@ -118,22 +118,29 @@ fn run(args: &[String], version: &str, shared: &Arc<Shared>, on_output: OnOutput
         position: 0,
     };
     let on_output = Arc::new(on_output);
+    // It is reused.
+    let mut json = Vec::new();
     let exit_code = mediasoup_worker::run(args, version, input, {
         let shared = Arc::clone(shared);
         let on_output = Arc::clone(&on_output);
 
         move |message| {
+            json.clear();
+
+            // NOTE: Responses are turned into JSON here, rather than when JavaScript takes them, since
+            // they have a lot of small allocations that this thread must release, see [`Requests`].
+            let bytes = match message {
+                WorkerMessage::Serialized(bytes) => bytes,
+                WorkerMessage::Response { id, data } => {
+                    write_response(&mut json, id, &data);
+                    &[]
+                }
+            };
             let mut output = lock(&shared.output);
             // Otherwise JavaScript was already told, and it takes everything at once.
             let must_notify = output.data.is_empty();
 
-            let bytes = match message {
-                WorkerMessage::Serialized(bytes) => bytes,
-                WorkerMessage::Response { id, data } => {
-                    output.responses.push((id, data));
-                    &[]
-                }
-            };
+            output.responses.extend_from_slice(&json);
 
             output
                 .data
@@ -149,6 +156,27 @@ fn run(args: &[String], version: &str, shared: &Arc<Shared>, on_output: OnOutput
 
     lock(&shared.output).exit_code = Some(exit_code);
     notify_output(&on_output);
+}
+
+fn write_response(json: &mut Vec<u8>, id: u32, data: &ResponseData) {
+    // Writing into memory does not fail, and all the keys of the responses are strings.
+    serde_json::to_writer(&mut *json, &(id, data)).expect("response not serializable");
+    json.push(b',');
+}
+
+/// `None` if there are no items.
+fn into_json_array(mut items: Vec<u8>) -> Result<Option<String>> {
+    // The comma after the last one.
+    if items.pop().is_none() {
+        return Ok(None);
+    }
+
+    items.insert(0, b'[');
+    items.push(b']');
+
+    String::from_utf8(items)
+        .map(Some)
+        .map_err(|error| Error::from_reason(error.to_string()))
 }
 
 /// Worker running in its own thread.
@@ -176,17 +204,12 @@ impl NativeWorker {
             on_output
                 .build_threadsafe_function::<()>()
                 .build_callback(move |_| {
-                    // NOTE: The lock is released before serializing the responses, so that the
-                    // Worker does not wait for it.
                     let Output {
                         data,
                         responses,
                         exit_code,
                     } = mem::take(&mut *lock(&shared.output));
-                    let responses = (!responses.is_empty())
-                        .then(|| serde_json::to_string(&responses))
-                        .transpose()
-                        .map_err(|error| Error::from_reason(error.to_string()))?;
+                    let responses = into_json_array(responses)?;
 
                     Ok(FnArgs::from((
                         (!data.is_empty()).then(|| Buffer::from(data)),

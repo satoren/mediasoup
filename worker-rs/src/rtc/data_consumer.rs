@@ -10,7 +10,7 @@ use crate::rtc::keys::{DataProducerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
-use mediasoup_types::DataConsumerStats;
+use mediasoup_types::{DataConsumerDump, DataConsumerStats, DataConsumerType};
 use std::collections::BTreeSet;
 use std::mem;
 use std::rc::Rc;
@@ -127,17 +127,15 @@ impl DataConsumer {
         Ok(())
     }
 
-    pub(crate) fn dump(&self, stream: SctpStreamInfo) -> fbs::DataConsumerDump {
-        fbs::DataConsumerDump {
+    pub(crate) fn dump(&self, stream: SctpStreamInfo) -> DataConsumerDump {
+        DataConsumerDump {
             id: self.id().to_owned(),
             data_producer_id: self.producer_id.clone(),
-            type_: match self.stream_parameters {
-                Some(_) => Type::Sctp,
-                None => Type::Direct,
+            r#type: match self.stream_parameters {
+                Some(_) => DataConsumerType::Sctp,
+                None => DataConsumerType::Direct,
             },
-            sctp_stream_parameters: self
-                .stream_parameters
-                .map(|parameters| Box::new(parameters.to_fbs())),
+            sctp_stream_parameters: self.stream_parameters.map(SctpStreamParameters::dump),
             label: self.label.clone(),
             protocol: self.protocol.clone(),
             buffered_amount: stream.buffered_amount,

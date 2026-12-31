@@ -97,17 +97,3 @@ table RtpParameters {
     rtcp: RtcpParameters (required);
     msid: string;
 }
-
-table ExtensionMapping {
-    mid: uint8 = null;
-    rid: uint8 = null;
-    rrid: uint8 = null;
-    abs_send_time: uint8 = null;
-    transport_wide_cc01: uint8 = null;
-    ssrc_audio_level: uint8 = null;
-    dependency_descriptor: uint8 = null;
-    video_orientation: uint8 = null;
-    abs_capture_time: uint8 = null;
-    playout_delay: uint8 = null;
-    mediasoup_packet_id: uint8 = null;
-}

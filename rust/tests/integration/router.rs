@@ -1,5 +1,4 @@
 use futures_lite::future;
-use hash_hasher::{HashedMap, HashedSet};
 use mediasoup::prelude::*;
 use parking_lot::Mutex;
 use std::env;
@@ -103,41 +102,28 @@ fn create_router_succeeds() {
 
         let worker_dump = worker.dump().await.expect("Failed to dump worker");
 
-        assert_eq!(worker_dump.router_ids, vec![router.id()]);
-        assert_eq!(worker_dump.webrtc_server_ids, vec![]);
+        assert_eq!(worker_dump.router_ids, vec![router.id().to_string()]);
+        assert!(worker_dump.webrtc_server_ids.is_empty());
         assert_eq!(
             worker_dump.channel_message_handlers,
             WorkerDumpChannelMessageHandlers {
-                channel_request_handlers: vec![router.id().into()],
+                channel_request_handlers: vec![router.id().to_string()],
                 channel_notification_handlers: vec![],
             }
         );
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.id, router.id());
-        assert_eq!(router_dump.transport_ids, HashedSet::default());
-        assert_eq!(router_dump.rtp_observer_ids, HashedSet::default());
-        assert_eq!(
-            router_dump.map_producer_id_consumer_ids,
-            HashedMap::default()
-        );
-        assert_eq!(
-            router_dump.map_consumer_id_producer_id,
-            HashedMap::default()
-        );
-        assert_eq!(
-            router_dump.map_producer_id_observer_ids,
-            HashedMap::default()
-        );
-        assert_eq!(
-            router_dump.map_data_producer_id_data_consumer_ids,
-            HashedMap::default()
-        );
-        assert_eq!(
-            router_dump.map_data_consumer_id_data_producer_id,
-            HashedMap::default()
-        );
+        assert_eq!(router_dump.id, router.id().to_string());
+        assert!(router_dump.transport_ids.is_empty());
+        assert!(router_dump.rtp_observer_ids.is_empty());
+        assert!(router_dump.map_producer_id_consumer_ids.is_empty());
+        assert!(router_dump.map_consumer_id_producer_id.is_empty());
+        assert!(router_dump.map_producer_id_observer_ids.is_empty());
+        assert!(router_dump
+            .map_data_producer_id_data_consumer_ids
+            .is_empty());
+        assert!(router_dump.map_data_consumer_id_data_producer_id.is_empty());
     });
 }
 

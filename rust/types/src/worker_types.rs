@@ -1,13 +1,10 @@
 //! Worker types.
 
-use crate::router_types::RouterId;
-use crate::webrtc_server_types::WebRtcServerId;
 use crate::AppData;
 use serde::Serialize;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use uuid::Uuid;
 
 uuid_based_wrapper_type!(
     /// Worker identifier.
@@ -186,18 +183,22 @@ pub struct WorkerUpdateableSettings {
     pub log_tags: Option<Vec<WorkerLogTag>>,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WorkerDumpChannelMessageHandlers {
-    pub channel_request_handlers: Vec<Uuid>,
-    pub channel_notification_handlers: Vec<Uuid>,
+    pub channel_request_handlers: Vec<String>,
+    pub channel_notification_handlers: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WorkerDump {
-    // Dump has `pid` field too, but it is useless here because of thread-based worker usage
-    pub router_ids: Vec<RouterId>,
-    pub webrtc_server_ids: Vec<WebRtcServerId>,
+    /// Process id. It is that of the owner since each worker is just a thread.
+    pub pid: u32,
+    pub router_ids: Vec<String>,
+    #[serde(rename = "webRtcServerIds")]
+    pub webrtc_server_ids: Vec<String>,
     pub channel_message_handlers: WorkerDumpChannelMessageHandlers,
 }

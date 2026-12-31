@@ -2,6 +2,7 @@
 //! libraries do.
 
 use super::*;
+use crate::channel::ResponseData;
 use crate::fbs::channel::{
     ChannelNotification, ChannelNotificationBody as Notification, ChannelRequest,
     ChannelRequestBody as Request, ChannelRequestResponseBody as Response, ChannelSocketMessage,
@@ -42,6 +43,8 @@ impl WorkerInput for Input {
 struct Tester {
     pending: Arc<Mutex<Pending>>,
     sent: Receiver<Message>,
+    /// Responses that are not serialized.
+    responses: Receiver<(u32, ResponseData)>,
     thread: Option<JoinHandle<i32>>,
 }
 
@@ -49,6 +52,7 @@ impl Tester {
     /// `messages` are available before the Worker starts.
     fn new(args: &[&str], messages: Vec<Message>) -> Self {
         let (sender, sent) = mpsc::channel();
+        let (response_sender, responses) = mpsc::channel();
         let pending = Arc::new(Mutex::new(Pending {
             messages: messages.into_iter().map(serialize).collect(),
             waker: None,
@@ -60,8 +64,11 @@ impl Tester {
         };
         let thread = thread::spawn(move || {
             run(&args, "test", input, move |message| {
-                let WorkerMessage::Serialized(message) = message else {
-                    panic!("unexpected response");
+                let message = match message {
+                    WorkerMessage::Serialized(message) => message,
+                    WorkerMessage::Response { id, data } => {
+                        return response_sender.send((id, data)).unwrap();
+                    }
                 };
                 let message = ChannelSocketMessageRef::read_as_root(message)
                     .and_then(ChannelSocketMessage::try_from)
@@ -74,6 +81,7 @@ impl Tester {
         Self {
             pending,
             sent,
+            responses,
             thread: Some(thread),
         }
     }
@@ -187,7 +195,8 @@ fn worker_in_a_thread() {
         tester.give(request(101, Request::WorkerDump(Box::default())));
         assert!(tester.wake());
 
-        let (101, Some(Response::WorkerDump(dump))) = response(tester.receive()) else {
+        let Ok((101, ResponseData::WorkerDump(dump))) = tester.responses.recv_timeout(TIMEOUT)
+        else {
             panic!("not a dump");
         };
 

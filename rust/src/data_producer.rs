@@ -9,7 +9,6 @@
 mod tests;
 
 use crate::channel::Channel;
-use crate::fbs_conversions;
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
@@ -309,8 +308,7 @@ impl DataProducer {
             .request(fbs::rtc::DataProducerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::data_producer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Returns current statistics of the data producer.

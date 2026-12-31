@@ -24,6 +24,7 @@ use mediasoup_types::{
     TransportTraceEventData, TransportTraceEventType, TransportTuple, TransportType,
 };
 use mediasoup_worker::fbs;
+use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -313,15 +314,11 @@ impl TransportGeneric for PlainTransport {
     async fn dump(&self) -> Result<Self::Dump, RequestError> {
         debug!("dump()");
 
-        let response = self.dump_impl().await?;
-        let fbs::channel::ChannelRequestResponseBodyRef::PlainTransportDump(dump) =
-            response.body()?
-        else {
+        let ResponseData::PlainTransportDump(dump) = self.dump_impl().await? else {
             panic!("Wrong message from worker [method:dump]");
         };
 
-        fbs_conversions::plain_transport_dump_from_fbs(dump)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*dump)
     }
 }
 
@@ -379,8 +376,8 @@ impl PlainTransport {
         let data = Arc::new(Data {
             tuple: Mutex::new(dump.tuple),
             rtcp_tuple: Mutex::new(dump.rtcp_tuple),
-            sctp_parameters: dump.sctp_parameters,
-            sctp_state: Mutex::new(dump.sctp_state),
+            sctp_parameters: dump.base.sctp_parameters,
+            sctp_state: Mutex::new(dump.base.sctp_state),
             sctp_negotiated_capabilities: Mutex::new(None),
             srtp_parameters: Mutex::new(dump.srtp_parameters),
         });

@@ -1,18 +1,9 @@
 //! PlainTransport types.
 
-use crate::consumer_types::ConsumerId;
-use crate::data_consumer_types::DataConsumerId;
-use crate::data_producer_types::DataProducerId;
-use crate::producer_types::ProducerId;
-use crate::rtp_types::RtpExtensionMapping;
-use crate::sctp_types::{SctpNegotiatedCapabilities, SctpParameters, SctpState, SctpZeroChecksum};
+use crate::sctp_types::SctpZeroChecksum;
 use crate::srtp_types::{SrtpCryptoSuite, SrtpParameters};
-use crate::transport_types::{
-    RtpListenerDump, SctpListenerDump, TransportId, TransportListenInfo, TransportTraceEventType,
-    TransportTuple,
-};
+use crate::transport_types::{TransportBaseDump, TransportListenInfo, TransportTuple};
 use crate::AppData;
-use nohash_hasher::IntMap;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
@@ -139,28 +130,17 @@ pub struct PlainTransportRemoteParameters {
     pub srtp_parameters: Option<SrtpParameters>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct PlainTransportDump {
-    pub id: TransportId,
-    pub producer_ids: Vec<ProducerId>,
-    pub consumer_ids: Vec<ConsumerId>,
-    pub map_ssrc_consumer_id: IntMap<u32, ConsumerId>,
-    pub map_rtx_ssrc_consumer_id: IntMap<u32, ConsumerId>,
-    pub recv_rtp_extension_mapping: RtpExtensionMapping,
-    pub rtp_listener: RtpListenerDump,
-    pub max_send_message_size: u32,
-    pub max_receive_message_size: u32,
-    pub data_producer_ids: Vec<DataProducerId>,
-    pub data_consumer_ids: Vec<DataConsumerId>,
-    pub sctp_parameters: Option<SctpParameters>,
-    pub sctp_state: Option<SctpState>,
-    pub sctp_negotiated_capabilities: Option<SctpNegotiatedCapabilities>,
-    pub sctp_listener: Option<SctpListenerDump>,
-    pub trace_event_types: Vec<TransportTraceEventType>,
+    #[serde(flatten)]
+    pub base: TransportBaseDump,
     pub rtcp_mux: bool,
     pub comedia: bool,
     pub tuple: TransportTuple,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rtcp_tuple: Option<TransportTuple>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub srtp_parameters: Option<SrtpParameters>,
 }

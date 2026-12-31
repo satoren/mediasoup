@@ -338,8 +338,7 @@ impl Worker {
             .request(fbs::WorkerDumpRequest::builder(), "")
             .await?;
 
-        fbs_conversions::worker_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Updates the worker settings in runtime. Just a subset of the worker settings can be updated.

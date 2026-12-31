@@ -249,10 +249,10 @@ impl SctpStreamParameters {
         })
     }
 
-    pub(crate) fn to_fbs(self) -> fbs::SctpStreamParameters {
-        fbs::SctpStreamParameters {
+    pub(crate) fn dump(self) -> mediasoup_types::SctpStreamParameters {
+        mediasoup_types::SctpStreamParameters {
             stream_id: self.stream_id,
-            ordered: Some(self.ordered),
+            ordered: self.ordered,
             max_packet_life_time: self.max_packet_life_time,
             max_retransmits: self.max_retransmits,
         }

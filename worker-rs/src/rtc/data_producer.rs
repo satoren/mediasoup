@@ -7,7 +7,7 @@ use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataConsumerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
-use mediasoup_types::DataProducerStats;
+use mediasoup_types::{DataProducerDump, DataProducerStats, DataProducerType};
 
 const MS_CLASS: &str = "RTC::DataProducer";
 
@@ -61,16 +61,14 @@ impl DataProducer {
         self.registration.id()
     }
 
-    pub(crate) fn dump(&self) -> fbs::DataProducerDump {
-        fbs::DataProducerDump {
+    pub(crate) fn dump(&self) -> DataProducerDump {
+        DataProducerDump {
             id: self.id().to_owned(),
-            type_: match self.stream_parameters {
-                Some(_) => Type::Sctp,
-                None => Type::Direct,
+            r#type: match self.stream_parameters {
+                Some(_) => DataProducerType::Sctp,
+                None => DataProducerType::Direct,
             },
-            sctp_stream_parameters: self
-                .stream_parameters
-                .map(|parameters| Box::new(parameters.to_fbs())),
+            sctp_stream_parameters: self.stream_parameters.map(SctpStreamParameters::dump),
             label: self.label.clone(),
             protocol: self.protocol.clone(),
             paused: self.paused,

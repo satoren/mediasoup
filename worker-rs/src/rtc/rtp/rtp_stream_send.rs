@@ -709,7 +709,7 @@ impl RtpStreamSend {
             kind: kind.into(),
             remote_id: remote_inbound.is_some().then_some(remote_inbound_id),
             mid: Some(self.mid.clone()).filter(|mid| !mid.is_empty()),
-            rid: self.fbs_rid(),
+            rid: self.rid_to_expose(),
             rtx_ssrc: self.rtx_ssrc(),
             active,
             scalability_mode: (kind != MediaKind::Audio).then(|| scalability_mode.to_owned()),

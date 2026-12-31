@@ -34,7 +34,6 @@ import { TransportTraceNotification as FbsTransportTraceNotification } from './f
 import { WebRtcTransportConnectRequest as FbsWebRtcTransportConnectRequest } from './fbs/rtc/web-rtc-transport-connect-request';
 import { WebRtcTransportConnectResponse as FbsWebRtcTransportConnectResponse } from './fbs/rtc/web-rtc-transport-connect-response';
 import { WebRtcTransportDtlsStateChangeNotification as FbsWebRtcTransportDtlsStateChangeNotification } from './fbs/rtc/web-rtc-transport-dtls-state-change-notification';
-import { WebRtcTransportDump as FbsWebRtcTransportDump } from './fbs/rtc/web-rtc-transport-dump';
 import { WebRtcTransportIceSelectedTupleChangeNotification as FbsWebRtcTransportIceSelectedTupleChangeNotification } from './fbs/rtc/web-rtc-transport-ice-selected-tuple-change-notification';
 import { WebRtcTransportIceStateChangeNotification as FbsWebRtcTransportIceStateChangeNotification } from './fbs/rtc/web-rtc-transport-ice-state-change-notification';
 import { WebRtcTransportRestartIceRequest as FbsWebRtcTransportRestartIceRequest } from './fbs/rtc/web-rtc-transport-restart-ice-request';
@@ -206,20 +205,13 @@ export class WebRtcTransportImpl<
 	async dump(): Promise<WebRtcTransportDump> {
 		logger.debug('dump()');
 
-		const response = await this.channel.request(
+		return this.channel.request<WebRtcTransportDump>(
 			FbsChannelRequestBody.TransportDump,
 			FbsTransportDumpRequest.createTransportDumpRequest(
 				this.channel.bufferBuilder
 			),
 			this.internal.transportId
 		);
-
-		/* Decode Response. */
-		const data = new FbsWebRtcTransportDump();
-
-		response.body(data);
-
-		return fbsConversions.webRtcTransportDumpFromFbs(data);
 	}
 
 	async connect({

@@ -24,6 +24,10 @@ use crate::rtc::stats::Stats;
 use crate::shared::Shared;
 use crate::utils::bytes::get_u64;
 use crate::utils::time::us_to_q32x32;
+use mediasoup_types::{
+    ProducerDump, ProducerType, RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec,
+    RtpCodecsEncodingsMappingEncoding,
+};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
@@ -301,18 +305,23 @@ impl Producer {
         )
     }
 
-    pub(crate) fn dump(&self) -> fbs::ProducerDump {
-        fbs::ProducerDump {
+    pub(crate) fn dump(&self) -> ProducerDump {
+        ProducerDump {
             id: self.id().to_owned(),
-            kind: self.kind,
-            type_: self.type_,
-            rtp_parameters: Box::new(self.rtp_parameters.to_fbs()),
-            rtp_mapping: Box::new(fbs::ProducerRtpMapping {
+            kind: self.kind.into(),
+            r#type: match self.type_ {
+                // NOTE: There are no Producers of type pipe.
+                RtpParametersType::Simple | RtpParametersType::Pipe => ProducerType::Simple,
+                RtpParametersType::Simulcast => ProducerType::Simulcast,
+                RtpParametersType::Svc => ProducerType::Svc,
+            },
+            rtp_parameters: self.rtp_parameters.dump(),
+            rtp_mapping: RtpCodecsEncodingsMapping {
                 codecs: self
                     .codecs_mapping
                     .iter()
                     .map(
-                        |(payload_type, mapped_payload_type)| fbs::ProducerRtpCodecMapping {
+                        |(payload_type, mapped_payload_type)| RtpCodecsEncodingsMappingCodec {
                             payload_type: *payload_type,
                             mapped_payload_type: *mapped_payload_type,
                         },
@@ -322,15 +331,15 @@ impl Producer {
                     .streams
                     .encodings
                     .iter()
-                    .map(|encoding| fbs::ProducerRtpEncodingMapping {
+                    .map(|encoding| RtpCodecsEncodingsMappingEncoding {
                         rid: Some(encoding.rid.clone()).filter(|rid| !rid.is_empty()),
                         ssrc: encoding.ssrc,
                         mapped_ssrc: encoding.mapped_ssrc,
                     })
                     .collect(),
-            }),
+            },
             rtp_streams: self.active_streams().map(|stream| stream.dump()).collect(),
-            trace_event_types: self.trace_events.clone(),
+            trace_event_types: self.trace_events.iter().copied().map(Into::into).collect(),
             paused: self.paused,
         }
     }

@@ -993,7 +993,7 @@ impl RtpStreamRecv {
             kind: kind.into(),
             remote_id: remote_outbound.is_some().then_some(remote_outbound_id),
             mid: mid.filter(|mid| !mid.is_empty()).map(str::to_owned),
-            rid: self.fbs_rid(),
+            rid: self.rid_to_expose(),
             rtx_ssrc: self.rtx_ssrc(),
             packets_received: with_rtx(self.packets_received, RtxStreamRecv::packets),
             bytes_received: with_rtx(self.payload_bytes, RtxStreamRecv::payload_bytes),
@@ -2098,7 +2098,7 @@ mod tests {
 
         let dump = stream.stream.dump();
 
-        assert_eq!(dump.params.mime_type, "video/VP8");
+        assert_eq!(dump.params.mime_type.as_str(), "video/VP8");
         assert_eq!(dump.params.rtx_payload_type, Some(RTX_PAYLOAD_TYPE));
         assert_eq!(dump.score, stream.stream.stream.score());
     }

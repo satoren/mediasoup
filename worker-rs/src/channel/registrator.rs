@@ -1,10 +1,10 @@
 use crate::error::{ms_new_error, Result};
-use crate::fbs::channel::ChannelMessageRegistratorDump;
 use crate::rtc::keys::{
     ConsumerKey, DataConsumerKey, DataProducerKey, ProducerKey, RouterKey, RtpObserverKey,
     TransportKey, WebRtcServerKey,
 };
 use crate::shared::Shared;
+use mediasoup_types::WorkerDumpChannelMessageHandlers;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -55,10 +55,10 @@ pub(crate) struct ChannelMessageRegistrator {
 }
 
 impl ChannelMessageRegistrator {
-    pub(crate) fn dump(&self) -> ChannelMessageRegistratorDump {
+    pub(crate) fn dump(&self) -> WorkerDumpChannelMessageHandlers {
         let handlers = self.handlers.borrow();
 
-        ChannelMessageRegistratorDump {
+        WorkerDumpChannelMessageHandlers {
             channel_request_handlers: handlers.keys().cloned().collect(),
             channel_notification_handlers: handlers
                 .iter()

@@ -14,8 +14,6 @@ repository = "https://github.com/satoren/mediasoup"
 readme = "README.md"
 
 [dependencies]
-hash_hasher = "2.0.4"
-nohash-hasher = "0.2.0"
 serde_repr = "0.1.21"
 thiserror = "2.0.21"
 

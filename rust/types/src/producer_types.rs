@@ -1,7 +1,8 @@
 //! Producer types.
 
 use crate::rtp_types::{
-    MediaKind, RtpCodecsEncodingsMapping, RtpPacketDump, RtpParameters, RtpStreamDump,
+    MediaKind, RtpCodecsEncodingsMapping, RtpPacketDump, RtpParameters, RtpParametersDump,
+    RtpStreamDump,
 };
 use crate::AppData;
 use serde::{Deserialize, Serialize};
@@ -127,13 +128,14 @@ pub struct ProducerVideoOrientation {
     pub rotation: Rotation,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct ProducerDump {
-    pub id: ProducerId,
+    pub id: String,
     pub kind: MediaKind,
     pub r#type: ProducerType,
-    pub rtp_parameters: RtpParameters,
+    pub rtp_parameters: RtpParametersDump,
     pub rtp_mapping: RtpCodecsEncodingsMapping,
     pub rtp_streams: Vec<RtpStreamDump>,
     pub trace_event_types: Vec<ProducerTraceEventType>,

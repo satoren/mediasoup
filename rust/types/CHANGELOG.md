@@ -3,6 +3,10 @@
 ### NEXT
 
 - `TransportStats`: Implement `Default`.
+- **Breaking change:** Dumps are given as the worker has them.
+  - Ids are strings, and tables are vectors of `DumpEntry` or `DumpEntries` rather than maps.
+  - The fields that all the transport dumps have are in their `base` field, whose type is `TransportBaseDump`.
+  - `rtp_parameters` of `ProducerDump` and `ConsumerDump` is a `RtpParametersDump`.
 
 ### 1.0.0
 

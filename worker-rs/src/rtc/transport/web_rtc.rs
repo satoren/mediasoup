@@ -2,6 +2,7 @@
 
 use super::srtp_endpoint::{encrypt_rtcp, encrypt_rtp, receive_rtcp, receive_rtp};
 use super::{SendOutcome, TransportEvent};
+use crate::channel::ResponseData;
 use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
@@ -20,7 +21,10 @@ use crate::rtc::transport_tuple::TransportTuple;
 use crate::rtc::web_rtc_listener::{CandidateOptions, WebRtcListener};
 use crate::shared::{Shared, SocketOwner};
 use crate::utils::crypto::random_string;
-use mediasoup_types::{IceRole, TransportStats};
+use mediasoup_types::{
+    DtlsFingerprint, DtlsParameters, IceCandidate, IceParameters, IceRole, TransportBaseDump,
+    TransportStats, WebRtcTransportDump,
+};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::WebRtcTransport";
@@ -38,7 +42,7 @@ pub(crate) struct WebRtcTransport {
     shared: Rc<Shared>,
     /// It is shared with others if it belongs to a WebRtcServer.
     listener: Rc<WebRtcListener>,
-    candidates: Vec<fbs::ice::IceCandidate>,
+    candidates: Vec<IceCandidate>,
     ice: IceServer,
     dtls: DtlsTransport,
     /// The one that must be used, or 'auto' while the remote one is not known.
@@ -146,22 +150,32 @@ impl WebRtcTransport {
             .map_or(0, |tuple| tuple.packet_overhead() + self.rtp_trailer_len())
     }
 
-    pub(crate) fn dump(&self, base: Box<fbs::TransportBaseDump>) -> ChannelRequestResponseBody {
-        ChannelRequestResponseBody::WebRtcTransportDump(Box::new(fbs::WebRtcTransportDump {
+    pub(crate) fn dump(&self, base: TransportBaseDump) -> ResponseData {
+        ResponseData::WebRtcTransportDump(Box::new(WebRtcTransportDump {
             base,
-            ice_role: fbs::ice::types::IceRole::Controlled,
-            ice_parameters: Box::new(self.ice_parameters()),
+            ice_role: IceRole::Controlled,
+            ice_parameters: IceParameters {
+                username_fragment: self.ice.username_fragment().to_owned(),
+                password: self.ice.password().to_owned(),
+                ice_lite: true,
+            },
             ice_candidates: self.candidates.clone(),
-            ice_state: self.ice.state(),
-            ice_selected_tuple: self
-                .ice
-                .selected_tuple()
-                .map(|tuple| Box::new(tuple.to_fbs())),
-            dtls_parameters: Box::new(fbs::dtls::types::DtlsParameters {
-                fingerprints: self.shared.dtls_context.fingerprints().to_vec(),
-                role: self.dtls_role,
-            }),
-            dtls_state: self.dtls.state(),
+            ice_state: self.ice.state().into(),
+            ice_selected_tuple: self.ice.selected_tuple().map(TransportTuple::dump),
+            dtls_parameters: DtlsParameters {
+                role: Some(self.dtls_role.into()),
+                fingerprints: self
+                    .shared
+                    .dtls_context
+                    .fingerprints()
+                    .iter()
+                    .map(|fingerprint| DtlsFingerprint {
+                        algorithm: fingerprint.algorithm.into(),
+                        value: fingerprint.value.clone(),
+                    })
+                    .collect(),
+            },
+            dtls_state: self.dtls.state().into(),
         }))
     }
 

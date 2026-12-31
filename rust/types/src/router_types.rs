@@ -1,15 +1,10 @@
 //! Router types.
 
-use crate::consumer_types::ConsumerId;
-use crate::data_consumer_types::DataConsumerId;
-use crate::data_producer_types::DataProducerId;
-use crate::producer_types::ProducerId;
-use crate::rtp_observer_types::RtpObserverId;
 use crate::rtp_types::RouterRtpCodecCapability;
 use crate::sctp_types::SctpZeroChecksum;
-use crate::transport_types::{TransportId, TransportListenInfo, TransportProtocol};
+use crate::transport_types::{DumpEntries, DumpEntry, TransportListenInfo, TransportProtocol};
 use crate::{AppData, AsDyn};
-use hash_hasher::{HashedMap, HashedSet};
+use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr};
 use std::ops::Deref;
 
@@ -189,26 +184,26 @@ pub struct PipeDataProducerToRouterPair<DataConsumer, NonClosingDataProducer> {
     pub pipe_data_producer: NonClosingDataProducer,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RouterDump {
     /// The Router id.
-    pub id: RouterId,
+    pub id: String,
     /// Id of Transports.
-    pub transport_ids: HashedSet<TransportId>,
+    pub transport_ids: Vec<String>,
     /// Id of RtpObservers.
-    pub rtp_observer_ids: HashedSet<RtpObserverId>,
+    pub rtp_observer_ids: Vec<String>,
     /// Producer id and its respective Consumer ids.
-    pub map_producer_id_consumer_ids: HashedMap<ProducerId, HashedSet<ConsumerId>>,
+    pub map_producer_id_consumer_ids: Vec<DumpEntries<String, String>>,
     /// Consumer id and its Producer id.
-    pub map_consumer_id_producer_id: HashedMap<ConsumerId, ProducerId>,
+    pub map_consumer_id_producer_id: Vec<DumpEntry<String, String>>,
     /// Producer id and its respective Observer ids.
-    pub map_producer_id_observer_ids: HashedMap<ProducerId, HashedSet<RtpObserverId>>,
+    pub map_producer_id_observer_ids: Vec<DumpEntries<String, String>>,
     /// DataProducer id and its respective DataConsumer ids.
-    pub map_data_producer_id_data_consumer_ids:
-        HashedMap<DataProducerId, HashedSet<DataConsumerId>>,
+    pub map_data_producer_id_data_consumer_ids: Vec<DumpEntries<String, String>>,
     /// DataConsumer id and its DataProducer id.
-    pub map_data_consumer_id_data_producer_id: HashedMap<DataConsumerId, DataProducerId>,
+    pub map_data_consumer_id_data_producer_id: Vec<DumpEntry<String, String>>,
 }
 
 /// New transport that was just created.

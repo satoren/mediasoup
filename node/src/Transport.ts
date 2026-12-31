@@ -22,12 +22,14 @@ import type {
 	DataProducerOptions,
 	DataProducerType,
 	DataProducer,
+	DataProducerDump,
 } from './DataProducerTypes';
 import { DataProducerImpl } from './DataProducer';
 import type {
 	DataConsumerOptions,
 	DataConsumerType,
 	DataConsumer,
+	DataConsumerDump,
 } from './DataConsumerTypes';
 import { DataConsumerImpl } from './DataConsumer';
 import type { RtpParameters, RtpCapabilities } from './rtpTypes';
@@ -47,9 +49,6 @@ import * as utils from './utils';
 import * as ortc from './ortc';
 import * as fbsConversions from './fbsConversions';
 import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import type { ChannelRequestResponse as FbsChannelRequestResponse } from './fbs/channel/channel-request-response';
-import { DataConsumerDump as FbsDataConsumerDump } from './fbs/rtc/data-consumer-dump';
-import { DataProducerDump as FbsDataProducerDump } from './fbs/rtc/data-producer-dump';
 import { RouterCloseTransportRequestT as FbsRouterCloseTransportRequestT } from './fbs/rtc/router-close-transport-request';
 import { RtpParametersType as FbsRtpParametersType } from './fbs/rtc/rtp/types/rtp-parameters-type';
 import { TransportConsumeDataRequest as FbsTransportConsumeDataRequest } from './fbs/rtc/transport-consume-data-request';
@@ -871,18 +870,11 @@ export abstract class TransportImpl<
 		const requestOffset =
 			FbsTransportProduceDataRequest.endTransportProduceDataRequest(builder);
 
-		const response = await this.channel.request(
+		const dump = await this.channel.request<DataProducerDump>(
 			FbsChannelRequestBody.TransportProduceData,
 			requestOffset,
 			this.internal.transportId
 		);
-
-		/* Decode Response. */
-		const produceDataResponse = new FbsDataProducerDump();
-
-		response.body(produceDataResponse);
-
-		const dump = fbsConversions.dataProducerDumpFromFbs(produceDataResponse);
 
 		const dataProducer: DataProducer<DataProducerAppData> =
 			new DataProducerImpl({
@@ -1009,7 +1001,7 @@ export abstract class TransportImpl<
 		const { label, protocol } = dataProducer;
 		const dataConsumerId = utils.generateUUIDv4();
 
-		let response: FbsChannelRequestResponse;
+		let dump: DataConsumerDump;
 
 		try {
 			/* Build Request. */
@@ -1063,7 +1055,7 @@ export abstract class TransportImpl<
 			const requestOffset =
 				FbsTransportConsumeDataRequest.endTransportConsumeDataRequest(builder);
 
-			response = await this.channel.request(
+			dump = await this.channel.request<DataConsumerDump>(
 				FbsChannelRequestBody.TransportConsumeData,
 				requestOffset,
 				this.internal.transportId
@@ -1076,13 +1068,6 @@ export abstract class TransportImpl<
 
 			throw error;
 		}
-
-		/* Decode Response. */
-		const consumeDataResponse = new FbsDataConsumerDump();
-
-		response.body(consumeDataResponse);
-
-		const dump = fbsConversions.dataConsumerDumpFromFbs(consumeDataResponse);
 
 		const dataConsumer: DataConsumer<DataConsumerAppData> =
 			new DataConsumerImpl({

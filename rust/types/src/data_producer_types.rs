@@ -83,12 +83,14 @@ pub enum DataProducerType {
     Direct,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct DataProducerDump {
-    pub id: DataProducerId,
+    pub id: String,
     pub paused: bool,
     pub r#type: DataProducerType,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sctp_stream_parameters: Option<SctpStreamParameters>,
     pub label: String,
     pub protocol: String,

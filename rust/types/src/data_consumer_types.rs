@@ -129,15 +129,17 @@ pub enum DataConsumerType {
     Direct,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct DataConsumerDump {
-    pub id: DataConsumerId,
+    pub id: String,
     pub paused: bool,
     pub data_producer_paused: bool,
     pub subchannels: Vec<u16>,
-    pub data_producer_id: DataProducerId,
+    pub data_producer_id: String,
     pub r#type: DataConsumerType,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sctp_stream_parameters: Option<SctpStreamParameters>,
     pub label: String,
     pub protocol: String,

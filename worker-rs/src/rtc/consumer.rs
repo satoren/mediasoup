@@ -25,6 +25,7 @@ use crate::rtc::seq_manager::SeqManager;
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
 use crate::utils::crypto::random_index;
+use mediasoup_types::ConsumerDump;
 use std::collections::{HashMap, VecDeque};
 use std::mem;
 use std::rc::Rc;
@@ -384,25 +385,25 @@ impl Consumer {
         }
     }
 
-    pub(crate) fn dump(&self) -> fbs::ConsumerDump {
+    pub(crate) fn dump(&self) -> ConsumerDump {
         let preferred = self.manager.preferred_layers();
         let target = self.manager.target_layers();
         let current = self.manager.current_layers();
-        let to_fbs = |layer: Option<u8>| layer.map_or(-1, i16::from);
+        let dump_layer = |layer: Option<u8>| layer.map_or(-1, i16::from);
 
-        fbs::ConsumerDump {
+        ConsumerDump {
             id: self.id().to_owned(),
-            type_: self.type_,
+            r#type: self.type_.into(),
             producer_id: self.producer_id.clone(),
-            kind: self.kind,
-            rtp_parameters: Box::new(self.rtp_parameters.to_fbs()),
+            kind: self.kind.into(),
+            rtp_parameters: self.rtp_parameters.dump(),
             consumable_rtp_encodings: self
                 .consumable_encodings
                 .iter()
-                .map(RtpEncodingParameters::to_fbs)
+                .map(RtpEncodingParameters::dump)
                 .collect(),
             supported_codec_payload_types: self.supported_payload_types.clone(),
-            trace_event_types: self.trace_events.clone(),
+            trace_event_types: self.trace_events.iter().copied().map(Into::into).collect(),
             paused: self.paused,
             producer_paused: self.producer_paused,
             priority: self.priority,
@@ -411,12 +412,12 @@ impl Consumer {
                 .iter()
                 .map(|stream| stream.stream.dump())
                 .collect(),
-            preferred_spatial_layer: to_fbs(preferred.spatial),
-            target_spatial_layer: to_fbs(target.spatial),
-            current_spatial_layer: to_fbs(current.spatial),
-            preferred_temporal_layer: to_fbs(preferred.temporal),
-            target_temporal_layer: to_fbs(target.temporal),
-            current_temporal_layer: to_fbs(current.temporal),
+            preferred_spatial_layer: dump_layer(preferred.spatial),
+            target_spatial_layer: dump_layer(target.spatial),
+            current_spatial_layer: dump_layer(current.spatial),
+            preferred_temporal_layer: dump_layer(preferred.temporal),
+            target_temporal_layer: dump_layer(target.temporal),
+            current_temporal_layer: dump_layer(current.temporal),
         }
     }
 

@@ -9,6 +9,7 @@ use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
 use crate::utils::{base64, crypto};
 use base64ct::{Base64, Encoding};
+use mediasoup_types::SrtpParameters;
 
 const MS_CLASS: &str = "RTC::Transport";
 
@@ -65,6 +66,13 @@ impl SrtpEndpoint {
 
     pub(crate) fn is_ready(&self) -> bool {
         self.sessions.is_some()
+    }
+
+    pub(crate) fn dump_parameters(&self) -> SrtpParameters {
+        SrtpParameters {
+            crypto_suite: self.crypto_suite.into(),
+            key_base64: Base64::encode_string(self.local_key.as_bytes()),
+        }
     }
 
     pub(crate) fn to_fbs(&self) -> fbs::SrtpParameters {

@@ -34,6 +34,7 @@ use mediasoup_types::{
     WebRtcTransportDump, WebRtcTransportRemoteParameters,
 };
 use mediasoup_worker::fbs;
+use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -346,15 +347,11 @@ impl TransportGeneric for WebRtcTransport {
     async fn dump(&self) -> Result<Self::Dump, RequestError> {
         debug!("dump()");
 
-        let response = self.dump_impl().await?;
-        let fbs::channel::ChannelRequestResponseBodyRef::WebRtcTransportDump(dump) =
-            response.body()?
-        else {
+        let ResponseData::WebRtcTransportDump(dump) = self.dump_impl().await? else {
             panic!("Wrong message from worker [method:dump]");
         };
 
-        fbs_conversions::webrtc_transport_dump_from_fbs(dump)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*dump)
     }
 }
 
@@ -420,8 +417,8 @@ impl WebRtcTransport {
             dtls_parameters: Mutex::new(dump.dtls_parameters),
             dtls_state: Mutex::new(dump.dtls_state),
             dtls_remote_cert: Mutex::new(None),
-            sctp_parameters: dump.sctp_parameters,
-            sctp_state: Mutex::new(dump.sctp_state),
+            sctp_parameters: dump.base.sctp_parameters,
+            sctp_state: Mutex::new(dump.base.sctp_state),
             sctp_negotiated_capabilities: Mutex::new(None),
         });
 

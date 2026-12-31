@@ -29,7 +29,6 @@ import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/cha
 import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
 import { PipeTransportConnectRequest as FbsPipeTransportConnectRequest } from './fbs/rtc/pipe-transport-connect-request';
 import { PipeTransportConnectResponse as FbsPipeTransportConnectResponse } from './fbs/rtc/pipe-transport-connect-response';
-import { PipeTransportDump as FbsPipeTransportDump } from './fbs/rtc/pipe-transport-dump';
 import { RtpParametersType as FbsRtpParametersType } from './fbs/rtc/rtp/types/rtp-parameters-type';
 import { TransportConsumeRequest as FbsTransportConsumeRequest } from './fbs/rtc/transport-consume-request';
 import { TransportConsumeResponse as FbsTransportConsumeResponse } from './fbs/rtc/transport-consume-response';
@@ -142,20 +141,13 @@ export class PipeTransportImpl<PipeTransportAppData extends AppData = AppData>
 	async dump(): Promise<PipeTransportDump> {
 		logger.debug('dump()');
 
-		const response = await this.channel.request(
+		return this.channel.request<PipeTransportDump>(
 			FbsChannelRequestBody.TransportDump,
 			FbsTransportDumpRequest.createTransportDumpRequest(
 				this.channel.bufferBuilder
 			),
 			this.internal.transportId
 		);
-
-		/* Decode Response. */
-		const data = new FbsPipeTransportDump();
-
-		response.body(data);
-
-		return fbsConversions.pipeTransportDumpFromFbs(data);
 	}
 
 	async connect({

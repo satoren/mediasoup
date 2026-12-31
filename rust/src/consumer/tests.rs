@@ -332,23 +332,24 @@ fn consumer_close_succeeds() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_producer_id_consumer_ids
-                .get(&ctx.audio_producer.id()),
-            Some(&Default::default())
-        );
-        assert_eq!(
-            router_dump
-                .map_producer_id_consumer_ids
-                .get(&ctx.video_producer.id()),
-            Some(&[video_consumer.id()].into_iter().collect())
-        );
+        assert!(router_dump
+            .map_producer_id_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.audio_producer.id().to_string(),
+                values: vec![]
+            }));
+        assert!(router_dump
+            .map_producer_id_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.video_producer.id().to_string(),
+                values: vec![video_consumer.id().to_string()]
+            }));
         assert_eq!(
             router_dump.map_consumer_id_producer_id,
-            [(video_consumer.id(), ctx.video_producer.id())]
-                .into_iter()
-                .collect()
+            vec![DumpEntry {
+                key: video_consumer.id().to_string(),
+                value: ctx.video_producer.id().to_string()
+            }]
         );
 
         let transport_dump = ctx
@@ -357,9 +358,15 @@ fn consumer_close_succeeds() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(transport_dump.id, ctx.webrtc_transport2.id());
-        assert_eq!(transport_dump.producer_ids, vec![]);
-        assert_eq!(transport_dump.consumer_ids, vec![video_consumer.id()]);
+        assert_eq!(
+            transport_dump.base.id,
+            ctx.webrtc_transport2.id().to_string()
+        );
+        assert!(transport_dump.base.producer_ids.is_empty());
+        assert_eq!(
+            transport_dump.base.consumer_ids,
+            vec![video_consumer.id().to_string()]
+        );
     });
 }
 
@@ -468,18 +475,18 @@ fn transport_close_event() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_producer_id_consumer_ids
-                .get(&ctx.audio_producer.id()),
-            Some(&Default::default())
-        );
-        assert_eq!(
-            router_dump
-                .map_producer_id_consumer_ids
-                .get(&ctx.video_producer.id()),
-            Some(&Default::default())
-        );
+        assert!(router_dump
+            .map_producer_id_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.audio_producer.id().to_string(),
+                values: vec![]
+            }));
+        assert!(router_dump
+            .map_producer_id_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.video_producer.id().to_string(),
+                values: vec![]
+            }));
         assert!(router_dump.map_consumer_id_producer_id.is_empty());
     });
 }

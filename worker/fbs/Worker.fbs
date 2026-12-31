@@ -1,14 +1,6 @@
-include "channel/ChannelMessageRegistrator.fbs";
 include "RTC/TransportTypes.fbs";
 
 namespace FBS;
-
-table WorkerDump {
-    pid: uint32;
-    router_ids: [string] (required);
-    web_rtc_server_ids: [string] (required);
-    channel_message_handlers: FBS.Channel.ChannelMessageRegistratorDump (required);
-}
 
 // Requests to Worker.
 

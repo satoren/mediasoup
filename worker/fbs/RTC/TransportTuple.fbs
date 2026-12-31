@@ -9,4 +9,3 @@ table TransportTuple {
     remote_port: uint16 = null;
     protocol: FBS.RTC.TransportTypes.Protocol = UDP;
 }
-

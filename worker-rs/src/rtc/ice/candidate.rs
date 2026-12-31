@@ -1,7 +1,5 @@
-use crate::fbs::rtc::ice as fbs;
-use crate::rtc::ice::{IceCandidateTcpType, IceCandidateType};
 use crate::rtc::port_manager::Protocol;
-use crate::rtc::transport_tuple::protocol_to_fbs;
+use mediasoup_types::{self as types, IceCandidateTcpType, IceCandidateType};
 
 /// Local candidate of type 'host'.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,19 +21,19 @@ impl IceCandidate {
         }
     }
 
-    pub(crate) fn to_fbs(&self) -> fbs::IceCandidate {
+    pub(crate) fn dump(self) -> types::IceCandidate {
         let (foundation, tcp_type) = match self.protocol {
             Protocol::Udp => ("udpcandidate", None),
             Protocol::Tcp => ("tcpcandidate", Some(IceCandidateTcpType::Passive)),
         };
 
-        fbs::IceCandidate {
+        types::IceCandidate {
             foundation: foundation.to_owned(),
             priority: self.priority,
-            address: self.address.clone(),
-            protocol: protocol_to_fbs(self.protocol),
+            address: self.address,
+            protocol: self.protocol.into(),
             port: self.port,
-            type_: IceCandidateType::Host,
+            r#type: IceCandidateType::Host,
             tcp_type,
         }
     }
@@ -46,9 +44,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fbs() {
-        let udp = IceCandidate::new(Protocol::Udp, "1.2.3.4".into(), 1234, 5678).to_fbs();
-        let tcp = IceCandidate::new(Protocol::Tcp, "foo.bar".into(), 1234, 5678).to_fbs();
+    fn dump() {
+        let udp = IceCandidate::new(Protocol::Udp, "1.2.3.4".into(), 1234, 5678).dump();
+        let tcp = IceCandidate::new(Protocol::Tcp, "foo.bar".into(), 1234, 5678).dump();
 
         assert_eq!((udp.port, udp.priority), (1234, 5678));
         assert_eq!((&*udp.foundation, udp.tcp_type), ("udpcandidate", None));

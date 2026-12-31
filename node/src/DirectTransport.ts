@@ -16,7 +16,6 @@ import * as fbsConversions from './fbsConversions';
 import type { ChannelNotification as FbsChannelNotification } from './fbs/channel/channel-notification';
 import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
 import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { DirectTransportDump as FbsDirectTransportDump } from './fbs/rtc/direct-transport-dump';
 import { DirectTransportRtcpNotification as FbsDirectTransportRtcpNotification } from './fbs/rtc/direct-transport-rtcp-notification';
 import { TransportDumpRequest as FbsTransportDumpRequest } from './fbs/rtc/transport-dump-request';
 import { TransportSendRtcpNotification as FbsTransportSendRtcpNotification } from './fbs/rtc/transport-send-rtcp-notification';
@@ -92,20 +91,13 @@ export class DirectTransportImpl<
 	async dump(): Promise<DirectTransportDump> {
 		logger.debug('dump()');
 
-		const response = await this.channel.request(
+		return this.channel.request<DirectTransportDump>(
 			FbsChannelRequestBody.TransportDump,
 			FbsTransportDumpRequest.createTransportDumpRequest(
 				this.channel.bufferBuilder
 			),
 			this.internal.transportId
 		);
-
-		/* Decode Response. */
-		const data = new FbsDirectTransportDump();
-
-		response.body(data);
-
-		return fbsConversions.directTransportDumpFromFbs(data);
 	}
 
 	// eslint-disable-next-line @typescript-eslint/require-await

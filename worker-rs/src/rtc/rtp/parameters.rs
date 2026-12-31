@@ -2,7 +2,12 @@
 
 use crate::error::{ms_new_type_error, Error, Result};
 use crate::fbs::rtc::rtp::types as fbs;
-use mediasoup_types::{CodecStats, MimeType, MimeTypeAudio, MimeTypeVideo};
+use mediasoup_types::{
+    self as types, CodecStats, MimeType, MimeTypeAudio, MimeTypeVideo, RtcpFeedbackDump,
+    RtpCodecParametersDump, RtpCodecParametersParameters, RtpCodecParametersParametersValue,
+    RtpEncodingParametersRtx, RtpExtensionMapping, RtpHeaderExtensionParametersDump,
+    RtpParametersDump,
+};
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
@@ -33,8 +38,22 @@ impl KeyValueParameters {
         parameters
     }
 
-    fn to_fbs(&self) -> Vec<fbs::KeyValueParametersEntry> {
-        self.0.clone()
+    fn dump(&self) -> RtpCodecParametersParameters {
+        let mut parameters = RtpCodecParametersParameters::default();
+
+        for entry in &self.0 {
+            let value: RtpCodecParametersParametersValue = match &entry.value {
+                KeyValueParametersValue::KeyValueParametersInteger(value) => value.value.into(),
+                KeyValueParametersValue::KeyValueParametersDouble(value) => value.value.into(),
+                KeyValueParametersValue::KeyValueParametersString(value) => {
+                    value.value.clone().into()
+                }
+            };
+
+            parameters.insert(entry.key.clone(), value);
+        }
+
+        parameters
     }
 
     fn get(&self, key: &str) -> Option<&KeyValueParametersValue> {
@@ -204,14 +223,21 @@ impl RtpCodecParameters {
         Ok(codec)
     }
 
-    fn to_fbs(&self) -> fbs::RtpCodecParameters {
-        fbs::RtpCodecParameters {
-            mime_type: self.mime_type.to_string(),
+    fn dump(&self) -> RtpCodecParametersDump {
+        RtpCodecParametersDump {
+            mime_type: self.mime_type.0,
             payload_type: self.payload_type,
             clock_rate: self.clock_rate,
             channels: self.audio_channels(),
-            parameters: Some(self.parameters.to_fbs()),
-            rtcp_feedback: Some(self.rtcp_feedback.clone()),
+            parameters: self.parameters.dump(),
+            rtcp_feedback: self
+                .rtcp_feedback
+                .iter()
+                .map(|feedback| RtcpFeedbackDump {
+                    r#type: feedback.type_.clone(),
+                    parameter: feedback.parameter.clone(),
+                })
+                .collect(),
         }
     }
 
@@ -294,15 +320,13 @@ impl RtpEncodingParameters {
         })
     }
 
-    pub(crate) fn to_fbs(&self) -> fbs::RtpEncodingParameters {
-        fbs::RtpEncodingParameters {
+    pub(crate) fn dump(&self) -> types::RtpEncodingParameters {
+        types::RtpEncodingParameters {
             ssrc: self.ssrc,
             rid: non_empty(&self.rid),
             codec_payload_type: Some(self.codec_payload_type),
-            rtx: self
-                .rtx_ssrc
-                .map(|ssrc| Box::new(fbs::RtpRtxParameters { ssrc })),
-            dtx: self.dtx,
+            rtx: self.rtx_ssrc.map(|ssrc| RtpEncodingParametersRtx { ssrc }),
+            dtx: Some(self.dtx),
             scalability_mode: Some(self.scalability_mode.name.clone()),
             max_bitrate: self.max_bitrate.map(|bitrate| bitrate.unsigned_abs()),
         }
@@ -395,12 +419,12 @@ impl RtpHeaderExtensionParameters {
         })
     }
 
-    fn to_fbs(&self) -> fbs::RtpHeaderExtensionParameters {
-        fbs::RtpHeaderExtensionParameters {
-            uri: self.uri,
+    fn dump(&self) -> RtpHeaderExtensionParametersDump {
+        RtpHeaderExtensionParametersDump {
+            uri: self.uri.into(),
             id: self.id,
             encrypt: self.encrypt,
-            parameters: Some(self.parameters.to_fbs()),
+            parameters: self.parameters.dump(),
         }
     }
 }
@@ -507,24 +531,24 @@ impl RtpParameters {
         })
     }
 
-    pub(crate) fn to_fbs(&self) -> fbs::RtpParameters {
-        fbs::RtpParameters {
+    pub(crate) fn dump(&self) -> RtpParametersDump {
+        RtpParametersDump {
             mid: non_empty(&self.mid),
-            codecs: self.codecs.iter().map(RtpCodecParameters::to_fbs).collect(),
+            codecs: self.codecs.iter().map(RtpCodecParameters::dump).collect(),
             header_extensions: self
                 .header_extensions
                 .iter()
-                .map(RtpHeaderExtensionParameters::to_fbs)
+                .map(RtpHeaderExtensionParameters::dump)
                 .collect(),
             encodings: self
                 .encodings
                 .iter()
-                .map(RtpEncodingParameters::to_fbs)
+                .map(RtpEncodingParameters::dump)
                 .collect(),
-            rtcp: Box::new(fbs::RtcpParameters {
+            rtcp: types::RtcpParameters {
                 cname: Some(self.rtcp.cname.clone()),
-                reduced_size: self.rtcp.reduced_size,
-            }),
+                reduced_size: Some(self.rtcp.reduced_size),
+            },
             msid: non_empty(&self.msid),
         }
     }
@@ -662,12 +686,12 @@ impl ExtensionMapping {
         self.ids[uri as usize] = id;
     }
 
-    pub(crate) fn to_fbs(self) -> fbs::ExtensionMapping {
+    pub(crate) fn dump(self) -> RtpExtensionMapping {
         use RtpHeaderExtensionUriType::*;
 
         let id = |uri| Some(self.id(uri)).filter(|id| *id != 0);
 
-        fbs::ExtensionMapping {
+        RtpExtensionMapping {
             mid: id(Mid),
             rid: id(RtpStreamId),
             rrid: id(RepairedRtpStreamId),

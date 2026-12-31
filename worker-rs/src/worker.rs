@@ -1,6 +1,6 @@
 //! Worker and its event loop.
 
-use crate::channel::{ChannelRequest, ChannelSocket, HandlerId, Waker, WorkerInput};
+use crate::channel::{ChannelRequest, ChannelSocket, HandlerId, ResponseData, Waker, WorkerInput};
 use crate::error::{ms_new_error, ms_new_not_found_error, Result};
 use crate::fbs;
 use crate::fbs::channel::{
@@ -15,6 +15,7 @@ use crate::rtc::router::Router;
 use crate::rtc::web_rtc_server::WebRtcServer;
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
+use mediasoup_types::WorkerDump;
 use mio::event::Event;
 use mio::{Events, Poll, Token};
 use planus::ReadAsRoot;
@@ -239,9 +240,7 @@ impl Worker {
 
         match request.body {
             ChannelRequestBodyRef::WorkerDump(_) => {
-                request.accept_with(ChannelRequestResponseBody::WorkerDump(Box::new(
-                    self.dump(),
-                )));
+                request.accept_with_data(ResponseData::WorkerDump(Box::new(self.dump())));
             }
             ChannelRequestBodyRef::WorkerGetResourceUsage(_) => {
                 request.accept_with(ChannelRequestResponseBody::WorkerGetResourceUsageResponse(
@@ -386,20 +385,20 @@ impl Worker {
         }
     }
 
-    fn dump(&self) -> fbs::WorkerDump {
-        fbs::WorkerDump {
+    fn dump(&self) -> WorkerDump {
+        WorkerDump {
             pid: process::id(),
             router_ids: self
                 .routers
                 .values()
                 .map(|router| router.id().to_owned())
                 .collect(),
-            web_rtc_server_ids: self
+            webrtc_server_ids: self
                 .web_rtc_servers
                 .values()
                 .map(|server| server.id().to_owned())
                 .collect(),
-            channel_message_handlers: Box::new(self.shared.registrator.dump()),
+            channel_message_handlers: self.shared.registrator.dump(),
         }
     }
 }

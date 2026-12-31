@@ -1,16 +1,4 @@
-include "DataProducerTypes.fbs";
-include "SCTP/SctpTypes.fbs";
-
 namespace FBS.RTC;
-
-table DataProducerDump {
-    id: string (required);
-    type: FBS.RTC.DataProducerTypes.Type;
-    sctp_stream_parameters: FBS.RTC.SCTP.Types.SctpStreamParameters;
-    label: string (required);
-    protocol: string (required);
-    paused: bool;
-}
 
 // Requests to Worker.
 

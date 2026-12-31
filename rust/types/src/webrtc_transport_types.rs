@@ -1,20 +1,11 @@
 //! WebRtcTransport types.
 
-use crate::consumer_types::ConsumerId;
-use crate::data_consumer_types::DataConsumerId;
-use crate::data_producer_types::DataProducerId;
 use crate::dtls_types::{DtlsParameters, DtlsState};
 use crate::ice_types::{IceCandidate, IceParameters, IceRole, IceState};
-use crate::producer_types::ProducerId;
-use crate::rtp_types::RtpExtensionMapping;
-use crate::sctp_types::{SctpNegotiatedCapabilities, SctpParameters, SctpState, SctpZeroChecksum};
-use crate::transport_types::{
-    RtpListenerDump, SctpListenerDump, TransportId, TransportListenInfo, TransportTraceEventType,
-    TransportTuple,
-};
+use crate::sctp_types::SctpZeroChecksum;
+use crate::transport_types::{TransportBaseDump, TransportListenInfo, TransportTuple};
 use crate::webrtc_server_types::WebRtcServerId;
 use crate::AppData;
-use nohash_hasher::IntMap;
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 use thiserror::Error;
@@ -219,29 +210,17 @@ pub struct WebRtcTransportRemoteParameters {
     pub dtls_parameters: DtlsParameters,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WebRtcTransportDump {
-    pub id: TransportId,
-    pub producer_ids: Vec<ProducerId>,
-    pub consumer_ids: Vec<ConsumerId>,
-    pub map_ssrc_consumer_id: IntMap<u32, ConsumerId>,
-    pub map_rtx_ssrc_consumer_id: IntMap<u32, ConsumerId>,
-    pub recv_rtp_extension_mapping: RtpExtensionMapping,
-    pub rtp_listener: RtpListenerDump,
-    pub max_send_message_size: u32,
-    pub max_receive_message_size: u32,
-    pub data_producer_ids: Vec<DataProducerId>,
-    pub data_consumer_ids: Vec<DataConsumerId>,
-    pub sctp_parameters: Option<SctpParameters>,
-    pub sctp_state: Option<SctpState>,
-    pub sctp_negotiated_capabilities: Option<SctpNegotiatedCapabilities>,
-    pub sctp_listener: Option<SctpListenerDump>,
-    pub trace_event_types: Vec<TransportTraceEventType>,
+    #[serde(flatten)]
+    pub base: TransportBaseDump,
     pub ice_role: IceRole,
     pub ice_parameters: IceParameters,
     pub ice_candidates: Vec<IceCandidate>,
     pub ice_state: IceState,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ice_selected_tuple: Option<TransportTuple>,
     pub dtls_parameters: DtlsParameters,
     pub dtls_state: DtlsState,

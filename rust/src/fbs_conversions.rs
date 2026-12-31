@@ -2,37 +2,23 @@
 //! functions, in the same order, as `node/src/fbsConversions.ts`.
 
 use mediasoup_types::{
-    ConsumerDump, ConsumerFirTraceInfo, ConsumerId, ConsumerKeyFrameTraceInfo, ConsumerLayers,
-    ConsumerPliTraceInfo, ConsumerRtpTraceInfo, ConsumerScore, ConsumerTraceEventData,
-    ConsumerTraceEventDirection, ConsumerTraceEventType, ConsumerType, DataConsumerDump,
-    DataConsumerId, DataConsumerType, DataProducerDump, DataProducerId, DataProducerType,
-    DirectTransportDump, DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsParameters, DtlsRole,
-    DtlsState, IceCandidate, IceCandidateTcpType, IceCandidateType, IceParameters, IceRole,
-    IceState, MediaKind, MimeType, PipeTransportDump, PlainTransportDump, ProducerDump,
-    ProducerFirTraceInfo, ProducerId, ProducerKeyFrameTraceInfo, ProducerPliTraceInfo,
-    ProducerRtpTraceInfo, ProducerScore, ProducerSrTraceInfo, ProducerTraceEventData,
-    ProducerTraceEventDirection, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
-    Rotation, RouterDump, RouterId, RtcpFeedback, RtcpParameters, RtpCodecParameters,
+    ConsumerFirTraceInfo, ConsumerKeyFrameTraceInfo, ConsumerLayers, ConsumerPliTraceInfo,
+    ConsumerRtpTraceInfo, ConsumerScore, ConsumerTraceEventData, ConsumerTraceEventDirection,
+    ConsumerTraceEventType, DataConsumerType, DataProducerType, DtlsFingerprintAlgorithm,
+    DtlsParameters, DtlsRole, DtlsState, IceParameters, IceState, MediaKind, ProducerFirTraceInfo,
+    ProducerKeyFrameTraceInfo, ProducerPliTraceInfo, ProducerRtpTraceInfo, ProducerScore,
+    ProducerSrTraceInfo, ProducerTraceEventData, ProducerTraceEventDirection,
+    ProducerTraceEventType, ProducerType, ProducerVideoOrientation, Rotation, RtpCodecParameters,
     RtpCodecParametersParameters, RtpCodecParametersParametersValue, RtpCodecsEncodingsMapping,
-    RtpCodecsEncodingsMappingCodec, RtpCodecsEncodingsMappingEncoding, RtpEncodingParameters,
-    RtpEncodingParametersRtx, RtpExtensionMapping, RtpHeaderExtensionParameters,
-    RtpHeaderExtensionUri, RtpListenerDump, RtpObserverId, RtpPacketDump, RtpParameters,
-    RtpStreamDump, RtpStreamParams, SctpListenerDump, SctpNegotiatedCapabilities, SctpParameters,
-    SctpState, SctpStreamParameters, SctpZeroChecksum, SrtpCryptoSuite, SrtpParameters,
-    TransportBweTraceInfo, TransportId, TransportListenInfo, TransportProtocol,
+    RtpEncodingParameters, RtpHeaderExtensionUri, RtpPacketDump, RtpParameters,
+    SctpNegotiatedCapabilities, SctpState, SctpStreamParameters, SctpZeroChecksum, SrtpCryptoSuite,
+    SrtpParameters, TransportBweTraceInfo, TransportListenInfo, TransportProtocol,
     TransportSocketFlags, TransportTraceEventData, TransportTraceEventDirection,
-    TransportTraceEventType, TransportTuple, WebRtcServerDump, WebRtcServerDumpIceUsernameFragment,
-    WebRtcServerDumpIpPort, WebRtcServerId, WebRtcTransportDump, WorkerDump,
-    WorkerDumpChannelMessageHandlers,
+    TransportTraceEventType, TransportTuple,
 };
 use mediasoup_worker::fbs;
-use nohash_hasher::IntMap;
-use std::borrow::Cow;
 use std::error::Error;
-use std::num::NonZeroU8;
 use std::ops::RangeInclusive;
-use std::str::FromStr;
-use uuid::Uuid;
 
 // ICE.
 
@@ -43,43 +29,6 @@ pub(crate) fn ice_state_from_fbs(state: fbs::rtc::ice::types::IceState) -> IceSt
         fbs::rtc::ice::types::IceState::Completed => IceState::Completed,
         fbs::rtc::ice::types::IceState::Disconnected => IceState::Disconnected,
     }
-}
-
-pub(crate) fn ice_role_from_fbs(role: fbs::rtc::ice::types::IceRole) -> IceRole {
-    match role {
-        fbs::rtc::ice::types::IceRole::Controlled => IceRole::Controlled,
-        fbs::rtc::ice::types::IceRole::Controlling => IceRole::Controlling,
-    }
-}
-
-pub(crate) fn ice_candidate_type_from_fbs(
-    candidate_type: fbs::rtc::ice::types::IceCandidateType,
-) -> IceCandidateType {
-    match candidate_type {
-        fbs::rtc::ice::types::IceCandidateType::Host => IceCandidateType::Host,
-    }
-}
-
-pub(crate) fn ice_candidate_tcp_type_from_fbs(
-    tcp_type: fbs::rtc::ice::types::IceCandidateTcpType,
-) -> IceCandidateTcpType {
-    match tcp_type {
-        fbs::rtc::ice::types::IceCandidateTcpType::Passive => IceCandidateTcpType::Passive,
-    }
-}
-
-pub(crate) fn ice_candidate_from_fbs(
-    candidate: fbs::rtc::ice::IceCandidateRef<'_>,
-) -> Result<IceCandidate, Box<dyn Error + Send + Sync>> {
-    Ok(IceCandidate {
-        foundation: candidate.foundation()?.to_string(),
-        priority: candidate.priority()?,
-        address: candidate.address()?.to_string(),
-        protocol: transport_protocol_from_fbs(candidate.protocol()?),
-        port: candidate.port()?,
-        r#type: ice_candidate_type_from_fbs(candidate.type_()?),
-        tcp_type: candidate.tcp_type()?.map(ice_candidate_tcp_type_from_fbs),
-    })
 }
 
 pub(crate) fn ice_parameters_from_fbs(
@@ -120,18 +69,6 @@ pub(crate) fn dtls_role_to_fbs(role: DtlsRole) -> fbs::rtc::dtls::types::DtlsRol
     }
 }
 
-pub(crate) fn dtls_fingerprint_algorithm_from_fbs(
-    algorithm: fbs::rtc::dtls::types::DtlsFingerprintAlgorithm,
-) -> DtlsFingerprintAlgorithm {
-    match algorithm {
-        fbs::rtc::dtls::types::DtlsFingerprintAlgorithm::Sha1 => DtlsFingerprintAlgorithm::Sha1,
-        fbs::rtc::dtls::types::DtlsFingerprintAlgorithm::Sha224 => DtlsFingerprintAlgorithm::Sha224,
-        fbs::rtc::dtls::types::DtlsFingerprintAlgorithm::Sha256 => DtlsFingerprintAlgorithm::Sha256,
-        fbs::rtc::dtls::types::DtlsFingerprintAlgorithm::Sha384 => DtlsFingerprintAlgorithm::Sha384,
-        fbs::rtc::dtls::types::DtlsFingerprintAlgorithm::Sha512 => DtlsFingerprintAlgorithm::Sha512,
-    }
-}
-
 pub(crate) fn dtls_fingerprint_algorithm_to_fbs(
     algorithm: DtlsFingerprintAlgorithm,
 ) -> fbs::rtc::dtls::types::DtlsFingerprintAlgorithm {
@@ -142,26 +79,6 @@ pub(crate) fn dtls_fingerprint_algorithm_to_fbs(
         DtlsFingerprintAlgorithm::Sha384 => fbs::rtc::dtls::types::DtlsFingerprintAlgorithm::Sha384,
         DtlsFingerprintAlgorithm::Sha512 => fbs::rtc::dtls::types::DtlsFingerprintAlgorithm::Sha512,
     }
-}
-
-pub(crate) fn dtls_parameters_from_fbs(
-    parameters: fbs::rtc::dtls::types::DtlsParametersRef<'_>,
-) -> Result<DtlsParameters, Box<dyn Error + Send + Sync>> {
-    Ok(DtlsParameters {
-        role: Some(dtls_role_from_fbs(parameters.role()?)),
-        fingerprints: parameters
-            .fingerprints()?
-            .iter()
-            .map(|fingerprint| {
-                let fingerprint = fingerprint?;
-
-                Ok(DtlsFingerprint {
-                    algorithm: dtls_fingerprint_algorithm_from_fbs(fingerprint.algorithm()?),
-                    value: fingerprint.value()?.to_string(),
-                })
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-    })
 }
 
 pub(crate) fn dtls_parameters_to_fbs(
@@ -183,13 +100,6 @@ pub(crate) fn dtls_parameters_to_fbs(
 }
 
 // RTP.
-
-pub(crate) fn media_kind_from_fbs(kind: fbs::rtc::rtp::types::MediaKind) -> MediaKind {
-    match kind {
-        fbs::rtc::rtp::types::MediaKind::Audio => MediaKind::Audio,
-        fbs::rtc::rtp::types::MediaKind::Video => MediaKind::Video,
-    }
-}
 
 pub(crate) fn media_kind_to_fbs(kind: MediaKind) -> fbs::rtc::rtp::types::MediaKind {
     match kind {
@@ -217,75 +127,6 @@ pub(crate) fn rtp_packet_dump_from_fbs(
         spatial_layer: dump.spatial_layer()?,
         temporal_layer: dump.temporal_layer()?,
     })
-}
-
-pub(crate) fn rtp_stream_dump_from_fbs(
-    dump: fbs::rtc::rtp::RtpStreamDumpRef<'_>,
-) -> Result<RtpStreamDump, Box<dyn Error + Send + Sync>> {
-    Ok(RtpStreamDump {
-        params: rtp_stream_params_from_fbs(dump.params()?)?,
-        score: dump.score()?,
-    })
-}
-
-pub(crate) fn rtp_stream_params_from_fbs(
-    params: fbs::rtc::rtp::RtpStreamParamsRef<'_>,
-) -> Result<RtpStreamParams, Box<dyn Error + Send + Sync>> {
-    Ok(RtpStreamParams {
-        encoding_idx: params.encoding_idx()?,
-        ssrc: params.ssrc()?,
-        payload_type: params.payload_type()?,
-        mime_type: MimeType::from_str(params.mime_type()?)?,
-        clock_rate: params.clock_rate()?,
-        rid: params.rid()?.map(ToString::to_string),
-        cname: params.cname()?.to_string(),
-        rtx_ssrc: params.rtx_ssrc()?,
-        rtx_payload_type: params.rtx_payload_type()?,
-        use_nack: params.use_nack()?,
-        use_pli: params.use_pli()?,
-        use_fir: params.use_fir()?,
-        use_in_band_fec: params.use_in_band_fec()?,
-        use_dtx: params.use_dtx()?,
-        spatial_layers: params.spatial_layers()?,
-        temporal_layers: params.temporal_layers()?,
-    })
-}
-
-pub(crate) fn rtcp_feedback_from_fbs(
-    rtcp_feedback: fbs::rtc::rtp::types::RtcpFeedbackRef<'_>,
-) -> Result<RtcpFeedback, Box<dyn Error + Send + Sync>> {
-    Ok(RtcpFeedback::from_type_parameter(
-        rtcp_feedback.type_()?,
-        rtcp_feedback.parameter()?.unwrap_or_default(),
-    )?)
-}
-
-pub(crate) fn rtp_parameters_entries_from_fbs(
-    entries: Option<
-        planus::Vector<'_, planus::Result<fbs::rtc::rtp::types::KeyValueParametersEntryRef<'_>>>,
-    >,
-) -> Result<RtpCodecParametersParameters, Box<dyn Error + Send + Sync>> {
-    entries
-        .iter()
-        .flat_map(|entries| entries.iter())
-        .map(|entry| {
-            let entry = entry?;
-            let key = entry.key()?;
-            let value = match entry.value()? {
-                fbs::rtc::rtp::types::KeyValueParametersValueRef::KeyValueParametersInteger(
-                    integer,
-                ) => RtpCodecParametersParametersValue::Number(i64::from(integer.value()?)),
-                fbs::rtc::rtp::types::KeyValueParametersValueRef::KeyValueParametersDouble(
-                    double,
-                ) => RtpCodecParametersParametersValue::Double(double.value()?),
-                fbs::rtc::rtp::types::KeyValueParametersValueRef::KeyValueParametersString(
-                    string,
-                ) => RtpCodecParametersParametersValue::String(string.value()?.to_string().into()),
-            };
-
-            Ok((Cow::Owned(key.to_string()), value))
-        })
-        .collect()
 }
 
 pub(crate) fn rtp_parameters_entries_to_fbs(
@@ -341,76 +182,6 @@ impl planus::WriteAsUnion<fbs::rtc::rtp::types::KeyValueParametersValue>
     }
 }
 
-pub(crate) fn rtp_codec_parameters_from_fbs(
-    codec: fbs::rtc::rtp::types::RtpCodecParametersRef<'_>,
-) -> Result<RtpCodecParameters, Box<dyn Error + Send + Sync>> {
-    let parameters = rtp_parameters_entries_from_fbs(codec.parameters()?)?;
-    let rtcp_feedback = codec
-        .rtcp_feedback()?
-        .iter()
-        .flat_map(|rtcp_feedback| rtcp_feedback.iter())
-        .map(|rtcp_feedback| rtcp_feedback_from_fbs(rtcp_feedback?))
-        .collect::<Result<_, _>>()?;
-
-    Ok(match MimeType::from_str(codec.mime_type()?)? {
-        MimeType::Audio(mime_type) => RtpCodecParameters::Audio {
-            mime_type,
-            payload_type: codec.payload_type()?,
-            clock_rate: codec.clock_rate()?.try_into()?,
-            channels: NonZeroU8::try_from(
-                codec.channels()?.ok_or("missing channels in audio codec")?,
-            )?,
-            parameters,
-            rtcp_feedback,
-        },
-        MimeType::Video(mime_type) => RtpCodecParameters::Video {
-            mime_type,
-            payload_type: codec.payload_type()?,
-            clock_rate: codec.clock_rate()?.try_into()?,
-            parameters,
-            rtcp_feedback,
-        },
-    })
-}
-
-pub(crate) fn rtp_header_extension_uri_from_fbs(
-    uri: fbs::rtc::rtp::types::RtpHeaderExtensionUriType,
-) -> RtpHeaderExtensionUri {
-    match uri {
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::Mid => RtpHeaderExtensionUri::Mid,
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::RtpStreamId => {
-            RtpHeaderExtensionUri::RtpStreamId
-        }
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::RepairedRtpStreamId => {
-            RtpHeaderExtensionUri::RepairRtpStreamId
-        }
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::AbsSendTime => {
-            RtpHeaderExtensionUri::AbsSendTime
-        }
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::TransportWideCc01 => {
-            RtpHeaderExtensionUri::TransportWideCcDraft01
-        }
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::SsrcAudioLevel => {
-            RtpHeaderExtensionUri::SsrcAudioLevel
-        }
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::DependencyDescriptor => {
-            RtpHeaderExtensionUri::DependencyDescriptor
-        }
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::VideoOrientation => {
-            RtpHeaderExtensionUri::VideoOrientation
-        }
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::AbsCaptureTime => {
-            RtpHeaderExtensionUri::AbsCaptureTime
-        }
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::PlayoutDelay => {
-            RtpHeaderExtensionUri::PlayoutDelay
-        }
-        fbs::rtc::rtp::types::RtpHeaderExtensionUriType::MediasoupPacketId => {
-            RtpHeaderExtensionUri::MediasoupPacketId
-        }
-    }
-}
-
 pub(crate) fn rtp_header_extension_uri_to_fbs(
     uri: RtpHeaderExtensionUri,
 ) -> fbs::rtc::rtp::types::RtpHeaderExtensionUriType {
@@ -449,34 +220,6 @@ pub(crate) fn rtp_header_extension_uri_to_fbs(
     }
 }
 
-pub(crate) fn rtp_header_extension_parameters_from_fbs(
-    header_extension: fbs::rtc::rtp::types::RtpHeaderExtensionParametersRef<'_>,
-) -> Result<RtpHeaderExtensionParameters, Box<dyn Error + Send + Sync>> {
-    Ok(RtpHeaderExtensionParameters {
-        uri: rtp_header_extension_uri_from_fbs(header_extension.uri()?),
-        id: header_extension.id()?,
-        encrypt: Some(header_extension.encrypt()?),
-        parameters: rtp_parameters_entries_from_fbs(header_extension.parameters()?)?,
-    })
-}
-
-pub(crate) fn rtp_encoding_parameters_from_fbs(
-    encoding: fbs::rtc::rtp::types::RtpEncodingParametersRef<'_>,
-) -> Result<RtpEncodingParameters, Box<dyn Error + Send + Sync>> {
-    Ok(RtpEncodingParameters {
-        ssrc: encoding.ssrc()?,
-        rid: encoding.rid()?.map(ToString::to_string),
-        codec_payload_type: encoding.codec_payload_type()?,
-        rtx: match encoding.rtx()? {
-            Some(rtx) => Some(RtpEncodingParametersRtx { ssrc: rtx.ssrc()? }),
-            None => None,
-        },
-        dtx: Some(encoding.dtx()?),
-        scalability_mode: encoding.scalability_mode()?.map(ToString::to_string),
-        max_bitrate: encoding.max_bitrate()?,
-    })
-}
-
 pub(crate) fn rtp_encoding_parameters_to_fbs(
     encodings: &[RtpEncodingParameters],
 ) -> impl planus::WriteAs<
@@ -495,36 +238,6 @@ pub(crate) fn rtp_encoding_parameters_to_fbs(
             .dtx(encoding.dtx.unwrap_or_default())
             .scalability_mode(encoding.scalability_mode.as_deref())
             .max_bitrate(encoding.max_bitrate)
-    })
-}
-
-pub(crate) fn rtp_parameters_from_fbs(
-    rtp_parameters: fbs::rtc::rtp::types::RtpParametersRef<'_>,
-) -> Result<RtpParameters, Box<dyn Error + Send + Sync>> {
-    let rtcp = rtp_parameters.rtcp()?;
-
-    Ok(RtpParameters {
-        mid: rtp_parameters.mid()?.map(ToString::to_string),
-        codecs: rtp_parameters
-            .codecs()?
-            .iter()
-            .map(|codec| rtp_codec_parameters_from_fbs(codec?))
-            .collect::<Result<_, _>>()?,
-        header_extensions: rtp_parameters
-            .header_extensions()?
-            .iter()
-            .map(|header_extension| rtp_header_extension_parameters_from_fbs(header_extension?))
-            .collect::<Result<_, _>>()?,
-        encodings: rtp_parameters
-            .encodings()?
-            .iter()
-            .map(|encoding| rtp_encoding_parameters_from_fbs(encoding?))
-            .collect::<Result<_, _>>()?,
-        rtcp: RtcpParameters {
-            cname: rtcp.cname()?.map(ToString::to_string),
-            reduced_size: Some(rtcp.reduced_size()?),
-        },
-        msid: rtp_parameters.msid()?.map(ToString::to_string),
     })
 }
 
@@ -571,24 +284,6 @@ pub(crate) fn rtp_parameters_to_fbs(
                 .reduced_size(rtp_parameters.rtcp.reduced_size.unwrap_or(true)),
         )
         .msid(rtp_parameters.msid.as_deref())
-}
-
-pub(crate) fn rtp_extension_mapping_from_fbs(
-    mapping: fbs::rtc::rtp::types::ExtensionMappingRef<'_>,
-) -> Result<RtpExtensionMapping, Box<dyn Error + Send + Sync>> {
-    Ok(RtpExtensionMapping {
-        mid: mapping.mid()?,
-        rid: mapping.rid()?,
-        rrid: mapping.rrid()?,
-        abs_send_time: mapping.abs_send_time()?,
-        transport_wide_cc01: mapping.transport_wide_cc01()?,
-        ssrc_audio_level: mapping.ssrc_audio_level()?,
-        dependency_descriptor: mapping.dependency_descriptor()?,
-        video_orientation: mapping.video_orientation()?,
-        abs_capture_time: mapping.abs_capture_time()?,
-        playout_delay: mapping.playout_delay()?,
-        mediasoup_packet_id: mapping.mediasoup_packet_id()?,
-    })
 }
 
 // SRTP.
@@ -664,37 +359,12 @@ pub(crate) fn sctp_zero_checksum_to_fbs(
     }
 }
 
-pub(crate) fn sctp_parameters_from_fbs(
-    parameters: fbs::rtc::sctp::types::SctpParametersRef<'_>,
-) -> Result<SctpParameters, Box<dyn Error + Send + Sync>> {
-    Ok(SctpParameters {
-        port: parameters.port()?,
-        max_send_message_size: parameters.max_send_message_size()?,
-        max_receive_message_size: parameters.max_receive_message_size()?,
-        send_buffer_size: parameters.send_buffer_size()?,
-        per_stream_send_queue_limit: parameters.per_stream_send_queue_limit()?,
-        max_receiver_window_buffer_size: parameters.max_receiver_window_buffer_size()?,
-        is_data_channel: parameters.is_data_channel()?,
-    })
-}
-
 pub(crate) fn sctp_negotiated_capabilities_from_fbs(
     capabilities: fbs::rtc::sctp::types::SctpNegotiatedCapabilitiesRef<'_>,
 ) -> Result<SctpNegotiatedCapabilities, Box<dyn Error + Send + Sync>> {
     Ok(SctpNegotiatedCapabilities {
         negotiated_max_outbound_streams: capabilities.negotiated_max_outbound_streams()?,
         negotiated_max_inbound_streams: capabilities.negotiated_max_inbound_streams()?,
-    })
-}
-
-pub(crate) fn sctp_stream_parameters_from_fbs(
-    parameters: fbs::rtc::sctp::types::SctpStreamParametersRef<'_>,
-) -> Result<SctpStreamParameters, Box<dyn Error + Send + Sync>> {
-    Ok(SctpStreamParameters {
-        stream_id: parameters.stream_id()?,
-        ordered: parameters.ordered()?.unwrap_or(false),
-        max_packet_life_time: parameters.max_packet_life_time()?,
-        max_retransmits: parameters.max_retransmits()?,
     })
 }
 
@@ -831,274 +501,11 @@ pub(crate) fn transport_tuple_from_fbs(
 
 // Worker.
 
-pub(crate) fn worker_dump_from_fbs(
-    dump: fbs::WorkerDumpRef<'_>,
-) -> Result<WorkerDump, Box<dyn Error + Send + Sync>> {
-    let channel_message_handlers = dump.channel_message_handlers()?;
-
-    Ok(WorkerDump {
-        router_ids: ids_from_fbs::<RouterId, _>(dump.router_ids()?)?,
-        webrtc_server_ids: ids_from_fbs::<WebRtcServerId, _>(dump.web_rtc_server_ids()?)?,
-        channel_message_handlers: WorkerDumpChannelMessageHandlers {
-            channel_request_handlers: ids_from_fbs::<Uuid, _>(
-                channel_message_handlers.channel_request_handlers()?,
-            )?,
-            channel_notification_handlers: ids_from_fbs::<Uuid, _>(
-                channel_message_handlers.channel_notification_handlers()?,
-            )?,
-        },
-    })
-}
-
 // Router.
-
-pub(crate) fn router_dump_from_fbs(
-    dump: fbs::rtc::RouterDumpRef<'_>,
-) -> Result<RouterDump, Box<dyn Error + Send + Sync>> {
-    Ok(RouterDump {
-        id: RouterId::from_str(dump.id()?)?,
-        transport_ids: ids_from_fbs::<TransportId, _>(dump.transport_ids()?)?,
-        rtp_observer_ids: ids_from_fbs::<RtpObserverId, _>(dump.rtp_observer_ids()?)?,
-        map_producer_id_consumer_ids: dump
-            .map_producer_id_consumer_ids()?
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((
-                    ProducerId::from_str(entry.producer_id()?)?,
-                    ids_from_fbs::<ConsumerId, _>(entry.consumer_ids()?)?,
-                ))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-        map_consumer_id_producer_id: dump
-            .map_consumer_id_producer_id()?
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((
-                    ConsumerId::from_str(entry.consumer_id()?)?,
-                    ProducerId::from_str(entry.producer_id()?)?,
-                ))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-        map_producer_id_observer_ids: dump
-            .map_producer_id_observer_ids()?
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((
-                    ProducerId::from_str(entry.producer_id()?)?,
-                    ids_from_fbs::<RtpObserverId, _>(entry.observer_ids()?)?,
-                ))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-        map_data_producer_id_data_consumer_ids: dump
-            .map_data_producer_id_data_consumer_ids()?
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((
-                    DataProducerId::from_str(entry.data_producer_id()?)?,
-                    ids_from_fbs::<DataConsumerId, _>(entry.data_consumer_ids()?)?,
-                ))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-        map_data_consumer_id_data_producer_id: dump
-            .map_data_consumer_id_data_producer_id()?
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((
-                    DataConsumerId::from_str(entry.data_consumer_id()?)?,
-                    DataProducerId::from_str(entry.data_producer_id()?)?,
-                ))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-    })
-}
 
 // WebRtcServer.
 
-pub(crate) fn webrtc_server_dump_from_fbs(
-    dump: fbs::rtc::WebRtcServerDumpRef<'_>,
-) -> Result<WebRtcServerDump, Box<dyn Error + Send + Sync>> {
-    let ip_port_from_fbs = |ip_port: planus::Result<fbs::rtc::WebRtcServerIpPortRef<'_>>| -> Result<WebRtcServerDumpIpPort, Box<dyn Error + Send + Sync>> {
-        let ip_port = ip_port?;
-
-        Ok(WebRtcServerDumpIpPort {
-            ip: ip_port.ip()?.parse()?,
-            port: ip_port.port()?,
-        })
-    };
-
-    Ok(WebRtcServerDump {
-        id: WebRtcServerId::from_str(dump.id()?)?,
-        udp_sockets: dump
-            .udp_sockets()?
-            .iter()
-            .map(ip_port_from_fbs)
-            .collect::<Result<_, _>>()?,
-        tcp_servers: dump
-            .tcp_servers()?
-            .iter()
-            .map(ip_port_from_fbs)
-            .collect::<Result<_, _>>()?,
-        webrtc_transport_ids: ids_from_fbs::<TransportId, _>(dump.web_rtc_transport_ids()?)?,
-        local_ice_username_fragments: dump
-            .local_ice_username_fragments()?
-            .iter()
-            .map(|fragment| {
-                let fragment = fragment?;
-
-                Ok(WebRtcServerDumpIceUsernameFragment {
-                    local_ice_username_fragment: fragment
-                        .local_ice_username_fragment()?
-                        .to_string(),
-                    webrtc_transport_id: TransportId::from_str(fragment.web_rtc_transport_id()?)?,
-                })
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-    })
-}
-
 // Transport.
-
-/// Fields of the `base` table of the FBS dump of every transport, which every transport dump
-/// copies into its own fields.
-struct TransportBaseDump {
-    id: TransportId,
-    producer_ids: Vec<ProducerId>,
-    consumer_ids: Vec<ConsumerId>,
-    map_ssrc_consumer_id: IntMap<u32, ConsumerId>,
-    map_rtx_ssrc_consumer_id: IntMap<u32, ConsumerId>,
-    recv_rtp_extension_mapping: RtpExtensionMapping,
-    rtp_listener: RtpListenerDump,
-    max_send_message_size: u32,
-    max_receive_message_size: u32,
-    data_producer_ids: Vec<DataProducerId>,
-    data_consumer_ids: Vec<DataConsumerId>,
-    sctp_parameters: Option<SctpParameters>,
-    sctp_state: Option<SctpState>,
-    sctp_negotiated_capabilities: Option<SctpNegotiatedCapabilities>,
-    sctp_listener: Option<SctpListenerDump>,
-    trace_event_types: Vec<TransportTraceEventType>,
-}
-
-fn transport_base_dump_from_fbs(
-    dump: fbs::rtc::TransportBaseDumpRef<'_>,
-) -> Result<TransportBaseDump, Box<dyn Error + Send + Sync>> {
-    let ssrc_consumer_ids_from_fbs = |entries: planus::Vector<
-        '_,
-        planus::Result<fbs::rtc::TransportSsrcConsumerEntryRef<'_>>,
-    >| {
-        entries
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((entry.ssrc()?, ConsumerId::from_str(entry.consumer_id()?)?))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()
-    };
-
-    Ok(TransportBaseDump {
-        id: TransportId::from_str(dump.id()?)?,
-        producer_ids: ids_from_fbs::<ProducerId, _>(dump.producer_ids()?)?,
-        consumer_ids: ids_from_fbs::<ConsumerId, _>(dump.consumer_ids()?)?,
-        map_ssrc_consumer_id: ssrc_consumer_ids_from_fbs(dump.map_ssrc_consumer_id()?)?,
-        map_rtx_ssrc_consumer_id: ssrc_consumer_ids_from_fbs(dump.map_rtx_ssrc_consumer_id()?)?,
-        data_producer_ids: ids_from_fbs::<DataProducerId, _>(dump.data_producer_ids()?)?,
-        data_consumer_ids: ids_from_fbs::<DataConsumerId, _>(dump.data_consumer_ids()?)?,
-        recv_rtp_extension_mapping: rtp_extension_mapping_from_fbs(
-            dump.recv_rtp_extension_mapping()?,
-        )?,
-        rtp_listener: rtp_listener_dump_from_fbs(dump.rtp_listener()?)?,
-        max_send_message_size: dump.max_send_message_size()?,
-        max_receive_message_size: dump.max_receive_message_size()?,
-        sctp_parameters: dump
-            .sctp_parameters()?
-            .map(sctp_parameters_from_fbs)
-            .transpose()?,
-        sctp_state: dump.sctp_state()?.map(sctp_state_from_fbs),
-        sctp_negotiated_capabilities: dump
-            .sctp_negotiated_capabilities()?
-            .map(sctp_negotiated_capabilities_from_fbs)
-            .transpose()?,
-        sctp_listener: dump
-            .sctp_listener()?
-            .map(sctp_listener_dump_from_fbs)
-            .transpose()?,
-        trace_event_types: dump
-            .trace_event_types()?
-            .iter()
-            .map(|event_type| Ok(transport_trace_event_type_from_fbs(event_type?)))
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-    })
-}
-
-pub(crate) fn rtp_listener_dump_from_fbs(
-    dump: fbs::rtc::RtpListenerDumpRef<'_>,
-) -> Result<RtpListenerDump, Box<dyn Error + Send + Sync>> {
-    Ok(RtpListenerDump {
-        ssrc_table: dump
-            .ssrc_table()?
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((entry.ssrc()?, ProducerId::from_str(entry.producer_id()?)?))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-        mid_table: dump
-            .mid_table()?
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((
-                    entry.mid()?.to_string(),
-                    ProducerId::from_str(entry.producer_id()?)?,
-                ))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-        rid_table: dump
-            .rid_table()?
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((
-                    entry.rid()?.to_string(),
-                    ProducerId::from_str(entry.producer_id()?)?,
-                ))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-    })
-}
-
-pub(crate) fn sctp_listener_dump_from_fbs(
-    dump: fbs::rtc::SctpListenerDumpRef<'_>,
-) -> Result<SctpListenerDump, Box<dyn Error + Send + Sync>> {
-    Ok(SctpListenerDump {
-        stream_id_table: dump
-            .stream_id_table()?
-            .iter()
-            .map(|entry| {
-                let entry = entry?;
-
-                Ok((
-                    entry.stream_id()?,
-                    DataProducerId::from_str(entry.data_producer_id()?)?,
-                ))
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-    })
-}
 
 pub(crate) fn transport_trace_event_data_from_fbs(
     trace: fbs::rtc::TransportTraceNotificationRef<'_>,
@@ -1145,15 +552,6 @@ pub(crate) fn transport_trace_event_data_from_fbs(
     }
 }
 
-pub(crate) fn transport_trace_event_type_from_fbs(
-    event_type: fbs::rtc::transport_types::TraceEventType,
-) -> TransportTraceEventType {
-    match event_type {
-        fbs::rtc::transport_types::TraceEventType::Probation => TransportTraceEventType::Probation,
-        fbs::rtc::transport_types::TraceEventType::Bwe => TransportTraceEventType::Bwe,
-    }
-}
-
 pub(crate) fn transport_trace_event_type_to_fbs(
     event_type: TransportTraceEventType,
 ) -> fbs::rtc::transport_types::TraceEventType {
@@ -1165,167 +563,13 @@ pub(crate) fn transport_trace_event_type_to_fbs(
 
 // WebRtcTransport.
 
-pub(crate) fn webrtc_transport_dump_from_fbs(
-    dump: fbs::rtc::WebRtcTransportDumpRef<'_>,
-) -> Result<WebRtcTransportDump, Box<dyn Error + Send + Sync>> {
-    let base = transport_base_dump_from_fbs(dump.base()?)?;
-
-    Ok(WebRtcTransportDump {
-        id: base.id,
-        producer_ids: base.producer_ids,
-        consumer_ids: base.consumer_ids,
-        map_ssrc_consumer_id: base.map_ssrc_consumer_id,
-        map_rtx_ssrc_consumer_id: base.map_rtx_ssrc_consumer_id,
-        recv_rtp_extension_mapping: base.recv_rtp_extension_mapping,
-        rtp_listener: base.rtp_listener,
-        max_send_message_size: base.max_send_message_size,
-        max_receive_message_size: base.max_receive_message_size,
-        data_producer_ids: base.data_producer_ids,
-        data_consumer_ids: base.data_consumer_ids,
-        sctp_parameters: base.sctp_parameters,
-        sctp_state: base.sctp_state,
-        sctp_negotiated_capabilities: base.sctp_negotiated_capabilities,
-        sctp_listener: base.sctp_listener,
-        trace_event_types: base.trace_event_types,
-        ice_role: ice_role_from_fbs(dump.ice_role()?),
-        ice_parameters: ice_parameters_from_fbs(dump.ice_parameters()?)?,
-        ice_candidates: dump
-            .ice_candidates()?
-            .iter()
-            .map(|candidate| ice_candidate_from_fbs(candidate?))
-            .collect::<Result<_, _>>()?,
-        ice_state: ice_state_from_fbs(dump.ice_state()?),
-        ice_selected_tuple: dump
-            .ice_selected_tuple()?
-            .map(transport_tuple_from_fbs)
-            .transpose()?,
-        dtls_parameters: dtls_parameters_from_fbs(dump.dtls_parameters()?)?,
-        dtls_state: dtls_state_from_fbs(dump.dtls_state()?),
-    })
-}
-
 // PlainTransport.
-
-pub(crate) fn plain_transport_dump_from_fbs(
-    dump: fbs::rtc::PlainTransportDumpRef<'_>,
-) -> Result<PlainTransportDump, Box<dyn Error + Send + Sync>> {
-    let base = transport_base_dump_from_fbs(dump.base()?)?;
-
-    Ok(PlainTransportDump {
-        id: base.id,
-        producer_ids: base.producer_ids,
-        consumer_ids: base.consumer_ids,
-        map_ssrc_consumer_id: base.map_ssrc_consumer_id,
-        map_rtx_ssrc_consumer_id: base.map_rtx_ssrc_consumer_id,
-        recv_rtp_extension_mapping: base.recv_rtp_extension_mapping,
-        rtp_listener: base.rtp_listener,
-        max_send_message_size: base.max_send_message_size,
-        max_receive_message_size: base.max_receive_message_size,
-        data_producer_ids: base.data_producer_ids,
-        data_consumer_ids: base.data_consumer_ids,
-        sctp_parameters: base.sctp_parameters,
-        sctp_state: base.sctp_state,
-        sctp_negotiated_capabilities: base.sctp_negotiated_capabilities,
-        sctp_listener: base.sctp_listener,
-        trace_event_types: base.trace_event_types,
-        rtcp_mux: dump.rtcp_mux()?,
-        comedia: dump.comedia()?,
-        tuple: transport_tuple_from_fbs(dump.tuple()?)?,
-        rtcp_tuple: dump
-            .rtcp_tuple()?
-            .map(transport_tuple_from_fbs)
-            .transpose()?,
-        srtp_parameters: dump
-            .srtp_parameters()?
-            .map(srtp_parameters_from_fbs)
-            .transpose()?,
-    })
-}
 
 // PipeTransport.
 
-pub(crate) fn pipe_transport_dump_from_fbs(
-    dump: fbs::rtc::PipeTransportDumpRef<'_>,
-) -> Result<PipeTransportDump, Box<dyn Error + Send + Sync>> {
-    let base = transport_base_dump_from_fbs(dump.base()?)?;
-
-    Ok(PipeTransportDump {
-        id: base.id,
-        producer_ids: base.producer_ids,
-        consumer_ids: base.consumer_ids,
-        map_ssrc_consumer_id: base.map_ssrc_consumer_id,
-        map_rtx_ssrc_consumer_id: base.map_rtx_ssrc_consumer_id,
-        recv_rtp_extension_mapping: base.recv_rtp_extension_mapping,
-        rtp_listener: base.rtp_listener,
-        max_send_message_size: base.max_send_message_size,
-        max_receive_message_size: base.max_receive_message_size,
-        data_producer_ids: base.data_producer_ids,
-        data_consumer_ids: base.data_consumer_ids,
-        sctp_parameters: base.sctp_parameters,
-        sctp_state: base.sctp_state,
-        sctp_negotiated_capabilities: base.sctp_negotiated_capabilities,
-        sctp_listener: base.sctp_listener,
-        trace_event_types: base.trace_event_types,
-        tuple: transport_tuple_from_fbs(dump.tuple()?)?,
-        rtx: dump.rtx()?,
-        srtp_parameters: dump
-            .srtp_parameters()?
-            .map(srtp_parameters_from_fbs)
-            .transpose()?,
-    })
-}
-
 // DirectTransport.
 
-pub(crate) fn direct_transport_dump_from_fbs(
-    dump: fbs::rtc::DirectTransportDumpRef<'_>,
-) -> Result<DirectTransportDump, Box<dyn Error + Send + Sync>> {
-    let base = transport_base_dump_from_fbs(dump.base()?)?;
-
-    Ok(DirectTransportDump {
-        id: base.id,
-        producer_ids: base.producer_ids,
-        consumer_ids: base.consumer_ids,
-        map_ssrc_consumer_id: base.map_ssrc_consumer_id,
-        map_rtx_ssrc_consumer_id: base.map_rtx_ssrc_consumer_id,
-        recv_rtp_extension_mapping: base.recv_rtp_extension_mapping,
-        rtp_listener: base.rtp_listener,
-        max_send_message_size: base.max_send_message_size,
-        max_receive_message_size: base.max_receive_message_size,
-        data_producer_ids: base.data_producer_ids,
-        data_consumer_ids: base.data_consumer_ids,
-        sctp_parameters: base.sctp_parameters,
-        sctp_state: base.sctp_state,
-        sctp_negotiated_capabilities: base.sctp_negotiated_capabilities,
-        sctp_listener: base.sctp_listener,
-        trace_event_types: base.trace_event_types,
-    })
-}
-
 // Producer.
-
-pub(crate) fn producer_dump_from_fbs(
-    dump: fbs::rtc::ProducerDumpRef<'_>,
-) -> Result<ProducerDump, Box<dyn Error + Send + Sync>> {
-    Ok(ProducerDump {
-        id: ProducerId::from_str(dump.id()?)?,
-        kind: media_kind_from_fbs(dump.kind()?),
-        r#type: producer_type_from_fbs(dump.type_()?)?,
-        rtp_parameters: rtp_parameters_from_fbs(dump.rtp_parameters()?)?,
-        rtp_mapping: producer_rtp_mapping_from_fbs(dump.rtp_mapping()?)?,
-        rtp_streams: dump
-            .rtp_streams()?
-            .iter()
-            .map(|rtp_stream| rtp_stream_dump_from_fbs(rtp_stream?))
-            .collect::<Result<_, _>>()?,
-        trace_event_types: dump
-            .trace_event_types()?
-            .iter()
-            .map(|event_type| Ok(producer_trace_event_type_from_fbs(event_type?)))
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-        paused: dump.paused()?,
-    })
-}
 
 pub(crate) fn producer_type_from_fbs(
     r#type: fbs::rtc::rtp::types::RtpParametersType,
@@ -1348,38 +592,6 @@ pub(crate) fn producer_type_to_fbs(
         ProducerType::Simulcast => fbs::rtc::rtp::types::RtpParametersType::Simulcast,
         ProducerType::Svc => fbs::rtc::rtp::types::RtpParametersType::Svc,
     }
-}
-
-pub(crate) fn producer_rtp_mapping_from_fbs(
-    rtp_mapping: fbs::rtc::ProducerRtpMappingRef<'_>,
-) -> Result<RtpCodecsEncodingsMapping, Box<dyn Error + Send + Sync>> {
-    Ok(RtpCodecsEncodingsMapping {
-        codecs: rtp_mapping
-            .codecs()?
-            .iter()
-            .map(|codec| {
-                let codec = codec?;
-
-                Ok(RtpCodecsEncodingsMappingCodec {
-                    payload_type: codec.payload_type()?,
-                    mapped_payload_type: codec.mapped_payload_type()?,
-                })
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-        encodings: rtp_mapping
-            .encodings()?
-            .iter()
-            .map(|encoding| {
-                let encoding = encoding?;
-
-                Ok(RtpCodecsEncodingsMappingEncoding {
-                    ssrc: encoding.ssrc()?,
-                    rid: encoding.rid()?.map(|rid| rid.to_string()),
-                    mapped_ssrc: encoding.mapped_ssrc()?,
-                })
-            })
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-    })
 }
 
 pub(crate) fn producer_rtp_mapping_to_fbs(
@@ -1423,19 +635,6 @@ pub(crate) fn producer_video_orientation_from_fbs(
             _ => Rotation::None,
         },
     })
-}
-
-pub(crate) fn producer_trace_event_type_from_fbs(
-    event_type: fbs::rtc::producer_types::TraceEventType,
-) -> ProducerTraceEventType {
-    match event_type {
-        fbs::rtc::producer_types::TraceEventType::Keyframe => ProducerTraceEventType::KeyFrame,
-        fbs::rtc::producer_types::TraceEventType::Fir => ProducerTraceEventType::Fir,
-        fbs::rtc::producer_types::TraceEventType::Nack => ProducerTraceEventType::Nack,
-        fbs::rtc::producer_types::TraceEventType::Pli => ProducerTraceEventType::Pli,
-        fbs::rtc::producer_types::TraceEventType::Rtp => ProducerTraceEventType::Rtp,
-        fbs::rtc::producer_types::TraceEventType::Sr => ProducerTraceEventType::SR,
-    }
 }
 
 pub(crate) fn producer_trace_event_type_to_fbs(
@@ -1525,54 +724,6 @@ pub(crate) fn producer_trace_event_data_from_fbs(
 
 // Consumer.
 
-pub(crate) fn consumer_dump_from_fbs(
-    dump: fbs::rtc::ConsumerDumpRef<'_>,
-) -> Result<ConsumerDump, Box<dyn Error + Send + Sync>> {
-    Ok(ConsumerDump {
-        id: ConsumerId::from_str(dump.id()?)?,
-        r#type: consumer_type_from_fbs(dump.type_()?),
-        producer_id: ProducerId::from_str(dump.producer_id()?)?,
-        kind: media_kind_from_fbs(dump.kind()?),
-        rtp_parameters: rtp_parameters_from_fbs(dump.rtp_parameters()?)?,
-        consumable_rtp_encodings: dump
-            .consumable_rtp_encodings()?
-            .iter()
-            .map(|encoding| rtp_encoding_parameters_from_fbs(encoding?))
-            .collect::<Result<_, _>>()?,
-        supported_codec_payload_types: dump.supported_codec_payload_types()?.to_vec(),
-        trace_event_types: dump
-            .trace_event_types()?
-            .iter()
-            .map(|event_type| Ok(consumer_trace_event_type_from_fbs(event_type?)))
-            .collect::<Result<_, Box<dyn Error + Send + Sync>>>()?,
-        paused: dump.paused()?,
-        producer_paused: dump.producer_paused()?,
-        priority: dump.priority()?,
-        rtp_streams: dump
-            .rtp_streams()?
-            .iter()
-            .map(|rtp_stream| rtp_stream_dump_from_fbs(rtp_stream?))
-            .collect::<Result<_, _>>()?,
-        preferred_spatial_layer: dump.preferred_spatial_layer()?,
-        target_spatial_layer: dump.target_spatial_layer()?,
-        current_spatial_layer: dump.current_spatial_layer()?,
-        preferred_temporal_layer: dump.preferred_temporal_layer()?,
-        target_temporal_layer: dump.target_temporal_layer()?,
-        current_temporal_layer: dump.current_temporal_layer()?,
-    })
-}
-
-pub(crate) fn consumer_type_from_fbs(
-    r#type: fbs::rtc::rtp::types::RtpParametersType,
-) -> ConsumerType {
-    match r#type {
-        fbs::rtc::rtp::types::RtpParametersType::Simple => ConsumerType::Simple,
-        fbs::rtc::rtp::types::RtpParametersType::Simulcast => ConsumerType::Simulcast,
-        fbs::rtc::rtp::types::RtpParametersType::Svc => ConsumerType::Svc,
-        fbs::rtc::rtp::types::RtpParametersType::Pipe => ConsumerType::Pipe,
-    }
-}
-
 pub(crate) fn consumer_layers_from_fbs(
     layers: fbs::rtc::ConsumerLayersRef<'_>,
 ) -> Result<ConsumerLayers, Box<dyn Error + Send + Sync>> {
@@ -1599,18 +750,6 @@ pub(crate) fn consumer_score_from_fbs(
         producer_score: score.producer_score()?,
         producer_scores: score.producer_scores()?.to_vec(),
     })
-}
-
-pub(crate) fn consumer_trace_event_type_from_fbs(
-    event_type: fbs::rtc::consumer_types::TraceEventType,
-) -> ConsumerTraceEventType {
-    match event_type {
-        fbs::rtc::consumer_types::TraceEventType::Keyframe => ConsumerTraceEventType::KeyFrame,
-        fbs::rtc::consumer_types::TraceEventType::Fir => ConsumerTraceEventType::Fir,
-        fbs::rtc::consumer_types::TraceEventType::Nack => ConsumerTraceEventType::Nack,
-        fbs::rtc::consumer_types::TraceEventType::Pli => ConsumerTraceEventType::Pli,
-        fbs::rtc::consumer_types::TraceEventType::Rtp => ConsumerTraceEventType::Rtp,
-    }
 }
 
 pub(crate) fn consumer_trace_event_type_to_fbs(
@@ -1684,31 +823,6 @@ pub(crate) fn consumer_trace_event_data_from_fbs(
 
 // DataProducer.
 
-pub(crate) fn data_producer_dump_from_fbs(
-    dump: fbs::rtc::DataProducerDumpRef<'_>,
-) -> Result<DataProducerDump, Box<dyn Error + Send + Sync>> {
-    Ok(DataProducerDump {
-        id: DataProducerId::from_str(dump.id()?)?,
-        r#type: data_producer_type_from_fbs(dump.type_()?),
-        sctp_stream_parameters: dump
-            .sctp_stream_parameters()?
-            .map(sctp_stream_parameters_from_fbs)
-            .transpose()?,
-        label: dump.label()?.to_string(),
-        protocol: dump.protocol()?.to_string(),
-        paused: dump.paused()?,
-    })
-}
-
-pub(crate) fn data_producer_type_from_fbs(
-    r#type: fbs::rtc::data_producer_types::Type,
-) -> DataProducerType {
-    match r#type {
-        fbs::rtc::data_producer_types::Type::Sctp => DataProducerType::Sctp,
-        fbs::rtc::data_producer_types::Type::Direct => DataProducerType::Direct,
-    }
-}
-
 pub(crate) fn data_producer_type_to_fbs(
     r#type: DataProducerType,
 ) -> fbs::rtc::data_producer_types::Type {
@@ -1719,36 +833,6 @@ pub(crate) fn data_producer_type_to_fbs(
 }
 
 // DataConsumer.
-
-pub(crate) fn data_consumer_dump_from_fbs(
-    dump: fbs::rtc::DataConsumerDumpRef<'_>,
-) -> Result<DataConsumerDump, Box<dyn Error + Send + Sync>> {
-    Ok(DataConsumerDump {
-        id: DataConsumerId::from_str(dump.id()?)?,
-        data_producer_id: DataProducerId::from_str(dump.data_producer_id()?)?,
-        r#type: data_consumer_type_from_fbs(dump.type_()?),
-        sctp_stream_parameters: dump
-            .sctp_stream_parameters()?
-            .map(sctp_stream_parameters_from_fbs)
-            .transpose()?,
-        label: dump.label()?.to_string(),
-        protocol: dump.protocol()?.to_string(),
-        buffered_amount: dump.buffered_amount()?,
-        buffered_amount_low_threshold: dump.buffered_amount_low_threshold()?,
-        paused: dump.paused()?,
-        data_producer_paused: dump.data_producer_paused()?,
-        subchannels: dump.subchannels()?.iter().collect(),
-    })
-}
-
-pub(crate) fn data_consumer_type_from_fbs(
-    r#type: fbs::rtc::data_consumer_types::Type,
-) -> DataConsumerType {
-    match r#type {
-        fbs::rtc::data_consumer_types::Type::Sctp => DataConsumerType::Sctp,
-        fbs::rtc::data_consumer_types::Type::Direct => DataConsumerType::Direct,
-    }
-}
 
 pub(crate) fn data_consumer_type_to_fbs(
     r#type: DataConsumerType,
@@ -1813,16 +897,4 @@ where
     fn prepare(&self, builder: &mut planus::Builder) -> Option<Self::Prepared> {
         Some(planus::WriteAs::prepare(self, builder))
     }
-}
-
-/// Parse a vector of string ids into a collection of typed ids.
-fn ids_from_fbs<'a, T, C>(
-    ids: planus::Vector<'a, planus::Result<&'a str>>,
-) -> Result<C, Box<dyn Error + Send + Sync>>
-where
-    T: FromStr,
-    T::Err: Error + Send + Sync + 'static,
-    C: FromIterator<T>,
-{
-    ids.iter().map(|id| Ok(T::from_str(id?)?)).collect()
 }

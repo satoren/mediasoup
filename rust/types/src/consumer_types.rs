@@ -2,7 +2,8 @@
 
 use crate::producer_types::{ProducerId, ProducerType};
 use crate::rtp_types::{
-    MediaKind, RtpCapabilities, RtpEncodingParameters, RtpPacketDump, RtpParameters, RtpStreamDump,
+    MediaKind, RtpCapabilities, RtpEncodingParameters, RtpPacketDump, RtpParametersDump,
+    RtpStreamDump,
 };
 use crate::AppData;
 use serde::{Deserialize, Serialize};
@@ -121,14 +122,15 @@ pub struct ConsumerLayers {
     pub temporal_layer: Option<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct ConsumerDump {
-    pub id: ConsumerId,
+    pub id: String,
     pub r#type: ConsumerType,
-    pub producer_id: ProducerId,
+    pub producer_id: String,
     pub kind: MediaKind,
-    pub rtp_parameters: RtpParameters,
+    pub rtp_parameters: RtpParametersDump,
     pub consumable_rtp_encodings: Vec<RtpEncodingParameters>,
     pub supported_codec_payload_types: Vec<u8>,
     pub trace_event_types: Vec<ConsumerTraceEventType>,

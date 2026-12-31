@@ -33,7 +33,6 @@ import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/chann
 import { WorkerCloseNotification as FbsWorkerCloseNotification } from './fbs/worker-close-notification';
 import { WorkerCreateRouterRequestT as FbsWorkerCreateRouterRequestT } from './fbs/worker-create-router-request';
 import { WorkerCreateWebRtcServerRequestT as FbsWorkerCreateWebRtcServerRequestT } from './fbs/worker-create-web-rtc-server-request';
-import { WorkerDump as FbsWorkerDump } from './fbs/worker-dump';
 import { WorkerDumpRequest as FbsWorkerDumpRequest } from './fbs/worker-dump-request';
 import { WorkerGetResourceUsageRequest as FbsWorkerGetResourceUsageRequest } from './fbs/worker-get-resource-usage-request';
 import { WorkerGetResourceUsageResponse as FbsWorkerGetResourceUsageResponse } from './fbs/worker-get-resource-usage-response';
@@ -255,17 +254,10 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		logger.debug('dump()');
 
 		// Send the request and wait for the response.
-		const response = await this.#channel.request(
+		return this.#channel.request<WorkerDump>(
 			FbsChannelRequestBody.WorkerDump,
 			FbsWorkerDumpRequest.createWorkerDumpRequest(this.#channel.bufferBuilder)
 		);
-
-		/* Decode Response. */
-		const dump = new FbsWorkerDump();
-
-		response.body(dump);
-
-		return fbsConversions.workerDumpFromFbs(dump);
 	}
 
 	async getResourceUsage(): Promise<WorkerResourceUsage> {

@@ -86,7 +86,7 @@ fn create_active_speaker_observer_succeeds() {
 
         assert_eq!(
             router_dump.rtp_observer_ids,
-            [active_speaker_observer.id()].into_iter().collect()
+            vec![active_speaker_observer.id().to_string()]
         );
     });
 }
@@ -219,7 +219,7 @@ fn drop_closes_active_speaker_observer() {
 
         assert_eq!(
             router_dump.rtp_observer_ids,
-            [active_speaker_observer1.id()].into_iter().collect()
+            vec![active_speaker_observer1.id().to_string()]
         );
     });
 }

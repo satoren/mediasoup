@@ -7,7 +7,7 @@ mod sctp;
 mod srtp_endpoint;
 mod web_rtc;
 
-use crate::channel::Registration;
+use crate::channel::{Registration, ResponseData};
 use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};
 use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
@@ -30,7 +30,7 @@ use crate::rtc::stats::Stats;
 use crate::rtc::subchannels_codec;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::Shared;
-use mediasoup_types::TransportStats;
+use mediasoup_types::{DumpEntry, TransportBaseDump, TransportStats};
 use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
@@ -264,44 +264,41 @@ impl Transport {
         producer_id: impl Fn(ProducerKey) -> String,
         consumer_id: impl Fn(ConsumerKey) -> String,
         data_producer_id: impl Fn(DataProducerKey) -> String,
-    ) -> ChannelRequestResponseBody {
+    ) -> ResponseData {
         let ssrc_consumers = |consumers: &HashMap<u32, ConsumerKey>| {
             consumers
                 .iter()
-                .map(|(ssrc, consumer)| fbs::TransportSsrcConsumerEntry {
-                    ssrc: *ssrc,
-                    consumer_id: consumer_id(*consumer),
+                .map(|(ssrc, consumer)| DumpEntry {
+                    key: *ssrc,
+                    value: consumer_id(*consumer),
                 })
                 .collect()
         };
-        let mut base = Box::new(fbs::TransportBaseDump {
+        let mut base = TransportBaseDump {
             id: self.id().to_owned(),
-            direct: self.is_direct(),
             producer_ids: ids.producers,
             consumer_ids: ids.consumers,
             map_ssrc_consumer_id: ssrc_consumers(&self.media.ssrc_consumers),
             map_rtx_ssrc_consumer_id: ssrc_consumers(&self.media.rtx_ssrc_consumers),
             data_producer_ids: ids.data_producers,
             data_consumer_ids: ids.data_consumers,
-            recv_rtp_extension_mapping: Box::new(self.recv_extension_mapping.to_fbs()),
-            rtp_listener: Box::new(self.rtp_listener.dump(producer_id)),
+            recv_rtp_extension_mapping: self.recv_extension_mapping.dump(),
+            rtp_listener: self.rtp_listener.dump(producer_id),
             max_send_message_size: self.max_send_message_size as u32,
             max_receive_message_size: self.max_receive_message_size as u32,
             sctp_parameters: None,
             sctp_state: None,
             sctp_negotiated_capabilities: None,
             sctp_listener: None,
-            trace_event_types: self.trace_events.clone(),
-        });
+            trace_event_types: self.trace_events.iter().copied().map(Into::into).collect(),
+        };
 
         if let Some(sctp) = &self.sctp {
             sctp.fill_dump(&mut base, data_producer_id);
         }
 
         match &self.kind {
-            TransportKind::Direct => ChannelRequestResponseBody::DirectTransportDump(Box::new(
-                fbs::DirectTransportDump { base },
-            )),
+            TransportKind::Direct => ResponseData::DirectTransportDump(Box::new(base)),
             TransportKind::Plain(plain) => plain.dump(base),
             TransportKind::WebRtc(web_rtc) => web_rtc.dump(base),
         }

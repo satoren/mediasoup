@@ -407,8 +407,7 @@ impl Consumer {
             .request(fbs::rtc::ConsumerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::consumer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Returns current RTC statistics of the consumer.

@@ -3,7 +3,7 @@ use crate::net::SocketId;
 use crate::rtc::consts;
 use crate::rtc::port_manager::Protocol;
 use crate::utils::crypto;
-use mediasoup_types::{TransportProtocol, TupleStats};
+use mediasoup_types::{self as types, TransportProtocol, TupleStats};
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
@@ -62,6 +62,16 @@ impl TransportTuple {
         };
 
         ip_overhead + transport_overhead
+    }
+
+    pub(crate) fn dump(&self) -> types::TransportTuple {
+        types::TransportTuple::WithRemote {
+            local_address: self.local_address_to_expose(),
+            local_port: self.local_address.port(),
+            remote_ip: self.remote_address.ip(),
+            remote_port: self.remote_address.port(),
+            protocol: self.protocol.into(),
+        }
     }
 
     pub(crate) fn to_fbs(&self) -> fbs::TransportTuple {

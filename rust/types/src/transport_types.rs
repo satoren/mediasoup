@@ -1,11 +1,8 @@
 //! Transport types.
 
-use crate::data_producer_types::DataProducerId;
-use crate::producer_types::ProducerId;
-use crate::rtp_types::RtpPacketDump;
-use nohash_hasher::IntMap;
+use crate::rtp_types::{RtpExtensionMapping, RtpPacketDump};
+use crate::sctp_types::{SctpNegotiatedCapabilities, SctpParameters, SctpState};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
 
@@ -165,18 +162,36 @@ impl TransportTuple {
     }
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+/// Entry of a table of a dump.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
 #[doc(hidden)]
-pub struct RtpListenerDump {
-    pub ssrc_table: IntMap<u32, ProducerId>,
-    pub mid_table: HashMap<String, ProducerId>,
-    pub rid_table: HashMap<String, ProducerId>,
+pub struct DumpEntry<K, V> {
+    pub key: K,
+    pub value: V,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+/// Entry of a table of a dump with several values for each key.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[doc(hidden)]
+pub struct DumpEntries<K, V> {
+    pub key: K,
+    pub values: Vec<V>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[doc(hidden)]
+pub struct RtpListenerDump {
+    pub ssrc_table: Vec<DumpEntry<u32, String>>,
+    pub mid_table: Vec<DumpEntry<String, String>>,
+    pub rid_table: Vec<DumpEntry<String, String>>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct SctpListenerDump {
-    pub stream_id_table: IntMap<u16, DataProducerId>,
+    pub stream_id_table: Vec<DumpEntry<u16, String>>,
 }
 
 /// Valid types for "trace" event.
@@ -235,4 +250,31 @@ pub enum TransportTraceEventData {
         /// BWE info.
         info: TransportBweTraceInfo,
     },
+}
+
+/// What the dumps of all the transports have.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[doc(hidden)]
+pub struct TransportBaseDump {
+    pub id: String,
+    pub producer_ids: Vec<String>,
+    pub consumer_ids: Vec<String>,
+    pub map_ssrc_consumer_id: Vec<DumpEntry<u32, String>>,
+    pub map_rtx_ssrc_consumer_id: Vec<DumpEntry<u32, String>>,
+    pub recv_rtp_extension_mapping: RtpExtensionMapping,
+    pub rtp_listener: RtpListenerDump,
+    pub max_send_message_size: u32,
+    pub max_receive_message_size: u32,
+    pub data_producer_ids: Vec<String>,
+    pub data_consumer_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sctp_parameters: Option<SctpParameters>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sctp_state: Option<SctpState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sctp_negotiated_capabilities: Option<SctpNegotiatedCapabilities>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sctp_listener: Option<SctpListenerDump>,
+    pub trace_event_types: Vec<TransportTraceEventType>,
 }
