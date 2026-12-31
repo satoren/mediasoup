@@ -115,6 +115,11 @@ impl RetransmissionBuffer {
         self.resent_at_us.get(&seq).copied()
     }
 
+    /// Approximate length of a packet that can be retransmitted.
+    pub(crate) fn packet_len(&self, seq: u16, now_us: i64) -> Option<usize> {
+        self.get_recent(seq, now_us).map(|item| item.packet.len())
+    }
+
     /// Returns the packet to retransmit, and whether it is its first retransmission. `None` if it is not
     /// stored, or if it was stored longer than the maximum retransmission delay ago.
     pub(crate) fn resend(&mut self, seq: u16, now_us: i64) -> Option<(Packet, bool)> {

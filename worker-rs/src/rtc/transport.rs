@@ -16,6 +16,7 @@ use crate::protocol::{
     WebRtcTransportConnectRequest, WorkerNotification,
 };
 use crate::rtc::bwe::probe_packet_generator::ProbePacket;
+use crate::rtc::bwe::retransmission_limiter::RetransmissionLimiter;
 use crate::rtc::bwe::sender_transport_congestion_controller::PacketToBeSent;
 use crate::rtc::consumer::Consumer;
 use crate::rtc::data_consumer::{DataConsumer, SctpStreamInfo};
@@ -436,6 +437,12 @@ impl Transport {
         }
     }
 
+    /// The one of the headers of the network. The one above also has what SRTP adds.
+    fn network_overhead(&self) -> usize {
+        self.packet_overhead()
+            .saturating_sub(self.rtp_trailer_len())
+    }
+
     pub(crate) fn packet_overhead_changed(&mut self) {
         let packet_overhead = self.packet_overhead();
 
@@ -541,6 +548,17 @@ impl Transport {
     }
 
     pub(crate) fn data_sent(&mut self, len: usize, now_us: i64) {
+        self.account_sent(len, now_us);
+
+        let packet_overhead = self.network_overhead();
+
+        if let Some(limiter) = self.bwe.retransmission_limiter(packet_overhead, now_us) {
+            limiter.packet_sent(len);
+        }
+    }
+
+    /// Just in the statistics.
+    fn account_sent(&mut self, len: usize, now_us: i64) {
         self.traffic.packets_sent += 1;
         self.traffic.sent.update(len, now_us);
     }
@@ -659,7 +677,15 @@ impl Transport {
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(ecn, packet.buffer_mut()),
         };
 
-        self.account_outcome(outcome, now_us);
+        if is_retransmission && consumer.kind == MediaKind::Video {
+            // The limiter already took it into account.
+            if let SendOutcome::Sent(len) | SendOutcome::SocketFailed(len) = outcome {
+                self.account_sent(len, now_us);
+            }
+        } else {
+            self.account_outcome(outcome, now_us);
+        }
+
         self.bwe
             .packet_sent(sequence_number, packet_len, outcome, now_us);
 
@@ -674,6 +700,21 @@ impl Transport {
         }
 
         outcome
+    }
+
+    /// `None` if the retransmissions of that kind of media are not limited.
+    pub(crate) fn retransmission_limiter(
+        &mut self,
+        kind: MediaKind,
+        now_us: i64,
+    ) -> Option<&mut RetransmissionLimiter> {
+        // Audio takes too little to be worth it.
+        if kind == MediaKind::Audio {
+            return None;
+        }
+
+        self.bwe
+            .retransmission_limiter(self.packet_overhead(), now_us)
     }
 
     /// Tells the remote side that it is being closed.

@@ -27,6 +27,7 @@ pub(crate) mod probing_scheduler;
 pub(crate) mod receiver_transport_congestion_controller;
 pub(crate) mod remb_generator;
 pub(crate) mod remote_bitrate_estimator_abs_send_time;
+pub(crate) mod retransmission_limiter;
 pub(crate) mod robust_throughput_estimator;
 pub(crate) mod send_packet_history;
 pub(crate) mod sender_transport_congestion_controller;

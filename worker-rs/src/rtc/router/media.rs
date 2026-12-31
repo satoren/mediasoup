@@ -621,7 +621,12 @@ impl Router {
 
     pub(super) fn handle_consumer_timeout(&mut self, key: ConsumerKey, now_us: i64) {
         if let Some(consumer) = self.consumers.get_mut(key) {
-            consumer.handle_timeout(now_us);
+            let transport = self.transports.get_mut_unmarked(consumer.transport);
+
+            consumer.handle_timeout(
+                transport.retransmission_limiter(consumer.kind, now_us),
+                now_us,
+            );
         }
     }
 }
@@ -800,9 +805,12 @@ impl Router {
             }
             rtcp::Packet::Nack(nack) => {
                 if let Some(consumer) = self.consumer_for_feedback(key, nack.media_ssrc) {
-                    self.with_consumer(consumer, now_us, |consumer, _| {
-                        consumer.receive_nack(&nack, now_us);
-                    });
+                    let transport = self.transports.get_mut_unmarked(key);
+                    let entity = &mut self.consumers[consumer];
+                    let limiter = transport.retransmission_limiter(entity.kind, now_us);
+
+                    entity.receive_nack(&nack, limiter, now_us);
+                    self.flush_consumer(consumer, now_us);
                 }
             }
             rtcp::Packet::Remb(_) | rtcp::Packet::TransportWideCc(_) | rtcp::Packet::Ccfb(_) => {

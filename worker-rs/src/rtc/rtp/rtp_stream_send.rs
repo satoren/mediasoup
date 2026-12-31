@@ -8,6 +8,7 @@ use super::rtp_stream::{
     SenderReportMapping, MAX_SCORE,
 };
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::rtc::bwe::retransmission_limiter::RetransmissionLimiter;
 use crate::rtc::rtcp::{self, Nack, ReportBlock, SenderReport};
 use crate::rtc::rtp::codecs::Encoder;
 use crate::rtc::rtp::packet::Packet;
@@ -253,7 +254,12 @@ impl Retransmitter {
 
     /// Takes pending retransmissions until finding one that must be done. Returns the packet, whose RTX
     /// encoding is up to the caller, and whether it is its first retransmission.
-    fn next(&mut self, rtt_us: i64, now_us: i64) -> Option<(Packet, bool)> {
+    fn next(
+        &mut self,
+        rtt_us: i64,
+        limiter: &mut Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) -> Option<(Packet, bool)> {
         while let Some(seq) = self.pending.pop_front() {
             self.pending_set.remove(&seq);
 
@@ -270,6 +276,18 @@ impl Retransmitter {
                     rtt_us / 1000
                 );
 
+                continue;
+            }
+
+            let Some(len) = self.buffer.packet_len(seq, now_us) else {
+                continue;
+            };
+
+            // It will be requested again if it is still useful by then.
+            if limiter
+                .as_mut()
+                .is_some_and(|limiter| !limiter.try_retransmit(len))
+            {
                 continue;
             }
 
@@ -367,14 +385,18 @@ impl RtpStreamSend {
         self.retransmitter.as_ref()?.timer_us
     }
 
-    /// Returns the packets to be sent.
+    /// Returns the packets to be sent. `limiter` is `None` if they must not be limited.
     #[must_use]
-    pub(crate) fn handle_timeout(&mut self, now_us: i64) -> Vec<Packet> {
+    pub(crate) fn handle_timeout(
+        &mut self,
+        limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) -> Vec<Packet> {
         match &mut self.retransmitter {
             Some(retransmitter) if retransmitter.timer_us.is_some_and(|it| it <= now_us) => {
                 retransmitter.timer_us = None;
 
-                self.retransmit_pending_packets(now_us)
+                self.retransmit_pending_packets(limiter, now_us)
             }
             _ => Vec::new(),
         }
@@ -433,7 +455,13 @@ impl RtpStreamSend {
 
     /// Returns the packets to be sent.
     #[must_use]
-    pub(crate) fn receive_nack(&mut self, nack: &Nack, now_us: i64) -> Vec<Packet> {
+    /// See [`Self::handle_timeout()`] about `limiter`.
+    pub(crate) fn receive_nack(
+        &mut self,
+        nack: &Nack,
+        limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) -> Vec<Packet> {
         self.stream.nack_count += 1;
 
         let Some(retransmitter) = &mut self.retransmitter else {
@@ -451,11 +479,15 @@ impl RtpStreamSend {
             return Vec::new();
         }
 
-        self.retransmit_pending_packets(now_us)
+        self.retransmit_pending_packets(limiter, now_us)
     }
 
     /// Retransmits some of the pending packets and schedules the next iteration if there are more.
-    fn retransmit_pending_packets(&mut self, now_us: i64) -> Vec<Packet> {
+    fn retransmit_pending_packets(
+        &mut self,
+        mut limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) -> Vec<Packet> {
         let rtt_us = self.rtt_us().unwrap_or(DEFAULT_RTT_US);
         let mut packets = Vec::new();
 
@@ -463,7 +495,7 @@ impl RtpStreamSend {
             let Some((mut packet, is_first)) = self
                 .retransmitter
                 .as_mut()
-                .and_then(|retransmitter| retransmitter.next(rtt_us, now_us))
+                .and_then(|retransmitter| retransmitter.next(rtt_us, &mut limiter, now_us))
             else {
                 break;
             };
@@ -827,7 +859,7 @@ mod tests {
 
         /// Sequence numbers sent right away and in each following iteration.
         fn retransmissions(&mut self, items: &[(u16, u16)]) -> Vec<Vec<u16>> {
-            let mut packets = self.stream.receive_nack(&nack(items), self.now_us);
+            let mut packets = self.stream.receive_nack(&nack(items), None, self.now_us);
             let mut iterations = Vec::new();
 
             loop {
@@ -838,9 +870,9 @@ mod tests {
                 };
 
                 assert_eq!(timeout_us, self.now_us + 10_000);
-                assert!(self.stream.handle_timeout(timeout_us - 1).is_empty());
+                assert!(self.stream.handle_timeout(None, timeout_us - 1).is_empty());
                 self.now_us = timeout_us;
-                packets = self.stream.handle_timeout(timeout_us);
+                packets = self.stream.handle_timeout(None, timeout_us);
             }
         }
 
@@ -901,18 +933,18 @@ mod tests {
 
         let mut retransmitted = stream
             .stream
-            .receive_nack(&nack(&[(21006, 0b1111)]), NOW_US);
+            .receive_nack(&nack(&[(21006, 0b1111)]), None, NOW_US);
 
         assert_eq!(retransmitted.len(), 2);
         // It is already scheduled.
         assert!(stream
             .stream
-            .receive_nack(&nack(&[(21008, 0)]), NOW_US)
+            .receive_nack(&nack(&[(21008, 0)]), None, NOW_US)
             .is_empty());
 
         for count in [2, 1] {
             let timeout_us = stream.stream.next_timeout().unwrap();
-            let packets = stream.stream.handle_timeout(timeout_us);
+            let packets = stream.stream.handle_timeout(None, timeout_us);
 
             assert_eq!(packets.len(), count);
             retransmitted.extend(packets);
@@ -1017,7 +1049,7 @@ mod tests {
             assert_eq!(
                 stream
                     .stream
-                    .receive_nack(&nack(&[(50001, 0b11)]), NOW_US)
+                    .receive_nack(&nack(&[(50001, 0b11)]), None, NOW_US)
                     .len(),
                 2
             );
@@ -1131,7 +1163,7 @@ mod tests {
                 assert!(sent.update_mid("sent"));
                 assert!(stream.receive_packet(&sent, &last, encoder, NOW_US));
 
-                let mut packets = stream.receive_nack(&nack(&[(77, 0)]), NOW_US);
+                let mut packets = stream.receive_nack(&nack(&[(77, 0)]), None, NOW_US);
 
                 assert_eq!(packets.len(), 1);
 
