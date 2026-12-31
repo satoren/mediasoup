@@ -1,6 +1,10 @@
 //! Tests of a whole Worker: requests go through its channel and packets through real sockets.
 
+mod bwe;
 mod data;
+mod media;
+mod requests;
+mod sctp;
 mod transports;
 mod web_rtc;
 
@@ -13,6 +17,10 @@ use crate::fbs::channel::{
 };
 use crate::fbs::rtc;
 use crate::fbs::rtc::transport_types::{ListenInfo, Protocol};
+use crate::logger;
+use crate::rtc::rtcp;
+use crate::rtc::rtp::packet::Packet;
+use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
 use std::fs::File;
 use std::io::Read;
 use std::net::{SocketAddr, UdpSocket};
@@ -41,6 +49,7 @@ struct Tester {
     /// Bytes read from the channel that are not a whole message yet.
     received: Vec<u8>,
     sent: Vec<Sent>,
+    logs: Vec<String>,
     last_reply: Option<Reply<Option<Response>>>,
 }
 
@@ -53,9 +62,16 @@ impl Tester {
         ours.set_nonblocking(true).unwrap();
         theirs.set_nonblocking(true).unwrap();
 
+        let channel = Rc::new(ChannelSocket::from_pipe(File::from(OwnedFd::from(theirs))));
+
+        // They tell why something was ignored, see [`Self::has_logged()`].
+        logger::set_channel(Some(Rc::clone(&channel)));
+        settings::set_configuration(&[]).unwrap();
+        settings::enable_all_logs();
+
         let mut this = Self {
             worker: Worker::new(Rc::new(Shared::new(
-                Rc::new(ChannelSocket::from_pipe(File::from(OwnedFd::from(theirs)))),
+                channel,
                 poll.registry().try_clone().unwrap(),
                 DtlsContext::generate().unwrap(),
             ))),
@@ -63,12 +79,23 @@ impl Tester {
             channel: ours,
             received: Vec::new(),
             sent: Vec::new(),
+            logs: Vec::new(),
             last_reply: None,
         };
 
         this.create_router("router");
         this.sent.clear();
         this
+    }
+
+    fn has_logged(&self, text: &str) -> bool {
+        self.logs.iter().any(|log| log.contains(text))
+    }
+
+    /// Runs the event loop until something is logged. Previous logs do not count.
+    fn run_until_logged(&mut self, text: &str) {
+        self.logs.clear();
+        self.run_until(|this| this.has_logged(text).then_some(()));
     }
 
     fn create_router(&mut self, id: &str) {
@@ -129,7 +156,8 @@ impl Tester {
                         notification.body,
                     ));
                 }
-                _ => {}
+                ChannelSocketMessageBody::ChannelSocketLog(log) => self.logs.push(log.data),
+                ChannelSocketMessageBody::ChannelRequest(_) => panic!("unexpected request"),
             }
         }
     }
@@ -212,7 +240,12 @@ impl Tester {
                 return result;
             }
 
-            assert!(start.elapsed() < TIMEOUT, "timeout, sent: {:?}", self.sent);
+            assert!(
+                start.elapsed() < TIMEOUT,
+                "timeout, sent: {:?}, last logs: {:#?}",
+                self.sent,
+                &self.logs[self.logs.len().saturating_sub(20)..]
+            );
             self.step();
         }
     }
@@ -297,4 +330,60 @@ fn assert_error<T: std::fmt::Debug>(reply: Reply<T>, kind: ErrorKind, text: &str
     let (error_kind, error_text) = reply.unwrap_err();
 
     assert_eq!((error_kind, error_text.as_str()), (kind, text));
+}
+
+/// The other side of the SRTP of a Transport.
+struct SrtpPeer {
+    send: SrtpSession,
+    recv: SrtpSession,
+    /// Those received.
+    rtp: Vec<Packet>,
+    rtcp: Vec<rtcp::Packet>,
+}
+
+impl SrtpPeer {
+    fn new(crypto_suite: SrtpCryptoSuite, local_key: &[u8], remote_key: &[u8]) -> Self {
+        Self {
+            send: SrtpSession::new(crypto_suite, local_key).unwrap(),
+            recv: SrtpSession::new(crypto_suite, remote_key).unwrap(),
+            rtp: Vec::new(),
+            rtcp: Vec::new(),
+        }
+    }
+
+    /// Takes a received SRTP or SRTCP packet. Returns `false` if it is something else.
+    fn receive(&mut self, data: &[u8]) -> bool {
+        let mut data = data.to_vec();
+
+        if rtcp::is_rtcp(&data) {
+            let data = self.recv.decrypt_srtcp(&mut data).unwrap();
+
+            self.rtcp
+                .extend(rtcp::CompoundPacket::parse(data).unwrap().packets);
+        } else if Packet::is_rtp(&data) {
+            let data = self.recv.decrypt_srtp(&mut data).unwrap();
+
+            self.rtp.push(Packet::parse(data.to_vec()).unwrap());
+        } else {
+            return false;
+        }
+
+        true
+    }
+
+    fn protect_rtp(&mut self, data: &[u8]) -> Vec<u8> {
+        let mut protected = [data, &vec![0; self.send.rtp_trailer_len()]].concat();
+        let len = self.send.encrypt_rtp(&mut protected, data.len()).unwrap();
+
+        protected.truncate(len);
+        protected
+    }
+
+    fn protect_rtcp(&mut self, data: &[u8]) -> Vec<u8> {
+        let mut protected = [data, &vec![0; self.send.rtcp_trailer_len()]].concat();
+        let len = self.send.encrypt_rtcp(&mut protected, data.len()).unwrap();
+
+        protected.truncate(len);
+        protected
+    }
 }

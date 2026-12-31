@@ -701,6 +701,8 @@ mod tests {
 
         for index in 0..count {
             peer.send_to(&[index, 1], address).unwrap();
+            // Those without data are ignored.
+            peer.send_to(&[], address).unwrap();
         }
 
         event_loop.run_until(|this| this.packets.len() == usize::from(count));
@@ -850,5 +852,271 @@ mod tests {
         event_loop.net.handle_timeout(1000, &mut callback);
         assert_eq!(closed, [event_loop.packets[1].1.socket_id]);
         assert_eq!(event_loop.net.next_timeout(), None);
+    }
+
+    /// Connection accepted by a TCP server, along with its peer.
+    fn connect(event_loop: &mut Loop) -> (std::net::TcpStream, PacketSource) {
+        let server_id = event_loop
+            .net
+            .add_tcp_server(bind(Protocol::Tcp), 7, 0)
+            .unwrap();
+        let address = event_loop.net.local_address(server_id).unwrap();
+        let mut peer = std::net::TcpStream::connect(address).unwrap();
+
+        peer.write_all(&frame(b"a")).unwrap();
+        event_loop.run_until(|this| !this.packets.is_empty());
+
+        (peer, event_loop.packets.pop().unwrap().1)
+    }
+
+    /// Packet whose bytes depend on the given number.
+    fn numbered(number: u32) -> Vec<u8> {
+        number.to_be_bytes().repeat(300 + number as usize % 7)
+    }
+
+    #[test]
+    fn slow_tcp_peers_lose_whole_packets() {
+        let mut event_loop = Loop::new();
+        let (mut peer, source) = connect(&mut event_loop);
+        let send = |event_loop: &Loop, number| {
+            event_loop
+                .net
+                .send(source.socket_id, source.remote_address, &numbered(number))
+        };
+        // Until the queue is full.
+        let mut expected: Vec<_> = (0..)
+            .take_while(|number| send(&event_loop, *number))
+            .collect();
+        let first_lost = expected.len() as u32;
+
+        assert!(first_lost as usize * 1200 > MAX_QUEUED_LEN);
+        assert!(!send(&event_loop, first_lost));
+
+        // It is sent as the peer reads, and then others are accepted again.
+        let reader = std::thread::spawn(move || {
+            let mut numbers = Vec::new();
+            let mut len = [0; 2];
+
+            while peer.read_exact(&mut len).is_ok() {
+                let mut data = vec![0; usize::from(u16::from_be_bytes(len))];
+
+                peer.read_exact(&mut data).unwrap();
+
+                let number = u32::from_be_bytes(*data.first_chunk().unwrap());
+
+                assert_eq!(data, numbered(number));
+                numbers.push(number);
+            }
+
+            numbers
+        });
+        let connection = event_loop.net.entry(source.socket_id).unwrap();
+        let num_pending = || match &connection.kind {
+            Kind::TcpConnection(connection) => connection.pending.borrow().len(),
+            _ => unreachable!(),
+        };
+
+        event_loop.run_until(|_| num_pending() == 0);
+        assert!(send(&event_loop, 1_000_000));
+        expected.push(1_000_000);
+        event_loop.net.close(source.socket_id, 0);
+        drop(connection);
+        event_loop.run_until(|this| this.net.entries.borrow().len() == 1);
+        assert_eq!(reader.join().unwrap(), expected);
+    }
+
+    /// Makes it close the connection with a reset instead of properly.
+    fn reset(peer: std::net::TcpStream) {
+        socket2::SockRef::from(&peer)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(peer);
+    }
+
+    #[test]
+    fn tcp_connections_reset_by_the_peer() {
+        for is_closing in [false, true] {
+            let mut event_loop = Loop::new();
+            let (peer, source) = connect(&mut event_loop);
+            let send = |event_loop: &Loop| {
+                event_loop
+                    .net
+                    .send(source.socket_id, source.remote_address, &[1; 60000])
+            };
+
+            // Something remains to be sent.
+            while send(&event_loop) {}
+
+            if is_closing {
+                event_loop.net.close(source.socket_id, 0);
+                assert!(!send(&event_loop));
+                assert_eq!(event_loop.net.entries.borrow().len(), 2);
+            }
+
+            reset(peer);
+            event_loop.run_until(|this| this.net.entries.borrow().len() == 1);
+            assert!(!send(&event_loop));
+            assert_eq!(event_loop.net.next_timeout(), None);
+
+            // The owner is only told if it did not close it.
+            let expected = if is_closing {
+                vec![]
+            } else {
+                vec![source.socket_id]
+            };
+
+            assert_eq!(event_loop.closed, expected);
+        }
+    }
+
+    #[test]
+    fn closing_tcp_connections_do_not_wait_forever() {
+        let mut event_loop = Loop::new();
+        let (_peer, source) = connect(&mut event_loop);
+
+        while event_loop
+            .net
+            .send(source.socket_id, source.remote_address, &[1; 60000])
+        {}
+
+        event_loop.net.close(source.socket_id, 5);
+        // It cannot be saved anymore.
+        event_loop.net.validate_tcp_connection(source.socket_id);
+
+        let deadline_us = 5 + TCP_SHUTDOWN_TIMEOUT_US;
+
+        assert_eq!(event_loop.net.next_timeout(), Some(deadline_us));
+        event_loop.net.handle_timeout(deadline_us, |event| {
+            panic!("unexpected event: {event:?}");
+        });
+        assert_eq!(event_loop.net.entries.borrow().len(), 1);
+    }
+
+    #[test]
+    fn nothing_else_is_read_once_closed_by_the_callback() {
+        let mut event_loop = Loop::new();
+        let (mut peer, tcp_source) = connect(&mut event_loop);
+        let udp_id = event_loop
+            .net
+            .add_udp_socket(bind(Protocol::Udp), 7)
+            .unwrap();
+        let udp_peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+
+        peer.write_all(&frame(b"b").repeat(3)).unwrap();
+
+        for _ in 0..3 {
+            udp_peer
+                .send_to(b"b", event_loop.net.local_address(udp_id).unwrap())
+                .unwrap();
+        }
+
+        for id in [tcp_source.socket_id, udp_id] {
+            let start = Instant::now();
+            let mut num_packets = 0;
+
+            while num_packets == 0 {
+                assert!(start.elapsed() < Duration::from_secs(10), "timeout");
+                event_loop.net.read(id, 0, |event| {
+                    assert!(matches!(event, NetEvent::Packet { data: b"b", .. }));
+                    num_packets += 1;
+                    event_loop.net.close(id, 0);
+                });
+            }
+
+            assert_eq!(num_packets, 1);
+            assert!(event_loop.net.entry(id).is_none());
+        }
+
+        assert!(!event_loop.net.has_pending_reads());
+    }
+
+    #[test]
+    fn many_connections_at_once() {
+        const COUNT: usize = MAX_READS_AT_ONCE + 5;
+
+        let mut event_loop = Loop::new();
+        let server_id = event_loop
+            .net
+            .add_tcp_server(bind(Protocol::Tcp), 7, 0)
+            .unwrap();
+        let address = event_loop.net.local_address(server_id).unwrap();
+        let peers: Vec<_> = (0..COUNT)
+            .map(|_| std::net::TcpStream::connect(address).unwrap())
+            .collect();
+
+        event_loop.run_until(|this| this.net.entries.borrow().len() == COUNT + 1);
+
+        // All of them are closed along with the server, which is not told to the owner.
+        event_loop.net.close(server_id, 0);
+        assert!(event_loop.net.entries.borrow().is_empty());
+
+        for mut peer in peers {
+            peer.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+        }
+
+        event_loop.run_until(|this| !this.net.has_pending_reads());
+        assert!(event_loop.closed.is_empty());
+    }
+
+    // NOTE: The socket never blocks in a loopback interface, so what it would do is done by hand.
+    #[test]
+    fn udp_queue() {
+        let mut event_loop = Loop::new();
+        let id = event_loop
+            .net
+            .add_udp_socket(bind(Protocol::Udp), 7)
+            .unwrap();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = peer.local_addr().unwrap();
+        let entry = event_loop.net.entry(id).unwrap();
+        let Kind::Udp(udp) = &entry.kind else {
+            unreachable!()
+        };
+
+        udp.queue.borrow_mut().push_back((address, b"0".to_vec()));
+        udp.queued_len.set(1);
+
+        // The order is kept.
+        assert!(event_loop.net.send(id, address, b"1"));
+        // It cannot be sent, which does not affect the others.
+        assert!(event_loop
+            .net
+            .send(id, "[::1]:9".parse().unwrap(), b"unreachable"));
+        assert!(event_loop.net.send(id, address, b"2"));
+        assert_eq!(udp.queued_len.get(), 14);
+
+        // It has a limit.
+        udp.queued_len.set(MAX_QUEUED_LEN - 1);
+        assert!(event_loop.net.send(id, address, b"3"));
+        assert!(!event_loop.net.send(id, address, b"4"));
+        udp.queued_len.set(15);
+
+        event_loop.net.flush(id);
+        assert_eq!((udp.queued_len.get(), udp.queue.borrow().len()), (0, 0));
+        assert!(event_loop.net.send(id, address, b"5"));
+
+        for expected in [b"0", b"1", b"2", b"3", b"5"] {
+            let mut buffer = [0; 10];
+
+            assert_eq!(peer.recv(&mut buffer).unwrap(), 1);
+            assert_eq!(&buffer[..1], expected);
+        }
+
+        event_loop.run_until(|_| true);
+    }
+
+    #[test]
+    fn what_cannot_be_sent() {
+        let mut event_loop = Loop::new();
+        let (_peer, source) = connect(&mut event_loop);
+        let net = &event_loop.net;
+
+        assert!(!net.send(source.socket_id, source.remote_address, b""));
+        // Its length does not fit in the framing.
+        assert!(!net.send(source.socket_id, source.remote_address, &[1; 65536]));
+        assert!(!net.send(source.listener_id, source.remote_address, b"a"));
+        assert!(net.send(source.socket_id, source.remote_address, b"a"));
     }
 }

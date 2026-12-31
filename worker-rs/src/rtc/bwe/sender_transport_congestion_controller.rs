@@ -11,7 +11,7 @@ use super::probing_scheduler::ProbingScheduler;
 use super::robust_throughput_estimator::RobustThroughputEstimator;
 use super::send_packet_history::SendPacketHistory;
 use super::target_rate_controller::TargetRateController;
-use super::types::{apply_bitrate_factor, BandwidthUsage, ProbeClusterConfig, BITRATE_INFINITE};
+use super::types::{apply_bitrate_factor, BandwidthUsage, ProbeClusterConfig};
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::BWE_MIN_BITRATE;
 use crate::rtc::rtcp::TransportWideCc;
@@ -30,18 +30,8 @@ pub(crate) struct SenderTransportCongestionControllerOptions {
     /// It only matters until something is measured.
     pub(crate) start_bitrate: i64,
     pub(crate) min_bitrate: i64,
-    /// [`BITRATE_INFINITE`] if there is no limit.
+    /// [`super::types::BITRATE_INFINITE`] if there is no limit.
     pub(crate) max_bitrate: i64,
-}
-
-impl Default for SenderTransportCongestionControllerOptions {
-    fn default() -> Self {
-        Self {
-            start_bitrate: 300_000,
-            min_bitrate: BWE_MIN_BITRATE,
-            max_bitrate: BITRATE_INFINITE,
-        }
-    }
 }
 
 /// Values of the header extensions of a packet about to be sent.
@@ -354,7 +344,7 @@ impl SenderTransportCongestionController {
         self.target_rate_controller.update_rtt(rtt_us);
     }
 
-    /// `max_bitrate` may be [`BITRATE_INFINITE`].
+    /// `max_bitrate` may be [`super::types::BITRATE_INFINITE`].
     pub(crate) fn set_bitrate_limits(&mut self, min_bitrate: i64, max_bitrate: i64, now_us: i64) {
         self.apply_bitrates(
             min_bitrate,
@@ -775,6 +765,50 @@ mod tests {
 
         assert!(without_delay >= START_BITRATE);
         assert!(simulation.transmit(6_000_000, 50_000) < without_delay);
+    }
+
+    #[test]
+    fn target_is_reduced_without_feedback() {
+        let mut simulation = Simulation::new();
+
+        simulation.controller.set_network_available(true, START_US);
+
+        let with_feedback = simulation.transmit(2_000_000, 0);
+        let mut targets = Vec::new();
+
+        for _ in 0..160 {
+            simulation.send();
+            simulation.now_us += 50_000;
+            simulation.handle_timeout();
+            targets.push(simulation.controller.available_bitrate());
+        }
+
+        // It tolerates it for 3 seconds.
+        assert!(targets[..58].iter().all(|target| *target >= with_feedback));
+        assert!(targets[159] < with_feedback / 2);
+        // It remains low enough to notice when the network is back.
+        assert!(targets[159] >= BWE_MIN_BITRATE);
+    }
+
+    #[test]
+    fn it_probes_once_recovered_from_an_overuse() {
+        let mut simulation = Simulation::new();
+
+        simulation.enable_probing();
+
+        let good = simulation.transmit(6_000_000, 0);
+        let num_probes = simulation.probes.len();
+        // Each packet is more delayed than the previous one.
+        let overused = simulation.transmit(1_500_000, 100_000);
+
+        assert!(overused < good);
+
+        let num_probes_while_overused = simulation.probes.len();
+
+        simulation.transmit(5_000_000, 0);
+        assert!(num_probes > 0);
+        assert_eq!(num_probes_while_overused, num_probes);
+        assert!(simulation.probes.len() > num_probes_while_overused);
     }
 
     #[test]

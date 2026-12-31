@@ -1,4 +1,5 @@
 use super::*;
+use base64ct::{Base64, Encoding};
 use rtc::srtp::types::{SrtpCryptoSuite, SrtpParameters};
 use rtc::PlainTransportConnectRequest as PlainConnect;
 use ErrorKind::{Generic, Type};
@@ -14,6 +15,8 @@ fn plain_options(comedia: bool) -> rtc::PlainTransportOptions {
 
 /// Receiver Report without blocks.
 const RTCP: [u8; 8] = [0x80, 201, 0, 1, 0, 0, 0, 5];
+/// COOKIE ACK chunk.
+const SCTP: [u8; 16] = [0x13, 0x88, 0x13, 0x88, 0, 0, 0, 1, 0, 0, 0, 0, 11, 0, 0, 4];
 const RTP: [u8; 14] = [0x80, 100, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9, 1, 2];
 
 impl Tester {
@@ -394,9 +397,11 @@ fn comedia() {
     for _ in 0..3 {
         other.send_to(&RTP, rtp_address).unwrap();
         other.send_to(&RTCP, rtcp_address).unwrap();
+        other.send_to(&SCTP, rtp_address).unwrap();
     }
 
-    tester.run_until(|this| (this.transport_stats("t").packets_received == 8).then_some(()));
+    tester.run_until(|this| (this.transport_stats("t").packets_received == 11).then_some(()));
+    assert!(tester.has_logged("ignoring SCTP packet from unknown IP:port"));
     assert_eq!(tester.take_notifications("t"), []);
     assert_eq!(
         tester.plain_dump().tuple.remote_port,
@@ -438,8 +443,11 @@ fn comedia_with_srtp_only_accepts_authenticated_packets() {
         .unwrap();
 
     // Not even authenticated ones until connect() is called.
-    peer.send_to(&srtp, address).unwrap();
-    tester.run_until(|this| (this.transport_stats("t").packets_received == 1).then_some(()));
+    for packet in [&srtp[..], &RTCP, &SCTP] {
+        peer.send_to(packet, address).unwrap();
+    }
+
+    tester.run_until(|this| (this.transport_stats("t").packets_received == 3).then_some(()));
     assert_eq!(tester.plain_dump().tuple.remote_port, None);
 
     tester
@@ -452,11 +460,11 @@ fn comedia_with_srtp_only_accepts_authenticated_packets() {
         })
         .unwrap();
     attacker.send_to(&RTP, address).unwrap();
-    tester.run_until(|this| (this.transport_stats("t").packets_received == 2).then_some(()));
+    tester.run_until(|this| (this.transport_stats("t").packets_received == 4).then_some(()));
     assert_eq!(tester.plain_dump().tuple.remote_port, None);
 
     peer.send_to(&srtp, address).unwrap();
-    tester.run_until(|this| (this.transport_stats("t").packets_received == 3).then_some(()));
+    tester.run_until(|this| (this.transport_stats("t").packets_received == 5).then_some(()));
     assert_eq!(
         tester.plain_dump().tuple.remote_port,
         Some(peer_address.port())
@@ -606,4 +614,122 @@ fn worker_requests() {
     tester.worker.handle_message(&[1; 64]);
     tester.notify("", Notification::WorkerClose(Box::default()));
     assert!(tester.worker.closed);
+}
+
+#[test]
+fn unreachable_address() {
+    use rtc::rtp::types::RtpParametersType;
+
+    let mut tester = Tester::new();
+
+    tester.create_plain(plain_options(false));
+    // An IPv4 socket cannot send to it.
+    tester
+        .connect_plain(PlainConnect {
+            ip: Some("::1".to_owned()),
+            port: Some(9),
+            ..Default::default()
+        })
+        .unwrap();
+    tester.create_direct("direct");
+    tester.produce("direct", "goog-remb");
+    tester.consume("t", "pdirect", RtpParametersType::Simple, "goog-remb");
+
+    let packet = super::media::key_frame(1, 100);
+
+    tester.send_through_direct(&packet);
+
+    // NOTE: As in C++, it is taken into account.
+    let stats = tester.transport_stats("t");
+
+    assert_eq!(stats.packets_sent, 1);
+    assert_eq!(stats.rtp_bytes_sent, stats.bytes_sent);
+}
+
+#[test]
+fn srtp_crypto_suites() {
+    let mut tester = Tester::new();
+
+    for (crypto_suite, key_len, name) in [
+        (SrtpCryptoSuite::AeadAes256Gcm, 44, "SRTP_AEAD_AES_256_GCM"),
+        (SrtpCryptoSuite::AeadAes128Gcm, 28, "SRTP_AEAD_AES_128_GCM"),
+        (
+            SrtpCryptoSuite::AesCm128HmacSha180,
+            30,
+            "SRTP_AES128_CM_HMAC_SHA1_80",
+        ),
+        (
+            SrtpCryptoSuite::AesCm128HmacSha132,
+            30,
+            "SRTP_AES128_CM_HMAC_SHA1_32",
+        ),
+    ] {
+        let dump = tester.create_plain(rtc::PlainTransportOptions {
+            enable_srtp: true,
+            srtp_crypto_suite: Some(crypto_suite),
+            ..plain_options(true)
+        });
+        let parameters = dump.srtp_parameters.unwrap();
+
+        assert_eq!(parameters.crypto_suite, crypto_suite);
+        assert_eq!(
+            Base64::decode_vec(&parameters.key_base64).unwrap().len(),
+            key_len
+        );
+        // It is not in use yet.
+        assert_eq!(tester.transport_stats("t").srtp_cipher, None);
+        tester
+            .connect_plain(PlainConnect {
+                srtp_parameters: Some(Box::new(SrtpParameters {
+                    crypto_suite,
+                    key_base64: Base64::encode_string(&vec![1; key_len]),
+                })),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            tester.transport_stats("t").srtp_cipher.as_deref(),
+            Some(name)
+        );
+        tester.close_transport("t");
+    }
+}
+
+#[test]
+fn rtcp_needs_its_own_address_without_rtcp_mux() {
+    let mut tester = Tester::new();
+    let dump = tester.create_plain(rtc::PlainTransportOptions {
+        rtcp_listen_info: Some(Box::new(listen_info(Protocol::Udp))),
+        ..plain_options(true)
+    });
+    let (rtp_peer, _) = peer();
+    let (rtcp_peer, _) = peer();
+
+    tester.produce("t", "goog-remb");
+    rtp_peer
+        .send_to(
+            super::media::key_frame(1, 100).data(),
+            ("127.0.0.1", dump.tuple.local_port),
+        )
+        .unwrap();
+    tester.run_until(|this| this.plain_dump().tuple.remote_port);
+
+    // More than what is needed to send a Receiver Report.
+    let start = Instant::now();
+
+    tester.run_until(|_| (start.elapsed() > Duration::from_millis(1600)).then_some(()));
+    assert_eq!(tester.transport_stats("t").packets_sent, 0);
+
+    rtcp_peer
+        .send_to(&RTCP, ("127.0.0.1", dump.rtcp_tuple.unwrap().local_port))
+        .unwrap();
+    rtcp_peer.set_nonblocking(true).unwrap();
+
+    let mut buffer = [0; 1500];
+    let len = tester.run_until(|_| rtcp_peer.recv(&mut buffer).ok());
+
+    assert!(matches!(
+        &rtcp::CompoundPacket::parse(&buffer[..len]).unwrap().packets[0],
+        rtcp::Packet::ReceiverReport(_)
+    ));
 }

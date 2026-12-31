@@ -145,12 +145,6 @@ pub(crate) struct ProbeController {
     next_probe_cluster_id: i64,
 }
 
-impl Default for ProbeController {
-    fn default() -> Self {
-        Self::new(ProbeControllerOptions::default())
-    }
-}
-
 impl ProbeController {
     pub(crate) fn new(options: ProbeControllerOptions) -> Self {
         Self {

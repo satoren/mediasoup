@@ -11,7 +11,7 @@ fn stream(stream_id: u16) -> Option<Box<SctpStreamParameters>> {
 }
 
 /// They are direct without a stream.
-fn produce_data(id: &str, stream_id: Option<u16>) -> rtc::TransportProduceDataRequest {
+pub(super) fn produce_data(id: &str, stream_id: Option<u16>) -> rtc::TransportProduceDataRequest {
     rtc::TransportProduceDataRequest {
         data_producer_id: id.to_owned(),
         type_: match stream_id {
@@ -23,7 +23,7 @@ fn produce_data(id: &str, stream_id: Option<u16>) -> rtc::TransportProduceDataRe
     }
 }
 
-fn consume_data(
+pub(super) fn consume_data(
     id: &str,
     producer: &str,
     stream_id: Option<u16>,
@@ -54,7 +54,7 @@ fn create_direct(id: &str) -> Request {
     }))
 }
 
-fn sctp_options() -> Box<rtc::TransportOptions> {
+pub(super) fn sctp_options() -> Box<rtc::TransportOptions> {
     let mut options = transport_options();
 
     options.max_send_message_size = 1000;
@@ -96,7 +96,7 @@ fn message(payload: &[u8]) -> Notification {
     }))
 }
 
-fn send_message(data: &[u8]) -> rtc::DataProducerSendNotification {
+pub(super) fn send_message(data: &[u8]) -> rtc::DataProducerSendNotification {
     rtc::DataProducerSendNotification {
         ppid: 51,
         data: data.to_vec(),
@@ -109,20 +109,20 @@ fn notification(id: &str, body: Notification) -> Sent {
 }
 
 impl Tester {
-    fn produce_data(&mut self, transport: &str, data: rtc::TransportProduceDataRequest) {
+    pub(super) fn produce_data(&mut self, transport: &str, data: rtc::TransportProduceDataRequest) {
         self.ok(transport, Request::TransportProduceData(Box::new(data)));
     }
 
-    fn consume_data(&mut self, transport: &str, data: rtc::TransportConsumeDataRequest) {
+    pub(super) fn consume_data(&mut self, transport: &str, data: rtc::TransportConsumeDataRequest) {
         self.ok(transport, Request::TransportConsumeData(Box::new(data)));
     }
 
-    fn send_data(&mut self, producer: &str, data: rtc::DataProducerSendNotification) {
+    pub(super) fn send_data(&mut self, producer: &str, data: rtc::DataProducerSendNotification) {
         self.notify(producer, Notification::DataProducerSend(Box::new(data)));
     }
 
     /// Sends a message by means of a SCTP DataConsumer. Returns the buffered amount.
-    fn consumer_send(&mut self, consumer: &str, len: usize) -> Reply<u32> {
+    pub(super) fn consumer_send(&mut self, consumer: &str, len: usize) -> Reply<u32> {
         let response = self.request(
             consumer,
             Request::DataConsumerSend(Box::new(rtc::DataConsumerSendRequest {
@@ -137,7 +137,11 @@ impl Tester {
         }
     }
 
-    fn set_threshold(&mut self, consumer: &str, threshold: u32) -> Reply<Option<Response>> {
+    pub(super) fn set_threshold(
+        &mut self,
+        consumer: &str,
+        threshold: u32,
+    ) -> Reply<Option<Response>> {
         self.request(
             consumer,
             Request::DataConsumerSetBufferedAmountLowThreshold(Box::new(
@@ -497,6 +501,18 @@ fn wrong_requests() {
             text,
         );
     }
+
+    assert_error(
+        tester.request(
+            "sctp",
+            Request::TransportConsumeData(Box::new(rtc::TransportConsumeDataRequest {
+                sctp_stream_parameters: None,
+                ..consume_data("x", "dp", Some(2))
+            })),
+        ),
+        Type,
+        "missing sctpStreamParameters",
+    );
 
     // None of them left anything behind.
     tester.produce_data("sctp", produce_data("x", Some(2)));
