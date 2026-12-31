@@ -32,7 +32,6 @@
 - Worker: Reduce system calls by receiving many UDP datagrams at once (`recvmmsg()`, just in Linux) and not waking up the event loop every time that something is sent through UDP.
 - Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
 - Worker: Fix sockets that receive packets faster than they are handled being read more and more times before giving a chance to others, which delayed RTCP feedback and requests, and increased the latency.
-- Worker: Reach the available bitrate of a link sooner once its limit is gone, in some cases in which it took almost a minute.
 - Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
