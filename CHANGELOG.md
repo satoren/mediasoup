@@ -5,20 +5,26 @@
 - Use the Rust worker (`worker-rs`) rather than the C++ one ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
   - **Breaking change:** `dtlsCertificateFile` must be an ECDSA certificate (P-256 or P-384). RSA ones are not supported.
   - Building it requires Rust rather than Python and a C++ compiler.
-  - **Breaking change:** Windows is not supported.
   - Remove the C++ worker.
 - Run Workers in threads of the Node process by means of a native addon, rather than in child processes.
   - **Breaking change:** `workerBin` and `MEDIASOUP_WORKER_BIN` must be the path of the native addon (`mediasoup-worker.node`) rather than the one of an executable.
   - **Breaking change:** `worker.pid` is the PID of the Node process, so Workers cannot be killed by sending signals to it.
   - **Breaking change:** Workers are no longer closed when the Node process receives `SIGINT` or `SIGTERM`, so those signals terminate the process unless the application handles them. To tell remote endpoints about it, handle them and call `process.exit()`, or close the Workers and wait for their `subprocessclose` event.
   - **Breaking change:** Remove `MEDIASOUP_USE_VALGRIND`, `MEDIASOUP_VALGRIND_BIN` and `MEDIASOUP_VALGRIND_OPTIONS` environment variables.
-  - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), and the one of the whole process in other platforms.
+  - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), just the CPU times of it in Windows, and the one of the whole process in other platforms.
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
 - Add support for `video/H265` (RFC 7798). Its temporal layers can be selected if the sender uses the Dependency Descriptor RTP extension.
+- Add support for DTLS 1.3 in `WebRtcTransport`. DTLS 1.2 is still used with endpoints that do not support it. The negotiated version is in the `tlsVersion` stat.
+- Fix problems with endpoints that do not use mediasoup-client, whose payload types, header extension ids, MIDs and SCTP stream ids are not the ones of the Router. Nothing changes for mediasoup-client.
+  - `transport.consume()`: Consumers use the payload types and the header extension ids in `rtpCapabilities`. Before, those payload types were ignored, and header extensions with other ids were dropped although the worker still sent them.
+  - MIDs assigned to Consumers do not collide with the ones of the Producers of the same Transport, and SCTP stream ids assigned to DataConsumers do not collide with the ones of the DataProducers of the same Transport.
+  - Acknowledge data channels opened in-band (`negotiated: false`), and do not forward the messages of their establishment to DataConsumers.
+  - Accept RTX packets if the Producer has a single encoding and its `rtx.ssrc` is not given. Before, they were silently discarded.
 - Worker: Build the native addon with link time optimization, which reduces the CPU usage of the forwarding of RTP packets.
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.
+- Worker: Reduce system calls by sending and receiving many UDP datagrams at once (`sendmmsg()` and `recvmmsg()`, just in Linux), writing TCP packets together, and not waking up the event loop every time that something is sent.
 
 ### 3.40.0
 

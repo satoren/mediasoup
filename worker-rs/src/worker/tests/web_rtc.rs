@@ -189,6 +189,10 @@ impl Tester {
             client.process();
             client.srtp.is_some().then_some(())
         });
+        // In DTLS 1.3 the client is connected before the server.
+        self.run_until(|this| {
+            (this.web_rtc_dump(id).dtls_state == types::DtlsState::Connected).then_some(())
+        });
     }
 }
 
@@ -802,10 +806,6 @@ fn dtls_starts_as_soon_as_possible() {
         types::DtlsState::Connecting
     );
     tester.connect_client("t", &mut client);
-    assert_eq!(
-        tester.web_rtc_dump("t").dtls_state,
-        types::DtlsState::Connected
-    );
     assert!(tester
         .take_notifications("t")
         .contains(&ice_state(IceState::Connected)));

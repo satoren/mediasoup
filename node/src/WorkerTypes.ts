@@ -84,8 +84,9 @@ export type WorkerUpdateableSettings<T extends AppData = AppData> = Pick<
  * An object with the fields of the uv_rusage_t struct.
  *
  * In Linux they are the ones of the worker thread, except `ru_maxrss` which is
- * the one of the whole process. In other platforms all of them are the ones of
- * the whole process.
+ * the one of the whole process. In Windows just `ru_utime` and `ru_stime` are
+ * the ones of the worker thread, and those that do not exist there are 0. In
+ * other platforms all of them are the ones of the whole process.
  *
  * - http://docs.libuv.org/en/v1.x/misc.html#c.uv_rusage_t
  * - https://linux.die.net/man/2/getrusage

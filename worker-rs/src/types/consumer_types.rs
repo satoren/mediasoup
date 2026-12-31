@@ -19,7 +19,8 @@ uuid_based_wrapper_type!(
 pub struct ConsumerOptions {
     /// The id of the Producer to consume.
     pub producer_id: ProducerId,
-    /// RTP capabilities of the consuming endpoint.
+    /// RTP capabilities of the consuming endpoint. The Consumer uses the payload types and the header
+    /// extension ids in them, which do not need to be the ones of the Router.
     pub rtp_capabilities: RtpCapabilities,
     /// Whether the Consumer must start in paused mode. Default false.
     ///
@@ -32,9 +33,9 @@ pub struct ConsumerOptions {
     /// consuming endpoint even before it's ready to consume it, generating “black” video until the
     /// device requests a keyframe by itself.
     pub paused: bool,
-    /// The MID for the Consumer. If `None` or empty, a sequentially growing number will be
-    /// assigned, unless `pipe` is set, in which case the Consumer has no MID and does not announce
-    /// the MID header extension.
+    /// The MID for the Consumer. If `None` or empty, a sequentially growing number that no
+    /// Producer of the Transport has as MID will be assigned, unless `pipe` is set, in which case the
+    /// Consumer has no MID and does not announce the MID header extension.
     pub mid: Option<String>,
     /// Preferred spatial and temporal layer for simulcast or SVC media sources.
     /// If `None`, the highest ones are selected.

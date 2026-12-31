@@ -18,7 +18,9 @@ use crate::rtc::consts::{
 };
 use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtp::packet::{Extension, Packet};
-use crate::rtc::rtp::parameters::{CodecMimeType, MediaKind, RtpHeaderExtensionUriType};
+use crate::rtc::rtp::parameters::{
+    CodecMimeType, ExtensionMapping, MediaKind, RtpHeaderExtensionUriType,
+};
 use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_send::RtpStreamSend;
 use crate::types::{MimeType, MimeTypeVideo, TransportStats};
@@ -224,7 +226,7 @@ impl Bwe {
 
             Sender {
                 controller: SenderTransportCongestionController::new(options, now_us),
-                probator: RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID)),
+                probator: RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID), None),
             }
         });
         let controller = &mut sender.controller;
@@ -389,10 +391,12 @@ fn probator_params() -> RtpStreamParams {
     params
 }
 
-/// Builds a probe packet, whose payload is made of zeroes. `None` if it cannot be built.
+/// Builds a probe packet, whose payload is made of zeroes. `None` if it cannot be built. `mapping` is
+/// only given if its header extensions do not have the ids of the Router.
 pub(super) fn create_probe_packet(
     description: ProbePacket,
     extensions: PacketToBeSent,
+    mapping: Option<&ExtensionMapping>,
 ) -> Option<Rc<Packet>> {
     use RtpHeaderExtensionUriType as Uri;
 
@@ -423,6 +427,10 @@ pub(super) fn create_probe_packet(
         },
     ]) && packet.set_payload(&vec![0; description.payload_len()]);
 
+    if let Some(mapping) = mapping {
+        packet.replace_extension_ids(mapping);
+    }
+
     built.then(|| Rc::new(packet))
 }
 
@@ -448,6 +456,7 @@ mod tests {
                 abs_send_time: Some(0x0A_0B0C),
                 sequence_number: Some(0x1_0203),
             },
+            None,
         )
         .unwrap();
 
@@ -455,6 +464,55 @@ mod tests {
         assert_eq!(packet.mid(), Some(BWE_PROBE_RTP_MID));
         assert_eq!(packet.abs_send_time(), Some(0x0A_0B0C));
         assert_eq!(packet.transport_wide_cc01(), Some(0x0203));
+    }
+
+    #[test]
+    fn probe_packets_have_the_header_extension_ids_of_the_remote_side() {
+        use crate::fbs::rtc::rtp::types as fbs;
+        use crate::rtc::rtp::parameters::RtpHeaderExtensionParameters;
+        use RtpHeaderExtensionUriType as Uri;
+
+        // The ones of the Router, swapped, and without abs-send-time.
+        let parameters = [
+            (Uri::Mid, mapped_extension_id::TRANSPORT_WIDE_CC_01),
+            (Uri::TransportWideCc01, mapped_extension_id::MID),
+        ]
+        .map(|(uri, id)| {
+            RtpHeaderExtensionParameters::from_fbs(fbs::RtpHeaderExtensionParameters {
+                uri,
+                id,
+                ..Default::default()
+            })
+            .unwrap()
+        });
+        let packet = create_probe_packet(
+            ProbePacket {
+                ssrc: BWE_PROBE_RTP_SSRC,
+                payload_type: BWE_PROBE_RTP_PAYLOAD_TYPE,
+                sequence_number: 7,
+                timestamp: 1000,
+                len: 1200,
+                mid: BWE_PROBE_RTP_MID,
+            },
+            PacketToBeSent {
+                abs_send_time: Some(0x0A_0B0C),
+                sequence_number: Some(0x1_0203),
+            },
+            Some(&ExtensionMapping::new(&parameters)),
+        )
+        .unwrap();
+        let packet = Packet::parse(packet.data().to_vec()).unwrap();
+
+        assert_eq!(packet.len(), 1200);
+        assert_eq!(
+            packet.extension(mapped_extension_id::TRANSPORT_WIDE_CC_01),
+            Some(BWE_PROBE_RTP_MID.as_bytes())
+        );
+        assert_eq!(
+            packet.extension(mapped_extension_id::MID),
+            Some(&[2, 3][..])
+        );
+        assert_eq!(packet.extension(mapped_extension_id::ABS_SEND_TIME), None);
     }
 
     /// Lets a whole burst out. `on_shot` is called before each packet, and also at the end, along with
@@ -490,7 +548,7 @@ mod tests {
                 } = event
                 {
                     let len = packet.len;
-                    let packet = create_probe_packet(packet, extensions).unwrap();
+                    let packet = create_probe_packet(packet, extensions, None).unwrap();
 
                     assert_eq!((packet.len(), packet.len() % 4), (len, 0));
                     assert_eq!(
@@ -521,7 +579,7 @@ mod tests {
 
     #[test]
     fn loss_of_the_probator() {
-        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID));
+        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID), None);
 
         // Nothing was sent yet.
         let result = probator.receive_report_block(&report_block(1000, 0), 100_000_000, 0);
@@ -544,7 +602,7 @@ mod tests {
     fn rtt_of_the_probator() {
         const NTP_OFFSET_US: i64 = 3_900_000_000_000_000;
 
-        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID));
+        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID), None);
         let sent_at_us = 100_000_000;
         // Answered after half a second.
         let block = ReportBlock {
@@ -562,7 +620,7 @@ mod tests {
 
     #[test]
     fn timestamp_of_the_sender_reports_of_the_probator_never_goes_backwards() {
-        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID));
+        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID), None);
         let mut timestamps: Vec<u32> = Vec::new();
 
         run_burst(&mut probator, |probator, now_us| {

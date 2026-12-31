@@ -15,6 +15,7 @@ use crate::rtc::router::Router;
 use crate::rtc::web_rtc_server::WebRtcServer;
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
+use crate::sys;
 use crate::types::WorkerDump;
 use mio::event::Event;
 use mio::{Events, Poll, Token};
@@ -33,6 +34,9 @@ const MS_CLASS: &str = "Worker";
 const CHANNEL_TOKEN: Token = Token(0);
 
 const EVENTS_CAPACITY: usize = 1024;
+
+/// Packets do not wait longer than this for the events and messages that remain to be handled.
+const MAX_SEND_DELAY_US: i64 = 500;
 
 /// Runs a Worker until it is closed.
 pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> io::Result<()> {
@@ -88,6 +92,8 @@ pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> i
                 break;
             }
         }
+
+        worker.shared.net.flush();
     }
 
     Ok(())
@@ -97,6 +103,8 @@ struct Worker {
     shared: Rc<Shared>,
     routers: SlotMap<RouterKey, Router>,
     web_rtc_servers: SlotMap<WebRtcServerKey, WebRtcServer>,
+    /// Last time in which packets were sent because of [`MAX_SEND_DELAY_US`].
+    flushed_us: i64,
     closed: bool,
 }
 
@@ -106,6 +114,7 @@ impl Worker {
             shared,
             routers: SlotMap::default(),
             web_rtc_servers: SlotMap::default(),
+            flushed_us: 0,
             closed: false,
         }
     }
@@ -167,7 +176,20 @@ impl Worker {
         }
     }
 
+    /// Sends the packets that wait if it has been long since the last time. The more they wait the
+    /// more of them are sent at once, but they were already told to the bandwidth estimation as sent.
+    fn flush_if_due(&mut self) {
+        let now_us = self.shared.clock.now_us();
+
+        if now_us - self.flushed_us >= MAX_SEND_DELAY_US {
+            self.shared.net.flush();
+            self.flushed_us = now_us;
+        }
+    }
+
     fn handle_net_event(&mut self, event: &Event) {
+        self.flush_if_due();
+
         let shared = Rc::clone(&self.shared);
         let now_us = shared.clock.now_us();
 
@@ -210,6 +232,8 @@ impl Worker {
     fn handle_message(&mut self, message: &[u8]) {
         const FUNC: &str = "HandleMessage";
 
+        self.flush_if_due();
+
         match ChannelSocketMessageRef::read_as_root(message).and_then(|message| message.data()) {
             Ok(ChannelSocketMessageBodyRef::ChannelRequest(request)) => {
                 let shared = Rc::clone(&self.shared);
@@ -244,7 +268,9 @@ impl Worker {
             }
             ChannelRequestBodyRef::WorkerGetResourceUsage(_) => {
                 request.accept_with(ChannelRequestResponseBody::WorkerGetResourceUsageResponse(
-                    Box::new(resource_usage()?),
+                    Box::new(sys::resource_usage().map_err(|error| {
+                        ms_new_error!("HandleRequest", "cannot get resource usage: {error}")
+                    })?),
                 ));
             }
             ChannelRequestBodyRef::WorkerUpdateSettings(body) => {
@@ -401,50 +427,4 @@ impl Worker {
             channel_message_handlers: self.shared.registrator.dump(),
         }
     }
-}
-
-/// The one of the thread of the Worker, since others may run in the same process.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
-const RUSAGE_WHO: libc::c_int = libc::RUSAGE_THREAD;
-/// There is nothing else.
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
-const RUSAGE_WHO: libc::c_int = libc::RUSAGE_SELF;
-
-// The type of the fields of `rusage` depends on the platform.
-#[allow(clippy::unnecessary_cast)]
-// The standard library has no safe way to call `getrusage()`.
-#[expect(unsafe_code)]
-fn resource_usage() -> Result<fbs::WorkerGetResourceUsageResponse> {
-    // SAFETY: All zeros is a valid `rusage`.
-    let mut usage = unsafe { mem::zeroed::<libc::rusage>() };
-
-    // SAFETY: `usage` is valid to be written.
-    if unsafe { libc::getrusage(RUSAGE_WHO, &mut usage) } != 0 {
-        return Err(ms_new_error!(
-            "resource_usage",
-            "getrusage() failed: {}",
-            io::Error::last_os_error()
-        ));
-    }
-
-    let to_ms = |time: libc::timeval| time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
-
-    Ok(fbs::WorkerGetResourceUsageResponse {
-        ru_utime: to_ms(usage.ru_utime),
-        ru_stime: to_ms(usage.ru_stime),
-        ru_maxrss: usage.ru_maxrss as u64,
-        ru_ixrss: usage.ru_ixrss as u64,
-        ru_idrss: usage.ru_idrss as u64,
-        ru_isrss: usage.ru_isrss as u64,
-        ru_minflt: usage.ru_minflt as u64,
-        ru_majflt: usage.ru_majflt as u64,
-        ru_nswap: usage.ru_nswap as u64,
-        ru_inblock: usage.ru_inblock as u64,
-        ru_oublock: usage.ru_oublock as u64,
-        ru_msgsnd: usage.ru_msgsnd as u64,
-        ru_msgrcv: usage.ru_msgrcv as u64,
-        ru_nsignals: usage.ru_nsignals as u64,
-        ru_nvcsw: usage.ru_nvcsw as u64,
-        ru_nivcsw: usage.ru_nivcsw as u64,
-    })
 }

@@ -67,6 +67,7 @@ import { IceState as FbsIceState } from './fbs/rtc/ice/types/ice-state';
 import { ProducerFirTraceInfo as FbsProducerFirTraceInfo } from './fbs/rtc/producer-fir-trace-info';
 import { ProducerKeyFrameTraceInfo as FbsProducerKeyFrameTraceInfo } from './fbs/rtc/producer-key-frame-trace-info';
 import { ProducerPliTraceInfo as FbsProducerPliTraceInfo } from './fbs/rtc/producer-pli-trace-info';
+import { ConsumerRtpCodecMapping as FbsConsumerRtpCodecMapping } from './fbs/rtc/consumer-rtp-codec-mapping';
 import { ProducerRtpCodecMapping as FbsProducerRtpCodecMapping } from './fbs/rtc/producer-rtp-codec-mapping';
 import { ProducerRtpEncodingMapping as FbsProducerRtpEncodingMapping } from './fbs/rtc/producer-rtp-encoding-mapping';
 import { ProducerRtpMapping as FbsProducerRtpMapping } from './fbs/rtc/producer-rtp-mapping';
@@ -102,6 +103,7 @@ import { SrtpParameters as FbsSrtpParameters } from './fbs/rtc/srtp/types/srtp-p
 import { TransportBweTraceInfo as FbsTransportBweTraceInfo } from './fbs/rtc/transport-bwe-trace-info';
 import { ListenInfoT as FbsTransportListenInfoT } from './fbs/rtc/transport-types/listen-info';
 import { PortRangeT as FbsTransportPortRangeT } from './fbs/rtc/transport-types/port-range';
+import { TransportConsumeRequest as FbsTransportConsumeRequest } from './fbs/rtc/transport-consume-request';
 import { TransportProbationTraceInfo as FbsTransportProbationTraceInfo } from './fbs/rtc/transport-probation-trace-info';
 import { Protocol as FbsTransportProtocol } from './fbs/rtc/transport-types/protocol';
 import { SocketFlagsT as FbsTransportSocketFlagsT } from './fbs/rtc/transport-types/socket-flags';
@@ -974,6 +976,22 @@ export function producerTypeToFbs(type: ProducerType): FbsRtpParametersType {
 			throw new TypeError(`invalid ProducerType: ${type}`);
 		}
 	}
+}
+
+export function consumerRtpCodecsMappingToFbs(
+	builder: flatbuffers.Builder,
+	codecsMapping: RtpCodecsEncodingsMapping['codecs']
+): number {
+	return FbsTransportConsumeRequest.createCodecsMappingVector(
+		builder,
+		codecsMapping.map(({ payloadType, mappedPayloadType }) =>
+			FbsConsumerRtpCodecMapping.createConsumerRtpCodecMapping(
+				builder,
+				payloadType,
+				mappedPayloadType
+			)
+		)
+	);
 }
 
 export function producerRtpMappingToFbs(

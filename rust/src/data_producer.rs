@@ -17,7 +17,7 @@ use log::{debug, error};
 use mediasoup_worker::fbs;
 use mediasoup_worker::types::{
     AppData, DataMessage, DataProducerDump, DataProducerId, DataProducerStats, DataProducerType,
-    NotificationError, RequestError, SctpStreamParameters, Stats,
+    NotificationError, RequestError, SctpStreamParameters, Stats, TransportId,
 };
 use parking_lot::Mutex;
 use std::fmt;
@@ -247,6 +247,10 @@ impl DataProducer {
         } else {
             Self::Regular(RegularDataProducer { inner })
         }
+    }
+
+    pub(crate) fn transport_id(&self) -> TransportId {
+        self.inner().transport.id()
     }
 
     /// Data producer identifier.

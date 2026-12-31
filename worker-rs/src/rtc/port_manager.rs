@@ -1,6 +1,7 @@
 //! Binding of UDP and TCP sockets, either in a given port or in any free one of a range.
 
 use crate::error::{ms_new_error, ms_new_type_error, Result};
+use crate::sys;
 use crate::utils::crypto::random_index;
 use crate::utils::ip::ScopedIp;
 use socket2::{Domain, Socket, Type};
@@ -131,7 +132,7 @@ impl PortManager {
                 // No other port would work.
                 Err(error)
                     if error.kind() == io::ErrorKind::AddrNotAvailable
-                        || error.raw_os_error() == Some(libc::EMFILE) =>
+                        || sys::is_too_many_sockets(&error) =>
                 {
                     return Err(ms_new_error!(
                         FUNC,
@@ -186,40 +187,31 @@ fn bind_socket(
 
     socket.set_nonblocking(true)?;
 
-    if address.is_ipv6() && (flags.ipv6_only || protocol == Protocol::Tcp) {
+    if address.is_ipv6()
+        && (flags.ipv6_only || protocol == Protocol::Tcp || sys::IPV6_ONLY_BY_DEFAULT)
+    {
         socket.set_only_v6(flags.ipv6_only)?;
     }
 
     match protocol {
         Protocol::Udp => {
             if flags.udp_reuse_port {
-                set_udp_reuse(&socket)?;
+                sys::set_udp_reuse(&socket)?;
+            } else {
+                sys::set_exclusive_port(&socket)?;
             }
 
             socket.bind(&address.into())?;
         }
         Protocol::Tcp => {
-            // Do not fail if there are connections in TIME_WAIT state in the same port.
-            socket.set_reuse_address(true)?;
+            sys::set_tcp_reuse(&socket)?;
+            sys::set_exclusive_port(&socket)?;
             socket.bind(&address.into())?;
             socket.listen(TCP_LISTEN_BACKLOG)?;
         }
     }
 
     Ok(socket)
-}
-
-/// Same as what libuv does when `UV_UDP_REUSEADDR` is given.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn set_udp_reuse(socket: &Socket) -> io::Result<()> {
-    socket.set_reuse_address(true)
-}
-
-/// Same as what libuv does when `UV_UDP_REUSEADDR` is given. `SO_REUSEADDR` is not enough in BSD
-/// systems.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn set_udp_reuse(socket: &Socket) -> io::Result<()> {
-    socket.set_reuse_port(true)
 }
 
 #[cfg(test)]
@@ -289,6 +281,91 @@ mod tests {
             .unwrap();
 
         assert_eq!(port, range.1);
+    }
+
+    #[test]
+    fn ports_in_use_are_not_bound_again() {
+        let ip = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+        for protocol in [Protocol::Udp, Protocol::Tcp] {
+            let socket = PortManager::bind(protocol, ip, 0, SocketFlags::default()).unwrap();
+            let port = socket.local_addr().unwrap().as_socket().unwrap().port();
+
+            assert!(PortManager::bind(protocol, ip, port, SocketFlags::default()).is_err());
+        }
+
+        let flags = SocketFlags {
+            udp_reuse_port: true,
+            ..Default::default()
+        };
+        let socket = PortManager::bind(Protocol::Udp, ip, 0, flags).unwrap();
+        let port = socket.local_addr().unwrap().as_socket().unwrap().port();
+
+        PortManager::bind(Protocol::Udp, ip, port, flags).unwrap();
+    }
+
+    #[test]
+    fn ports_in_use_are_not_bound_in_other_address() {
+        let any = ScopedIp::from(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let localhost = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+        for protocol in [Protocol::Udp, Protocol::Tcp] {
+            // BSD systems allow it if `SO_REUSEADDR` is set.
+            if protocol == Protocol::Tcp && cfg!(target_vendor = "apple") {
+                continue;
+            }
+
+            for (first, second) in [(any, localhost), (localhost, any)] {
+                let socket = PortManager::bind(protocol, first, 0, SocketFlags::default()).unwrap();
+                let port = socket.local_addr().unwrap().as_socket().unwrap().port();
+
+                assert!(
+                    PortManager::bind(protocol, second, port, SocketFlags::default()).is_err(),
+                    "{protocol} {first} {second}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tcp_ports_can_be_bound_again_after_closing_their_connections() {
+        let ip = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let server = PortManager::bind(Protocol::Tcp, ip, 0, SocketFlags::default()).unwrap();
+        let address = server.local_addr().unwrap().as_socket().unwrap();
+
+        server.set_nonblocking(false).unwrap();
+
+        let peer = std::net::TcpStream::connect(address).unwrap();
+        let (connection, _) = server.accept().unwrap();
+
+        // The first one to be closed is the one that remains in TIME_WAIT state.
+        drop(connection);
+        drop(server);
+        drop(peer);
+
+        PortManager::bind(Protocol::Tcp, ip, address.port(), SocketFlags::default()).unwrap();
+    }
+
+    #[test]
+    fn ipv6_sockets_handle_ipv4_unless_told_otherwise() {
+        // Not every host has IPv6.
+        if std::net::UdpSocket::bind("[::]:0").is_err() {
+            return;
+        }
+
+        let ip = parse_ip("::").unwrap();
+
+        for protocol in [Protocol::Udp, Protocol::Tcp] {
+            for ipv6_only in [false, true] {
+                let flags = SocketFlags {
+                    ipv6_only,
+                    ..Default::default()
+                };
+                let socket = PortManager::bind(protocol, ip, 0, flags).unwrap();
+
+                assert_eq!(socket.only_v6().unwrap(), ipv6_only);
+            }
+        }
     }
 
     #[test]
