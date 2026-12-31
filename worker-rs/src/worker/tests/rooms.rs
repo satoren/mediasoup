@@ -145,7 +145,7 @@ impl Sink {
             let ssrc = u32::from_be_bytes(header[8..12].try_into().unwrap());
 
             // Neither RTCP, STUN nor the packets that probe the bandwidth.
-            if len < 1000 || ssrc < CONSUMER_SSRC || (ssrc - CONSUMER_SSRC) % 2 != 0 {
+            if len < 1000 || ssrc < CONSUMER_SSRC || !(ssrc - CONSUMER_SSRC).is_multiple_of(2) {
                 continue;
             }
 
@@ -228,6 +228,23 @@ fn dropped(ports: &[u16]) -> Vec<usize> {
         .collect()
 }
 
+/// Time of all CPUs since the machine started: total, idle and the one that the hypervisor gave to
+/// others.
+fn machine_times() -> [f64; 3] {
+    let stat = fs::read_to_string("/proc/stat").unwrap();
+    let times: Vec<f64> = stat
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .skip(1)
+        .map(|it| it.parse().unwrap())
+        .collect();
+
+    // The other ones are included in the first ones.
+    [times[..8].iter().sum(), times[3], times[7]]
+}
+
 fn percentile(values: &mut [f32], percent: usize) -> f32 {
     values.sort_unstable_by(f32::total_cmp);
     values
@@ -270,12 +287,17 @@ impl Bench {
     }
 
     fn connect(&mut self, router: &str, id: &str) -> Client {
+        let mut options = options(server("server"));
+
+        // NOTE: Clients just send a Binding Request when they connect.
+        options.ice_consent_timeout = 0;
+
         let response = self.request(
             router,
             Request::RouterCreateWebRtcTransport(Box::new(
                 rtc::RouterCreateWebRtcTransportRequest {
                     transport_id: id.to_owned(),
-                    options: Box::new(options(server("server"))),
+                    options: Box::new(options),
                 },
             )),
         );
@@ -478,7 +500,15 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
 
     tester.channel = ours;
     tester.is_remote = true;
-    tester.create_server(vec![listen_info(Protocol::Udp)]);
+
+    let mut listen_info = listen_info(Protocol::Udp);
+
+    // The one of the system by default.
+    if let Ok(size) = std::env::var("RECV_BUFFER") {
+        listen_info.recv_buffer_size = size.parse().unwrap();
+    }
+
+    tester.create_server(vec![listen_info]);
 
     let ports: Vec<_> = tester
         .server_dump()
@@ -513,6 +543,7 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
 
         let joined_at = (epoch() - start).as_secs() + 1;
         let times = thread_times();
+        let machine_before = machine_times();
 
         thread::sleep(HOLD);
 
@@ -528,6 +559,8 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
                 .collect()
         };
         let (cpu, busy) = (busy(0), busy(1));
+        let machine_after = machine_times();
+        let [total, idle, stolen] = [0, 1, 2].map(|i| machine_after[i] - machine_before[i]);
         let dropped = dropped(&bench.ports);
 
         is_done.store(true, Relaxed);
@@ -549,6 +582,16 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
             loss(&it.into_iter().map(|(_, second)| second).collect::<Vec<_>>())
         };
         let (joining, holding) = (values(joining), values(holding));
+        // Just the whole seconds. It tells whether media is really arriving.
+        let whole_seconds = HOLD.as_secs() - 1;
+        let received: usize = seconds
+            .range(joined_at..joined_at + whole_seconds)
+            .map(|(_, second)| second.received)
+            .sum();
+        let expected = bench.consumers.iter().sum::<usize>() as f64
+            * f64::from(PACKETS_PER_FRAME)
+            * whole_seconds as f64
+            / FRAME_INTERVAL.as_secs_f64();
         let mut latencies: Vec<_> = seconds
             .range_mut(joined_at..)
             .flat_map(|(_, second)| mem::take(&mut second.latencies_ms))
@@ -557,20 +600,24 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
         println!(
             "{scenario:?} participants:{participants} limits:{} threads:{num_threads} joined:{joined_at}s | \
              transports:{:?} consumers:{:?} | cpu:{cpu:?}={:.0} busy:{busy:?} | \
-             lost joining:{joining:.2}% holding:{holding:.2}% worst second:{worst:.2}% \
+             lost joining:{joining:.2}% holding:{holding:.2}% (received {:.0}%) worst second:{worst:.2}% \
              drops at server:{dropped:?} | \
-             latency p50:{:.1} p99:{:.1}ms | request p50:{:.1} p99:{:.1} max:{:.1}ms",
+             latency p50:{:.1} p99:{:.1}ms | request p50:{:.1} p99:{:.1} max:{:.1}ms | \
+             machine idle:{:.0}% stolen:{:.0}%",
             limits.map_or("round robin".to_owned(), |it| {
                 format!("{}%/{}", it.load_percent, it.router_transports)
             }),
             bench.transports,
             bench.consumers,
             cpu.iter().sum::<f64>(),
+            received as f64 / expected * 100.0,
             percentile(&mut latencies, 50),
             percentile(&mut latencies, 99),
             percentile(&mut bench.request_times, 50),
             percentile(&mut bench.request_times, 99),
             bench.request_times.iter().copied().fold(0.0, f32::max),
+            idle / total * 100.0,
+            stolen / total * 100.0,
         );
     });
 
