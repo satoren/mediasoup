@@ -1,0 +1,67 @@
+[package]
+name = "mediasoup-worker-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# NOTE: It has C++ code but it is not part of the worker.
+libfuzzer-sys = "0.4"
+
+[dependencies.mediasoup-worker]
+path = ".."
+
+# Not a member of the parent one.
+[workspace]
+
+[[bin]]
+name = "rtcp"
+path = "fuzz_targets/rtcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "subchannels"
+path = "fuzz_targets/subchannels.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stun"
+path = "fuzz_targets/stun.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dtls"
+path = "fuzz_targets/dtls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "srtp"
+path = "fuzz_targets/srtp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sctp"
+path = "fuzz_targets/sctp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "router"
+path = "fuzz_targets/router.rs"
+test = false
+doc = false
+bench = false

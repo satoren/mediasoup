@@ -1,5 +1,6 @@
 #![warn(rust_2018_idioms, missing_debug_implementations, missing_docs)]
-//! Rust port of [mediasoup](https://github.com/versatica/mediasoup) TypeScript library!
+//! Rust port of [mediasoup](https://github.com/versatica/mediasoup) TypeScript library, from an
+//! [independent fork](https://github.com/satoren/mediasoup) whose worker is also written in Rust.
 //!
 //! For general information go to readme in repository.
 //!
@@ -14,14 +15,17 @@
 //!
 //! # Before you start
 //! This is very low-level **library**. Which means it doesn't come with a ready to use signaling
-//! mechanism or easy to customize app scaffold (see
-//! [design goals](https://github.com/versatica/mediasoup/tree/v3/rust/readme.md#design-goals)).
+//! mechanism or easy to customize app scaffold.
 //!
 //! It is recommended to visit mediasoup website and read
 //! [design overview](https://mediasoup.org/documentation/v3/mediasoup/design/) first.
 //!
-//! There are some requirements for building underlying C++ `mediasoup-worker`, please find them in
-//! [installation instructions](https://mediasoup.org/documentation/v3/mediasoup/installation/)
+//! The underlying worker is written in Rust (`mediasoup-worker` crate), so nothing else is needed to
+//! build it. The DTLS certificate given in the worker settings, if any, must be an ECDSA one.
+//!
+//! The C++ worker (`mediasoup-sys` crate) is used instead in Windows, or if the `cpp-worker` feature
+//! is enabled. There are some requirements for building it, please find them in
+//! [installation instructions](https://mediasoup.org/documentation/v3/mediasoup/installation/).
 //!
 //! # Examples
 //! There are some examples in `examples` and `examples-frontend` directories (for server- and
@@ -32,7 +36,7 @@
 //! # How to start
 //! With that in mind, you want start with creating [`WorkerManager`](worker_manager::WorkerManager)
 //! instance and then 1 or more workers. Workers a responsible for low-level job of sending media
-//! and data back and forth. Each worker is backed by single-core C++ worker thread. On each worker
+//! and data back and forth. Each worker is backed by single-core worker thread. On each worker
 //! you create one or more routers that enable injection, selection and forwarding of media and data
 //! through [`transport`] instances. There are a few different transports available, but most likely
 //! you'll want to use [`WebRtcTransport`](webrtc_transport::WebRtcTransport) most often. With
@@ -47,6 +51,14 @@
 //!
 //! Please check integration and unit tests for usage examples, they cover all major functionality
 //! and are a good place to start until we have demo apps built in Rust).
+
+// `mediasoup_sys` is the C++ worker in Windows or if the feature is enabled. Otherwise it is the Rust
+// one, which exports the same items.
+#[cfg(not(any(windows, feature = "cpp-worker")))]
+extern crate mediasoup_worker as mediasoup_sys;
+// Dependencies cannot be disabled by a feature, so tell that it is unused on purpose.
+#[cfg(all(not(windows), feature = "cpp-worker"))]
+use mediasoup_worker as _;
 
 pub use mediasoup_types as types;
 

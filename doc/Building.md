@@ -16,7 +16,12 @@ Compiles mediasoup TypeScript code (`node/src` folder) JavaScript, places it int
 
 ### `npm run worker:build`
 
-Builds the `mediasoup-worker` binary. It invokes `invoke`below.
+Builds the `mediasoup-worker` binary and places it at `worker/out/Release` (or at `worker/out/Debug` if the "MEDIASOUP_BUILDTYPE" environment variable is set to "Debug").
+
+The "MEDIASOUP_WORKER_IMPL" environment variable tells which worker to build. The same goes for the one built or downloaded when mediasoup is installed:
+
+- `rust`: The one in the `worker-rs` folder. It requires [Rust](https://rustup.rs). It's the default one, except in Windows, which it does not support.
+- `cpp`: The one in the `worker` folder. It invokes `invoke` below.
 
 ### `npm run worker:prebuild-name`
 

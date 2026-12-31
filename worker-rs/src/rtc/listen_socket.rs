@@ -1,0 +1,188 @@
+use crate::error::{ms_new_error, ms_new_type_error, Result};
+use crate::fbs::rtc::transport_types as fbs;
+use crate::logger::ms_debug_tag;
+use crate::net::SocketId;
+use crate::rtc::port_manager::{PortManager, PortRangeKey, Protocol, SocketFlags};
+use crate::settings;
+use crate::shared::{Shared, SocketOwner};
+use crate::utils::ip::parse_ip;
+use std::io;
+use std::net::IpAddr;
+use std::rc::Rc;
+
+const MS_CLASS: &str = "RTC::ListenSocket";
+
+/// Where to listen, as requested by the other side of the channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListenInfo {
+    protocol: Protocol,
+    ip: IpAddr,
+    port: u16,
+    port_range: (u16, u16),
+    flags: SocketFlags,
+    send_buffer_size: u32,
+    recv_buffer_size: u32,
+    pub(crate) announced_address: Option<String>,
+    pub(crate) expose_internal_ip: bool,
+    tcp_validation_timeout_ms: u32,
+}
+
+impl ListenInfo {
+    pub(crate) fn from_fbs(info: fbs::ListenInfoRef<'_>) -> Result<Self> {
+        let port_range = info.port_range()?;
+        let flags = info.flags()?;
+
+        Ok(Self {
+            protocol: match info.protocol()? {
+                fbs::Protocol::Udp => Protocol::Udp,
+                fbs::Protocol::Tcp => Protocol::Tcp,
+            },
+            ip: parse_ip(info.ip()?)?,
+            port: info.port()?,
+            port_range: (port_range.min()?, port_range.max()?),
+            flags: SocketFlags {
+                ipv6_only: flags.ipv6_only()?,
+                udp_reuse_port: flags.udp_reuse_port()?,
+            },
+            send_buffer_size: info.send_buffer_size()?,
+            recv_buffer_size: info.recv_buffer_size()?,
+            // As in C++, an empty one is the same as none.
+            announced_address: info
+                .announced_address()?
+                .filter(|address| !address.is_empty())
+                .map(str::to_owned),
+            expose_internal_ip: info.expose_internal_ip()?,
+            tcp_validation_timeout_ms: info.tcp_validation_timeout_ms()?,
+        })
+    }
+
+    pub(crate) fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+}
+
+/// UDP socket or TCP server, which is closed when dropped.
+pub(crate) struct ListenSocket {
+    /// `None` until it is given to the event loop.
+    socket_id: Option<SocketId>,
+    protocol: Protocol,
+    local_ip: IpAddr,
+    local_port: u16,
+    port_range_key: Option<PortRangeKey>,
+    shared: Rc<Shared>,
+}
+
+impl ListenSocket {
+    pub(crate) fn new(shared: &Rc<Shared>, info: &ListenInfo, owner: SocketOwner) -> Result<Self> {
+        const FUNC: &str = "ListenSocket";
+
+        let ListenInfo {
+            protocol,
+            ip,
+            port,
+            flags,
+            ..
+        } = *info;
+        let port_range = match info.port_range {
+            (min, max) if min != 0 && max != 0 => Some((min, max)),
+            _ if port != 0 => None,
+            // NOTE: This is to allow deprecated usage of worker port range.
+            _ => Some(settings::rtc_port_range()),
+        };
+        let (socket, port_range_key, local_port) = match port_range {
+            Some(port_range) => {
+                let (socket, key, port) = shared
+                    .port_manager
+                    .borrow_mut()
+                    .bind_in_range(protocol, ip, port_range, flags)?;
+
+                (socket, Some(key), port)
+            }
+            None => (PortManager::bind(protocol, ip, port, flags)?, None, port),
+        };
+        // From now on, the port is released in case of failure.
+        let mut this = Self {
+            socket_id: None,
+            protocol,
+            local_ip: ip,
+            local_port,
+            port_range_key,
+            shared: Rc::clone(shared),
+        };
+        let socket_error =
+            |error: io::Error| ms_new_error!(FUNC, "cannot get or set socket buffer size: {error}");
+
+        if info.send_buffer_size != 0 {
+            socket
+                .set_send_buffer_size(to_buffer_size(info.send_buffer_size)?)
+                .map_err(socket_error)?;
+        }
+
+        if info.recv_buffer_size != 0 {
+            socket
+                .set_recv_buffer_size(to_buffer_size(info.recv_buffer_size)?)
+                .map_err(socket_error)?;
+        }
+
+        ms_debug_tag!(
+            Info,
+            FUNC,
+            "{protocol} socket buffer sizes [send:{}, recv:{}]",
+            socket.send_buffer_size().map_err(socket_error)?,
+            socket.recv_buffer_size().map_err(socket_error)?
+        );
+
+        this.socket_id = Some(
+            match protocol {
+                Protocol::Udp => shared.net.add_udp_socket(socket, owner),
+                Protocol::Tcp => shared.net.add_tcp_server(
+                    socket,
+                    owner,
+                    i64::from(info.tcp_validation_timeout_ms) * 1000,
+                ),
+            }
+            .map_err(|error| ms_new_error!(FUNC, "cannot listen: {error}"))?,
+        );
+
+        Ok(this)
+    }
+
+    pub(crate) fn socket_id(&self) -> SocketId {
+        self.socket_id.expect("it is always set once created")
+    }
+
+    pub(crate) fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+
+    pub(crate) fn local_ip(&self) -> IpAddr {
+        self.local_ip
+    }
+
+    pub(crate) fn local_port(&self) -> u16 {
+        self.local_port
+    }
+}
+
+impl Drop for ListenSocket {
+    fn drop(&mut self) {
+        // NOTE: It must be closed before its port is released.
+        if let Some(socket_id) = self.socket_id {
+            self.shared.net.close(socket_id, self.shared.clock.now_us());
+        }
+
+        if let Some(key) = &self.port_range_key {
+            self.shared
+                .port_manager
+                .borrow_mut()
+                .unbind(key, self.local_port);
+        }
+    }
+}
+
+/// The operating system takes it as a signed integer.
+fn to_buffer_size(size: u32) -> Result<usize> {
+    i32::try_from(size)
+        .map(|size| size as usize)
+        .map_err(|_| ms_new_type_error!("to_buffer_size", "invalid size: {size}"))
+}

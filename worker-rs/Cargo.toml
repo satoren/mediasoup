@@ -1,0 +1,47 @@
+[package]
+name = "mediasoup-worker"
+version = "0.1.0"
+description = "Pure Rust implementation of the mediasoup worker"
+edition = "2021"
+# NOTE: The SCTP implementation derives from the dcSCTP library of libwebrtc.
+license = "ISC AND BSD-3-Clause"
+repository = "https://github.com/satoren/mediasoup"
+include = ["/build.rs", "/fbs", "/src", "/README.md"]
+
+[lib]
+name = "mediasoup_worker"
+
+[[bin]]
+name = "mediasoup-worker"
+path = "src/main.rs"
+
+[build-dependencies]
+planus-codegen = "1.3.0"
+planus-translation = "1.3.0"
+
+[dependencies]
+aes = "0.9"
+aes-gcm = "0.11"
+base64ct = { version = "1.8.3", features = ["alloc"] }
+ctr = "0.10"
+der = { version = "0.8", features = ["std"] }
+# NOTE: Its default features depend on C code.
+dimpl = { version = "0.10.0", default-features = false, features = ["rust-crypto"] }
+getrandom = "0.4.4"
+hmac = "0.13.0"
+mio = { version = "1.2.5", features = ["net", "os-ext", "os-poll"] }
+planus = "1.3.0"
+serde = { version = "1.0.229", features = ["derive"] }
+sha1 = "0.11.0"
+sha2 = "0.11"
+slotmap = "1.1.1"
+socket2 = { version = "0.6.5", features = ["all"] }
+subtle = "2.6"
+
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+signal-hook = "0.4.4"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

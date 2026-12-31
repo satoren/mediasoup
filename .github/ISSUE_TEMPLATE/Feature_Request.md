@@ -1,6 +1,6 @@
 ---
 name: 🚀 Feature Request
-about: Suggest an idea or improvement for mediasoup
+about: Suggest an idea or improvement for this fork of mediasoup
 type: Feature
 ---
 

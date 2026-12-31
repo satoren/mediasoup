@@ -5,7 +5,7 @@ name: mediasoup-crate-publish
 #
 # - `mediasoup` crate: a pushed `rust-X.Y.Z` Git tag. A GitHub release is created
 #   from the matching rust/CHANGELOG.md entry and the crate is published.
-# - `mediasoup-sys` / `mediasoup-types` crates: a pushed commit on the main
+# - `mediasoup-sys` / `mediasoup-worker` / `mediasoup-types` crates: a pushed commit on the main
 #   branch whose message is `<crate> X.Y.Z [crate-publish] [no-ci]` (no tag, no
 #   GitHub release). The "[crate-publish]" marker opts the commit in and the
 #   crate name and version are read from the start of the message.
@@ -13,17 +13,15 @@ name: mediasoup-crate-publish
 # Publishing uses crates.io OIDC trusted publishing (no long-lived token secret),
 # mirroring the NPM trusted publishing in mediasoup-npm-publish.yaml.
 #
-# On its success, mediasoup-website-update.yaml runs (via its `workflow_run`
-# trigger) to update the mediasoup website. Pushes to the main branch that are
-# not crate-publish commits leave the `setup` job (and thus the whole run)
-# skipped, so they never trigger the website update.
+# Pushes to the main branch that are not crate-publish commits leave the `setup`
+# job (and thus the whole run) skipped.
 on:
   push:
     tags:
       # Rust release tags (rust- + SEMVER). Node tags (X.Y.Z) don't match.
       - 'rust-[0-9]+.[0-9]+.[0-9]+'
     branches:
-      - v3
+      - main
 
 # Every crate publish goes through a single serialized queue, so a run never
 # starts while another one is still publishing. This is what makes it safe to
@@ -64,6 +62,7 @@ jobs:
     if: >-
       ${{ github.ref_type == 'tag' ||
       ((startsWith(github.event.head_commit.message, 'mediasoup-sys ') ||
+      startsWith(github.event.head_commit.message, 'mediasoup-worker ') ||
       startsWith(github.event.head_commit.message, 'mediasoup-types ')) &&
       contains(github.event.head_commit.message, '[crate-publish]')) }}
     runs-on: ubuntu-26.04
@@ -94,7 +93,7 @@ jobs:
             version=$(printf '%s' "${line}" | awk '{ print $2 }')
             release=false
             case "${crate}" in
-              mediasoup-sys | mediasoup-types) ;;
+              mediasoup-sys | mediasoup-worker | mediasoup-types) ;;
               *)
                 echo "unexpected crate '${crate}' in crate-publish commit: ${line}"
                 exit 1
@@ -129,6 +128,7 @@ jobs:
           case "${CRATE}" in
             mediasoup) manifest=rust/Cargo.toml ;;
             mediasoup-sys) manifest=worker/Cargo.toml ;;
+            mediasoup-worker) manifest=worker-rs/Cargo.toml ;;
             mediasoup-types) manifest=rust/types/Cargo.toml ;;
             *) echo "unknown crate '${CRATE}'"; exit 1 ;;
           esac
@@ -156,7 +156,7 @@ jobs:
         run: |
           set -euo pipefail
           status=$(curl -sS -o /dev/null -w '%{http_code}' \
-            -A 'versatica/mediasoup (https://github.com/versatica/mediasoup)' \
+            -A 'satoren/mediasoup (https://github.com/satoren/mediasoup)' \
             "https://crates.io/api/v1/crates/${CRATE}/${VERSION}" || echo 000)
           echo "crates.io ${CRATE}@${VERSION} -> HTTP ${status}"
           if [ "${status}" = "200" ]; then

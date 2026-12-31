@@ -1,16 +1,12 @@
 ---
 name: 🐍 Bug Report
-about: Report a bug in mediasoup
+about: Report a bug in this fork of mediasoup
 type: Bug
 ---
 
 # Bug Report
 
-**IMPORTANT:** We primarily use GitHub as an issue tracker. Just open an issue here if you have encountered a bug in mediasoup.
-
-If you have questions or doubts about mediasoup or need support, please use the mediasoup Discourse Group instead:
-
-https://mediasoup.discourse.group
+**IMPORTANT:** This is an independent fork. Please tell whether the problem also happens with the C++ worker (see `worker-rs/README.md`) or with the original mediasoup, if you know it.
 
 If you got a crash in mediasoup, please try to provide a core dump into the issue report:
 
@@ -19,7 +15,8 @@ https://mediasoup.org/support/#crashes-in-mediasoup-get-a-core-dump
 ## Your environment
 
 - Operating system:
-- gcc/clang version:
+- Worker (Rust or C++):
+- Rust or gcc/clang version:
 - mediasoup (Node) version:
 - mediasoup (Rust) version:
 - mediasoup-client version:

@@ -1,0 +1,1227 @@
+//! RTP and RTCP: what goes through Producers, Consumers and RtpObservers.
+
+#[cfg(test)]
+mod tests;
+
+use super::{unknown_method, Router, Work};
+use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};
+use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
+use crate::fbs::rtc as fbs;
+use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::rtc::bwe::bitrate_allocator::AllocationCandidate;
+use crate::rtc::bwe::sender_transport_congestion_controller::SenderTransportCongestionControllerEvent;
+use crate::rtc::consts::{BWE_PROBE_RTP_SSRC, INCOMING_RTP_PACKET_MAX_SIZE};
+use crate::rtc::consumer::{Consumer, ConsumerEvent};
+use crate::rtc::keys::{ConsumerKey, ProducerKey, TransportKey};
+use crate::rtc::producer::{Producer, ProducerEvent, ReceiveResult};
+use crate::rtc::rtcp;
+use crate::rtc::rtp::packet::Packet;
+use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
+use crate::rtc::rtp::rtp_stream_send::Loss;
+use crate::rtc::stats::stats_response;
+use crate::rtc::transport::{entity_not_found, SendOutcome};
+use crate::utils::time::Ntp;
+use std::rc::Rc;
+
+const MS_CLASS: &str = "RTC::Router";
+
+/// Packets reported by the remote side.
+#[derive(Debug, Default)]
+struct LossTotals {
+    lost_packets: i64,
+    expected_packets: i64,
+}
+
+impl LossTotals {
+    fn add(&mut self, loss: Option<Loss>) {
+        if let Some(loss) = loss {
+            self.lost_packets += loss.lost_packets;
+            self.expected_packets += loss.expected_packets;
+        }
+    }
+}
+
+/// Creation and closure.
+impl Router {
+    pub(super) fn create_producer(
+        &mut self,
+        transport_key: TransportKey,
+        method: &str,
+        body: fbs::TransportProduceRequestRef<'_>,
+    ) -> Result<ProducerKey> {
+        use RtpHeaderExtensionUriType as Uri;
+
+        /// Extensions that must be known before giving a received packet to its Producer.
+        const RECEIVED_EXTENSIONS: [Uri; 8] = [
+            Uri::Mid,
+            Uri::RtpStreamId,
+            Uri::RepairedRtpStreamId,
+            Uri::AbsSendTime,
+            Uri::TransportWideCc01,
+            Uri::DependencyDescriptor,
+            Uri::AbsCaptureTime,
+            Uri::SsrcAudioLevel,
+        ];
+
+        let id = body.producer_id()?;
+
+        if self.producers.values().any(|producer| producer.id() == id) {
+            return Err(ms_new_error!(
+                "CheckNoProducer",
+                "a Producer with same producerId already exists [method:{method}]"
+            ));
+        }
+
+        let transport = &mut self.transports[transport_key];
+        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
+        let key = self.producers.try_insert_with_key(|key| {
+            let registration = Registration::new(
+                &shared,
+                id,
+                HandlerId::RouterEntity(router_key, RouterEntity::Producer(key)),
+            )?;
+            let producer = Producer::new(
+                &shared,
+                registration,
+                transport_key,
+                transport.stats_id(),
+                transport.media.rtcp_ssrc,
+                body,
+            )?;
+
+            transport
+                .rtp_listener
+                .add_producer(key, &producer.rtp_parameters)?;
+
+            Ok::<_, Error>(producer)
+        })?;
+        let producer = &self.producers[key];
+
+        for uri in RECEIVED_EXTENSIONS {
+            let id = producer.extension_mapping.id(uri);
+
+            if id != 0 {
+                transport.recv_extension_mapping.set(uri, id);
+            }
+        }
+
+        transport
+            .media
+            .capture_time_estimators
+            .entry(producer.rtp_parameters.rtcp.cname.clone())
+            .or_default()
+            .update_source(producer.extension_mapping.id(Uri::AbsCaptureTime) != 0);
+        transport.producers.push(key);
+
+        let state = transport.state_for_bwe();
+
+        transport.bwe.producer_added(
+            producer.supports_transport_cc(),
+            producer.supports_remb(),
+            state,
+            self.shared.clock.now_us(),
+        );
+        self.pending_work.push_back(Work::FlushBwe(transport_key));
+
+        Ok(key)
+    }
+
+    /// Closes it along with its Consumers.
+    pub(super) fn close_producer(&mut self, key: ProducerKey, now_us: i64) {
+        let Some(producer) = self.producers.remove(key) else {
+            return;
+        };
+
+        for consumer_key in &producer.consumers {
+            if let Some(consumer) = self.consumers.remove(*consumer_key) {
+                consumer.producer_closed();
+                self.detach_consumer(*consumer_key, &consumer);
+            }
+        }
+
+        for observer_key in &producer.observers {
+            let observer = &mut self.rtp_observers[*observer_key];
+
+            if let Some(body) = observer.inner.remove_producer(key, now_us) {
+                self.shared
+                    .channel
+                    .notify(observer.registration.id().to_owned(), body);
+            }
+        }
+
+        let transport = &mut self.transports[producer.transport];
+
+        transport.producers.retain(|other| *other != key);
+        transport.rtp_listener.remove_producer(key);
+
+        for ssrc in producer.received_ssrcs() {
+            transport.recv_stream_closed(ssrc);
+
+            if let Some(receiver) = &mut transport.bwe.receiver {
+                receiver.remove_stream(ssrc);
+            }
+        }
+
+        let cname = &producer.rtp_parameters.rtcp.cname;
+
+        if !transport
+            .producers
+            .iter()
+            .any(|key| self.producers[*key].rtp_parameters.rtcp.cname == *cname)
+        {
+            transport.media.capture_time_estimators.remove(cname);
+        }
+    }
+
+    pub(super) fn create_consumer(
+        &mut self,
+        transport_key: TransportKey,
+        method: &str,
+        body: fbs::TransportConsumeRequestRef<'_>,
+    ) -> Result<ConsumerKey> {
+        let id = body.consumer_id()?;
+        let producer_id = body.producer_id()?;
+
+        if self.consumers.values().any(|consumer| consumer.id() == id) {
+            return Err(ms_new_error!(
+                "CheckNoConsumer",
+                "a Consumer with same consumerId already exists [method:{method}]"
+            ));
+        }
+
+        let (producer_key, producer) = self
+            .producers
+            .iter()
+            .find(|(_, producer)| producer.id() == producer_id)
+            .ok_or_else(|| {
+                ms_new_not_found_error!(
+                    "OnTransportNewConsumer",
+                    "Producer not found [producerId:{producer_id}]"
+                )
+            })?;
+        let transport = &mut self.transports[transport_key];
+        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
+        let key = self.consumers.try_insert_with_key(|key| {
+            let registration = Registration::new(
+                &shared,
+                id,
+                HandlerId::RouterEntity(router_key, RouterEntity::Consumer(key)),
+            )?;
+
+            Consumer::new(
+                &shared,
+                registration,
+                transport_key,
+                transport.stats_id(),
+                producer_key,
+                producer,
+                body,
+            )
+        })?;
+        let consumer = &self.consumers[key];
+
+        for ssrc in consumer.media_ssrcs() {
+            transport.media.ssrc_consumers.insert(ssrc, key);
+        }
+
+        for ssrc in consumer.rtx_ssrcs() {
+            transport.media.rtx_ssrc_consumers.insert(ssrc, key);
+        }
+
+        transport.consumers.push(key);
+        transport
+            .bwe
+            .consumer_added(consumer.supports_transport_cc(), consumer.supports_remb());
+        self.producers[producer_key].consumers.push(key);
+
+        Ok(key)
+    }
+
+    /// Tells a just created Consumer the state of its Transport.
+    pub(super) fn may_connect_consumer(&mut self, key: ConsumerKey, now_us: i64) {
+        let transport_key = self.consumers[key].transport;
+
+        self.may_create_bwe_sender(transport_key, now_us);
+        self.pending_work
+            .push_back(Work::DistributeBitrate(transport_key));
+
+        if self.transports[self.consumers[key].transport].is_connected() {
+            self.with_consumer(key, now_us, |consumer, producer| {
+                consumer.set_transport_connected(producer, true, now_us);
+            });
+        }
+    }
+
+    pub(super) fn close_consumer(&mut self, key: ConsumerKey) {
+        let Some(consumer) = self.consumers.remove(key) else {
+            return;
+        };
+
+        self.producers[consumer.producer]
+            .consumers
+            .retain(|other| *other != key);
+        self.detach_consumer(key, &consumer);
+    }
+
+    /// Removes a closed Consumer from its Transport.
+    fn detach_consumer(&mut self, key: ConsumerKey, consumer: &Consumer) {
+        let transport = &mut self.transports[consumer.transport];
+
+        transport.consumers.retain(|other| *other != key);
+
+        // NOTE: Another Consumer may be using the same SSRC.
+        for ssrc in consumer.media_ssrcs() {
+            transport
+                .media
+                .ssrc_consumers
+                .retain(|other_ssrc, other| *other_ssrc != ssrc || *other != key);
+            transport.send_stream_closed(ssrc);
+        }
+
+        for ssrc in consumer.rtx_ssrcs() {
+            transport
+                .media
+                .rtx_ssrc_consumers
+                .retain(|other_ssrc, other| *other_ssrc != ssrc || *other != key);
+            transport.send_stream_closed(ssrc);
+        }
+
+        // What it was sending can be used by others.
+        self.pending_work
+            .push_back(Work::DistributeBitrate(consumer.transport));
+    }
+
+    pub(super) fn find_producer(
+        &self,
+        transport: TransportKey,
+        id: &str,
+        method: &str,
+    ) -> Result<ProducerKey> {
+        self.transports[transport]
+            .producers
+            .iter()
+            .copied()
+            .find(|key| self.producers[*key].id() == id)
+            .ok_or_else(|| entity_not_found("Producer", method))
+    }
+
+    pub(super) fn find_consumer(
+        &self,
+        transport: TransportKey,
+        id: &str,
+        method: &str,
+    ) -> Result<ConsumerKey> {
+        self.transports[transport]
+            .consumers
+            .iter()
+            .copied()
+            .find(|key| self.consumers[*key].id() == id)
+            .ok_or_else(|| entity_not_found("Consumer", method))
+    }
+}
+
+/// Requests.
+impl Router {
+    pub(super) fn handle_producer_request(
+        &mut self,
+        key: ProducerKey,
+        request: &ChannelRequest<'_>,
+        now_us: i64,
+    ) -> Result<()> {
+        let producer = &mut self.producers[key];
+
+        match request.body {
+            ChannelRequestBodyRef::ProducerDump(_) => {
+                request.accept_with(ChannelRequestResponseBody::ProducerDump(Box::new(
+                    producer.dump(),
+                )));
+            }
+            ChannelRequestBodyRef::ProducerGetStats(_) => {
+                request.accept_with(stats_response(producer.stats(now_us)));
+            }
+            ChannelRequestBodyRef::ProducerPause(_) => {
+                if producer.pause() {
+                    self.producer_paused_changed(key, true, now_us);
+                }
+
+                request.accept();
+            }
+            ChannelRequestBodyRef::ProducerResume(_) => {
+                if producer.resume(now_us) {
+                    self.producer_paused_changed(key, false, now_us);
+                    self.producers[key].request_key_frames_after_resumed(now_us);
+                    self.flush_producer(key, now_us);
+                }
+
+                request.accept();
+            }
+            ChannelRequestBodyRef::ProducerEnableTraceEvent(body) => {
+                producer.set_trace_events(trace_events(body.events()?.iter())?);
+                request.accept();
+            }
+            _ => return Err(unknown_method(request.method)),
+        }
+
+        Ok(())
+    }
+
+    fn producer_paused_changed(&mut self, key: ProducerKey, paused: bool, now_us: i64) {
+        self.with_consumers_of(key, now_us, |consumer, producer| {
+            consumer.set_producer_paused(producer, paused, now_us);
+        });
+
+        let producer = &self.producers[key];
+
+        for observer_key in &producer.observers {
+            let observer = &mut self.rtp_observers[*observer_key].inner;
+
+            if paused {
+                observer.producer_paused(key);
+            } else {
+                observer.producer_resumed(key, producer.id());
+            }
+        }
+
+        self.flush_producer(key, now_us);
+    }
+
+    pub(super) fn handle_consumer_request(
+        &mut self,
+        key: ConsumerKey,
+        request: &ChannelRequest<'_>,
+        now_us: i64,
+    ) -> Result<()> {
+        let consumer = &mut self.consumers[key];
+        let producer = &self.producers[consumer.producer];
+
+        match request.body {
+            ChannelRequestBodyRef::ConsumerDump(_) => {
+                request.accept_with(ChannelRequestResponseBody::ConsumerDump(Box::new(
+                    consumer.dump(),
+                )));
+            }
+            ChannelRequestBodyRef::ConsumerGetStats(_) => {
+                request.accept_with(stats_response(consumer.stats(now_us)));
+            }
+            ChannelRequestBodyRef::ConsumerPause(_) => {
+                consumer.pause(producer, now_us);
+                request.accept();
+            }
+            ChannelRequestBodyRef::ConsumerResume(_) => {
+                consumer.resume(producer, now_us);
+                request.accept();
+            }
+            ChannelRequestBodyRef::ConsumerSetPreferredLayers(body) => {
+                let layers =
+                    consumer.set_preferred_layers(producer, body.preferred_layers()?, now_us)?;
+
+                request.accept_with(
+                    ChannelRequestResponseBody::ConsumerSetPreferredLayersResponse(Box::new(
+                        fbs::ConsumerSetPreferredLayersResponse {
+                            preferred_layers: layers.map(Box::new),
+                        },
+                    )),
+                );
+            }
+            ChannelRequestBodyRef::ConsumerSetPriority(body) => {
+                let priority = body.priority()?;
+
+                consumer.set_priority(priority)?;
+                request.accept_with(ChannelRequestResponseBody::ConsumerSetPriorityResponse(
+                    Box::new(fbs::ConsumerSetPriorityResponse { priority }),
+                ));
+            }
+            ChannelRequestBodyRef::ConsumerRequestKeyFrame(_) => {
+                consumer.request_key_frame(producer, now_us);
+                request.accept();
+            }
+            ChannelRequestBodyRef::ConsumerEnableTraceEvent(body) => {
+                consumer.set_trace_events(trace_events(body.events()?.iter())?);
+                request.accept();
+            }
+            _ => return Err(unknown_method(request.method)),
+        }
+
+        self.flush_consumer(key, now_us);
+
+        Ok(())
+    }
+}
+
+/// Events.
+impl Router {
+    fn with_consumer(
+        &mut self,
+        key: ConsumerKey,
+        now_us: i64,
+        f: impl FnOnce(&mut Consumer, &Producer),
+    ) {
+        let consumer = &mut self.consumers[key];
+
+        f(consumer, &self.producers[consumer.producer]);
+        self.flush_consumer(key, now_us);
+    }
+
+    fn with_consumers_of(
+        &mut self,
+        key: ProducerKey,
+        now_us: i64,
+        mut f: impl FnMut(&mut Consumer, &Producer),
+    ) {
+        // NOTE: None of them is closed in the meantime.
+        for index in 0..self.producers[key].consumers.len() {
+            let consumer_key = self.producers[key].consumers[index];
+
+            self.with_consumer(consumer_key, now_us, &mut f);
+        }
+    }
+
+    /// Handles the events of a Producer. It must be called after anything that may generate them.
+    pub(super) fn flush_producer(&mut self, key: ProducerKey, now_us: i64) {
+        while let Some(event) = self.producers[key].poll_event() {
+            match event {
+                ProducerEvent::NewRtpStream { mapped_ssrc } => {
+                    self.with_consumers_of(key, now_us, |consumer, producer| {
+                        consumer.producer_new_rtp_stream(producer, mapped_ssrc, now_us);
+                    });
+                }
+                ProducerEvent::RtpStreamScore {
+                    mapped_ssrc,
+                    score,
+                    previous_score,
+                } => {
+                    self.with_consumers_of(key, now_us, |consumer, producer| {
+                        consumer.producer_rtp_stream_score(
+                            producer,
+                            mapped_ssrc,
+                            score,
+                            previous_score,
+                            now_us,
+                        );
+                    });
+                }
+                ProducerEvent::SpatialLayerActivityChanged => {
+                    self.with_consumers_of(key, now_us, |consumer, producer| {
+                        consumer.producer_spatial_layer_activity_changed(producer, now_us);
+                    });
+                }
+                ProducerEvent::SendRtcpPacket(packet) => {
+                    let mut compound = rtcp::CompoundPacket::default();
+
+                    compound.push(packet);
+                    self.transports[self.producers[key].transport]
+                        .send_rtcp(compound.to_vec(), now_us);
+                }
+            }
+        }
+
+        self.schedule(
+            RouterEntity::Producer(key),
+            self.producers[key].next_timeout(),
+        );
+    }
+
+    /// Same with a Consumer. What it asks for to others is left as pending work.
+    pub(super) fn flush_consumer(&mut self, key: ConsumerKey, now_us: i64) {
+        let consumer = &mut self.consumers[key];
+        let transport = &mut self.transports[consumer.transport];
+
+        while let Some(event) = consumer.poll_event() {
+            match event {
+                ConsumerEvent::SendRtpPacket {
+                    packet,
+                    stream_index,
+                    is_retransmission,
+                } => {
+                    let payload_len = packet.payload_len();
+                    let outcome =
+                        transport.send_consumer_packet(consumer, packet, is_retransmission, now_us);
+
+                    if matches!(outcome, SendOutcome::SocketFailed(_)) {
+                        consumer.packet_discarded_on_send(stream_index, payload_len);
+                    }
+                }
+                ConsumerEvent::KeyFrameRequested { mapped_ssrc } => {
+                    if transport.is_connected() {
+                        self.producers[consumer.producer].request_key_frame(mapped_ssrc, now_us);
+                        self.pending_work
+                            .push_back(Work::FlushProducer(consumer.producer));
+                    } else {
+                        ms_warn_tag!(
+                            Rtcp,
+                            "OnConsumerKeyFrameRequested",
+                            "ignoring key frame request (transport not connected)"
+                        );
+                    }
+                }
+                ConsumerEvent::NeedBitrateChange => {
+                    self.pending_work
+                        .push_back(Work::DistributeBitrate(consumer.transport));
+                }
+            }
+        }
+
+        self.schedule(
+            RouterEntity::Consumer(key),
+            self.consumers[key].next_timeout(),
+        );
+    }
+
+    pub(super) fn transport_connected_changed(
+        &mut self,
+        key: TransportKey,
+        connected: bool,
+        now_us: i64,
+    ) {
+        if connected {
+            // NOTE: Consumers are about to ask for bitrate.
+            self.may_create_bwe_sender(key, now_us);
+
+            let transport = &mut self.transports[key];
+            let state = transport.state_for_bwe();
+
+            transport.bwe.may_create_receiver(state, now_us);
+        }
+
+        for consumer_key in self.transports[key].consumers.clone() {
+            self.with_consumer(consumer_key, now_us, |consumer, producer| {
+                consumer.set_transport_connected(producer, connected, now_us);
+            });
+        }
+
+        let transport = &mut self.transports[key];
+
+        if connected {
+            transport.media.schedule_first_rtcp(now_us);
+            self.pending_work.push_back(Work::DistributeBitrate(key));
+        } else {
+            transport.media.next_rtcp_at_us = None;
+            transport.bwe.disconnected(now_us);
+        }
+    }
+
+    pub(super) fn handle_producer_timeout(&mut self, key: ProducerKey, now_us: i64) {
+        if let Some(producer) = self.producers.get_mut(key) {
+            producer.handle_timeout(now_us);
+            self.flush_producer(key, now_us);
+        }
+    }
+
+    pub(super) fn handle_consumer_timeout(&mut self, key: ConsumerKey, now_us: i64) {
+        if let Some(consumer) = self.consumers.get_mut(key) {
+            consumer.handle_timeout(now_us);
+            self.flush_consumer(key, now_us);
+        }
+    }
+}
+
+/// RTP.
+impl Router {
+    /// Takes a packet that the other side of the channel sends through a Producer.
+    pub(super) fn send_through_producer(&mut self, key: ProducerKey, data: &[u8], now_us: i64) {
+        const FUNC: &str = "HandleNotification";
+
+        if data.len() > INCOMING_RTP_PACKET_MAX_SIZE {
+            ms_warn_tag!(
+                Rtp,
+                FUNC,
+                "ignoring RTP packet exceeding maximum size [len:{}, max \
+                 len:{INCOMING_RTP_PACKET_MAX_SIZE}]",
+                data.len()
+            );
+
+            return;
+        }
+
+        let Some(packet) = Packet::parse(data.to_vec()) else {
+            ms_warn_tag!(Rtp, FUNC, "received data is not a valid RTP packet");
+
+            return;
+        };
+        let transport_key = self.producers[key].transport;
+
+        self.transports[transport_key].data_received(data.len(), now_us);
+        self.receive_rtp_packet(transport_key, packet, now_us);
+    }
+
+    pub(super) fn receive_rtp_packet(
+        &mut self,
+        transport_key: TransportKey,
+        mut packet: Packet,
+        now_us: i64,
+    ) {
+        let transport = &mut self.transports[transport_key];
+        let ssrc = packet.ssrc();
+
+        packet.set_extension_mapping(transport.recv_extension_mapping);
+
+        let key = transport.rtp_listener.producer_for_packet(&packet);
+
+        // NOTE: Its arrival must be reported even if there is no Producer, since otherwise the remote
+        // side would think that the link lost it.
+        transport
+            .bwe
+            .receive_rtp_packet(&packet, key.map(|key| self.producers[key].kind), now_us);
+
+        let Some(key) = key else {
+            ms_warn_tag!(
+                Rtp,
+                "ReceiveRtpPacket",
+                "no suitable Producer for received RTP packet [ssrc:{ssrc}, payloadType:{}]",
+                packet.payload_type()
+            );
+            transport.recv_stream_closed(ssrc);
+
+            return;
+        };
+        let producer = &mut self.producers[key];
+        // NOTE: The Producer modifies the packet.
+        let len = packet.len() + transport.rtp_trailer_len();
+        let payload_len = packet.payload_len();
+        let estimator = transport
+            .media
+            .capture_time_estimators
+            .get_mut(&producer.rtp_parameters.rtcp.cname);
+        let (result, packet) = producer.receive_rtp_packet(packet, estimator, now_us);
+
+        match result {
+            ReceiveResult::Media => transport.media.received.update(len, payload_len, now_us),
+            ReceiveResult::Retransmission => {
+                transport
+                    .media
+                    .received_rtx
+                    .update(len, payload_len, now_us);
+            }
+            ReceiveResult::StreamNotFound => {
+                // A remote peer must not be able to make the table grow without bound.
+                transport
+                    .rtp_listener
+                    .remove_ssrc(ssrc, &producer.rtp_parameters);
+                transport.recv_stream_closed(ssrc);
+            }
+        }
+
+        self.flush_producer(key, now_us);
+        self.producers[key].clear_current_packet();
+
+        if let Some(packet) = packet {
+            self.forward_rtp_packet(key, packet, now_us);
+        }
+    }
+
+    /// Gives the packet to the Consumers and RtpObservers of the Producer.
+    fn forward_rtp_packet(&mut self, key: ProducerKey, packet: Packet, now_us: i64) {
+        let packet = Rc::new(packet);
+
+        self.with_consumers_of(key, now_us, |consumer, producer| {
+            consumer.send_rtp_packet(producer, &packet, now_us);
+        });
+
+        for observer_key in &self.producers[key].observers {
+            self.rtp_observers[*observer_key]
+                .inner
+                .receive_packet(key, &packet, now_us);
+        }
+    }
+
+    pub(super) fn receive_rtp_packet_failed_decryption(&mut self, key: TransportKey, ssrc: u32) {
+        if let Some(producer) = self.transports[key].rtp_listener.producer_for_ssrc(ssrc) {
+            self.producers[producer].receive_rtp_packet_failed_decryption(ssrc);
+        }
+    }
+}
+
+/// RTCP.
+impl Router {
+    pub(super) fn receive_rtcp_packets(
+        &mut self,
+        key: TransportKey,
+        compound: rtcp::CompoundPacket,
+        now_us: i64,
+    ) {
+        for packet in compound.packets {
+            self.receive_rtcp_packet(key, packet, now_us);
+        }
+    }
+
+    fn receive_rtcp_packet(&mut self, key: TransportKey, packet: rtcp::Packet, now_us: i64) {
+        const FUNC: &str = "HandleRtcpPacket";
+
+        match packet {
+            rtcp::Packet::ReceiverReport(report) => {
+                self.receive_report_blocks(key, &report.report_blocks, now_us);
+            }
+            rtcp::Packet::SenderReport(report) => {
+                self.receive_sender_report(key, &report, now_us);
+
+                // It also reports about the streams that we send.
+                if !report.report_blocks.is_empty() {
+                    self.receive_report_blocks(key, &report.report_blocks, now_us);
+                }
+            }
+            rtcp::Packet::Pli(pli) => {
+                self.receive_key_frame_request(key, pli.media_ssrc, true, now_us);
+            }
+            rtcp::Packet::Fir(fir) => {
+                for item in fir.items {
+                    self.receive_key_frame_request(key, item.ssrc, false, now_us);
+                }
+            }
+            rtcp::Packet::Nack(nack) => {
+                if let Some(consumer) = self.consumer_for_feedback(key, nack.media_ssrc) {
+                    self.with_consumer(consumer, now_us, |consumer, _| {
+                        consumer.receive_nack(&nack, now_us);
+                    });
+                }
+            }
+            rtcp::Packet::Remb(_) | rtcp::Packet::TransportWideCc(_) => {
+                self.transports[key].receive_bwe_feedback(&packet, now_us);
+            }
+            rtcp::Packet::Bye(bye) => {
+                for ssrc in bye.ssrcs {
+                    let transport = &mut self.transports[key];
+
+                    // A source that leaves expects no answer.
+                    transport.media.remove_reference_time(ssrc);
+
+                    if let Some(producer) = transport.rtp_listener.producer_for_ssrc(ssrc) {
+                        self.producers[producer].receive_bye(ssrc, now_us);
+                        self.flush_producer(producer, now_us);
+                    }
+                }
+            }
+            rtcp::Packet::Xr(xr) => self.receive_extended_reports(key, &xr, now_us),
+            // NOTE: There is nothing to do with it.
+            rtcp::Packet::Sdes(_) => {}
+            rtcp::Packet::UnknownFeedback(_) | rtcp::Packet::Unknown(_) => {
+                ms_debug_tag!(Rtcp, FUNC, "ignoring unsupported RTCP packet");
+            }
+        }
+    }
+
+    /// Consumer sending the media stream to which the feedback refers.
+    fn consumer_for_feedback(&self, key: TransportKey, ssrc: u32) -> Option<ConsumerKey> {
+        let consumer = self.transports[key].media.ssrc_consumers.get(&ssrc);
+
+        // Those about the probation stream are legitimate.
+        if consumer.is_none() && ssrc != BWE_PROBE_RTP_SSRC {
+            ms_debug_tag!(
+                Rtcp,
+                "HandleRtcpPacket",
+                "no Consumer found for received feedback packet [media ssrc:{ssrc}]"
+            );
+        }
+
+        consumer.copied()
+    }
+
+    fn receive_key_frame_request(
+        &mut self,
+        key: TransportKey,
+        ssrc: u32,
+        is_pli: bool,
+        now_us: i64,
+    ) {
+        if let Some(consumer) = self.consumer_for_feedback(key, ssrc) {
+            self.with_consumer(consumer, now_us, |consumer, producer| {
+                consumer.receive_key_frame_request(producer, ssrc, is_pli, now_us);
+            });
+        }
+    }
+
+    fn receive_sender_report(
+        &mut self,
+        key: TransportKey,
+        report: &rtcp::SenderReport,
+        now_us: i64,
+    ) {
+        let transport = &mut self.transports[key];
+        let Some(producer_key) = transport.rtp_listener.producer_for_ssrc(report.ssrc) else {
+            ms_debug_tag!(
+                Rtcp,
+                "HandleRtcpPacket",
+                "no Producer found for received Sender Report [ssrc:{}]",
+                report.ssrc
+            );
+
+            return;
+        };
+        let producer = &mut self.producers[producer_key];
+        let estimator = transport
+            .media
+            .capture_time_estimators
+            .get_mut(&producer.rtp_parameters.rtcp.cname);
+
+        if let Some(first) = producer.receive_sender_report(report, estimator, now_us) {
+            self.with_consumers_of(producer_key, now_us, |consumer, producer| {
+                consumer.producer_sender_report(producer, first, now_us);
+            });
+        }
+
+        self.flush_producer(producer_key, now_us);
+    }
+
+    fn receive_report_blocks(
+        &mut self,
+        key: TransportKey,
+        blocks: &[rtcp::ReportBlock],
+        now_us: i64,
+    ) {
+        let mut totals = LossTotals::default();
+
+        for block in blocks {
+            let media = &self.transports[key].media;
+
+            if let Some(consumer) = media.ssrc_consumers.get(&block.ssrc).copied() {
+                let consumer = &mut self.consumers[consumer];
+                let result = consumer.receive_report_block(
+                    &self.producers[consumer.producer],
+                    block,
+                    now_us,
+                );
+
+                totals.add(result.loss);
+
+                if let Some(rtt_us) = result.rtt_us {
+                    self.add_rtt(key, rtt_us, now_us);
+                }
+            } else if block.ssrc == BWE_PROBE_RTP_SSRC {
+                let ntp_offset_us = self.shared.clock.ntp_offset_us();
+
+                if let Some(sender) = &mut self.transports[key].bwe.sender {
+                    let result = sender
+                        .probator
+                        .receive_report_block(block, now_us, ntp_offset_us);
+
+                    totals.add(result.loss);
+
+                    if let Some(rtt_us) = result.rtt_us {
+                        self.add_rtt(key, rtt_us, now_us);
+                    }
+                }
+            } else if let Some(consumer) = media.rtx_ssrc_consumers.get(&block.ssrc).copied() {
+                totals.add(self.consumers[consumer].receive_rtx_report_block(block));
+            } else {
+                ms_debug_tag!(
+                    Rtcp,
+                    "HandleRtcpReportBlocks",
+                    "no Consumer found for received report block [ssrc:{}]",
+                    block.ssrc
+                );
+            }
+        }
+
+        if let Some(sender) = &mut self.transports[key].bwe.sender {
+            sender.controller.handle_receiver_report(
+                totals.lost_packets,
+                totals.expected_packets,
+                now_us,
+            );
+        }
+    }
+
+    fn receive_extended_reports(&mut self, key: TransportKey, xr: &rtcp::Xr, now_us: i64) {
+        for report in &xr.reports {
+            let transport = &mut self.transports[key];
+
+            match report {
+                rtcp::ExtendedReport::ReceiverReferenceTime(ntp) => {
+                    if !transport.media.add_reference_time(xr.ssrc, *ntp, now_us) {
+                        ms_warn_tag!(
+                            Rtcp,
+                            "HandleRtcpPacket",
+                            "discarding received Receiver Reference Time, too many stored \
+                             [ssrc:{}]",
+                            xr.ssrc
+                        );
+                    }
+                }
+                rtcp::ExtendedReport::Dlrr(sub_blocks) => {
+                    let own_ssrc = transport.media.rtcp_ssrc;
+
+                    // Others answer to someone else.
+                    for sub_block in sub_blocks.iter().filter(|block| block.ssrc == own_ssrc) {
+                        let producer = self.transports[key].rtp_listener.producer_for_ssrc(xr.ssrc);
+                        let rtt_us = match producer {
+                            Some(producer) => self.producers[producer]
+                                .receive_dlrr_sub_block(xr.ssrc, sub_block, now_us),
+                            // The remote side may use a SSRC just for RTCP.
+                            None => rtcp::round_trip_time_us(
+                                Ntp::from_time_us(now_us + self.shared.clock.ntp_offset_us()),
+                                sub_block.last_receiver_report,
+                                sub_block.delay_since_last_receiver_report,
+                            ),
+                        };
+
+                        if let Some(rtt_us) = rtt_us {
+                            self.add_rtt(key, rtt_us, now_us);
+                        }
+                    }
+                }
+                rtcp::ExtendedReport::Unknown { .. } => {}
+            }
+        }
+    }
+
+    fn add_rtt(&mut self, key: TransportKey, rtt_us: i64, now_us: i64) {
+        let calculator = &mut self.transports[key].media.rtt_calculator;
+
+        if let Some(update) = calculator.add_rtt(rtt_us / 1000, now_us) {
+            self.rtt_updated(key, update);
+        }
+    }
+
+    /// Whatever stream it was measured on, it is the one of the path that all of them go through.
+    fn rtt_updated(&mut self, key: TransportKey, update: crate::rtc::rtt_calculator::RttUpdate) {
+        for producer in &self.transports[key].producers {
+            self.producers[*producer].update_rtt(update.max_rtt_ms * 1000);
+        }
+
+        let bwe = &mut self.transports[key].bwe;
+        let rtt_us = update.avg_rtt_ms * 1000;
+
+        if let Some(sender) = &mut bwe.sender {
+            sender.controller.on_rtt_update(rtt_us);
+        }
+
+        if let Some(receiver) = &mut bwe.receiver {
+            receiver.on_rtt_update(rtt_us);
+        }
+    }
+
+    pub(super) fn handle_media_timeout(&mut self, key: TransportKey, now_us: i64) {
+        let media = &mut self.transports[key].media;
+        let expired = |deadline: Option<i64>| deadline.is_some_and(|deadline| deadline <= now_us);
+
+        if expired(media.rtt_calculator.next_timeout()) {
+            if let Some(update) = media.rtt_calculator.handle_timeout(now_us) {
+                self.rtt_updated(key, update);
+            }
+        }
+
+        if expired(self.transports[key].media.next_rtcp_at_us) {
+            self.send_periodic_rtcp(key, now_us);
+            self.transports[key].media.schedule_next_rtcp(now_us);
+        }
+    }
+
+    /// Reports about all streams of a Transport whose time to report has come.
+    fn send_periodic_rtcp(&mut self, key: TransportKey, now_us: i64) {
+        let transport = &mut self.transports[key];
+        let ntp = Ntp::from_time_us(now_us + self.shared.clock.ntp_offset_us());
+        let mut builder = rtcp::CompoundReportBuilder::new(
+            transport.media.rtcp_ssrc,
+            &transport.media.rtcp_cname,
+            ntp,
+            transport.media.dlrr_sub_blocks(now_us),
+        );
+        let mut due = false;
+        let mut empty = true;
+
+        for consumer_key in &transport.consumers {
+            let consumer = &mut self.consumers[*consumer_key];
+
+            if consumer.is_rtcp_due(now_us) {
+                due = true;
+                empty &= !consumer.add_sender_reports(&mut builder, now_us);
+            }
+        }
+
+        if let Some(sender) = &mut transport.bwe.sender {
+            let probator = &mut sender.probator;
+
+            if probator.has_sender_report(now_us) {
+                if let Some(report) =
+                    probator.sender_report(now_us, self.shared.clock.ntp_offset_us())
+                {
+                    builder.add_sender_report(report, probator.cname());
+                    empty = false;
+                }
+            }
+        }
+
+        for producer_key in &transport.producers {
+            let producer = &mut self.producers[*producer_key];
+
+            if !producer.is_rtcp_due(now_us) {
+                continue;
+            }
+
+            let worst_remote_fraction_lost = producer
+                .consumers
+                .iter()
+                .map(|key| self.consumers[*key].worst_remote_fraction_lost())
+                .max()
+                .unwrap_or(0);
+
+            due = true;
+
+            for block in producer.report_blocks(now_us, worst_remote_fraction_lost) {
+                builder.add_report_block(block);
+                empty = false;
+            }
+        }
+
+        if due && empty {
+            builder.add_empty_receiver_report();
+        }
+
+        let reports = builder.build();
+
+        for ssrc in reports.answered_ssrcs {
+            transport.media.remove_reference_time(ssrc);
+        }
+
+        for packet in reports.packets {
+            transport.send_rtcp(packet.to_vec(), now_us);
+        }
+    }
+}
+
+/// Bandwidth estimation.
+impl Router {
+    fn may_create_bwe_sender(&mut self, key: TransportKey, now_us: i64) {
+        let transport = &mut self.transports[key];
+        let state = transport.state_for_bwe();
+
+        transport.bwe.may_create_or_update_sender(state, now_us);
+
+        // From now on they ask for bitrate instead of helping themselves.
+        if transport.bwe.sender.is_some() {
+            for consumer in &transport.consumers {
+                self.consumers[*consumer].set_bwe_managed();
+            }
+        }
+    }
+
+    /// Sends the packets of the controllers and applies the bitrate they come up with.
+    pub(super) fn flush_bwe(&mut self, key: TransportKey, now_us: i64) {
+        loop {
+            let transport = &mut self.transports[key];
+
+            if let Some(packet) = transport
+                .bwe
+                .receiver
+                .as_mut()
+                .and_then(|receiver| receiver.poll_event())
+            {
+                let mut compound = rtcp::CompoundPacket::default();
+
+                compound.push(packet);
+                transport.send_rtcp(compound.to_vec(), now_us);
+
+                continue;
+            }
+
+            let Some(event) = transport
+                .bwe
+                .sender
+                .as_mut()
+                .and_then(|sender| sender.controller.poll_event())
+            else {
+                break;
+            };
+
+            match event {
+                SenderTransportCongestionControllerEvent::TargetBitrate(bitrate) => {
+                    ms_debug_tag!(
+                        Bwe,
+                        "OnTargetBitrate",
+                        "outgoing available bitrate [targetBitrate:{bitrate}]"
+                    );
+                    self.distribute_bitrate(key, now_us);
+                    self.transports[key].trace_bwe();
+                }
+                SenderTransportCongestionControllerEvent::SendProbePacket {
+                    packet,
+                    extensions,
+                } => {
+                    transport.send_probe_packet(packet, extensions, now_us);
+                }
+            }
+        }
+    }
+
+    /// Distributes the available bitrate among the Consumers of a Transport.
+    pub(super) fn distribute_bitrate(&mut self, key: TransportKey, now_us: i64) {
+        let transport = &mut self.transports[key];
+        let Some(sender) = &transport.bwe.sender else {
+            return;
+        };
+        let options: Vec<_> = transport
+            .consumers
+            .iter()
+            .map(|key| {
+                let consumer = &self.consumers[*key];
+                let options = consumer.bitrate_options(&self.producers[consumer.producer], now_us);
+                let bitrates: Vec<_> = options
+                    .options
+                    .iter()
+                    .map(|option| option.bitrate)
+                    .collect();
+
+                (*key, options, bitrates)
+            })
+            .collect();
+        let candidates: Vec<_> = options
+            .iter()
+            .map(|(key, options, bitrates)| AllocationCandidate {
+                id: self.consumers[*key].id(),
+                weight: self.consumers[*key].bitrate_weight(),
+                options: bitrates,
+                current_option: options.current_option,
+            })
+            .collect();
+        let changes = transport
+            .bwe
+            .allocator
+            .distribute(sender.controller.available_bitrate(), &candidates);
+
+        for (candidate, option) in changes {
+            let (consumer, options, _) = &options[candidate];
+            let option = options.options[option];
+
+            self.with_consumer(*consumer, now_us, |consumer, producer| {
+                consumer.set_bitrate_option(producer, option, now_us);
+            });
+        }
+
+        let desired_bitrate = self.transports[key]
+            .consumers
+            .iter()
+            .map(|key| {
+                let consumer = &self.consumers[*key];
+
+                consumer.desired_bitrate(&self.producers[consumer.producer], now_us)
+            })
+            .sum();
+        let bwe = &mut self.transports[key].bwe;
+
+        bwe.outgoing_desired_bitrate = desired_bitrate;
+
+        if let Some(sender) = &mut bwe.sender {
+            sender
+                .controller
+                .set_desired_bitrate(desired_bitrate, now_us);
+        }
+    }
+}
+
+/// Reads the list of event types given by an `enableTraceEvent()` request.
+pub(super) fn trace_events<T: PartialEq, E>(
+    events: impl Iterator<Item = std::result::Result<T, E>>,
+) -> Result<Vec<T>> {
+    let mut unique_events = Vec::new();
+
+    for event in events {
+        let event =
+            event.map_err(|_| ms_new_type_error!("HandleRequest", "invalid trace event type"))?;
+
+        if !unique_events.contains(&event) {
+            unique_events.push(event);
+        }
+    }
+
+    Ok(unique_events)
+}

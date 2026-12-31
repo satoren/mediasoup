@@ -1,0 +1,359 @@
+//! Binding of UDP and TCP sockets, either in a given port or in any free one of a range.
+
+use crate::error::{ms_new_error, ms_new_type_error, Result};
+use crate::utils::crypto::random_index;
+use socket2::{Domain, Socket, Type};
+use std::collections::HashMap;
+use std::fmt;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+
+const MS_CLASS: &str = "RTC::PortManager";
+
+const TCP_LISTEN_BACKLOG: i32 = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Protocol {
+    Udp,
+    Tcp,
+}
+
+impl fmt::Display for Protocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Udp => "udp",
+            Self::Tcp => "tcp",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SocketFlags {
+    /// Ignored in IPv4.
+    pub(crate) ipv6_only: bool,
+    /// Ignored in TCP.
+    pub(crate) udp_reuse_port: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PortRangeKey {
+    protocol: Protocol,
+    ip: IpAddr,
+    min_port: u16,
+    max_port: u16,
+}
+
+struct PortRange {
+    /// Whether each port in the range is in use.
+    ports: Vec<bool>,
+    num_used_ports: usize,
+}
+
+/// Keeps track of the ports in use of each range, so that it is not needed to try to bind on them
+/// in order to know it.
+#[derive(Default)]
+pub(crate) struct PortManager {
+    port_ranges: HashMap<PortRangeKey, PortRange>,
+}
+
+impl PortManager {
+    /// Binds on the given port. If it is 0 the operating system chooses it.
+    pub(crate) fn bind(
+        protocol: Protocol,
+        ip: IpAddr,
+        port: u16,
+        flags: SocketFlags,
+    ) -> Result<Socket> {
+        bind_socket(protocol, ip, port, flags).map_err(|error| {
+            ms_new_error!(
+                "Bind",
+                "bind failed [protocol:{protocol}, ip:'{ip}', port:{port}]: {error}"
+            )
+        })
+    }
+
+    /// Binds on any free port of the given range (both limits included), which remains in use until
+    /// [`Self::unbind()`] is called with the returned key and port.
+    pub(crate) fn bind_in_range(
+        &mut self,
+        protocol: Protocol,
+        ip: IpAddr,
+        (min_port, max_port): (u16, u16),
+        flags: SocketFlags,
+    ) -> Result<(Socket, PortRangeKey, u16)> {
+        const FUNC: &str = "Bind";
+
+        // Port 0 would make the operating system choose a port out of the range.
+        if min_port == 0 {
+            return Err(ms_new_type_error!(FUNC, "minPort cannot be 0"));
+        }
+
+        if max_port < min_port {
+            return Err(ms_new_type_error!(
+                FUNC,
+                "maxPort cannot be less than minPort"
+            ));
+        }
+
+        let key = PortRangeKey {
+            protocol,
+            ip,
+            min_port,
+            max_port,
+        };
+        let num_ports = usize::from(max_port - min_port) + 1;
+        let used_ports = self.port_ranges.get(&key).map(|range| &range.ports);
+        let first_idx = random_index(num_ports as u32) as usize;
+
+        for attempt in 0..num_ports {
+            let idx = (first_idx + attempt) % num_ports;
+
+            if used_ports.is_some_and(|ports| ports[idx]) {
+                continue;
+            }
+
+            // NOTE: It cannot overflow since `idx` is at most `max_port - min_port`.
+            let port = min_port + idx as u16;
+
+            // The port may still be in use by others.
+            match bind_socket(protocol, ip, port, flags) {
+                Ok(socket) => {
+                    let range = self.port_ranges.entry(key).or_insert_with(|| PortRange {
+                        ports: vec![false; num_ports],
+                        num_used_ports: 0,
+                    });
+
+                    range.ports[idx] = true;
+                    range.num_used_ports += 1;
+
+                    return Ok((socket, key, port));
+                }
+                // No other port would work.
+                Err(error)
+                    if error.kind() == io::ErrorKind::AddrNotAvailable
+                        || error.raw_os_error() == Some(libc::EMFILE) =>
+                {
+                    return Err(ms_new_error!(
+                        FUNC,
+                        "port bind failed [protocol:{protocol}, ip:'{ip}', port:{port}]: {error}"
+                    ));
+                }
+                Err(_) => {}
+            }
+        }
+
+        Err(ms_new_error!(
+            FUNC,
+            "no more available ports [protocol:{protocol}, ip:'{ip}', numAttempt:{num_ports}]"
+        ))
+    }
+
+    /// # Panics
+    /// If the port is not in use in the range of the given key.
+    pub(crate) fn unbind(&mut self, key: &PortRangeKey, port: u16) {
+        let range = self
+            .port_ranges
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("{key:?} does not exist"));
+        let used = &mut range.ports[usize::from(port - key.min_port)];
+
+        assert!(*used, "port {port} is not used");
+
+        *used = false;
+        range.num_used_ports -= 1;
+
+        if range.num_used_ports == 0 {
+            self.port_ranges.remove(key);
+        }
+    }
+}
+
+fn bind_socket(
+    protocol: Protocol,
+    ip: IpAddr,
+    port: u16,
+    flags: SocketFlags,
+) -> io::Result<Socket> {
+    let address = SocketAddr::new(ip, port);
+    let socket = Socket::new(
+        Domain::for_address(address),
+        match protocol {
+            Protocol::Udp => Type::DGRAM,
+            Protocol::Tcp => Type::STREAM,
+        },
+        None,
+    )?;
+
+    socket.set_nonblocking(true)?;
+
+    if ip.is_ipv6() && (flags.ipv6_only || protocol == Protocol::Tcp) {
+        socket.set_only_v6(flags.ipv6_only)?;
+    }
+
+    match protocol {
+        Protocol::Udp => {
+            if flags.udp_reuse_port {
+                set_udp_reuse(&socket)?;
+            }
+
+            socket.bind(&address.into())?;
+        }
+        Protocol::Tcp => {
+            // Do not fail if there are connections in TIME_WAIT state in the same port.
+            socket.set_reuse_address(true)?;
+            socket.bind(&address.into())?;
+            socket.listen(TCP_LISTEN_BACKLOG)?;
+        }
+    }
+
+    Ok(socket)
+}
+
+/// Same as what libuv does when `UV_UDP_REUSEADDR` is given.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn set_udp_reuse(socket: &Socket) -> io::Result<()> {
+    socket.set_reuse_address(true)
+}
+
+/// Same as what libuv does when `UV_UDP_REUSEADDR` is given. `SO_REUSEADDR` is not enough in BSD
+/// systems.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn set_udp_reuse(socket: &Socket) -> io::Result<()> {
+    socket.set_reuse_port(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorKind;
+    use std::net::Ipv4Addr;
+
+    // NOTE: Another process could be using any port, so take a block of them that is known to be
+    // free by binding on all of them first. Each test starts at its own port, since 127.0.0.1 is the
+    // only loopback address in macOS.
+    fn free_range(ip: IpAddr, first: u16, len: u16) -> (u16, u16) {
+        (first..first + 10000)
+            .step_by(usize::from(len))
+            .find(|min| {
+                let sockets = (*min..min + len)
+                    .map(|port| bind_socket(Protocol::Udp, ip, port, SocketFlags::default()))
+                    .collect::<io::Result<Vec<_>>>();
+
+                sockets.is_ok()
+            })
+            .map(|min| (min, min + len - 1))
+            .expect("no free ports")
+    }
+
+    #[test]
+    fn all_ports_of_a_range_are_used_and_released() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let range = free_range(ip, 20000, 4);
+        let mut manager = PortManager::default();
+        let bind = |manager: &mut PortManager| {
+            manager.bind_in_range(Protocol::Udp, ip, range, SocketFlags::default())
+        };
+        let mut bound = (0..4)
+            .map(|_| bind(&mut manager).unwrap())
+            .collect::<Vec<_>>();
+        let mut ports = bound.iter().map(|(_, _, port)| *port).collect::<Vec<_>>();
+
+        ports.sort_unstable();
+        assert_eq!(ports, (range.0..=range.1).collect::<Vec<_>>());
+        assert_eq!(bind(&mut manager).unwrap_err().kind(), ErrorKind::Generic);
+
+        // The only free port is the one released.
+        let (socket, key, port) = bound.remove(2);
+
+        drop(socket);
+        manager.unbind(&key, port);
+        assert_eq!(bind(&mut manager).unwrap().2, port);
+        manager.unbind(&key, port);
+
+        for (_socket, key, port) in bound {
+            manager.unbind(&key, port);
+        }
+
+        assert!(manager.port_ranges.is_empty());
+    }
+
+    #[test]
+    fn ports_used_by_others_are_skipped() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let range = free_range(ip, 30000, 2);
+        let _other = PortManager::bind(Protocol::Udp, ip, range.0, SocketFlags::default()).unwrap();
+        let mut manager = PortManager::default();
+        let (_socket, _, port) = manager
+            .bind_in_range(Protocol::Udp, ip, range, SocketFlags::default())
+            .unwrap();
+
+        assert_eq!(port, range.1);
+    }
+
+    #[test]
+    fn failures_leave_nothing_behind() {
+        let mut manager = PortManager::default();
+        let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+        for (ip, range, kind) in [
+            // Not an address of this host (TEST-NET-1).
+            (
+                Ipv4Addr::new(192, 0, 2, 1).into(),
+                (1000, 2000),
+                ErrorKind::Generic,
+            ),
+            (localhost, (0, 2000), ErrorKind::Type),
+            (localhost, (2000, 1000), ErrorKind::Type),
+        ] {
+            for protocol in [Protocol::Udp, Protocol::Tcp] {
+                let error = manager
+                    .bind_in_range(protocol, ip, range, SocketFlags::default())
+                    .unwrap_err();
+
+                assert_eq!(error.kind(), kind);
+            }
+        }
+
+        assert!(manager.port_ranges.is_empty());
+    }
+
+    #[test]
+    fn udp_reuse_port_allows_binding_twice() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let (port, _) = free_range(ip, 40000, 1);
+        let flags = SocketFlags {
+            udp_reuse_port: true,
+            ..SocketFlags::default()
+        };
+        let _first = PortManager::bind(Protocol::Udp, ip, port, flags).unwrap();
+
+        PortManager::bind(Protocol::Udp, ip, port, SocketFlags::default()).unwrap_err();
+        PortManager::bind(Protocol::Udp, ip, port, flags).unwrap();
+    }
+
+    #[test]
+    fn port_ranges_are_told_apart() {
+        let key = |protocol, ip: &str, min_port, max_port| PortRangeKey {
+            protocol,
+            ip: ip.parse().unwrap(),
+            min_port,
+            max_port,
+        };
+        let keys = [
+            key(Protocol::Udp, "192.168.1.0", 40000, 40099),
+            key(Protocol::Udp, "192.168.1.1", 40000, 40099),
+            key(Protocol::Udp, "192.168.1.2", 40000, 40099),
+            key(Protocol::Udp, "192.168.1.3", 40000, 40099),
+            key(Protocol::Tcp, "192.168.1.3", 40000, 40099),
+            key(Protocol::Udp, "192.168.1.3", 40000, 40100),
+            key(Protocol::Udp, "192.168.1.3", 40001, 40099),
+            key(Protocol::Udp, "::1", 40000, 40099),
+            key(Protocol::Udp, "::1:0:0", 40000, 40099),
+            key(Protocol::Udp, "0.0.0.0", 40000, 40099),
+            key(Protocol::Udp, "::", 40000, 40099),
+        ];
+        let ranges: HashMap<_, _> = keys.iter().chain(&keys).map(|key| (*key, ())).collect();
+
+        assert_eq!(ranges.len(), keys.len());
+    }
+}

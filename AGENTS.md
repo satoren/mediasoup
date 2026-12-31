@@ -6,6 +6,15 @@
 - A suppression is the last resort, used only once the cause is understood and it is proven that no real fix exists. If similar code does not trigger the same warning or problem, find the difference before doing anything: it is usually the real cause.
 - Never propose something that has not been verified (types, callers, whether it can actually be implemented). A plausible guess presented as a conclusion is worse than saying it has not been checked yet.
 
+## About this repository
+
+- It is an independent fork of `versatica/mediasoup`, whose main branch is `main`. Never open issues nor pull requests in the original repository.
+- The worker used by default is the Rust one (`worker-rs/`). The C++ one (`worker/`) is used in Windows and can be chosen in other systems, and both share the schemas in `worker/fbs/`.
+
+## Worker (Rust)
+
+Read [`worker-rs/PORTING.md`](worker-rs/PORTING.md) before touching any file under `worker-rs/`.
+
 ## Worker (C++)
 
 The rules for the C++ code of the mediasoup worker (its sources, headers, tests, mocks and fuzzers) live in [`worker/AGENTS.md`](worker/AGENTS.md). Read it before touching any file under `worker/`. They apply only to that C++ code, not to the Node.js or Rust code of this repository.
