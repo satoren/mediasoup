@@ -1,7 +1,7 @@
 //! Conversions from the types of the channel protocol into the ones that the owner receives.
 
 use crate::fbs::rtc as fbs;
-use mediasoup_types as types;
+use crate::types;
 
 /// Variants are just given once if they have the same name in both sides.
 macro_rules! convert_enum {

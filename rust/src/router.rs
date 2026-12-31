@@ -30,7 +30,8 @@ use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use futures_lite::future;
 use hash_hasher::HashedMap;
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     ActiveSpeakerObserverOptions, AppData, AudioLevelObserverOptions, DataConsumerOptions,
     DataProducerId, DataProducerOptions, DirectTransportOptions, PipeConsumerOptions,
     PipeDataProducerToRouterError, PipeProducerToRouterError, PipeToRouterOptions,
@@ -39,7 +40,6 @@ use mediasoup_types::{
     RtpCapabilities, RtpObserverId, TransportId, UpdateMediaCodecsError, WebRtcTransportListen,
     WebRtcTransportOptions,
 };
-use mediasoup_worker::fbs;
 use parking_lot::{Mutex, RwLock};
 use std::fmt;
 use std::net::IpAddr;
@@ -49,14 +49,14 @@ use std::sync::{Arc, Weak};
 
 /// Container for pipe consumer and pipe producer pair.
 pub type PipeProducerToRouterPair =
-    mediasoup_types::PipeProducerToRouterPair<Consumer, PipedProducer>;
+    mediasoup_worker::types::PipeProducerToRouterPair<Consumer, PipedProducer>;
 
 /// Container for pipe data consumer and pipe data producer pair.
 pub type PipeDataProducerToRouterPair =
-    mediasoup_types::PipeDataProducerToRouterPair<DataConsumer, NonClosingDataProducer>;
+    mediasoup_worker::types::PipeDataProducerToRouterPair<DataConsumer, NonClosingDataProducer>;
 
 /// New transport that was just created.
-pub type NewTransport<'a> = mediasoup_types::NewTransport<
+pub type NewTransport<'a> = mediasoup_worker::types::NewTransport<
     'a,
     WebRtcTransport,
     PlainTransport,
@@ -66,7 +66,7 @@ pub type NewTransport<'a> = mediasoup_types::NewTransport<
 
 /// New RTP observer that was just created.
 pub type NewRtpObserver<'a> =
-    mediasoup_types::NewRtpObserver<'a, AudioLevelObserver, ActiveSpeakerObserver>;
+    mediasoup_worker::types::NewRtpObserver<'a, AudioLevelObserver, ActiveSpeakerObserver>;
 
 /// Writes the `WebRtcTransportListen` union. The planus builder of each variant has its own type,
 /// so a single expression cannot pick the variant at runtime.

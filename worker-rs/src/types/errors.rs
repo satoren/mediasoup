@@ -1,9 +1,9 @@
 //! Errors.
 
-use crate::data_producer_types::DataProducerId;
-use crate::producer_types::ProducerId;
-use crate::router_types::RouterId;
-use crate::rtp_types::MimeType;
+use crate::types::data_producer_types::DataProducerId;
+use crate::types::producer_types::ProducerId;
+use crate::types::router_types::RouterId;
+use crate::types::rtp_types::MimeType;
 use std::borrow::Cow;
 use std::error::Error;
 use thiserror::Error;

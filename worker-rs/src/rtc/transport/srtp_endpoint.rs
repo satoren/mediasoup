@@ -7,9 +7,9 @@ use crate::logger::ms_warn_tag;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
+use crate::types::SrtpParameters;
 use crate::utils::{base64, crypto};
 use base64ct::{Base64, Encoding};
-use mediasoup_types::SrtpParameters;
 
 const MS_CLASS: &str = "RTC::Transport";
 

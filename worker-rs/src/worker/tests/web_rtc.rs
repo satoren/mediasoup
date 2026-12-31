@@ -1,7 +1,7 @@
 use super::*;
 use crate::rtc::dtls::{DtlsEvent, DtlsRole, DtlsState, DtlsTransport};
 use crate::rtc::ice::{IceState, StunClass, StunPacket, StunPacketBuilder};
-use mediasoup_types::TransportStatsDtlsRole;
+use crate::types::TransportStatsDtlsRole;
 use rtc::dtls::types::{DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsParameters};
 use rtc::ice::types::IceParameters;
 use rtc::rtp::types::{

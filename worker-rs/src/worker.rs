@@ -15,7 +15,7 @@ use crate::rtc::router::Router;
 use crate::rtc::web_rtc_server::WebRtcServer;
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
-use mediasoup_types::WorkerDump;
+use crate::types::WorkerDump;
 use mio::event::Event;
 use mio::{Events, Poll, Token};
 use planus::ReadAsRoot;

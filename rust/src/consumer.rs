@@ -11,12 +11,12 @@ use crate::transport::TransportChildren;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, ConsumerDump, ConsumerId, ConsumerLayers, ConsumerScore, ConsumerTraceEventData,
     ConsumerTraceEventType, ConsumerType, MediaKind, ProducerId, RequestError, RtpParameters,
     Stats,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};

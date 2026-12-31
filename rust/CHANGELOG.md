@@ -6,7 +6,8 @@
   - **Breaking change:** The certificate in `WorkerDtlsFiles` must be an ECDSA one (P-256 or P-384). RSA ones are not supported.
   - **Breaking change:** Windows is not supported.
   - Remove the C++ worker and the `mediasoup-sys` crate.
-- **Breaking change:** The `dump()` methods return ids as strings, vectors rather than maps, and the fields that all the transports have in `base`.
+  - **Breaking change:** Remove the `mediasoup-types` crate. Its types are those in `mediasoup::types`, as before.
+- **Breaking change:** The `dump()` methods return ids as strings, vectors rather than maps, and the fields that all the transports have in `base`. `rtp_parameters` is a `RtpParametersDump` in those of Producers and Consumers.
 
 ### 1.0.0
 

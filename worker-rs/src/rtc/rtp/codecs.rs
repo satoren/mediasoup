@@ -23,9 +23,9 @@ pub(crate) use encoding_context::{EncodingContext, EncodingContextParams};
 
 use super::packet::Packet;
 use super::parameters::CodecMimeType;
+use crate::types::{MimeType, MimeTypeAudio, MimeTypeVideo};
 use dependency_descriptor::DependencyDescriptor;
 use dependency_descriptor_payload_descriptor::DependencyDescriptorPayloadDescriptor;
-use mediasoup_types::{MimeType, MimeTypeAudio, MimeTypeVideo};
 use picture_id_unwrapper::PictureIdUnwrapper;
 
 /// What the codecs need from a RTP packet.

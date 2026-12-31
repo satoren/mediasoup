@@ -19,6 +19,7 @@ mod shared;
 #[cfg(test)]
 mod tests;
 mod timers;
+pub mod types;
 mod utils;
 mod worker;
 

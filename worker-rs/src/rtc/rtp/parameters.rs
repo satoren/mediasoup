@@ -2,7 +2,7 @@
 
 use crate::error::{ms_new_type_error, Error, Result};
 use crate::fbs::rtc::rtp::types as fbs;
-use mediasoup_types::{
+use crate::types::{
     self as types, CodecStats, MimeType, MimeTypeAudio, MimeTypeVideo, RtcpFeedbackDump,
     RtpCodecParametersDump, RtpCodecParametersParameters, RtpCodecParametersParametersValue,
     RtpEncodingParametersRtx, RtpExtensionMapping, RtpHeaderExtensionParametersDump,

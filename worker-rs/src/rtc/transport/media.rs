@@ -4,9 +4,9 @@ use crate::rtc::remote_capture_time_estimator::RemoteCaptureTimeEstimator;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::rtp_rate_calculator::{RtpRateCalculator, DEFAULT_WINDOW_US};
 use crate::rtc::rtt_calculator::RttCalculator;
+use crate::types::TransportStats;
 use crate::utils::crypto::{random_index, random_string, random_u32};
 use crate::utils::time::Ntp;
-use mediasoup_types::TransportStats;
 use std::collections::HashMap;
 
 const RTX_WINDOW_US: i64 = 1_000_000;

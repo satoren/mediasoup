@@ -6,7 +6,7 @@ use crate::rtc::keys::WebRtcServerKey;
 use crate::rtc::port_manager::Protocol;
 use crate::rtc::web_rtc_listener::WebRtcListener;
 use crate::shared::{Shared, SocketOwner};
-use mediasoup_types::{WebRtcServerDump, WebRtcServerDumpIpPort};
+use crate::types::{WebRtcServerDump, WebRtcServerDumpIpPort};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::WebRtcServer";

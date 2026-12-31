@@ -1,7 +1,7 @@
 //! DataProducer types.
 
-use crate::sctp_types::SctpStreamParameters;
-use crate::AppData;
+use crate::types::sctp_types::SctpStreamParameters;
+use crate::types::AppData;
 use serde::{Deserialize, Serialize};
 
 uuid_based_wrapper_type!(

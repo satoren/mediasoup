@@ -106,31 +106,31 @@ Requirements for it to work:
 
 ### `npm run release:rust:check`
 
-Runs linters and tests in Rust code (`cargo fmt`, `cargo clippy`, `cargo test` and `cargo doc`). Finally, when the `mediasoup` crate version in `rust/Cargo.toml` is not yet published on crates.io (i.e. it has been bumped and is about to be released), it also runs the publish dry-run (`cargo publish --dry-run` for the three crates as a group).
+Runs linters and tests in Rust code (`cargo fmt`, `cargo clippy`, `cargo test` and `cargo doc`). Finally, when the `mediasoup` crate version in `rust/Cargo.toml` is not yet published on crates.io (i.e. it has been bumped and is about to be released), it also runs the publish dry-run (`cargo publish --dry-run` for both crates as a group).
 
-The publish dry-run is skipped when the `mediasoup` crate version is already published, because Cargo would then resolve the dependencies among the three crates against the already-published copies on crates.io and any schema/API change made since the last release would fail verification spuriously even though nothing is being published.
+The publish dry-run is skipped when the `mediasoup` crate version is already published, because Cargo would then resolve the dependency between both crates against the already-published copies on crates.io and any schema/API change made since the last release would fail verification spuriously even though nothing is being published.
 
 ### `npm run release:rust <crate> x.y.z`
 
-Prepares and triggers the release of a new version "x.y.z" of a mediasoup Rust crate (`mediasoup`, `mediasoup-worker` or `mediasoup-types`). The actual GitHub release (if any) and crates.io publish are done by GitHub Actions (`mediasoup-crate-publish.yaml`) once the pushed commit/tag arrives. It:
+Prepares and triggers the release of a new version "x.y.z" of a mediasoup Rust crate (`mediasoup` or `mediasoup-worker`). The actual GitHub release (if any) and crates.io publish are done by GitHub Actions (`mediasoup-crate-publish.yaml`) once the pushed commit/tag arrives. It:
 
-- For `mediasoup` / `mediasoup-types`: verifies that the first section of the crate's CHANGELOG (`rust/CHANGELOG.md` or `rust/types/CHANGELOG.md`) is `### NEXT` and that it is not empty.
+- For `mediasoup`: verifies that the first section of the crate's CHANGELOG (`rust/CHANGELOG.md`) is `### NEXT` and that it is not empty.
 - Performs checks (lint + test + build + publish dry-run).
-- Bumps the crate version to "x.y.z" in its `Cargo.toml` (`rust/Cargo.toml`, `worker-rs/Cargo.toml` or `rust/types/Cargo.toml`) and reflects it in the (workspace root) `Cargo.lock`. When releasing `mediasoup-worker` / `mediasoup-types`, it also bumps the matching `version` requirement of that dependency in the `mediasoup` crate's `rust/Cargo.toml` (committed together with the release), so the `mediasoup` crate keeps depending on the just-released version.
-- For `mediasoup` / `mediasoup-types`: sets the top `### NEXT` heading of the crate's CHANGELOG to `### x.y.z`.
+- Bumps the crate version to "x.y.z" in its `Cargo.toml` (`rust/Cargo.toml` or `worker-rs/Cargo.toml`) and reflects it in the (workspace root) `Cargo.lock`. When releasing `mediasoup-worker`, it also bumps the matching `version` requirement of that dependency in the `mediasoup` crate's `rust/Cargo.toml` (committed together with the release), so the `mediasoup` crate keeps depending on the just-released version.
+- For `mediasoup`: sets the top `### NEXT` heading of the crate's CHANGELOG to `### x.y.z`.
 
 Then, depending on the crate:
 
 - For `mediasoup`: it commits the bump (with a `release rust-x.y.z [no-ci]` message), creates the `rust-x.y.z` tag and pushes the branch and the tag. The tag triggers `mediasoup-crate-publish.yaml`, which creates the GitHub release from `rust/CHANGELOG.md` and publishes the crate.
-- For `mediasoup-worker` / `mediasoup-types`: it commits the bump with a `<crate> x.y.z [crate-publish] [no-ci]` message and pushes the branch (no tag). The `[crate-publish]` marker is what `mediasoup-crate-publish.yaml` detects on the branch push to publish that crate (without a GitHub release).
+- For `mediasoup-worker`: it commits the bump with a `<crate> x.y.z [crate-publish] [no-ci]` message and pushes the branch (no tag). The `[crate-publish]` marker is what `mediasoup-crate-publish.yaml` detects on the branch push to publish that crate (without a GitHub release).
 
-Since `mediasoup` depends on `mediasoup-worker` and `mediasoup-types`, when several crates need a new version publish the dependencies first (`mediasoup-types` / `mediasoup-worker`) and `mediasoup` last, so each crate's dependencies are already on crates.io. The releases can be run back to back without waiting for the dependencies' GitHub Actions runs to complete: `mediasoup-crate-publish.yaml` runs are serialized through a single concurrency queue, so the `mediasoup` one stays queued until the sibling crates are published (see [Rust-crates.md](Rust-crates.md)). Requirements for it to work:
+Since `mediasoup` depends on `mediasoup-worker`, when both crates need a new version publish `mediasoup-worker` first and `mediasoup` last, so its dependency is already on crates.io. The releases can be run back to back without waiting for the `mediasoup-worker` GitHub Actions run to complete: `mediasoup-crate-publish.yaml` runs are serialized through a single concurrency queue, so the `mediasoup` one stays queued until `mediasoup-worker` is published (see [Rust-crates.md](Rust-crates.md)). Requirements for it to work:
 
 - Must be called with a crate name and a SEMVER version as the two arguments.
 - Must be in the main branch.
 - Work tree must be clean.
 - `Cargo.lock` must be in sync (run `cargo build` and commit it if needed), otherwise the release aborts before doing anything irreversible.
-- When releasing the `mediasoup` / `mediasoup-types` crate, the changes for the new version must be under the `### NEXT` heading in `rust/CHANGELOG.md` / `rust/types/CHANGELOG.md`.
+- When releasing the `mediasoup` crate, the changes for the new version must be under the `### NEXT` heading in `rust/CHANGELOG.md`.
 
 ## Rust
 

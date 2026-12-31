@@ -16,14 +16,14 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerOptions, DataConsumerOptions,
     DataConsumerType, DataProducerOptions, DataProducerType, PlainTransportDump,
     PlainTransportRemoteParameters, ProduceDataError, ProduceError, ProducerOptions, RequestError,
     SctpNegotiatedCapabilities, SctpParameters, SctpState, SrtpParameters, Stats, TransportId,
     TransportTraceEventData, TransportTraceEventType, TransportTuple, TransportType,
 };
-use mediasoup_worker::fbs;
 use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::fmt;

@@ -1,7 +1,8 @@
 //! Conversions between Rust and FlatBuffers data structures, with the same
 //! functions, in the same order, as `node/src/fbsConversions.ts`.
 
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     ConsumerFirTraceInfo, ConsumerKeyFrameTraceInfo, ConsumerLayers, ConsumerPliTraceInfo,
     ConsumerRtpTraceInfo, ConsumerScore, ConsumerTraceEventData, ConsumerTraceEventDirection,
     ConsumerTraceEventType, DataConsumerType, DataProducerType, DtlsFingerprintAlgorithm,
@@ -16,7 +17,6 @@ use mediasoup_types::{
     TransportSocketFlags, TransportTraceEventData, TransportTraceEventDirection,
     TransportTraceEventType, TransportTuple,
 };
-use mediasoup_worker::fbs;
 use std::error::Error;
 use std::ops::RangeInclusive;
 

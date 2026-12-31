@@ -1,8 +1,8 @@
 //! DataConsumer types.
 
-use crate::data_producer_types::DataProducerId;
-use crate::sctp_types::SctpStreamParameters;
-use crate::AppData;
+use crate::types::data_producer_types::DataProducerId;
+use crate::types::sctp_types::SctpStreamParameters;
+use crate::types::AppData;
 use serde::{Deserialize, Serialize};
 
 uuid_based_wrapper_type!(

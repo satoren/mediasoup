@@ -1,6 +1,6 @@
 //! Worker types.
 
-use crate::AppData;
+use crate::types::AppData;
 use serde::Serialize;
 use std::fmt;
 use std::path::PathBuf;

@@ -1,6 +1,6 @@
 //! AudioLevelObserver types.
 
-use crate::AppData;
+use crate::types::AppData;
 use std::num::NonZeroU16;
 
 /// AudioLevelObserver options.

@@ -1,7 +1,7 @@
 //! WebRtcServer types.
 
-use crate::transport_types::TransportListenInfo;
-use crate::AppData;
+use crate::types::transport_types::TransportListenInfo;
+use crate::types::AppData;
 use serde::Serialize;
 use std::net::IpAddr;
 use std::ops::Deref;

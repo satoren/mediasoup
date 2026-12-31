@@ -1,7 +1,7 @@
 //! DirectTransport types.
 
-use crate::transport_types::TransportBaseDump;
-use crate::AppData;
+use crate::types::transport_types::TransportBaseDump;
+use crate::types::AppData;
 
 /// DirectTransport options.
 #[derive(Debug, Clone)]

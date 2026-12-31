@@ -20,11 +20,11 @@ use crate::rtc::stats::Stats;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::rtc::web_rtc_listener::{CandidateOptions, WebRtcListener};
 use crate::shared::{Shared, SocketOwner};
-use crate::utils::crypto::random_string;
-use mediasoup_types::{
+use crate::types::{
     DtlsFingerprint, DtlsParameters, IceCandidate, IceParameters, IceRole, TransportBaseDump,
     TransportStats, WebRtcTransportDump,
 };
+use crate::utils::crypto::random_string;
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::WebRtcTransport";

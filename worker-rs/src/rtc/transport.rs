@@ -30,7 +30,7 @@ use crate::rtc::stats::Stats;
 use crate::rtc::subchannels_codec;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::Shared;
-use mediasoup_types::{DumpEntry, TransportBaseDump, TransportStats};
+use crate::types::{DumpEntry, TransportBaseDump, TransportStats};
 use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;

@@ -5,12 +5,12 @@ use atomic_take::AtomicTake;
 use hash_hasher::HashedMap;
 use log::{debug, error, warn};
 use lru::LruCache;
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     ConsumerDump, DataConsumerDump, DataProducerDump, DirectTransportDump, NotificationError,
     PipeTransportDump, PlainTransportDump, ProducerDump, RequestError, RouterDump, Stats,
     WebRtcServerDump, WebRtcTransportDump, WorkerDump, WorkerId,
 };
-use mediasoup_worker::fbs;
 use mediasoup_worker::{ResponseData, Waker, WorkerInput, WorkerMessage};
 use nohash_hasher::IntMap;
 use parking_lot::Mutex;
@@ -259,15 +259,15 @@ macro_rules! impl_subscription_target_from_id {
 }
 
 impl_subscription_target_from_id!(
-    mediasoup_types::WorkerId,
-    mediasoup_types::RouterId,
-    mediasoup_types::WebRtcServerId,
-    mediasoup_types::TransportId,
-    mediasoup_types::RtpObserverId,
-    mediasoup_types::ProducerId,
-    mediasoup_types::ConsumerId,
-    mediasoup_types::DataProducerId,
-    mediasoup_types::DataConsumerId,
+    mediasoup_worker::types::WorkerId,
+    mediasoup_worker::types::RouterId,
+    mediasoup_worker::types::WebRtcServerId,
+    mediasoup_worker::types::TransportId,
+    mediasoup_worker::types::RtpObserverId,
+    mediasoup_worker::types::ProducerId,
+    mediasoup_worker::types::ConsumerId,
+    mediasoup_worker::types::DataProducerId,
+    mediasoup_worker::types::DataConsumerId,
 );
 
 /// Subscription handler, will remove corresponding subscription when dropped

@@ -1,10 +1,10 @@
 //! Producer types.
 
-use crate::rtp_types::{
+use crate::types::rtp_types::{
     MediaKind, RtpCodecsEncodingsMapping, RtpPacketDump, RtpParameters, RtpParametersDump,
     RtpStreamDump,
 };
-use crate::AppData;
+use crate::types::AppData;
 use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 

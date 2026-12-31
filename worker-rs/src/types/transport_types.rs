@@ -1,7 +1,7 @@
 //! Transport types.
 
-use crate::rtp_types::{RtpExtensionMapping, RtpPacketDump};
-use crate::sctp_types::{SctpNegotiatedCapabilities, SctpParameters, SctpState};
+use crate::types::rtp_types::{RtpExtensionMapping, RtpPacketDump};
+use crate::types::sctp_types::{SctpNegotiatedCapabilities, SctpParameters, SctpState};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::ops::RangeInclusive;

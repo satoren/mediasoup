@@ -4,9 +4,9 @@ use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::rtc::rtcp::{self, SenderReport};
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::parameters::CodecMimeType;
+use crate::types::RtpStreamDump;
 use crate::utils::number::SeqNumber;
 use crate::utils::time::Ntp;
-use mediasoup_types::RtpStreamDump;
 use std::collections::VecDeque;
 
 const MS_CLASS: &str = "RTC::RTP::RtpStream";
@@ -385,7 +385,7 @@ impl RtpStream {
         let params = &self.params;
 
         RtpStreamDump {
-            params: mediasoup_types::RtpStreamParams {
+            params: crate::types::RtpStreamParams {
                 encoding_idx: params.encoding_idx as u32,
                 ssrc: params.ssrc,
                 payload_type: params.payload_type,

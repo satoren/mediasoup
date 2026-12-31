@@ -10,7 +10,7 @@ use crate::rtc::listen_socket::{ListenInfo, ListenSocket};
 use crate::rtc::port_manager::Protocol;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::{Shared, SocketOwner};
-use mediasoup_types::{self as types, WebRtcServerDumpIceUsernameFragment};
+use crate::types::{self as types, WebRtcServerDumpIceUsernameFragment};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;

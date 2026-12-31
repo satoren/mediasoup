@@ -1,6 +1,6 @@
 //! RtpObserver types.
 
-use crate::producer_types::ProducerId;
+use crate::types::producer_types::ProducerId;
 
 uuid_based_wrapper_type!(
     /// RtpObserver identifier.

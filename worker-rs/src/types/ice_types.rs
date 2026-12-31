@@ -1,6 +1,6 @@
 //! ICE types.
 
-use crate::transport_types::TransportProtocol;
+use crate::types::transport_types::TransportProtocol;
 use serde::{Deserialize, Serialize};
 
 /// ICE state.

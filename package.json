@@ -50,8 +50,6 @@
 		"README.md",
 		"node/lib",
 		"npm-scripts.mjs",
-		"rust/types/Cargo.toml",
-		"rust/types/src",
 		"worker/fbs",
 		"worker-node/Cargo.toml",
 		"worker-node/build.rs",

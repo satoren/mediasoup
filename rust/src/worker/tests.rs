@@ -1,6 +1,8 @@
 use crate::worker_manager::WorkerManager;
 use futures_lite::future;
-use mediasoup_types::{RequestError, WorkerLogLevel, WorkerSettings, WorkerUpdateableSettings};
+use mediasoup_worker::types::{
+    RequestError, WorkerLogLevel, WorkerSettings, WorkerUpdateableSettings,
+};
 use std::env;
 
 fn init() {

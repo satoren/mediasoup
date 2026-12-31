@@ -7,7 +7,7 @@ use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataConsumerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
-use mediasoup_types::{DataProducerDump, DataProducerStats, DataProducerType};
+use crate::types::{DataProducerDump, DataProducerStats, DataProducerType};
 
 const MS_CLASS: &str = "RTC::DataProducer";
 

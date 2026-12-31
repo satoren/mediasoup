@@ -17,8 +17,10 @@ use crate::worker::Worker;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{AppData, RequestError, TransportId, WebRtcServerDump, WebRtcServerId};
 use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
+    AppData, RequestError, TransportId, WebRtcServerDump, WebRtcServerId,
+};
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -5,7 +5,7 @@ mod replay_window;
 mod session;
 
 pub(crate) use crate::fbs::rtc::srtp::types::SrtpCryptoSuite;
-use mediasoup_types::TransportStatsSrtpCipher;
+use crate::types::TransportStatsSrtpCipher;
 pub(crate) use session::SrtpSession;
 
 impl SrtpCryptoSuite {

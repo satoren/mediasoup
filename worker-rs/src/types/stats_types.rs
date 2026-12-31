@@ -1,10 +1,10 @@
 //! Stats types, as returned by the `get_stats()` methods.
 
-use crate::dtls_types::{DtlsFingerprintAlgorithm, DtlsState};
-use crate::ice_types::{IceRole, IceState};
-use crate::rtp_types::{MediaKind, MimeType};
-use crate::sctp_types::SctpState;
-use crate::transport_types::TransportProtocol;
+use crate::types::dtls_types::{DtlsFingerprintAlgorithm, DtlsState};
+use crate::types::ice_types::{IceRole, IceState};
+use crate::types::rtp_types::{MediaKind, MimeType};
+use crate::types::sctp_types::SctpState;
+use crate::types::transport_types::TransportProtocol;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::IpAddr;

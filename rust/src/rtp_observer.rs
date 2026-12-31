@@ -7,7 +7,7 @@
 use crate::producer::Producer;
 use async_trait::async_trait;
 use event_listener_primitives::HandlerId;
-use mediasoup_types::{
+use mediasoup_worker::types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
 

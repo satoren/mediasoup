@@ -28,16 +28,14 @@ hmac = "0.13.0"
 mio = { version = "1.2.5", features = ["net", "os-poll"] }
 planus = "1.3.0"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_repr = "0.1.21"
 sha1 = "0.11.0"
 sha2 = "0.11"
 slotmap = "1.1.1"
 socket2 = { version = "0.6.5", features = ["all"] }
 subtle = "2.6"
-
-# NOTE: rust-scripts.mjs expects it in its own section.
-[dependencies.mediasoup-types]
-path = "../rust/types"
-version = "1.0.0"
+thiserror = "2.0.21"
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

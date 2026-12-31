@@ -1,5 +1,5 @@
 use crate::rtc::port_manager::Protocol;
-use mediasoup_types::{self as types, IceCandidateTcpType, IceCandidateType};
+use crate::types::{self as types, IceCandidateTcpType, IceCandidateType};
 
 /// Local candidate of type 'host'.
 #[derive(Debug, Clone, PartialEq, Eq)]

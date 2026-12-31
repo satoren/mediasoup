@@ -20,14 +20,14 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::HandlerId;
 use log::warn;
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerId, ConsumerOptions, ConsumerType,
     DataConsumerId, DataConsumerOptions, DataConsumerType, DataProducerId, DataProducerOptions,
     DataProducerType, MediaKind, ProduceDataError, ProduceError, ProducerId, ProducerOptions,
     RequestError, RtpEncodingParameters, SctpStreamParameters, Stats, TransportId,
     TransportTraceEventData, TransportTraceEventType, TransportType,
 };
-use mediasoup_worker::fbs;
 use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::error::Error;

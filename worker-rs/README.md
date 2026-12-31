@@ -6,7 +6,7 @@ It implements everything that the original C++ worker does, except what is liste
 
 ## Design
 
-- It speaks the FlatBuffers protocol of the C++ worker (`worker/fbs`), except for the responses to `getStats()` and `dump()` (and those that create something and return its dump), which are given as the structs of the `mediasoup-types` crate. The Rust library returns them as is, and the native addon of the Node one turns them into JSON.
+- It speaks the FlatBuffers protocol of the C++ worker (`worker/fbs`), except for the responses to `getStats()` and `dump()` (and those that create something and return its dump), which are given as the structs of its `types` module. The Rust library returns them as is, and the native addon of the Node one turns them into JSON.
 - It is just a library, whose `run()` function runs a Worker in the current thread. There is no executable. The Rust library uses it directly, and the Node one by means of the native addon in the `worker-node` folder.
 - Each Worker runs in a single thread with its own `mio` event loop. Entities are owned by their parent and found by id, there are no back pointers.
 - Protocols (ICE, DTLS, SRTP, SCTP, RTP streams, BWE...) do not perform any I/O nor read the clock. See [PORTING.md](PORTING.md) for the architecture, and [CPP_BUGS.md](CPP_BUGS.md) for the bugs found in the C++ worker.

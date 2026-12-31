@@ -1,4 +1,4 @@
-use mediasoup_types::{
+use crate::types::{
     ConsumerDump, DataConsumerDump, DataProducerDump, DirectTransportDump, PipeTransportDump,
     PlainTransportDump, ProducerDump, RouterDump, Stats, WebRtcServerDump, WebRtcTransportDump,
     WorkerDump,

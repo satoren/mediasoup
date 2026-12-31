@@ -1,11 +1,11 @@
 //! Consumer types.
 
-use crate::producer_types::{ProducerId, ProducerType};
-use crate::rtp_types::{
+use crate::types::producer_types::{ProducerId, ProducerType};
+use crate::types::rtp_types::{
     MediaKind, RtpCapabilities, RtpEncodingParameters, RtpPacketDump, RtpParametersDump,
     RtpStreamDump,
 };
-use crate::AppData;
+use crate::types::AppData;
 use serde::{Deserialize, Serialize};
 
 uuid_based_wrapper_type!(

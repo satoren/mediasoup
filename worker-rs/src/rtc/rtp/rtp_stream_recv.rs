@@ -14,8 +14,8 @@ use crate::rtc::rtcp::{self, DlrrSubBlock, Fir, FirItem, Nack, Pli, ReportBlock,
 use crate::rtc::rtp::codecs::{CodecKind, ParsingContext};
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::stats::Stats;
+use crate::types::{InboundRtpStats, RemoteOutboundRtpStats};
 use crate::utils::time::{self, Ntp};
-use mediasoup_types::{InboundRtpStats, RemoteOutboundRtpStats};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::{Deref, RangeInclusive};

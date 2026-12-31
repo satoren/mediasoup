@@ -24,8 +24,8 @@ use crate::rtc::rtp::rtp_stream_send::{Loss, ReceiverReportResult, RtpStreamSend
 use crate::rtc::seq_manager::SeqManager;
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
+use crate::types::ConsumerDump;
 use crate::utils::crypto::random_index;
-use mediasoup_types::ConsumerDump;
 use std::collections::{HashMap, VecDeque};
 use std::mem;
 use std::rc::Rc;

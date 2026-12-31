@@ -17,10 +17,10 @@ use crate::rtc::sctp::is_sctp;
 use crate::rtc::srtp::SrtpCryptoSuite;
 use crate::rtc::transport_tuple::{StoredTuple, TransportTuple};
 use crate::shared::{Shared, SocketOwner};
-use crate::utils::ip::parse_ip;
-use mediasoup_types::{
+use crate::types::{
     self as types, PipeTransportDump, PlainTransportDump, TransportBaseDump, TupleStats,
 };
+use crate::utils::ip::parse_ip;
 use std::net::SocketAddr;
 use std::rc::Rc;
 

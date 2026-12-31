@@ -26,12 +26,6 @@ const CRATES = [
 		manifest: 'worker-rs/Cargo.toml',
 		dependents: ['rust/Cargo.toml'],
 	},
-	{
-		name: 'mediasoup-types',
-		manifest: 'rust/types/Cargo.toml',
-		changelog: 'rust/types/CHANGELOG.md',
-		dependents: ['rust/Cargo.toml', 'worker-rs/Cargo.toml'],
-	},
 ];
 // The 'mediasoup' crate.
 const MEDIASOUP_CRATE = CRATES[0];
@@ -100,9 +94,7 @@ function doc() {
 function publishDryRun() {
 	logInfo('publishDryRun()');
 
-	executeCmd(
-		'cargo publish --dry-run -p mediasoup-types -p mediasoup-worker -p mediasoup'
-	);
+	executeCmd('cargo publish --dry-run -p mediasoup-worker -p mediasoup');
 }
 
 async function checkRelease(crate = MEDIASOUP_CRATE) {
@@ -203,7 +195,7 @@ async function release({ args = '' } = {}) {
 
 	// Keep every workspace manifest that depends on this crate pointing at the
 	// just-released version (the 'mediasoup' crate's `version` requirement on
-	// 'mediasoup-worker' / 'mediasoup-types' in rust/Cargo.toml). These are
+	// 'mediasoup-worker' in rust/Cargo.toml). These are
 	// `path` + `version` dependencies, so the requirement must keep accepting the
 	// sibling's actual version (otherwise a breaking bump would fail the
 	// `cargo metadata` in syncCargoLock()); bumping it here also makes the next
@@ -242,7 +234,7 @@ async function release({ args = '' } = {}) {
 		executeCmd(`git push origin ${MAIN_BRANCH}`);
 		executeCmd(`git push origin '${tag}'`);
 	} else {
-		// The 'mediasoup-worker' / 'mediasoup-types' crates are released without a Git
+		// The 'mediasoup-worker' crate is released without a Git
 		// tag or GitHub release. The commit message
 		// '<crate> <version> [crate-publish] [no-ci]' is the signal that
 		// 'mediasoup-crate-publish.yaml' parses on the branch push: the
@@ -426,7 +418,7 @@ function bumpCargoVersion(manifestPath, version) {
 /**
  * Rewrites the `version` key of every `[dependencies.<depName>]` table of the
  * given Cargo.toml (the table form used across the workspace, e.g.
- * `[dependencies.mediasoup-types]`), leaving its `path` and any other keys
+ * `[dependencies.mediasoup-worker]`), leaving its `path` and any other keys
  * untouched. Used to keep the `mediasoup` crate's requirement on a sibling crate
  * in sync when that sibling is released.
  */

@@ -2,7 +2,7 @@
 
 use crate::channel::ResponseData;
 
-pub(crate) use mediasoup_types::Stats;
+pub(crate) use crate::types::Stats;
 
 /// They are ordered by type.
 pub(crate) fn stats_response(mut stats: Vec<Stats>) -> ResponseData {
@@ -25,14 +25,13 @@ fn position(stats: &Stats) -> usize {
         Stats::DataProducer(_) => 9,
         Stats::DataConsumer(_) => 10,
         // It is marked as non exhaustive.
-        _ => usize::MAX,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mediasoup_types::{CertificateStats, DtlsFingerprintAlgorithm, TransportStats};
+    use crate::types::{CertificateStats, DtlsFingerprintAlgorithm, TransportStats};
 
     /// Regardless of the order in which they are given, which is kept within the same type.
     #[test]

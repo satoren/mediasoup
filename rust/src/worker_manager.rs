@@ -10,7 +10,7 @@ use async_oneshot::Sender;
 use event_listener_primitives::{Bag, HandlerId};
 use futures_lite::future;
 use log::debug;
-use mediasoup_types::{RouterId, WorkerId, WorkerSettings};
+use mediasoup_worker::types::{RouterId, WorkerId, WorkerSettings};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::ops::DerefMut;

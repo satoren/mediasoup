@@ -10,7 +10,7 @@ use crate::rtc::keys::{DataProducerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
-use mediasoup_types::{DataConsumerDump, DataConsumerStats, DataConsumerType};
+use crate::types::{DataConsumerDump, DataConsumerStats, DataConsumerType};
 use std::collections::BTreeSet;
 use std::mem;
 use std::rc::Rc;

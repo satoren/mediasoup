@@ -21,7 +21,7 @@ use crate::rtc::rtp::packet::{Extension, Packet};
 use crate::rtc::rtp::parameters::{CodecMimeType, MediaKind, RtpHeaderExtensionUriType};
 use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_send::RtpStreamSend;
-use mediasoup_types::{MimeType, MimeTypeVideo, TransportStats};
+use crate::types::{MimeType, MimeTypeVideo, TransportStats};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::Transport";

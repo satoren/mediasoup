@@ -7,8 +7,8 @@ mod transport;
 pub(crate) use crate::fbs::rtc::dtls::types::{
     DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsRole, DtlsState,
 };
+use crate::types::TransportStatsDtlsRole;
 pub(crate) use certificate::{DtlsCertificate, DtlsContext};
-use mediasoup_types::TransportStatsDtlsRole;
 pub(crate) use transport::{DtlsEvent, DtlsTransport, SrtpKeys};
 
 /// Whether the given packet could be a DTLS one. See RFC 7983.

@@ -4,7 +4,7 @@ use crate::error::{ms_new_error, Result};
 use crate::rtc::keys::ProducerKey;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::parameters::RtpParameters;
-use mediasoup_types::{DumpEntry, RtpListenerDump};
+use crate::types::{DumpEntry, RtpListenerDump};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 

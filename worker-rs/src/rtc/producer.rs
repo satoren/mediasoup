@@ -22,12 +22,12 @@ use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_recv::{RtpStreamRecv, RtpStreamRecvEvent};
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
-use crate::utils::bytes::get_u64;
-use crate::utils::time::us_to_q32x32;
-use mediasoup_types::{
+use crate::types::{
     ProducerDump, ProducerType, RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec,
     RtpCodecsEncodingsMappingEncoding,
 };
+use crate::utils::bytes::get_u64;
+use crate::utils::time::us_to_q32x32;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 

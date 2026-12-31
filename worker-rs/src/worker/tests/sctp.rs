@@ -381,7 +381,7 @@ fn restart_and_closure_by_the_remote_side() {
     );
     assert_eq!(
         tester.transport_stats("t").sctp_state,
-        Some(mediasoup_types::SctpState::Closed)
+        Some(crate::types::SctpState::Closed)
     );
 }
 

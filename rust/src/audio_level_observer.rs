@@ -11,17 +11,17 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 /// Represents volume of one audio producer.
-pub type AudioLevelObserverVolume = mediasoup_types::AudioLevelObserverVolume<Producer>;
+pub type AudioLevelObserverVolume = mediasoup_worker::types::AudioLevelObserverVolume<Producer>;
 
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
@@ -355,7 +355,7 @@ impl AudioLevelObserver {
         Self { inner }
     }
 
-    /// Callback is called at most every interval (see [`mediasoup_types::AudioLevelObserverOptions`]).
+    /// Callback is called at most every interval (see [`mediasoup_worker::types::AudioLevelObserverOptions`]).
     ///
     /// Audio volumes entries ordered by volume (louder ones go first).
     pub fn on_volumes<F: Fn(&[AudioLevelObserverVolume]) + Send + Sync + 'static>(

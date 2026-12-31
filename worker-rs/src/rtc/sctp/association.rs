@@ -26,10 +26,10 @@ use super::types::{
 };
 use crate::fbs::rtc::sctp::types as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::types::SctpParameters;
 use crate::utils::crypto::{random_bytes, random_u32};
 use crate::utils::time::us_to_ms;
 use capabilities::{Capabilities, NegotiatedCapabilities};
-use mediasoup_types::SctpParameters;
 use output::Output;
 use state_cookie::{determine_sctp_implementation, Secret, StateCookie, VALID_COOKIE_LIFE_US};
 use std::borrow::Cow;

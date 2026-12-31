@@ -1,9 +1,11 @@
 //! Router types.
 
-use crate::rtp_types::RouterRtpCodecCapability;
-use crate::sctp_types::SctpZeroChecksum;
-use crate::transport_types::{DumpEntries, DumpEntry, TransportListenInfo, TransportProtocol};
-use crate::{AppData, AsDyn};
+use crate::types::rtp_types::RouterRtpCodecCapability;
+use crate::types::sctp_types::SctpZeroChecksum;
+use crate::types::transport_types::{
+    DumpEntries, DumpEntry, TransportListenInfo, TransportProtocol,
+};
+use crate::types::{AppData, AsDyn};
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr};
 use std::ops::Deref;

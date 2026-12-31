@@ -27,8 +27,8 @@ use crate::rtc::transport::{
     WebRtcTransport,
 };
 use crate::shared::{Shared, SocketOwner};
+use crate::types::{DumpEntries, DumpEntry, RouterDump};
 use media::trace_events;
-use mediasoup_types::{DumpEntries, DumpEntry, RouterDump};
 use observers::RegisteredRtpObserver;
 use slotmap::SlotMap;
 use std::collections::VecDeque;

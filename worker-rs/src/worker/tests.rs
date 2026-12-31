@@ -22,7 +22,7 @@ use crate::logger;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
-use mediasoup_types::{self as types, Stats, TransportStats};
+use crate::types::{self as types, Stats, TransportStats};
 use std::cell::RefCell;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::Instant;

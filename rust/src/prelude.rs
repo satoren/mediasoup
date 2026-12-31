@@ -11,7 +11,7 @@
 //! use mediasoup::prelude::*;
 //! ```
 
-pub use mediasoup_types::*;
+pub use mediasoup_worker::types::*;
 
 pub use crate::worker_manager::WorkerManager;
 

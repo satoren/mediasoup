@@ -1,8 +1,4 @@
 //! RTP types.
-
-#[cfg(test)]
-mod tests;
-
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeStruct;
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};

@@ -1993,7 +1993,6 @@ dependencies = [
  "hash_hasher",
  "log",
  "lru",
- "mediasoup-types",
  "mediasoup-worker",
  "nohash-hasher",
  "once_cell",
@@ -2003,19 +2002,6 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "serde_repr",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "mediasoup-types"
-version = "1.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "serde_repr",
- "thiserror 2.0.21",
  "uuid",
 ]
 
@@ -2032,17 +2018,19 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "libc",
- "mediasoup-types",
  "mio",
  "planus",
  "planus-codegen",
  "planus-translation",
  "serde",
+ "serde_repr",
  "sha1",
  "sha2",
  "slotmap",
  "socket2",
  "subtle",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

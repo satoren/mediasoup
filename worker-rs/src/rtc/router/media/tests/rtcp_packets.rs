@@ -28,7 +28,7 @@ fn xr(ssrc: u32, report: rtcp::ExtendedReport) -> rtcp::Xr {
     }
 }
 
-fn inbound(stats: &[Stats]) -> &mediasoup_types::InboundRtpStats {
+fn inbound(stats: &[Stats]) -> &crate::types::InboundRtpStats {
     match &stats[0] {
         Stats::InboundRtp(stats) => stats,
         stats => panic!("{stats:?}"),

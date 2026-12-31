@@ -15,12 +15,12 @@ use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use futures_lite::FutureExt;
 use hash_hasher::HashedMap;
 use log::{debug, warn};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, CreateRouterError, CreateWebRtcServerError, ExitError, RequestError, RouterId,
     RouterOptions, WebRtcServerId, WebRtcServerOptions, WorkerDump, WorkerId, WorkerSettings,
     WorkerUpdateableSettings,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};

@@ -1,6 +1,6 @@
 use super::*;
+use crate::types::TransportStatsSrtpCipher as SrtpCipher;
 use base64ct::{Base64, Encoding};
-use mediasoup_types::TransportStatsSrtpCipher as SrtpCipher;
 use rtc::srtp::types::{SrtpCryptoSuite, SrtpParameters};
 use rtc::PlainTransportConnectRequest as PlainConnect;
 use ErrorKind::{Generic, Type};

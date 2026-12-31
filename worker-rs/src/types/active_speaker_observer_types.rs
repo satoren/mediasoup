@@ -1,6 +1,6 @@
 //! ActiveSpeakerObserver types.
 
-use crate::AppData;
+use crate::types::AppData;
 
 /// ActiveSpeakerObserver options.
 #[derive(Debug, Clone)]

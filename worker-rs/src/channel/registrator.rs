@@ -4,7 +4,7 @@ use crate::rtc::keys::{
     TransportKey, WebRtcServerKey,
 };
 use crate::shared::Shared;
-use mediasoup_types::WorkerDumpChannelMessageHandlers;
+use crate::types::WorkerDumpChannelMessageHandlers;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;

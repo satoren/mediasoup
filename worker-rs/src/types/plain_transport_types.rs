@@ -1,9 +1,9 @@
 //! PlainTransport types.
 
-use crate::sctp_types::SctpZeroChecksum;
-use crate::srtp_types::{SrtpCryptoSuite, SrtpParameters};
-use crate::transport_types::{TransportBaseDump, TransportListenInfo, TransportTuple};
-use crate::AppData;
+use crate::types::sctp_types::SctpZeroChecksum;
+use crate::types::srtp_types::{SrtpCryptoSuite, SrtpParameters};
+use crate::types::transport_types::{TransportBaseDump, TransportListenInfo, TransportTuple};
+use crate::types::AppData;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 

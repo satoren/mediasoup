@@ -1,7 +1,4 @@
-#![warn(rust_2018_idioms, missing_debug_implementations)]
-//! MediaSoup Rust Types
-//!
-//! This library provides Rust types for interacting with [mediasoup](https://docs.rs/mediasoup) crate.
+//! Types that are shared with the [mediasoup](https://docs.rs/mediasoup) crate, which exposes them.
 
 #[macro_use]
 mod macros;
@@ -93,7 +90,7 @@ impl AppData {
 ///
 /// The [mediasoup](https://docs.rs/mediasoup) crate implements it for its transports (into
 /// `dyn Transport`) and its RTP observers (into `dyn RtpObserver`), so that generic types of this
-/// crate such as [`NewTransport`] can dereference into them.
+/// module such as [`NewTransport`] can dereference into them.
 pub trait AsDyn {
     /// Trait object type.
     type Dyn: ?Sized;

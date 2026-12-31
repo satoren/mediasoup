@@ -50,7 +50,7 @@
 //! Please check integration and unit tests for usage examples, they cover all major functionality
 //! and are a good place to start until we have demo apps built in Rust).
 
-pub use mediasoup_types as types;
+pub use mediasoup_worker::types;
 
 pub mod active_speaker_observer;
 pub mod audio_level_observer;

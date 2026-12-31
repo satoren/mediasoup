@@ -1,6 +1,6 @@
 use crate::supported_rtp_capabilities;
 use crate::utils::{generate_ssrc, parse_scalability_mode};
-use mediasoup_types::{
+use mediasoup_worker::types::{
     ConsumerRtpParametersError, MediaKind, MimeType, MimeTypeAudio, MimeTypeVideo,
     RouterRtpCapabilities, RouterRtpCodecCapability, RtcpFeedback, RtcpParameters, RtpCapabilities,
     RtpCapabilitiesError, RtpCodecCapability, RtpCodecParameters, RtpCodecParametersParameters,

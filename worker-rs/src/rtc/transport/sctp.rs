@@ -8,7 +8,7 @@ use crate::rtc::sctp::{
     Association, AssociationState, Message, SctpOptions, SctpStreamParameters, SendMessageOptions,
     ZeroChecksumMethod,
 };
-use mediasoup_types::{
+use crate::types::{
     DumpEntry, SctpListenerDump, SctpNegotiatedCapabilities, SctpTransportStats, TransportBaseDump,
 };
 use std::collections::HashMap;

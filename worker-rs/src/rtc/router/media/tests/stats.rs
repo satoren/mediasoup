@@ -4,7 +4,7 @@ use super::*;
 use crate::fbs::rtc::rtp::types::{
     KeyValueParametersEntry, KeyValueParametersInteger, KeyValueParametersValue, RtcpParameters,
 };
-use mediasoup_types as types;
+use crate::types;
 
 impl Tester {
     fn consumer_dump(&mut self) -> types::ConsumerDump {

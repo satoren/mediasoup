@@ -249,8 +249,8 @@ impl SctpStreamParameters {
         })
     }
 
-    pub(crate) fn dump(self) -> mediasoup_types::SctpStreamParameters {
-        mediasoup_types::SctpStreamParameters {
+    pub(crate) fn dump(self) -> crate::types::SctpStreamParameters {
+        crate::types::SctpStreamParameters {
             stream_id: self.stream_id,
             ordered: self.ordered,
             max_packet_life_time: self.max_packet_life_time,
