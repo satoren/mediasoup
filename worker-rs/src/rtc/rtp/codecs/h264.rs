@@ -237,9 +237,16 @@ mod tests {
     fn dependency_descriptor_is_rewritten_if_negotiated() {
         for (simulcast, target, bitmask) in [(false, 0, 0b01), (true, 1, 0b11)] {
             let mut stream = Stream::new(simulcast, true, Some(target), target);
+            let mut upper =
+                TestPacket::new(&DELTA_FRAME).with_dependency_descriptor(&[UPPER, 0x00, 0xE9], 4);
             let mut packet =
                 TestPacket::new(&KEY_FRAME).with_dependency_descriptor(&[0x00, 0x00, 0xE8], 4);
+
+            assert_eq!(stream.parse(&mut upper).temporal_layer(), 1);
+
             let handlers = stream.parse(&mut packet);
+
+            assert_eq!(handlers.temporal_layer(), 0);
 
             assert_eq!(handlers.dependency_descriptor_max_length(), 4);
             assert!(handlers.process(&mut stream.context, &mut packet).is_some());

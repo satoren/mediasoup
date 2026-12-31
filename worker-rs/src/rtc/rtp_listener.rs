@@ -242,6 +242,26 @@ mod tests {
             assert_eq!(listener.producer_for_packet(&packet), producer);
         }
 
+        let dump = listener.dump(|producer| if producer == a { "a" } else { "b" }.to_owned());
+        let mut ssrcs: Vec<_> = dump
+            .ssrc_table
+            .iter()
+            .map(|entry| (entry.ssrc, &entry.producer_id[..]))
+            .collect();
+        let mut rids: Vec<_> = dump
+            .rid_table
+            .iter()
+            .map(|entry| (&entry.rid[..], &entry.producer_id[..]))
+            .collect();
+
+        ssrcs.sort_unstable();
+        rids.sort_unstable();
+        assert_eq!(ssrcs, [(1, "a"), (2, "a"), (4, "a"), (6, "b")]);
+        assert_eq!(rids, [("r0", "b"), ("r1", "b")]);
+        assert_eq!(dump.mid_table.len(), 1);
+        assert_eq!(dump.mid_table[0].mid, "a");
+        assert_eq!(dump.mid_table[0].producer_id, "a");
+
         listener.remove_ssrc(6, &parameters_b);
         assert_eq!(listener.producer_for_ssrc(6), None);
         listener.remove_ssrc(1, &parameters_a);

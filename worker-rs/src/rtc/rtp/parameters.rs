@@ -894,6 +894,20 @@ pub(crate) mod tests {
             assert!(rtp_parameters(codecs, encodings()).is_err());
         }
 
+        for (subtype, name) in [("rtx", "RTX"), ("ulpfec", "ULPFEC"), ("flexfec", "FLEXFEC")] {
+            let mut retransmitted = codec(&format!("video/{subtype}"), 102);
+
+            // Only RTX needs it.
+            retransmitted.parameters = Some(vec![integer_parameter(APT, 101)]);
+
+            let codecs = vec![codec("video/VP8", 101), retransmitted, rtx_codec(103, 102)];
+
+            assert_eq!(
+                rtp_parameters(codecs, encodings()).unwrap_err().to_string(),
+                format!("apt in RTX codec points to a {name} codec")
+            );
+        }
+
         assert!(rtp_parameters(vec![codec("video/VP8", 101)], vec![]).is_err());
     }
 

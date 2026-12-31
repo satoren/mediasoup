@@ -1,0 +1,402 @@
+//! Bitrate estimated by a Transport and how Consumers adapt to it.
+
+use super::*;
+use std::collections::HashMap;
+
+/// Producer of 2 simulcast streams and a Transport called 'plain' that estimates the bitrate.
+struct Simulcast {
+    tester: Tester,
+    seq: u16,
+}
+
+impl Simulcast {
+    fn new(initial_bitrate: u64) -> Self {
+        let mut tester = Tester::new();
+
+        tester.produce(produce_request("video/VP8", encodings(2)));
+        tester.create_plain_transport(
+            ("127.0.0.1", 9),
+            fbs::TransportOptions {
+                initial_available_outgoing_bitrate: Some(initial_bitrate),
+                ..Default::default()
+            },
+        );
+
+        let mut this = Self { tester, seq: 0 };
+
+        this.send(2500, true);
+        this
+    }
+
+    /// Streams of about 100 and 500 kbps.
+    fn send(&mut self, duration_ms: i64, is_key_frame: bool) {
+        for index in 0..duration_ms / 20 {
+            self.seq += 1;
+
+            for (ssrc, len) in [(SSRC, 238), (SSRC + 10, 1238)] {
+                let mut payload = vec![0; len];
+
+                payload[..4].copy_from_slice(&vp8(is_key_frame && index == 0));
+
+                let mut packet = packet(ssrc, self.seq, &payload);
+
+                packet.set_timestamp(u32::from(self.seq) * 1800);
+
+                if index == 0 {
+                    self.tester.receive_rtcp(
+                        "send",
+                        sender_report(
+                            ssrc,
+                            1_000_000 + i64::from(self.seq) * 20,
+                            packet.timestamp(),
+                        ),
+                    );
+                }
+
+                self.tester.receive(&packet);
+            }
+
+            self.tester.advance(20);
+        }
+    }
+
+    fn consume(&mut self, id: &str, ssrc: u32) {
+        let mut request = consume_request("video/VP8", 2);
+
+        request.consumer_id = id.to_owned();
+        request.rtp_parameters.encodings[0].ssrc = Some(ssrc);
+        request.rtp_parameters.encodings[0].rtx =
+            Some(Box::new(RtpRtxParameters { ssrc: ssrc + 1 }));
+        request.rtp_parameters.codecs[0]
+            .rtcp_feedback
+            .get_or_insert_default()
+            .push(RtcpFeedback {
+                type_: "goog-remb".to_owned(),
+                parameter: None,
+            });
+        self.tester
+            .request("plain", Body::TransportConsume(Box::new(request)))
+            .unwrap();
+    }
+
+    fn receive_remb(&mut self, bitrate: i64) {
+        self.tester.receive_rtcp(
+            "plain",
+            rtcp::Remb {
+                sender_ssrc: 0,
+                media_ssrc: 0,
+                bitrate,
+                ssrcs: vec![CONSUMER_SSRC],
+            },
+        );
+    }
+
+    /// Changes of layers while the streams are sent for a while.
+    fn layers(&mut self) -> Vec<String> {
+        for _ in 0..2 {
+            self.send(500, true);
+        }
+
+        self.tester
+            .events()
+            .into_iter()
+            .filter(|event| event.contains("layers"))
+            .collect()
+    }
+}
+
+#[test]
+fn layers_depend_on_the_available_bitrate() {
+    let mut simulcast = Simulcast::new(200_000);
+
+    simulcast.consume("consumer", CONSUMER_SSRC);
+    assert_eq!(simulcast.layers(), ["consumer layers 0:0"]);
+
+    // More than enough.
+    simulcast
+        .tester
+        .request(
+            "plain",
+            Body::TransportSetMinOutgoingBitrate(Box::new(
+                fbs::TransportSetMinOutgoingBitrateRequest {
+                    min_outgoing_bitrate: 2_000_000,
+                },
+            )),
+        )
+        .unwrap();
+    assert_eq!(simulcast.layers(), ["consumer layers 1:0"]);
+
+    // The remote side cannot receive that much.
+    simulcast
+        .tester
+        .request(
+            "plain",
+            Body::TransportSetMinOutgoingBitrate(Box::new(
+                fbs::TransportSetMinOutgoingBitrateRequest {
+                    min_outgoing_bitrate: 0,
+                },
+            )),
+        )
+        .unwrap();
+    simulcast.receive_remb(200_000);
+    assert_eq!(simulcast.layers(), ["consumer layers 0:0"]);
+    // Neither this.
+    simulcast.receive_remb(50_000);
+    assert_eq!(simulcast.layers(), ["consumer layers none"]);
+}
+
+#[test]
+fn consumers_share_the_available_bitrate() {
+    // Enough for a stream of each kind.
+    let mut simulcast = Simulcast::new(750_000);
+
+    simulcast.consume("a", 7000);
+    simulcast.consume("b", 7010);
+    simulcast.layers();
+
+    let set_priority = |simulcast: &mut Simulcast, id: &str, priority| {
+        simulcast
+            .tester
+            .request(
+                id,
+                Body::ConsumerSetPriority(Box::new(fbs::ConsumerSetPriorityRequest { priority })),
+            )
+            .unwrap();
+    };
+
+    set_priority(&mut simulcast, "a", 100);
+    simulcast.layers();
+    set_priority(&mut simulcast, "a", 1);
+    set_priority(&mut simulcast, "b", 100);
+
+    let layers = simulcast.layers();
+
+    assert!(layers.contains(&"a layers 0:0".to_owned()), "{layers:?}");
+    assert!(layers.contains(&"b layers 1:0".to_owned()), "{layers:?}");
+
+    // What a paused Consumer does not need is for the others.
+    simulcast
+        .tester
+        .request("b", Body::ConsumerPause(Box::default()))
+        .unwrap();
+    assert_eq!(simulcast.layers(), ["b layers none", "a layers 1:0"]);
+
+    // Same if it is closed.
+    simulcast
+        .tester
+        .request("b", Body::ConsumerResume(Box::default()))
+        .unwrap();
+    simulcast.layers();
+    simulcast
+        .tester
+        .request(
+            "plain",
+            Body::TransportCloseConsumer(Box::new(fbs::TransportCloseConsumerRequest {
+                consumer_id: "b".to_owned(),
+            })),
+        )
+        .unwrap();
+    assert_eq!(simulcast.layers(), ["a layers 1:0"]);
+    assert_eq!(simulcast.tester.entity("b"), None);
+    assert_eq!(
+        simulcast.tester.request_error(
+            "plain",
+            Body::TransportCloseConsumer(Box::new(fbs::TransportCloseConsumerRequest {
+                consumer_id: "b".to_owned(),
+            })),
+        ),
+        "Consumer not found [method:transport.closeConsumer]"
+    );
+}
+
+#[test]
+fn transports_that_lose_the_connection() {
+    let mut simulcast = Simulcast::new(2_000_000);
+
+    simulcast.consume("consumer", CONSUMER_SSRC);
+    assert_eq!(simulcast.layers(), ["consumer layers 1:0"]);
+
+    let transport = simulcast.tester.transport("plain");
+    let now_us = simulcast.tester.now_us;
+
+    // NOTE: Only WebRtcTransports do it, but this is about their Consumers.
+    simulcast
+        .tester
+        .router
+        .transport_connected_changed(transport, false, now_us);
+    assert_eq!(simulcast.tester.events(), ["consumer layers none"]);
+    simulcast.tester.request_key_frame();
+    simulcast.send(100, true);
+    assert_eq!(simulcast.tester.media_events(), NOTHING);
+    simulcast
+        .tester
+        .router
+        .transport_connected_changed(transport, true, simulcast.tester.now_us);
+    simulcast.tester.router.settle(simulcast.tester.now_us);
+
+    let events = simulcast.tester.media_events();
+
+    assert!(
+        events.iter().any(|event| event.contains("rtcp PLI")),
+        "{events:?}"
+    );
+    assert_eq!(simulcast.layers(), ["consumer layers 1:0"]);
+}
+
+/// Of the media streams and also of the RTX ones.
+#[test]
+fn losses_lower_the_available_bitrate() {
+    let available_bitrate = |lossy_ssrc: Option<u32>| {
+        let mut simulcast = Simulcast::new(2_000_000);
+        let mut expected_packets = HashMap::<u32, i32>::new();
+
+        simulcast.consume("consumer", CONSUMER_SSRC);
+        simulcast
+            .tester
+            .request(
+                "consumer",
+                Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
+                    events: vec![consumer_types::TraceEventType::Rtp],
+                })),
+            )
+            .unwrap();
+
+        for _ in 0..10 {
+            simulcast.send(500, true);
+
+            let tester = &mut simulcast.tester;
+            let mut traced = tester.take().traced_seqs;
+            let (_, last_seq) = *traced.last().unwrap();
+
+            tester.receive_rtcp(
+                "plain",
+                rtcp::Nack {
+                    sender_ssrc: 0,
+                    media_ssrc: CONSUMER_SSRC,
+                    items: vec![rtcp::NackItem {
+                        packet_id: last_seq - 16,
+                        lost_packet_bitmask: u16::MAX,
+                    }],
+                },
+            );
+            tester.advance(100);
+            traced.extend(tester.take().traced_seqs);
+
+            for (ssrc, _) in &traced {
+                *expected_packets.entry(*ssrc).or_default() += 1;
+            }
+
+            // Half of the packets are lost.
+            if let Some((ssrc, seq)) = traced
+                .into_iter()
+                .rfind(|(ssrc, _)| Some(*ssrc) == lossy_ssrc)
+            {
+                tester.receive_rtcp(
+                    "plain",
+                    rtcp::ReceiverReport {
+                        ssrc: 1,
+                        report_blocks: vec![rtcp::ReportBlock {
+                            ssrc,
+                            fraction_lost: 0,
+                            total_lost: expected_packets[&ssrc] / 2,
+                            extended_highest_seq: seq.into(),
+                            jitter: 0,
+                            last_sender_report: 0,
+                            delay_since_last_sender_report: 0,
+                        }],
+                    },
+                );
+            }
+        }
+
+        match &simulcast.tester.stats("plain")[0] {
+            Stats::TransportStats(stats) => stats.available_outgoing_bitrate.unwrap(),
+            stats => panic!("{stats:?}"),
+        }
+    };
+    let without_loss = available_bitrate(None);
+
+    for ssrc in [CONSUMER_SSRC, CONSUMER_RTX_SSRC] {
+        let with_loss = available_bitrate(Some(ssrc));
+
+        assert!(
+            with_loss < without_loss * 9 / 10,
+            "{ssrc}: {with_loss} {without_loss}"
+        );
+    }
+}
+
+/// Whoever measures it, it is the one of the Transport.
+#[test]
+fn round_trip_time() {
+    let mut simulcast = Simulcast::new(1_000_000);
+    let mut request = produce_request("video/VP8", vec![encoding(3000)]);
+
+    request.producer_id = "other".to_owned();
+    request.rtp_parameters.codecs[0]
+        .rtcp_feedback
+        .as_mut()
+        .unwrap()
+        .push(RtcpFeedback {
+            type_: "transport-cc".to_owned(),
+            parameter: None,
+        });
+    simulcast
+        .tester
+        .request("plain", Body::TransportProduce(Box::new(request)))
+        .unwrap();
+    simulcast.consume("consumer", CONSUMER_SSRC);
+
+    let tester = &mut simulcast.tester;
+    let own_ssrc = tester.router.transports[tester.transport("plain")]
+        .media
+        .rtcp_ssrc;
+    let validate = |tester: &mut Tester, rtt_ms: i64, packet: &dyn Fn(u32) -> rtcp::Packet| {
+        // Previous measurements are forgotten.
+        tester.advance(3000);
+
+        let sent_at_us = tester.now_us - rtt_ms * 1000;
+        let ntp = Ntp::from_time_us(sent_at_us + tester.shared.clock.ntp_offset_us());
+
+        tester.receive_rtcp("plain", packet(ntp.to_compact()));
+
+        match &tester.stats("plain")[0] {
+            Stats::TransportStats(stats) => {
+                let rtt = stats.round_trip_time.unwrap() * 1000.0;
+
+                assert!((rtt - rtt_ms as f64).abs() <= 1.0, "{rtt} {rtt_ms}");
+            }
+            stats => panic!("{stats:?}"),
+        }
+    };
+
+    for (ssrc, rtt_ms) in [(CONSUMER_SSRC, 40), (BWE_PROBE_RTP_SSRC, 80)] {
+        validate(tester, rtt_ms, &|last_sender_report| {
+            rtcp::ReceiverReport {
+                ssrc: 1,
+                report_blocks: vec![rtcp::ReportBlock {
+                    ssrc,
+                    fraction_lost: 0,
+                    total_lost: 0,
+                    extended_highest_seq: 0,
+                    jitter: 0,
+                    last_sender_report,
+                    delay_since_last_sender_report: 0,
+                }],
+            }
+            .into()
+        });
+    }
+
+    validate(tester, 120, &|last_receiver_report| {
+        rtcp::Xr {
+            ssrc: 1,
+            reports: vec![rtcp::ExtendedReport::Dlrr(vec![rtcp::DlrrSubBlock {
+                ssrc: own_ssrc,
+                last_receiver_report,
+                delay_since_last_receiver_report: 0,
+            }])],
+        }
+        .into()
+    });
+}

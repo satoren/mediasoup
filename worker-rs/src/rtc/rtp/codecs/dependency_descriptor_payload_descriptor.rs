@@ -462,6 +462,30 @@ mod tests {
         }
     }
 
+    /// The sender uses more layers than the announced ones.
+    #[test]
+    fn too_high_layers() {
+        for (spatial_layers, temporal_layers, sent_frame) in [(2, 3, S0T1), (3, 1, S1T0)] {
+            let mut stream = Stream::new(false, false, (1, 0));
+
+            stream.context = EncodingContext::new(
+                CodecKind::Av1,
+                EncodingContextParams {
+                    spatial_layers,
+                    temporal_layers,
+                    ..Default::default()
+                },
+            );
+            stream.context.set_target_spatial_layer(Some(1));
+            stream
+                .context
+                .set_target_temporal_layer(Some(temporal_layers - 1));
+            assert!(stream.key_frame().is_some());
+            assert!(stream.delta_frame(sent_frame).is_some());
+            assert!(stream.delta_frame(S2T2).is_none());
+        }
+    }
+
     #[test]
     fn reordered_across_a_temporal_upgrade() {
         let mut stream = Stream::new(false, false, (2, 0));

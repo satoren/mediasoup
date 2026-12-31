@@ -92,8 +92,15 @@ impl SvcProducerStreamManager {
             return VideoLayers::NONE;
         };
 
+        // Just having a spatial layer, it is the one being received. Do not require it to have bitrate
+        // since it has none when the first packet arrives, and nothing tells when that changes.
+        let single_layer = (stream.spatial_layers() == 1).then_some(0);
+        let usable_layers = usable_spatial_layers(stream, state.now_us)
+            .filter(|_| single_layer.is_none())
+            .chain(single_layer);
+
         // NOTE: The layers of the stream and the ones of the context come from different RTP parameters.
-        common.best_layers(usable_spatial_layers(stream, state.now_us), |_| {
+        common.best_layers(usable_layers, |_| {
             stream
                 .temporal_layers()
                 .min(self.encoding_context.temporal_layers())
@@ -512,6 +519,9 @@ mod tests {
             tester.call(|manager, state| manager.desired_bitrate(state)),
             700
         );
+        // Neither the preferred one can be used nor the higher ones are needed.
+        set_bitrates(&mut tester, [[1, 2, 4], [0, 20, 40], [100, 200, 400]]);
+        assert_eq!(options(&mut tester), [(0, 0, 1), (0, 1, 3)]);
     }
 
     #[test]

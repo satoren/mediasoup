@@ -1218,8 +1218,12 @@ mod tests {
         assert!(packet.set_extensions(&[]));
         assert_consistent(&packet);
 
-        packet.remove_header_extension();
-        assert!(!packet.has_header_extension());
+        // No matter how many times.
+        for _ in 0..2 {
+            packet.remove_header_extension();
+            assert!(!packet.has_header_extension());
+        }
+
         assert_eq!(packet.payload(), b"hello");
         assert_eq!(packet.len(), FIXED_HEADER_LEN + 5);
         assert_eq!(packet.payload_type(), 100);
@@ -1343,6 +1347,16 @@ mod tests {
         assert_eq!(packet.transport_wide_cc01(), Some(0x0102));
         assert_eq!(packet.payload(), b"hello");
         assert_eq!(packet.len(), len);
+
+        // Same in the Two-Byte form.
+        assert!(packet.set_extensions(&[
+            extension(DependencyDescriptor, 20, &[9; 5]),
+            extension(Mid, 21, b"mid"),
+        ]));
+        assert!(packet.update_dependency_descriptor(&[8; 3]));
+        assert_consistent(&packet);
+        assert_eq!(packet.dependency_descriptor(), Some(&[8; 3][..]));
+        assert_eq!(packet.mid(), Some("mid"));
     }
 
     #[test]
@@ -1372,6 +1386,18 @@ mod tests {
 
         assert!(!packet.set_payload(&[0; MAX_LEN]));
         assert_eq!(packet.padding_len(), 4);
+
+        // Neither the padding nor the RTX header fit.
+        let mut packet = Packet::new();
+
+        assert!(packet.set_payload(&[7; MAX_LEN - FIXED_HEADER_LEN - 1]));
+
+        let data = packet.data().to_vec();
+
+        assert!(!packet.set_padding_len(2));
+        assert!(!packet.rtx_encode(101, 2, 3));
+        assert_eq!(packet.data(), data);
+        assert!(!packet.is_rtx());
     }
 
     #[test]

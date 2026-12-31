@@ -419,6 +419,8 @@ mod tests {
                 &[18365],
             ),
             (&[(331, 1, 0), (332, 2, 0), (330, 3, 0)], &[330]),
+            // Older sequence number than the oldest one but higher timestamp.
+            (&[(11, 100, 0), (12, 300, 0), (10, 200, 0)], &[11, 12]),
             // Too old timestamp in both ends.
             (
                 &[
