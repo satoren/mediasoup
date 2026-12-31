@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 /// ICE state.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum IceState {
     /// New.
@@ -21,6 +22,7 @@ pub enum IceState {
 
 /// ICE role.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum IceRole {
     /// Controlled.
@@ -31,6 +33,7 @@ pub enum IceRole {
 
 /// ICE candidate type.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum IceCandidateType {
     /// Host.
@@ -39,6 +42,7 @@ pub enum IceCandidateType {
 
 /// ICE candidate TCP type.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum IceCandidateTcpType {
     /// Passive.
@@ -47,6 +51,7 @@ pub enum IceCandidateTcpType {
 
 /// ICE candidate.
 #[derive(Debug, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct IceCandidate {
     /// Foundation.
@@ -68,6 +73,7 @@ pub struct IceCandidate {
 
 /// ICE parameters.
 #[derive(Debug, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct IceParameters {
     /// Username fragment.

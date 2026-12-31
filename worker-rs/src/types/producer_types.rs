@@ -76,6 +76,7 @@ impl ProducerOptions {
 
 /// Producer type.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ProducerType {
     /// A single RTP stream is received with no spatial/temporal layers.
@@ -88,6 +89,7 @@ pub enum ProducerType {
 
 /// Score of the RTP stream in the producer representing its transmission quality.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProducerScore {
     /// Index of the RTP stream in the `encodings` of the producer's RTP parameters.
@@ -104,6 +106,7 @@ pub struct ProducerScore {
 #[derive(
     Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize_repr, Serialize_repr,
 )]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "0 | 90 | 180 | 270"))]
 #[repr(u16)]
 pub enum Rotation {
     /// 0.
@@ -119,6 +122,7 @@ pub enum Rotation {
 /// As documented in
 /// [WebRTC Video Processing and Codec Requirements](https://tools.ietf.org/html/rfc7742#section-4).
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProducerVideoOrientation {
     /// Whether the source is a video camera.
     pub camera: bool,
@@ -129,6 +133,7 @@ pub struct ProducerVideoOrientation {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct ProducerDump {
@@ -144,6 +149,7 @@ pub struct ProducerDump {
 
 /// Valid types for "trace" event.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ProducerTraceEventType {
     /// RTP packet.
@@ -162,6 +168,7 @@ pub enum ProducerTraceEventType {
 
 /// "trace" event direction.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ProducerTraceEventDirection {
     /// In.
@@ -172,6 +179,7 @@ pub enum ProducerTraceEventDirection {
 
 /// RTP packet info in "trace" event.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProducerRtpTraceInfo {
     /// RTP packet.
@@ -182,6 +190,7 @@ pub struct ProducerRtpTraceInfo {
 
 /// RTP video keyframe packet info in "trace" event.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProducerKeyFrameTraceInfo {
     /// RTP packet.
@@ -192,6 +201,7 @@ pub struct ProducerKeyFrameTraceInfo {
 
 /// RTCP PLI info in "trace" event.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProducerPliTraceInfo {
     /// SSRC.
     pub ssrc: u32,
@@ -199,6 +209,7 @@ pub struct ProducerPliTraceInfo {
 
 /// RTCP FIR info in "trace" event.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProducerFirTraceInfo {
     /// SSRC.
     pub ssrc: u32,
@@ -206,6 +217,7 @@ pub struct ProducerFirTraceInfo {
 
 /// RTCP Sender Report info in "trace" event.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProducerSrTraceInfo {
     /// SSRC.
@@ -224,6 +236,7 @@ pub struct ProducerSrTraceInfo {
 
 /// "trace" event data.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ProducerTraceEventData {
     /// RTP packet.

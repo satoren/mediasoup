@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// DTLS state.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum DtlsState {
     /// New.
@@ -20,6 +21,7 @@ pub enum DtlsState {
 
 /// DTLS role.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum DtlsRole {
     /// Auto.
@@ -33,6 +35,7 @@ pub enum DtlsRole {
 /// The hash function algorithm (as defined in the "Hash function Textual Names" registry
 /// initially specified in RFC 4572 Section 8).
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum DtlsFingerprintAlgorithm {
     /// sha-1.
     #[serde(rename = "sha-1")]
@@ -54,6 +57,7 @@ pub enum DtlsFingerprintAlgorithm {
 /// The hash function algorithm and its corresponding certificate fingerprint value (in lowercase
 /// hex string as expressed utilizing the syntax of "fingerprint" in RFC 4572 Section 5).
 #[derive(Debug, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DtlsFingerprint {
     /// Algorithm.
     pub algorithm: DtlsFingerprintAlgorithm,
@@ -63,6 +67,7 @@ pub struct DtlsFingerprint {
 
 /// DTLS parameters.
 #[derive(Debug, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 pub struct DtlsParameters {
     /// Role.
     #[serde(skip_serializing_if = "Option::is_none")]

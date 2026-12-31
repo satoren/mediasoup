@@ -225,13 +225,13 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		logger.debug('dump()');
 
 		// Send the request and wait for the response.
-		return this.#channel.request('worker.dump');
+		return this.#channel.request('worker.dump', '');
 	}
 
 	async getResourceUsage(): Promise<WorkerResourceUsage> {
 		logger.debug('getResourceUsage()');
 
-		return this.#channel.request('worker.getResourceUsage');
+		return this.#channel.request('worker.getResourceUsage', '');
 	}
 
 	async updateSettings({

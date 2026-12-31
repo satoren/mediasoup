@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// SRTP crypto suite.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum SrtpCryptoSuite {
     /// AEAD_AES_256_GCM.
     #[serde(rename = "AEAD_AES_256_GCM")]
@@ -21,6 +22,7 @@ pub enum SrtpCryptoSuite {
 
 /// SRTP parameters.
 #[derive(Debug, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SrtpParameters {
     /// Encryption and authentication transforms to be used.

@@ -225,6 +225,7 @@ pub struct WorkerUpdateableSettings {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WorkerDumpChannelMessageHandlers {
@@ -233,6 +234,7 @@ pub struct WorkerDumpChannelMessageHandlers {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WorkerDump {

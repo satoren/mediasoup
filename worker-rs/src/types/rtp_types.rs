@@ -14,6 +14,7 @@ use thiserror::Error;
 
 /// Media kind.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum MediaKind {
     /// Audio.
@@ -24,6 +25,7 @@ pub enum MediaKind {
 
 /// URI of a supported RTP header extension.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum RtpHeaderExtensionUri {
     /// urn:ietf:params:rtp-hdrext:sdes:mid
     #[serde(rename = "urn:ietf:params:rtp-hdrext:sdes:mid")]
@@ -264,6 +266,7 @@ pub enum RtcpFeedbackFromTypeParameterError {
 
 /// Known audio or video MIME type.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum MimeType {
     /// Audio.
@@ -298,6 +301,7 @@ impl MimeType {
 
 /// Known audio MIME types.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum MimeTypeAudio {
     /// Opus.
     #[serde(rename = "audio/opus")]
@@ -395,6 +399,7 @@ impl MimeTypeAudio {
 
 /// Known video MIME types.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum MimeTypeVideo {
     /// VP8.
     #[serde(rename = "video/VP8")]
@@ -484,6 +489,7 @@ pub enum ParseMimeTypeError {
 /// Codec specific parameters. Some parameters (such as `packetization-mode` and `profile-level-id`
 /// in H264 or `profile-id` in VP9) are critical for codec matching.
 #[derive(Debug, Default, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RtpCodecParametersParameters(
     BTreeMap<Cow<'static, str>, RtpCodecParametersParametersValue>,
 );
@@ -565,6 +571,7 @@ where
 
 /// Single value used in RTP codec parameters.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum RtpCodecParametersParametersValue {
     /// String value.
@@ -773,6 +780,7 @@ impl RtpCodecParameters {
 
 /// RTX stream information.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RtpEncodingParametersRtx {
     /// The RTX SSRC.
     pub ssrc: u32,
@@ -781,6 +789,7 @@ pub struct RtpEncodingParametersRtx {
 /// Provides information relating to an encoding, which represents a media RTP stream and its
 /// associated RTX stream (if any).
 #[derive(Debug, Default, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct RtpEncodingParameters {
     /// The media SSRC.
@@ -889,6 +898,7 @@ pub fn parse_scalability_mode(scalability_mode: Option<&str>) -> ScalabilityMode
 /// mediasoup does not currently support encrypted RTP header extensions and no parameters are
 /// currently considered.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 pub struct RtpHeaderExtensionParameters {
     /// The URI of the RTP header extension, as defined in RFC 5285.
     pub uri: RtpHeaderExtensionUri,
@@ -899,6 +909,7 @@ pub struct RtpHeaderExtensionParameters {
     pub encrypt: Option<bool>,
     /// Configuration parameters for the header extension.
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub parameters: RtpCodecParametersParameters,
 }
 
@@ -909,6 +920,7 @@ pub struct RtpHeaderExtensionParameters {
 ///
 /// mediasoup assumes `reduced_size` to always be true.
 #[derive(Debug, Default, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct RtcpParameters {
     /// The Canonical Name (CNAME) used by RTCP (e.g. in SDES messages).
@@ -972,6 +984,7 @@ pub struct RtpParameters {
 /// Ids of the RTP header extensions read from RTP packets. An extension that is not mapped has no
 /// id.
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct RtpExtensionMapping {
     /// MID.
@@ -1010,6 +1023,7 @@ pub struct RtpExtensionMapping {
 }
 
 #[derive(Debug, Default, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMappingCodec {
@@ -1018,6 +1032,7 @@ pub struct RtpCodecsEncodingsMappingCodec {
 }
 
 #[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMappingEncoding {
@@ -1029,6 +1044,7 @@ pub struct RtpCodecsEncodingsMappingEncoding {
 }
 
 #[derive(Debug, Default, Clone, Ord, PartialOrd, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecsEncodingsMapping {
@@ -1039,6 +1055,7 @@ pub struct RtpCodecsEncodingsMapping {
 /// RTP parameters as the worker has them, which unlike [`RtpParameters`] keep the RTCP feedback that
 /// is not known.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpParametersDump {
@@ -1053,6 +1070,7 @@ pub struct RtpParametersDump {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpCodecParametersDump {
@@ -1067,6 +1085,7 @@ pub struct RtpCodecParametersDump {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[doc(hidden)]
 pub struct RtcpFeedbackDump {
     pub r#type: String,
@@ -1075,6 +1094,7 @@ pub struct RtcpFeedbackDump {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[doc(hidden)]
 pub struct RtpHeaderExtensionParametersDump {
     pub uri: RtpHeaderExtensionUri,
@@ -1343,6 +1363,7 @@ pub struct RouterRtpCapabilities {
 
 /// RTP packet dump.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct RtpPacketDump {
     /// Payload type.
@@ -1383,6 +1404,7 @@ pub struct RtpPacketDump {
 
 /// RTP stream dump.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RtpStreamDump {
     /// Params.
@@ -1393,6 +1415,7 @@ pub struct RtpStreamDump {
 
 /// RTP stream params.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct RtpStreamParams {
     /// Encoding index.

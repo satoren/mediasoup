@@ -78,6 +78,7 @@ impl WebRtcServerOptions {
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WebRtcServerDumpIpPort {
@@ -86,6 +87,7 @@ pub struct WebRtcServerDumpIpPort {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WebRtcServerDumpIceUsernameFragment {
@@ -95,6 +97,7 @@ pub struct WebRtcServerDumpIceUsernameFragment {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WebRtcServerDump {

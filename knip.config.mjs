@@ -4,6 +4,8 @@ const config = {
 	project: ['node/src/**/*.ts'],
 	// NOTE: The ones of the e2e folder are in its own package.json.
 	ignoreDependencies: ['open-cli', 'supports-color', 'esbuild', 'playwright'],
+	// NOTE: It is generated with all the types of the protocol.
+	ignoreIssues: { 'node/src/workerProtocol.ts': ['types', 'nsTypes'] },
 	tags: ['-knipignore'],
 	typescript: {
 		config: ['tsconfig.json'],

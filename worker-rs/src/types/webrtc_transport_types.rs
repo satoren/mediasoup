@@ -223,6 +223,7 @@ pub struct WebRtcTransportRemoteParameters {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct WebRtcTransportDump {

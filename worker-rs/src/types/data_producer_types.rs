@@ -75,6 +75,7 @@ impl DataProducerOptions {
 
 /// DataProducer type.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum DataProducerType {
     /// The endpoint sends messages using the SCTP protocol.
@@ -84,6 +85,7 @@ pub enum DataProducerType {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct DataProducerDump {

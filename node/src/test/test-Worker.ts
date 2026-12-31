@@ -335,7 +335,7 @@ test('Worker emits "died" if the worker thread terminated unexpectedly', async (
 	// Make the thread terminate without the Worker knowing it.
 	const channel = (worker1 as WorkerImpl).channelForTesting;
 
-	channel.notify('worker.close');
+	channel.notify('worker.close', '');
 
 	const pendingRequest = worker1.dump();
 

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// SCTP state.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum SctpState {
     /// New.
@@ -21,6 +22,7 @@ pub enum SctpState {
 /// SCTP Zero Checksum (RFC 9653) alternate error detection method announced to the remote SCTP
 /// endpoint. The CRC32c checksum is only skipped if the remote endpoint announces the same method.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum SctpZeroChecksum {
     /// SCTP over DTLS, as defined in RFC 9653.
@@ -34,6 +36,7 @@ pub enum SctpZeroChecksum {
 
 /// SCTP parameters.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SctpParameters {
     /// SCTP source port of the transport.
@@ -56,6 +59,7 @@ pub struct SctpParameters {
 
 /// SCTP negotiated capabilities.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SctpNegotiatedCapabilities {
     /// Negotiated maximum number of outbound streams.
@@ -68,6 +72,7 @@ pub struct SctpNegotiatedCapabilities {
 /// then `max_packet_life_time` and `max_retransmits` must be unset. If `ordered` is false, only
 /// one of `max_packet_life_time` or `max_retransmits` can be set.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct SctpStreamParameters {
     /// SCTP stream id.

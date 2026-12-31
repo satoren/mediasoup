@@ -6,7 +6,9 @@ import { WorkerClosedError, NotFoundError } from './errors';
 import type { NativeWorker } from './nativeWorker';
 import type {
 	ChannelNotification,
+	ChannelNotificationArgs,
 	ChannelNotificationEvent,
+	ChannelRequestArgs,
 	ChannelRequestMethod,
 	ChannelResponses,
 } from './channelTypes';
@@ -144,11 +146,10 @@ export class Channel extends EnhancedEventEmitter {
 	 * Sends a notification with the given data, which must be serializable to
 	 * JSON, and binary payload.
 	 */
-	notify(
-		event: ChannelNotificationEvent,
-		handlerId = '',
-		data?: object,
-		payload?: Uint8Array
+	notify<E extends ChannelNotificationEvent>(
+		event: E,
+		handlerId: string,
+		...[data, payload]: ChannelNotificationArgs<E>
 	): void {
 		logger.debug(`notify() [event:${event}]`);
 
@@ -169,9 +170,8 @@ export class Channel extends EnhancedEventEmitter {
 	 */
 	async request<M extends ChannelRequestMethod>(
 		method: M,
-		handlerId = '',
-		data?: object,
-		payload?: Uint8Array
+		handlerId: string,
+		...[data, payload]: ChannelRequestArgs<M>
 	): Promise<ChannelResponses[M]> {
 		logger.debug(`request() [method:${method}]`);
 

@@ -65,6 +65,7 @@ pub struct TransportListenInfo {
 
 /// Transport protocol.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum TransportProtocol {
     /// UDP.
@@ -96,6 +97,7 @@ pub struct TransportSocketFlags {
 /// remote media address is detected by ICE means), or in `PlainTransport` (when using `comedia`
 /// mode).
 #[derive(Debug, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum TransportTuple {
     /// Transport tuple with remote endpoint info.
@@ -164,6 +166,7 @@ impl TransportTuple {
 
 /// Entry of a table of a dump.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[doc(hidden)]
 pub struct DumpEntry<K, V> {
     pub key: K,
@@ -172,6 +175,7 @@ pub struct DumpEntry<K, V> {
 
 /// Entry of a table of a dump with several values for each key.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[doc(hidden)]
 pub struct DumpEntries<K, V> {
     pub key: K,
@@ -179,6 +183,7 @@ pub struct DumpEntries<K, V> {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RtpListenerDump {
@@ -188,6 +193,7 @@ pub struct RtpListenerDump {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct SctpListenerDump {
@@ -196,6 +202,7 @@ pub struct SctpListenerDump {
 
 /// Valid types for "trace" event.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum TransportTraceEventType {
     /// RTP probation packet.
@@ -206,6 +213,7 @@ pub enum TransportTraceEventType {
 
 /// "trace" event direction.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum TransportTraceEventDirection {
     /// In.
@@ -216,6 +224,7 @@ pub enum TransportTraceEventDirection {
 
 /// BWE info in "trace" event.
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TransportBweTraceInfo {
     /// Desired bitrate (bps).
@@ -230,6 +239,7 @@ pub struct TransportBweTraceInfo {
 
 /// "trace" event data.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum TransportTraceEventData {
     /// RTP probation packet.
@@ -254,6 +264,7 @@ pub enum TransportTraceEventData {
 
 /// What the dumps of all the transports have.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct TransportBaseDump {

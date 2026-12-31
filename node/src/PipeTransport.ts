@@ -129,15 +129,18 @@ export class PipeTransportImpl<PipeTransportAppData extends AppData = AppData>
 	}): Promise<void> {
 		logger.debug('connect()');
 
+		if (!ip) {
+			throw new TypeError('missing ip');
+		} else if (typeof port !== 'number') {
+			throw new TypeError('missing port');
+		}
+
 		const { tuple } = await this.channel.request(
 			'pipeTransport.connect',
 			this.internal.transportId,
 			{
-				ip: ip || undefined,
-				port:
-					typeof port === 'number'
-						? protocolConversions.toUint16(port)
-						: undefined,
+				ip,
+				port: protocolConversions.toUint16(port),
 				srtpParameters: srtpParameters
 					? protocolConversions.srtpParametersToJson(srtpParameters)
 					: undefined,

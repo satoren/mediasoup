@@ -22,8 +22,7 @@ import type {
 	TransportListenInfo,
 	TransportTraceEventType,
 } from './TransportTypes';
-
-type JsonObject = Record<string, unknown>;
+import type * as protocol from './workerProtocol';
 
 // Greatest number that is a valid uint64.
 const MAX_UINT64 = 2 ** 64 - 2048;
@@ -125,7 +124,7 @@ function checkEnum<T>(values: Set<T>, value: T, name: string): T {
 
 export function dtlsParametersToJson(
 	dtlsParameters: DtlsParameters
-): JsonObject {
+): protocol.DtlsParameters {
 	return {
 		role:
 			dtlsParameters.role !== undefined
@@ -144,8 +143,8 @@ export function dtlsParametersToJson(
 
 function rtpParametersEntriesToJson(
 	parameters: Record<string, unknown>
-): JsonObject {
-	const entries: [string, unknown][] = [];
+): protocol.KeyValueParameters {
+	const entries: [string, protocol.RtpCodecParametersParametersValue][] = [];
 
 	for (const key of Object.keys(parameters)) {
 		const value = parameters[key];
@@ -167,7 +166,7 @@ function rtpParametersEntriesToJson(
 
 export function rtpEncodingParametersToJson(
 	rtpEncodingParameters: RtpEncodingParameters[] = []
-): JsonObject[] {
+): protocol.RtpEncodingParameters[] {
 	return rtpEncodingParameters.map(encoding => ({
 		ssrc: encoding.ssrc ? toUint32(encoding.ssrc) : undefined,
 		rid: encoding.rid,
@@ -184,7 +183,9 @@ export function rtpEncodingParametersToJson(
 	}));
 }
 
-export function rtpParametersToJson(rtpParameters: RtpParameters): JsonObject {
+export function rtpParametersToJson(
+	rtpParameters: RtpParameters
+): protocol.RtpParameters {
 	const { cname, reducedSize } = rtpParameters.rtcp ?? { reducedSize: true };
 
 	return {
@@ -220,7 +221,7 @@ export function rtpParametersToJson(rtpParameters: RtpParameters): JsonObject {
 
 export function rtpMappingToJson(
 	rtpMapping: RtpCodecsEncodingsMapping
-): JsonObject {
+): protocol.RtpCodecsEncodingsMapping {
 	return {
 		codecs: codecsMappingToJson(rtpMapping.codecs),
 		encodings: rtpMapping.encodings.map(encoding => ({
@@ -233,7 +234,7 @@ export function rtpMappingToJson(
 
 export function codecsMappingToJson(
 	codecsMapping: RtpCodecsEncodingsMapping['codecs']
-): JsonObject[] {
+): protocol.RtpCodecsEncodingsMappingCodec[] {
 	return codecsMapping.map(({ payloadType, mappedPayloadType }) => ({
 		payloadType: toUint8(payloadType),
 		mappedPayloadType: toUint8(mappedPayloadType),
@@ -248,7 +249,7 @@ export function checkSrtpCryptoSuite(
 
 export function srtpParametersToJson(
 	srtpParameters: SrtpParameters
-): JsonObject {
+): protocol.SrtpParameters {
 	return {
 		cryptoSuite: checkSrtpCryptoSuite(srtpParameters.cryptoSuite),
 		keyBase64: srtpParameters.keyBase64,
@@ -263,7 +264,7 @@ export function checkSctpZeroChecksum(
 
 export function sctpStreamParametersToJson(
 	parameters: SctpStreamParameters
-): JsonObject {
+): protocol.SctpStreamParametersRequest {
 	return {
 		streamId: toUint16(parameters.streamId),
 		ordered:
@@ -279,7 +280,9 @@ export function sctpStreamParametersToJson(
 	};
 }
 
-export function listenInfoToJson(listenInfo: TransportListenInfo): JsonObject {
+export function listenInfoToJson(
+	listenInfo: TransportListenInfo
+): protocol.ListenInfo {
 	const {
 		portRange = { min: 0, max: 0 },
 		flags = {},
@@ -308,7 +311,9 @@ export function listenInfoToJson(listenInfo: TransportListenInfo): JsonObject {
 	};
 }
 
-export function consumerLayersToJson(layers: ConsumerLayers): JsonObject {
+export function consumerLayersToJson(
+	layers: ConsumerLayers
+): protocol.ConsumerLayers {
 	return {
 		spatialLayer: toUint8(layers.spatialLayer),
 		temporalLayer:

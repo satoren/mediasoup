@@ -1,0 +1,2 @@
+# It is generated, see `worker-rs/src/protocol/typescript.rs`.
+node/src/workerProtocol.ts
