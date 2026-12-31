@@ -94,6 +94,9 @@ jobs:
           - os: macos-15
             cc: clang
             cxx: clang++
+          - os: windows-2025
+            cc: cl
+            cxx: cl
 
     runs-on: ${{ matrix.build.os }}
 
