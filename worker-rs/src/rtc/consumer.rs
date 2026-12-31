@@ -15,6 +15,7 @@ use crate::rtc::producer_stream_manager::{
 };
 use crate::rtc::rtcp;
 use crate::rtc::rtp::codecs::{CodecKind, EncodingContext, EncodingContextParams};
+use crate::rtc::rtp::consumer_mapping::ConsumerMapping;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::packet_pool::PacketPool;
 use crate::rtc::rtp::parameters::{
@@ -98,7 +99,9 @@ pub(crate) struct Consumer {
     rtp_parameters: RtpParameters,
     consumable_encodings: Vec<RtpEncodingParameters>,
     extension_mapping: ExtensionMapping,
-    /// Payload types of the media codecs and of audio RED.
+    /// `None` if the packets sent have the payload types and header extension ids of the Router.
+    mapping: Option<Rc<ConsumerMapping>>,
+    /// Payload types that the media codecs and audio RED have in the Router.
     supported_payload_types: Vec<u8>,
     /// Just one unless it is a pipe.
     streams: Vec<SendStream>,
@@ -112,6 +115,15 @@ pub(crate) struct Consumer {
     last_rtcp_sent_at_us: i64,
     trace_events: Vec<TraceEventType>,
     events: VecDeque<ConsumerEvent>,
+}
+
+/// Payload types of the media codecs and of audio RED.
+fn sent_payload_types(parameters: &RtpParameters) -> impl Iterator<Item = u8> + '_ {
+    parameters
+        .codecs
+        .iter()
+        .filter(|codec| codec.mime_type.is_media_codec() || codec.mime_type.is_audio_red())
+        .map(|codec| codec.payload_type)
 }
 
 impl Consumer {
@@ -209,12 +221,25 @@ impl Consumer {
             &extension_mapping,
             &data,
         )?;
-        let supported_payload_types = rtp_parameters
-            .codecs
-            .iter()
-            .filter(|codec| codec.mime_type.is_media_codec() || codec.mime_type.is_audio_red())
-            .map(|codec| codec.payload_type)
+        let payload_types = data
+            .codecs_mapping()?
+            .into_iter()
+            .flatten()
+            .map(|codec| {
+                let codec = codec?;
+
+                Ok((codec.payload_type()?, codec.mapped_payload_type()?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let supported_payload_types = sent_payload_types(&rtp_parameters)
+            .map(|sent| {
+                payload_types
+                    .iter()
+                    .find(|(_, mapped)| *mapped == sent)
+                    .map_or(sent, |(payload_type, _)| *payload_type)
+            })
             .collect();
+        let mapping = ConsumerMapping::new(&rtp_parameters, &payload_types).map(Rc::new);
         let mut consumer = Self {
             transport,
             producer: producer_key,
@@ -227,6 +252,7 @@ impl Consumer {
             rtp_parameters,
             consumable_encodings,
             extension_mapping,
+            mapping,
             supported_payload_types,
             streams: Vec::new(),
             manager,
@@ -277,7 +303,7 @@ impl Consumer {
             params.temporal_layers = encoding.scalability_mode.temporal_layers;
 
             let mid = Some(self.rtp_parameters.mid.as_str()).filter(|mid| !mid.is_empty());
-            let mut stream = RtpStreamSend::new(params, mid);
+            let mut stream = RtpStreamSend::new(params, mid, self.mapping.clone());
 
             if self.paused || self.producer_paused {
                 stream.pause();
@@ -331,6 +357,11 @@ impl Consumer {
 
     pub(crate) fn bwe_support(&self) -> BweSupport {
         bwe_support(&self.rtp_parameters, &self.extension_mapping)
+    }
+
+    /// Ids of the header extensions, if they are not the ones of the Router.
+    pub(crate) fn replaced_extension_mapping(&self) -> Option<ExtensionMapping> {
+        self.mapping.as_ref()?.extensions()
     }
 
     /// Calls the manager and handles what it asks for.
@@ -391,7 +422,7 @@ impl Consumer {
                 .iter()
                 .map(RtpEncodingParameters::dump)
                 .collect(),
-            supported_codec_payload_types: self.supported_payload_types.clone(),
+            supported_codec_payload_types: sent_payload_types(&self.rtp_parameters).collect(),
             trace_event_types: self.trace_events.iter().copied().map(Into::into).collect(),
             paused: self.paused,
             producer_paused: self.producer_paused,
@@ -885,6 +916,10 @@ impl Consumer {
         packet.set_sequence_number(seq);
         packet.set_timestamp(original.timestamp().wrapping_sub(forward.ts_offset));
         packet.set_marker(forward.marker);
+
+        if let Some(mapping) = &self.mapping {
+            mapping.apply(&mut packet);
+        }
 
         if !self.rtp_parameters.mid.is_empty() {
             packet.update_mid(&self.rtp_parameters.mid);

@@ -609,11 +609,170 @@ pub(crate) fn can_consume(
         .unwrap_or_default())
 }
 
+/// Codec of a Producer that the remote side of a Consumer supports.
+struct ConsumerCodecMatch<'a> {
+    codec: &'a RtpCodecParameters,
+    cap_codec: &'a RtpCodecCapability,
+    /// The one that the Consumer must use.
+    mapped_payload_type: u8,
+}
+
+fn get_apt(parameters: &RtpCodecParametersParameters) -> Option<u8> {
+    match parameters.get("apt") {
+        Some(RtpCodecParametersParametersValue::Number(apt)) => u8::try_from(*apt).ok(),
+        _ => None,
+    }
+}
+
+/// Match the codecs of a Producer with the ones in the given RTP capabilities, whose payload types
+/// are the ones that the Consumer must use.
+///
+/// The payload types of the Router are kept if the ones in the capabilities cannot be used together.
+fn match_consumer_codecs<'a>(
+    consumable_rtp_parameters: &'a RtpParameters,
+    remote_rtp_capabilities: &'a RtpCapabilities,
+) -> Vec<ConsumerCodecMatch<'a>> {
+    let find_cap_codecs = |codec: &'a RtpCodecParameters| {
+        remote_rtp_capabilities
+            .codecs
+            .iter()
+            .filter(move |cap_codec| match_codecs((*cap_codec).into(), codec.into(), true).is_ok())
+    };
+    let new_match = |codec, cap_codec: &'a RtpCodecCapability| ConsumerCodecMatch {
+        codec,
+        cap_codec,
+        mapped_payload_type: cap_codec.preferred_payload_type(),
+    };
+    let (rtx_codecs, media_codecs): (Vec<_>, Vec<_>) = consumable_rtp_parameters
+        .codecs
+        .iter()
+        .partition(|codec| codec.is_rtx());
+    let mut matches = media_codecs
+        .into_iter()
+        .filter_map(|codec| {
+            // More than one may match (H264 levels are not compared), so prefer the one that is told as
+            // it is in the Router.
+            let cap_codec = find_cap_codecs(codec)
+                .find(|cap_codec| cap_codec.preferred_payload_type() == codec.payload_type())
+                .or_else(|| find_cap_codecs(codec).next())?;
+
+            Some(new_match(codec, cap_codec))
+        })
+        .collect::<Vec<_>>();
+
+    for codec in rtx_codecs {
+        let apt = get_apt(codec.parameters());
+        let Some(cap_apt) = matches
+            .iter()
+            .find(|media| Some(media.codec.payload_type()) == apt)
+            .map(|media| media.cap_codec.preferred_payload_type())
+        else {
+            continue;
+        };
+        let cap_codec = find_cap_codecs(codec)
+            .find(|cap_codec| get_apt(cap_codec.parameters()) == Some(cap_apt))
+            // The remote side did not tell what it is associated to.
+            .or_else(|| {
+                find_cap_codecs(codec).find(|cap_codec| cap_codec.parameters().get("apt").is_none())
+            });
+
+        matches.extend(cap_codec.map(|cap_codec| new_match(codec, cap_codec)));
+    }
+
+    let mut payload_types = matches
+        .iter()
+        .map(|codec_match| codec_match.mapped_payload_type)
+        .collect::<Vec<_>>();
+
+    payload_types.sort_unstable();
+    payload_types.dedup();
+
+    if payload_types.len() != matches.len() || payload_types.iter().any(|pt| *pt > 127) {
+        for codec_match in &mut matches {
+            codec_match.mapped_payload_type = codec_match.codec.payload_type();
+        }
+    }
+
+    matches
+}
+
+/// Get the payload type that each codec of a Producer has in the Router along with the one that it
+/// has in a Consumer with the given RTP capabilities.
+pub(crate) fn get_consumer_rtp_codecs_mapping(
+    consumable_rtp_parameters: &RtpParameters,
+    remote_rtp_capabilities: &RtpCapabilities,
+) -> Vec<RtpCodecsEncodingsMappingCodec> {
+    match_consumer_codecs(consumable_rtp_parameters, remote_rtp_capabilities)
+        .into_iter()
+        .map(|codec_match| RtpCodecsEncodingsMappingCodec {
+            payload_type: codec_match.codec.payload_type(),
+            mapped_payload_type: codec_match.mapped_payload_type,
+        })
+        .collect()
+}
+
+/// Get the header extensions of a Producer that the remote side supports, with the ids that it gives
+/// to them.
+fn get_consumer_header_extensions(
+    consumable_rtp_parameters: &RtpParameters,
+    remote_rtp_capabilities: &RtpCapabilities,
+) -> Vec<RtpHeaderExtensionParameters> {
+    /// The worker replaces ids in place, so they must fit in one-byte headers.
+    const MAX_ID: u8 = 14;
+
+    let kind = match consumable_rtp_parameters.codecs.first() {
+        Some(RtpCodecParameters::Audio { .. }) => MediaKind::Audio,
+        Some(RtpCodecParameters::Video { .. }) => MediaKind::Video,
+        None => return Vec::new(),
+    };
+    let mut matches = consumable_rtp_parameters
+        .header_extensions
+        .iter()
+        .filter_map(|ext| {
+            let mut cap_exts = remote_rtp_capabilities
+                .header_extensions
+                .iter()
+                .filter(|cap_ext| cap_ext.uri == ext.uri);
+
+            let id = if cap_exts
+                .clone()
+                .any(|cap_ext| cap_ext.preferred_id == ext.id)
+            {
+                ext.id
+            } else {
+                cap_exts
+                    .find(|cap_ext| {
+                        cap_ext.kind == kind && (1..=MAX_ID).contains(&cap_ext.preferred_id)
+                    })?
+                    .preferred_id
+            };
+
+            Some((ext, id))
+        })
+        .collect::<Vec<_>>();
+    let mut ids = matches.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+
+    ids.sort_unstable();
+    ids.dedup();
+
+    if ids.len() != matches.len() {
+        matches.retain(|(ext, id)| ext.id == *id);
+    }
+
+    matches
+        .into_iter()
+        .map(|(ext, id)| RtpHeaderExtensionParameters { id, ..ext.clone() })
+        .collect()
+}
+
 /// Generate RTP parameters for a specific Consumer.
 ///
 /// It reduces encodings to just one unless `pipe` is set, takes into account given RTP capabilities
 /// to reduce codecs, codecs' RTCP feedback and header extensions, and also enables or disables MID,
 /// RTX and BWE.
+///
+/// Payload types and ids of header extensions are the ones in the given RTP capabilities, see
+/// [`get_consumer_rtp_codecs_mapping()`].
 #[allow(clippy::suspicious_operation_groupings)]
 pub(crate) fn get_consumer_rtp_parameters(
     consumable_rtp_parameters: &RtpParameters,
@@ -636,25 +795,65 @@ pub(crate) fn get_consumer_rtp_parameters(
 
     let mut rtx_supported = false;
 
-    for mut codec in consumable_rtp_parameters.codecs.clone() {
-        if !enable_rtx && codec.is_rtx() {
+    let matches = match_consumer_codecs(consumable_rtp_parameters, remote_rtp_capabilities);
+    let get_mapped_payload_type = |payload_type: u8| {
+        matches
+            .iter()
+            .find(|codec_match| codec_match.codec.payload_type() == payload_type)
+            .map(|codec_match| codec_match.mapped_payload_type)
+    };
+
+    for consumable_codec in &consumable_rtp_parameters.codecs {
+        if !enable_rtx && consumable_codec.is_rtx() {
             continue;
         }
 
-        if let Some(matched_cap_codec) = remote_rtp_capabilities
-            .codecs
+        let Some(codec_match) = matches
             .iter()
-            .find(|cap_codec| match_codecs((*cap_codec).into(), (&codec).into(), true).is_ok())
-        {
-            *codec.rtcp_feedback_mut() = matched_cap_codec
-                .rtcp_feedback()
-                .iter()
-                .filter(|&&fb| enable_rtx || fb != RtcpFeedback::Nack)
-                .copied()
-                .collect();
+            .find(|codec_match| std::ptr::eq(codec_match.codec, consumable_codec))
+        else {
+            continue;
+        };
+        let mut codec = consumable_codec.clone();
 
-            consumer_params.codecs.push(codec);
+        {
+            let (RtpCodecParameters::Audio { payload_type, .. }
+            | RtpCodecParameters::Video { payload_type, .. }) = &mut codec;
+
+            *payload_type = codec_match.mapped_payload_type;
         }
+
+        *codec.rtcp_feedback_mut() = codec_match
+            .cap_codec
+            .rtcp_feedback()
+            .iter()
+            .filter(|&&fb| enable_rtx || fb != RtcpFeedback::Nack)
+            .copied()
+            .collect();
+
+        if codec.is_rtx() {
+            if let Some(apt) = get_apt(codec.parameters()).and_then(get_mapped_payload_type) {
+                codec.parameters_mut().insert("apt", u32::from(apt));
+            }
+        } else if is_red((&codec).into()) {
+            let payload_types =
+                get_red_payload_types(consumable_codec, &consumable_rtp_parameters.codecs)
+                    .and_then(|payload_types| {
+                        payload_types
+                            .into_iter()
+                            .map(get_mapped_payload_type)
+                            .collect::<Option<Vec<_>>>()
+                    });
+
+            // Skip it if any of the codecs it carries is not supported.
+            let Some(payload_types) = payload_types else {
+                continue;
+            };
+
+            *codec.parameters_mut() = replace_red_payload_types(codec.parameters(), &payload_types);
+        }
+
+        consumer_params.codecs.push(codec);
     }
     // Must sanitize the list of matched codecs by removing useless RTX codecs.
     let mut remove_codecs = Vec::new();
@@ -677,13 +876,6 @@ pub(crate) fn get_consumer_rtp_parameters(
             }
         }
     }
-    // Same for RED codecs if any of the codecs they carry is not supported.
-    for (idx, codec) in consumer_params.codecs.iter().enumerate() {
-        if is_red(codec.into()) && get_red_payload_types(codec, &consumer_params.codecs).is_none() {
-            remove_codecs.push(idx);
-        }
-    }
-    remove_codecs.sort_unstable();
     for idx in remove_codecs.into_iter().rev() {
         consumer_params.codecs.remove(idx);
     }
@@ -693,17 +885,8 @@ pub(crate) fn get_consumer_rtp_parameters(
         return Err(ConsumerRtpParametersError::NoCompatibleMediaCodecs);
     }
 
-    consumer_params.header_extensions = consumable_rtp_parameters
-        .header_extensions
-        .iter()
-        .filter(|ext| {
-            remote_rtp_capabilities
-                .header_extensions
-                .iter()
-                .any(|cap_ext| cap_ext.preferred_id == ext.id && cap_ext.uri == ext.uri)
-        })
-        .cloned()
-        .collect();
+    consumer_params.header_extensions =
+        get_consumer_header_extensions(consumable_rtp_parameters, remote_rtp_capabilities);
 
     // A consumer without MID must not announce the MID header extension.
     if !enable_mid {

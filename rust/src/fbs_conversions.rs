@@ -11,9 +11,9 @@ use mediasoup_worker::types::{
     ProducerSrTraceInfo, ProducerTraceEventData, ProducerTraceEventDirection,
     ProducerTraceEventType, ProducerType, ProducerVideoOrientation, Rotation, RtpCodecParameters,
     RtpCodecParametersParameters, RtpCodecParametersParametersValue, RtpCodecsEncodingsMapping,
-    RtpEncodingParameters, RtpHeaderExtensionUri, RtpPacketDump, RtpParameters,
-    SctpNegotiatedCapabilities, SctpState, SctpStreamParameters, SctpZeroChecksum, SrtpCryptoSuite,
-    SrtpParameters, TransportBweTraceInfo, TransportListenInfo, TransportProtocol,
+    RtpCodecsEncodingsMappingCodec, RtpEncodingParameters, RtpHeaderExtensionUri, RtpPacketDump,
+    RtpParameters, SctpNegotiatedCapabilities, SctpState, SctpStreamParameters, SctpZeroChecksum,
+    SrtpCryptoSuite, SrtpParameters, TransportBweTraceInfo, TransportListenInfo, TransportProtocol,
     TransportSocketFlags, TransportTraceEventData, TransportTraceEventDirection,
     TransportTraceEventType, TransportTuple,
 };
@@ -592,6 +592,18 @@ pub(crate) fn producer_type_to_fbs(
         ProducerType::Simulcast => fbs::rtc::rtp::types::RtpParametersType::Simulcast,
         ProducerType::Svc => fbs::rtc::rtp::types::RtpParametersType::Svc,
     }
+}
+
+pub(crate) fn consumer_rtp_codecs_mapping_to_fbs(
+    codecs_mapping: &[RtpCodecsEncodingsMappingCodec],
+) -> Vec<fbs::rtc::ConsumerRtpCodecMapping> {
+    codecs_mapping
+        .iter()
+        .map(|codec| fbs::rtc::ConsumerRtpCodecMapping {
+            payload_type: codec.payload_type,
+            mapped_payload_type: codec.mapped_payload_type,
+        })
+        .collect()
 }
 
 pub(crate) fn producer_rtp_mapping_to_fbs(

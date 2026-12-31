@@ -638,11 +638,160 @@ export function canConsume(
 }
 
 /**
+ * Match the codecs of a Producer with the ones in the given RTP capabilities,
+ * whose payload types are the ones that the Consumer must use.
+ *
+ * The payload types of the Router are kept if the capabilities do not tell them
+ * or they cannot be used together.
+ */
+function matchConsumerCodecs(
+	consumableRtpParameters: RtpParameters,
+	remoteRtpCapabilities: RtpCapabilities
+): {
+	codec: RtpCodecParameters;
+	capCodec: RtpCodecCapability;
+	mappedPayloadType: number;
+}[] {
+	const capCodecs = remoteRtpCapabilities.codecs!;
+	const matches: ReturnType<typeof matchConsumerCodecs> = [];
+
+	for (const codec of consumableRtpParameters.codecs) {
+		if (isRtxCodec(codec)) {
+			continue;
+		}
+
+		const matchedCapCodecs = capCodecs.filter(cap =>
+			matchCodecs(cap, codec, { strict: true })
+		);
+		// More than one may match (H264 levels are not compared), so prefer the one
+		// that is told as it is in the Router.
+		const capCodec =
+			matchedCapCodecs.find(
+				cap => cap.preferredPayloadType === codec.payloadType
+			) ?? matchedCapCodecs[0];
+
+		if (capCodec) {
+			matches.push({
+				codec,
+				capCodec,
+				mappedPayloadType: capCodec.preferredPayloadType ?? codec.payloadType,
+			});
+		}
+	}
+
+	for (const codec of consumableRtpParameters.codecs) {
+		if (!isRtxCodec(codec)) {
+			continue;
+		}
+
+		const mediaMatch = matches.find(
+			match => match.codec.payloadType === codec.parameters!['apt']
+		);
+
+		if (!mediaMatch) {
+			continue;
+		}
+
+		const capRtxCodecs = capCodecs.filter(cap =>
+			matchCodecs(cap, codec, { strict: true })
+		);
+		const capCodec =
+			capRtxCodecs.find(
+				cap =>
+					cap.parameters!['apt'] === mediaMatch.capCodec.preferredPayloadType
+			) ??
+			// The remote side did not tell what it is associated to.
+			capRtxCodecs.find(cap => cap.parameters!['apt'] === undefined);
+
+		if (capCodec) {
+			matches.push({
+				codec,
+				capCodec,
+				mappedPayloadType: capCodec.preferredPayloadType ?? codec.payloadType,
+			});
+		}
+	}
+
+	const payloadTypes = matches.map(
+		({ mappedPayloadType }) => mappedPayloadType
+	);
+
+	if (
+		new Set(payloadTypes).size !== payloadTypes.length ||
+		!payloadTypes.every(pt => Number.isInteger(pt) && pt >= 0 && pt <= 127)
+	) {
+		for (const match of matches) {
+			match.mappedPayloadType = match.codec.payloadType;
+		}
+	}
+
+	return matches;
+}
+
+/**
+ * Get the payload type that each codec of a Producer has in the Router along
+ * with the one that it has in a Consumer with the given RTP capabilities.
+ */
+export function getConsumerRtpCodecsMapping(
+	consumableRtpParameters: RtpParameters,
+	remoteRtpCapabilities: RtpCapabilities
+): RtpCodecsEncodingsMapping['codecs'] {
+	return matchConsumerCodecs(
+		consumableRtpParameters,
+		remoteRtpCapabilities
+	).map(({ codec, mappedPayloadType }) => ({
+		payloadType: codec.payloadType,
+		mappedPayloadType,
+	}));
+}
+
+/**
+ * Get the header extensions of a Producer that the remote side supports, with
+ * the ids that it gives to them.
+ */
+function getConsumerHeaderExtensions(
+	consumableRtpParameters: RtpParameters,
+	remoteRtpCapabilities: RtpCapabilities
+): RtpHeaderExtensionParameters[] {
+	// The worker replaces ids in place, so they must fit in one-byte headers.
+	const MaxId = 14;
+	const kind = consumableRtpParameters.codecs[0]?.mimeType
+		.split('/')[0]!
+		.toLowerCase();
+	const matches = consumableRtpParameters
+		.headerExtensions!.map(ext => {
+			const capExts = remoteRtpCapabilities.headerExtensions!.filter(
+				capExt => capExt.uri === ext.uri
+			);
+			const id = capExts.some(capExt => capExt.preferredId === ext.id)
+				? ext.id
+				: capExts.find(
+						({ kind: capKind, preferredId }) =>
+							capKind === kind &&
+							Number.isInteger(preferredId) &&
+							preferredId >= 1 &&
+							preferredId <= MaxId
+					)?.preferredId;
+
+			return { ext, id };
+		})
+		.filter(({ id }) => id !== undefined);
+	const isUnique = new Set(matches.map(({ id }) => id)).size === matches.length;
+
+	return matches
+		.filter(({ ext, id }) => isUnique || ext.id === id)
+		.map(({ ext, id }) => ({ ...ext, id: id! }));
+}
+
+/**
  * Generate RTP parameters for a specific Consumer.
  *
  * It reduces encodings to just one unless `pipe` is set, takes into account
  * given RTP capabilities to reduce codecs, codecs' RTCP feedback and header
  * extensions, and also enables or disables MID, RTX and BWE.
+ *
+ * Payload types and ids of header extensions are the ones in the given RTP
+ * capabilities, see `getConsumerRtpCodecsMapping()`.
  */
 export function getConsumerRtpParameters({
 	consumableRtpParameters,
@@ -671,29 +820,51 @@ export function getConsumerRtpParameters({
 		validateAndNormalizeRtpCodecCapability(capCodec);
 	}
 
-	const consumableCodecs =
-		utils.clone<RtpCodecParameters[] | undefined>(
-			consumableRtpParameters.codecs
-		) ?? [];
-
 	let rtxSupported = false;
 
-	for (const codec of consumableCodecs) {
-		if (!enableRtx && isRtxCodec(codec)) {
+	const matches = matchConsumerCodecs(
+		consumableRtpParameters,
+		remoteRtpCapabilities
+	);
+	const getMappedPayloadType = (payloadType: number): number | undefined =>
+		matches.find(match => match.codec.payloadType === payloadType)
+			?.mappedPayloadType;
+
+	for (const consumableCodec of consumableRtpParameters.codecs) {
+		if (!enableRtx && isRtxCodec(consumableCodec)) {
 			continue;
 		}
 
-		const matchedCapCodec = remoteRtpCapabilities.codecs!.find(capCodec =>
-			matchCodecs(capCodec, codec, { strict: true })
-		);
+		const match = matches.find(({ codec }) => codec === consumableCodec);
 
-		if (!matchedCapCodec) {
+		if (!match) {
 			continue;
 		}
 
-		codec.rtcpFeedback = matchedCapCodec.rtcpFeedback!.filter(
+		const codec = utils.clone<RtpCodecParameters>(consumableCodec);
+
+		codec.payloadType = match.mappedPayloadType;
+		codec.rtcpFeedback = match.capCodec.rtcpFeedback!.filter(
 			fb => enableRtx || fb.type !== 'nack' || fb.parameter
 		);
+
+		if (isRtxCodec(codec)) {
+			codec.parameters!['apt'] = getMappedPayloadType(
+				Number(codec.parameters!['apt'])
+			);
+		} else if (isRedCodec(codec)) {
+			const payloadTypes = getRedPayloadTypes(
+				consumableCodec,
+				consumableRtpParameters.codecs
+			)?.map(getMappedPayloadType);
+
+			// Skip it if any of the codecs it carries is not supported.
+			if (!payloadTypes?.every(payloadType => payloadType !== undefined)) {
+				continue;
+			}
+
+			codec.parameters = replaceRedPayloadTypes(codec.parameters, payloadTypes);
+		}
 
 		consumerParams.codecs.push(codec);
 	}
@@ -716,12 +887,6 @@ export function getConsumerRtpParameters({
 		}
 	}
 
-	// Same for RED codecs if any of the codecs they carry is not supported.
-	consumerParams.codecs = consumerParams.codecs.filter(
-		(codec, _idx, codecs) =>
-			!isRedCodec(codec) || getRedPayloadTypes(codec, codecs)
-	);
-
 	// Ensure there is at least one media codec.
 	if (
 		consumerParams.codecs.length === 0 ||
@@ -730,12 +895,10 @@ export function getConsumerRtpParameters({
 		throw new UnsupportedError('no compatible media codecs');
 	}
 
-	consumerParams.headerExtensions =
-		consumableRtpParameters.headerExtensions!.filter(ext =>
-			remoteRtpCapabilities.headerExtensions!.some(
-				capExt => capExt.preferredId === ext.id && capExt.uri === ext.uri
-			)
-		);
+	consumerParams.headerExtensions = getConsumerHeaderExtensions(
+		consumableRtpParameters,
+		remoteRtpCapabilities
+	);
 
 	// A Consumer without MID must not announce the MID header extension.
 	if (!enableMid) {

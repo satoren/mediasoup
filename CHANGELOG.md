@@ -17,9 +17,15 @@
 - Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS and Windows). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
   - `TransportStats`: Add `ccfbMessagesSent` and `ccfbMessagesReceived`.
 - `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enableL4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). Video is paced in that case. It requires congestion control feedback (RFC 8888), and it has no effect in macOS nor Windows.
+- Fix problems with endpoints that do not use mediasoup-client, whose payload types, header extension ids, MIDs and SCTP stream ids are not the ones of the Router. Nothing changes for mediasoup-client.
+  - `transport.consume()`: Consumers use the payload types and the header extension ids in `rtpCapabilities`. Before, those payload types were ignored, and header extensions with other ids were dropped although the worker still sent them.
+  - MIDs assigned to Consumers do not collide with the ones of the Producers of the same Transport, and SCTP stream ids assigned to DataConsumers do not collide with the ones of the DataProducers of the same Transport.
+  - Acknowledge data channels opened in-band (`negotiated: false`), and do not forward the messages of their establishment to DataConsumers.
+  - Accept RTX packets if the Producer has a single encoding and its `rtx.ssrc` is not given. Before, they were silently discarded.
 - Worker: Build the native addon with link time optimization, which reduces the CPU usage of the forwarding of RTP packets.
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.
+- Worker: Reduce system calls by sending and receiving many UDP datagrams at once (`sendmmsg()` and `recvmmsg()`, just in Linux), writing TCP packets together, and not waking up the event loop every time that something is sent.
 
 ### 3.40.0
 

@@ -549,6 +549,7 @@ impl Router {
         self.handle_transport_events(key, now_us);
 
         self.handle_media_timeout(key, now_us);
+        self.may_update_desired_bitrate(key, now_us);
         self.transports[key].bwe.handle_timeout(now_us);
         self.flush_transport(key, now_us);
     }

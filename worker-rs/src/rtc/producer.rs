@@ -870,7 +870,8 @@ impl Producer {
                 .is_some_and(|codec| codec.payload_type == packet.payload_type())
         };
         // First by SSRC, then by RID and, if there is a single encoding with none of them, it must be
-        // the one.
+        // the one. The same if just the SSRC of RTX is unknown, since otherwise what is retransmitted
+        // would be lost.
         let found = encodings
             .iter()
             .enumerate()
@@ -894,9 +895,9 @@ impl Producer {
             }
             (None, None) => match encodings.as_slice() {
                 [encoding]
-                    if encoding.ssrc.is_none()
-                        && encoding.rid.is_empty()
-                        && (is_media(0) || is_rtx(0)) =>
+                    if encoding.rid.is_empty()
+                        && ((encoding.ssrc.is_none() && (is_media(0) || is_rtx(0)))
+                            || (encoding.rtx_ssrc.is_none_or(|ssrc| ssrc == 0) && is_rtx(0))) =>
                 {
                     0
                 }
@@ -1296,7 +1297,7 @@ pub(crate) mod mapped_extension_id {
     use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType as Uri;
 
     /// Same as the C++ worker, in which they are the values of the enum.
-    const fn id(uri: Uri) -> u8 {
+    pub(crate) const fn id(uri: Uri) -> u8 {
         uri as u8 + 1
     }
 

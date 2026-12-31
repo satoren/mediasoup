@@ -4,6 +4,12 @@
 //! look like not ECN capable, which the congestion control on the other side takes as a path that
 //! does not support it.
 
+#[cfg(any(
+    target_os = "android",
+    target_os = "freebsd",
+    all(test, target_os = "linux")
+))]
+pub(crate) use receiving::*;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 pub(crate) use supported::*;
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
@@ -11,19 +17,19 @@ pub(crate) use unsupported::*;
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 mod supported {
+    /// Just the tests need to know it.
+    #[cfg(test)]
+    pub(crate) const IS_SUPPORTED: bool = true;
+
     use crate::rtc::ecn::Ecn;
     use mio::net::UdpSocket;
     use nix::sys::socket::{
-        recvmsg, sendmsg, ControlMessage, ControlMessageOwned, MsgFlags, SockaddrStorage,
+        sendmsg, ControlMessage, ControlMessageOwned, MsgFlags, RecvMsg, SockaddrStorage,
     };
     use socket2::Socket;
-    use std::io::{self, ErrorKind, IoSlice, IoSliceMut};
+    use std::io::{self, ErrorKind, IoSlice};
     use std::net::SocketAddr;
     use std::os::fd::AsRawFd;
-
-    /// Room for the control messages with the TOS and the traffic class, properly aligned.
-    #[repr(C, align(8))]
-    struct ControlBuffer([u8; 64]);
 
     /// Asks for the codepoint of the received datagrams.
     pub(crate) fn enable_receiving(socket: &Socket) -> io::Result<()> {
@@ -41,34 +47,12 @@ mod supported {
         }
     }
 
-    pub(crate) fn recv_from(
-        socket: &UdpSocket,
-        buffer: &mut [u8],
-    ) -> io::Result<(usize, SocketAddr, Ecn)> {
-        socket.try_io(|| {
-            let mut control = ControlBuffer([0; 64]);
-            let mut iov = [IoSliceMut::new(buffer)];
-            let message = recvmsg::<SockaddrStorage>(
-                socket.as_raw_fd(),
-                &mut iov,
-                Some(&mut control.0),
-                MsgFlags::empty(),
-            )?;
-            let remote_address = message
-                .address
-                .as_ref()
-                .and_then(to_socket_addr)
-                .ok_or(ErrorKind::InvalidData)?;
-            let ecn = message
-                .cmsgs()?
-                .find_map(|message| match message {
-                    ControlMessageOwned::Ipv4Tos(tos) => Some(Ecn::from_bits(tos)),
-                    ControlMessageOwned::Ipv6TClass(class) => Some(Ecn::from_bits(class as u8)),
-                    _ => None,
-                })
-                .unwrap_or_default();
-
-            Ok((message.bytes, remote_address, ecn))
+    /// `None` if the operating system did not give it.
+    pub(crate) fn from_control_messages<S>(message: &RecvMsg<'_, '_, S>) -> Option<Ecn> {
+        message.cmsgs().ok()?.find_map(|message| match message {
+            ControlMessageOwned::Ipv4Tos(tos) => Some(Ecn::from_bits(tos)),
+            ControlMessageOwned::Ipv6TClass(class) => Some(Ecn::from_bits(class as u8)),
+            _ => None,
         })
     }
 
@@ -106,6 +90,50 @@ mod supported {
             result => result,
         }
     }
+}
+
+/// Linux takes many datagrams at once instead.
+#[cfg(any(
+    target_os = "android",
+    target_os = "freebsd",
+    all(test, target_os = "linux")
+))]
+mod receiving {
+    use super::from_control_messages;
+    use crate::rtc::ecn::Ecn;
+    use mio::net::UdpSocket;
+    use nix::sys::socket::{recvmsg, MsgFlags, SockaddrStorage};
+    use std::io::{self, ErrorKind, IoSliceMut};
+    use std::net::SocketAddr;
+    use std::os::fd::AsRawFd;
+
+    /// Room for the control messages with the TOS and the traffic class, properly aligned.
+    #[repr(C, align(8))]
+    struct ControlBuffer([u8; 64]);
+
+    pub(crate) fn recv_from(
+        socket: &UdpSocket,
+        buffer: &mut [u8],
+    ) -> io::Result<(usize, SocketAddr, Ecn)> {
+        socket.try_io(|| {
+            let mut control = ControlBuffer([0; 64]);
+            let mut iov = [IoSliceMut::new(buffer)];
+            let message = recvmsg::<SockaddrStorage>(
+                socket.as_raw_fd(),
+                &mut iov,
+                Some(&mut control.0),
+                MsgFlags::empty(),
+            )?;
+            let remote_address = message
+                .address
+                .as_ref()
+                .and_then(to_socket_addr)
+                .ok_or(ErrorKind::InvalidData)?;
+            let ecn = from_control_messages(&message).unwrap_or_default();
+
+            Ok((message.bytes, remote_address, ecn))
+        })
+    }
 
     fn to_socket_addr(address: &SockaddrStorage) -> Option<SocketAddr> {
         if let Some(address) = address.as_sockaddr_in() {
@@ -118,6 +146,10 @@ mod supported {
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
 mod unsupported {
+    /// Just the tests need to know it.
+    #[cfg(test)]
+    pub(crate) const IS_SUPPORTED: bool = false;
+
     use crate::rtc::ecn::Ecn;
     use mio::net::UdpSocket;
     use socket2::Socket;

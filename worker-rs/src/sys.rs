@@ -2,6 +2,8 @@
 //!
 //! The rest of the crate must have neither conditional compilation nor calls to its APIs.
 
+pub(crate) mod datagrams;
+pub(crate) mod udp_ecn;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

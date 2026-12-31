@@ -10,6 +10,7 @@ use crate::rtc::ecn::Ecn;
 use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtcp::{DlrrSubBlock, ExtendedReport};
 use crate::rtc::rtp::packet::Extension;
+use crate::sys::udp_ecn;
 use rtc::rtp::types::{RtpHeaderExtensionUriType as Uri, RtpParametersType};
 use rtc::transport_types::TraceEventType;
 use rtc::TransportTraceInfo as TraceInfo;
@@ -354,9 +355,12 @@ fn check_outgoing_bitrate(kind: RemoteKind, bwe_feedback: &str) {
 }
 
 /// The Worker marks its packets, and it reacts to what the path does with them.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 #[test]
 fn marks_of_the_sent_packets() {
+    if !udp_ecn::IS_SUPPORTED {
+        return;
+    }
+
     let available = |tester: &mut Tester| {
         tester
             .transport_stats("t")
@@ -406,10 +410,13 @@ fn marks_of_the_sent_packets() {
 }
 
 /// L4S routers would mark the bursts. If the marks do not arrive, there is no need of it.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 #[test]
 fn bursts_are_paced() {
     const NUM_PACKETS: usize = 50;
+
+    if !udp_ecn::IS_SUPPORTED {
+        return;
+    }
 
     let mut sender = Sender::new(RemoteKind::Plain { rtcp_mux: true }, CCFB);
     let burst = |sender: &mut Sender| {

@@ -526,6 +526,16 @@ impl SenderTransportCongestionController {
         self.add_probe_clusters(&configs, now_us);
     }
 
+    /// Whether the next [`Self::handle_timeout()`] may probe because the sender has not filled the link
+    /// for a while. If so, the desired bitrate must be up to date since it limits the burst.
+    pub(crate) fn is_time_for_alr_probe(&self, now_us: i64) -> bool {
+        self.enable_probing
+            && now_us >= self.next_process_us
+            && self
+                .probe_controller
+                .is_time_for_alr_probe(self.measured_alr_start_us(), now_us)
+    }
+
     /// Bytes that every packet takes in the network besides its length.
     pub(crate) fn set_packet_overhead(&mut self, packet_overhead: usize) {
         self.packet_overhead = packet_overhead;
@@ -586,17 +596,20 @@ impl SenderTransportCongestionController {
 
         self.alr_detector.process(now_us);
 
-        // Do not probe if nobody measures it.
-        self.probe_controller.set_alr_start_us(
-            self.alr_detector
-                .start_time_us()
-                .filter(|_| self.first_transport_feedback_received),
-        );
+        self.probe_controller
+            .set_alr_start_us(self.measured_alr_start_us());
 
         let configs = self.probe_controller.process(now_us);
 
         self.add_probe_clusters(&configs, now_us);
         self.may_notify_target_bitrate(now_us);
+    }
+
+    /// `None` also if nobody measures the probes, so it is not worth sending them.
+    fn measured_alr_start_us(&self) -> Option<i64> {
+        self.alr_detector
+            .start_time_us()
+            .filter(|_| self.first_transport_feedback_received)
     }
 
     fn add_probe_clusters(&mut self, configs: &[ProbeClusterConfig], now_us: i64) {

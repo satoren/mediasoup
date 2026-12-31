@@ -3,7 +3,7 @@
 mod bwe;
 mod media;
 mod plain;
-mod sctp;
+pub(crate) mod sctp;
 mod srtp_endpoint;
 mod web_rtc;
 
@@ -115,6 +115,9 @@ pub(crate) struct Transport {
     pub(crate) data_consumers: Vec<DataConsumerKey>,
     pub(crate) rtp_listener: RtpListener,
     pub(crate) recv_extension_mapping: ExtensionMapping,
+    /// Header extension ids of the probe packets, which must be the ones that the remote side gave to
+    /// its Consumers. `None` if they are the ones of the Router.
+    pub(crate) probe_extension_mapping: Option<ExtensionMapping>,
     pub(crate) max_send_message_size: usize,
     pub(crate) max_receive_message_size: usize,
     pub(crate) kind: TransportKind,
@@ -185,6 +188,7 @@ impl Transport {
             data_consumers: Vec::new(),
             rtp_listener: RtpListener::default(),
             recv_extension_mapping: ExtensionMapping::default(),
+            probe_extension_mapping: None,
             max_send_message_size: options.max_send_message_size()? as usize,
             max_receive_message_size: options.max_receive_message_size()? as usize,
             kind,
@@ -452,7 +456,11 @@ impl Transport {
         extensions: PacketToBeSent,
         now_us: i64,
     ) {
-        let Some(packet) = bwe::create_probe_packet(description, extensions) else {
+        let Some(packet) = bwe::create_probe_packet(
+            description,
+            extensions,
+            self.probe_extension_mapping.as_ref(),
+        ) else {
             return;
         };
 

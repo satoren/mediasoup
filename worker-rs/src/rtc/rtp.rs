@@ -1,6 +1,7 @@
 //! RTP packets, streams and codecs.
 
 pub(crate) mod codecs;
+pub(crate) mod consumer_mapping;
 pub(crate) mod packet;
 pub(crate) mod packet_pool;
 pub(crate) mod parameters;

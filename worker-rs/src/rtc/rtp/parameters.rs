@@ -409,7 +409,7 @@ pub(crate) struct RtpHeaderExtensionParameters {
 }
 
 impl RtpHeaderExtensionParameters {
-    fn from_fbs(data: fbs::RtpHeaderExtensionParameters) -> Result<Self> {
+    pub(crate) fn from_fbs(data: fbs::RtpHeaderExtensionParameters) -> Result<Self> {
         if data.id == 0 {
             return Err(ms_new_type_error!(
                 "RtpHeaderExtensionParameters",
@@ -489,7 +489,7 @@ impl RtpParameters {
         Self::from_owned_fbs(data.try_into()?)
     }
 
-    fn from_owned_fbs(data: fbs::RtpParameters) -> Result<Self> {
+    pub(crate) fn from_owned_fbs(data: fbs::RtpParameters) -> Result<Self> {
         const FUNC: &str = "RtpParameters";
 
         let rtcp = RtcpParameters::from_fbs(*data.rtcp)?;
@@ -686,6 +686,13 @@ impl ExtensionMapping {
 
     pub(crate) fn id(&self, uri: RtpHeaderExtensionUriType) -> u8 {
         self.ids[uri as usize]
+    }
+
+    pub(crate) fn uri(&self, id: u8) -> Option<RtpHeaderExtensionUriType> {
+        RtpHeaderExtensionUriType::ENUM_VALUES
+            .iter()
+            .copied()
+            .find(|uri| id != 0 && self.id(*uri) == id)
     }
 
     pub(crate) fn set(&mut self, uri: RtpHeaderExtensionUriType, id: u8) {
