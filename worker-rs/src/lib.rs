@@ -12,10 +12,12 @@ mod error;
 pub mod fuzzing;
 mod logger;
 mod net;
+pub mod ortc;
 pub mod protocol;
 mod rtc;
 mod settings;
 mod shared;
+pub mod supported_rtp_capabilities;
 mod sys;
 #[cfg(test)]
 mod tests;
@@ -25,61 +27,55 @@ mod utils;
 mod worker;
 
 pub use channel::{Waker, WorkerInput};
+pub use settings::Settings;
 
 use channel::ChannelSocket;
 use protocol::WorkerMessage;
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
+use types::ExitError;
 
 const MS_CLASS: &str = "mediasoup-worker";
 
-/// The Worker terminated properly.
-pub const EXIT_OK: i32 = 0;
-/// Something unexpected failed.
-pub const EXIT_UNKNOWN_ERROR: i32 = 40;
-/// The given settings are wrong.
-pub const EXIT_SETTINGS_ERROR: i32 = 42;
-/// The Worker aborted. This is the exit code for SIGABRT.
-pub const EXIT_ABORT: i32 = 134;
-
-/// Runs a Worker in the current thread until it terminates. Returns one of the `EXIT_XXX` codes.
+/// Runs a Worker in the current thread until it is closed. It only fails if it terminates before.
 ///
-/// `args` are its settings, `input` gives the messages for it, and `on_message` is called with each
-/// message that it sends.
+/// `input` gives the messages for it, and `on_message` is called with each message that it sends.
 pub fn run(
-    args: &[String],
+    settings: Settings,
     version: &str,
     input: impl WorkerInput,
     on_message: impl FnMut(WorkerMessage) + 'static,
-) -> i32 {
+) -> Result<(), ExitError> {
     let channel = Rc::new(ChannelSocket::new(on_message));
 
     logger::set_channel(Some(Rc::clone(&channel)));
 
     // A panic must terminate this Worker but not the others running in the same process.
-    let exit_code = panic::catch_unwind(AssertUnwindSafe(|| {
-        run_with_channel(args, version, input, &channel)
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        run_with_channel(settings, version, input, &channel)
     }))
-    .unwrap_or(EXIT_ABORT);
+    .unwrap_or(Err(ExitError::Unexpected));
 
     logger::set_channel(None);
 
-    exit_code
+    result
 }
 
 fn run_with_channel(
-    args: &[String],
+    settings: Settings,
     version: &str,
     input: impl WorkerInput,
     channel: &Rc<ChannelSocket>,
-) -> i32 {
+) -> Result<(), ExitError> {
     const FUNC: &str = "mediasoup_worker_run";
 
-    if let Err(error) = settings::set_configuration(args) {
+    if let Err(error) = settings::apply(settings) {
         logger::ms_error_std!(FUNC, "settings error: {error}");
         channel.close();
 
-        return EXIT_SETTINGS_ERROR;
+        return Err(ExitError::Settings {
+            reason: error.to_string(),
+        });
     }
 
     logger::ms_debug_tag!(
@@ -98,15 +94,14 @@ fn run_with_channel(
         }
     );
     logger::ms_debug_tag!(Info, FUNC, "{} bits architecture detected", usize::BITS);
-    settings::print_configuration();
+    settings::print();
 
-    match worker::run(channel, input) {
-        Ok(()) => EXIT_OK,
-        Err(error) => {
-            logger::ms_error_std!(FUNC, "failure exit: {error}");
-            channel.close();
+    worker::run(channel, input).map_err(|error| {
+        logger::ms_error_std!(FUNC, "failure exit: {error}");
+        channel.close();
 
-            EXIT_UNKNOWN_ERROR
+        ExitError::Failure {
+            reason: error.to_string(),
         }
-    }
+    })
 }

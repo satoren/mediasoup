@@ -44,7 +44,7 @@ macro_rules! ms_warn_tag {
 
 macro_rules! ms_error {
     ($func:expr, $($arg:tt)+) => {
-        if $crate::settings::log_level() >= $crate::settings::LogLevel::Error {
+        if $crate::settings::has_error_level() {
             $crate::logger::send(format!("E{}::{}() | {}", MS_CLASS, $func, format_args!($($arg)+)));
         }
     };
@@ -52,7 +52,7 @@ macro_rules! ms_error {
 
 macro_rules! ms_error_std {
     ($func:expr, $($arg:tt)+) => {
-        if $crate::settings::log_level() >= $crate::settings::LogLevel::Error {
+        if $crate::settings::has_error_level() {
             eprintln!("{}::{}() | {}", MS_CLASS, $func, format_args!($($arg)+));
         }
     };
@@ -80,7 +80,7 @@ pub(crate) fn capture_logs(f: impl FnOnce()) -> Vec<String> {
     set_channel(Some(Rc::new(channel)));
     f();
     set_channel(None);
-    settings::set_configuration(&[]).unwrap();
+    settings::apply(settings::Settings::default()).unwrap();
 
     logs.take()
 }

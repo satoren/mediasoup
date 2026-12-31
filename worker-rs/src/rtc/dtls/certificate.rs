@@ -12,6 +12,7 @@ use dimpl::{Config, NamedGroup};
 use sha1::{Digest, Sha1};
 use sha2::{Sha224, Sha256, Sha384, Sha512};
 use std::fmt::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
@@ -129,19 +130,28 @@ impl DtlsContext {
     }
 
     /// Reads a certificate and its private key from PEM files.
-    pub(crate) fn from_files(certificate_file: &str, private_key_file: &str) -> Result<Self> {
+    pub(crate) fn from_files(certificate_file: &Path, private_key_file: &Path) -> Result<Self> {
         const FUNC: &str = "ReadCertificateAndPrivateKeyFromFiles";
 
-        let read = |file: &str, labels: &[&str]| {
+        let read = |file: &Path, labels: &[&str]| {
             let pem = fs::read_to_string(file).map_err(|error| read_error(file, &error))?;
 
             decode_pem(&pem, labels).ok_or_else(|| {
-                ms_new_error!(FUNC, "no valid {} found in PEM file '{file}'", labels[0])
+                ms_new_error!(
+                    FUNC,
+                    "no valid {} found in PEM file '{}'",
+                    labels[0],
+                    file.display()
+                )
             })
         };
 
-        fn read_error(file: &str, error: &io::Error) -> Error {
-            ms_new_error!(FUNC, "error reading DTLS PEM file '{file}': {error}")
+        fn read_error(file: &Path, error: &io::Error) -> Error {
+            ms_new_error!(
+                FUNC,
+                "error reading DTLS PEM file '{}': {error}",
+                file.display()
+            )
         }
 
         let key_pair = dimpl::DtlsCertificate {
@@ -449,7 +459,7 @@ mod tests {
 
     #[test]
     fn certificate_from_files() {
-        let context = DtlsContext::from_files(CERTIFICATE, KEY).unwrap();
+        let context = DtlsContext::from_files(CERTIFICATE.as_ref(), KEY.as_ref()).unwrap();
 
         // Given by `openssl x509 -fingerprint`.
         for (fingerprint, expected) in context.fingerprints().iter().zip([
@@ -473,7 +483,7 @@ mod tests {
             (CERTIFICATE, CERTIFICATE),
             ("/notfound", KEY),
         ] {
-            assert!(DtlsContext::from_files(certificate, key).is_err());
+            assert!(DtlsContext::from_files(certificate.as_ref(), key.as_ref()).is_err());
         }
     }
 

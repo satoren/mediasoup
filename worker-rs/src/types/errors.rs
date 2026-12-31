@@ -57,23 +57,23 @@ pub enum NotificationError {
     ChannelClosed,
 }
 
-/// Worker exit error.
-#[derive(Debug, Copy, Clone, Error)]
+/// Reason why a worker terminated without being asked to.
+#[derive(Debug, Clone, Eq, PartialEq, Error)]
 pub enum ExitError {
-    /// Generic error.
-    #[error("Worker exited with generic error")]
-    Generic,
-    /// Settings error.
-    #[error("Worker exited with settings error")]
-    Settings,
-    /// Unknown error.
-    #[error("Worker exited with unknown error and status code {status_code}")]
-    Unknown {
-        /// Status code returned by worker.
-        status_code: i32,
+    /// Wrong settings.
+    #[error("wrong settings: {reason}")]
+    Settings {
+        /// What is wrong.
+        reason: String,
     },
-    /// Unexpected error.
-    #[error("Worker exited unexpectedly")]
+    /// Something that the worker needs failed.
+    #[error("worker failed: {reason}")]
+    Failure {
+        /// What failed.
+        reason: String,
+    },
+    /// The worker panicked, which is a bug.
+    #[error("worker exited unexpectedly")]
     Unexpected,
 }
 
@@ -274,7 +274,7 @@ pub enum RtpParametersError {
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum RtpCapabilitiesError {
     /// Media codec not supported.
-    #[error("Media codec not supported [mime_type:{mime_type:?}")]
+    #[error("Media codec not supported [mime_type:{}]", .mime_type.as_str())]
     UnsupportedCodec {
         /// Mime type.
         mime_type: MimeType,
@@ -308,7 +308,7 @@ pub enum RtpCapabilitiesError {
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum RtpParametersMappingError {
     /// Unsupported codec.
-    #[error("Unsupported codec [mime_type:{mime_type:?}, payloadType:{payload_type}]")]
+    #[error("Unsupported codec [mime_type:{}, payload_type:{payload_type}]", .mime_type.as_str())]
     UnsupportedCodec {
         /// Mime type.
         mime_type: MimeType,

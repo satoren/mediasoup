@@ -13,13 +13,14 @@ use crate::consumer::Consumer;
 use crate::data_consumer::DataConsumer;
 use crate::data_producer::DataProducer;
 use crate::producer::Producer;
+use crate::protocol_conversions;
 use crate::router::Router;
 use crate::utils::generate_cname;
-use crate::{ortc, protocol_conversions};
 use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::HandlerId;
 use log::warn;
+use mediasoup_worker::ortc;
 use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerId, ConsumerOptions, ConsumerType,

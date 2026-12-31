@@ -31,6 +31,12 @@
 - Do not use FlatBuffers to communicate with the worker, so Python and a C++ compiler are no longer needed to build the package from the repository, and the `flatbuffers` dependency is removed.
 - Worker: Reduce system calls by receiving many UDP datagrams at once (`recvmmsg()`, just in Linux) and not waking up the event loop every time that something is sent through UDP.
 - Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
+- `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
+- `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
+  - **Breaking change:** `mediasoup.getSupportedRtpCapabilities()` and `mediasoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.
+  - Codec parameters in RTP capabilities and RTP parameters are sorted by name.
+  - If the payload type of a codec in the RTP capabilities of an endpoint is not valid, just that codec uses the one of the Router. Before, all of them did.
+  - Match a H264 `profile-level-id` that was parsed as a number.
 
 ### 3.40.0
 

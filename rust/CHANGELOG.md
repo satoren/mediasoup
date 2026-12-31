@@ -22,6 +22,12 @@
   - Accept RTX packets if the Producer has a single encoding and its `rtx.ssrc` is not given. Before, they were silently discarded.
 - Do not use FlatBuffers to communicate with the worker, and remove the `planus` dependency.
 - Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
+- **Breaking change:** `ExitError` just has `Settings` and `Failure`, both with a `reason`, and `Unexpected` (which is also the one of a panic). Workers do not terminate with a status code.
+- **Breaking change:** `RtcpFeedback` is not `Copy`, since it keeps the feedback that mediasoup does not know. Before, it was announced to the endpoints as `unknown`.
+- `transport.consume()`: If the payload type of a codec in `rtp_capabilities` is not valid, just that codec uses the one of the Router. Before, all of them did.
+- `ortc`: Take empty `packetization-mode` and `profile-id` codec parameters as missing ones.
+- Ignore unknown fields when deserializing `RtcpFeedback`.
+- Match a H264 `profile-level-id` that was parsed as a number. Before, it was taken as if it was missing.
 
 ### 1.0.0
 

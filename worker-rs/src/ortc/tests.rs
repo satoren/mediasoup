@@ -1,5 +1,5 @@
 use super::*;
-use mediasoup_worker::types::{RtpHeaderExtension, RtpHeaderExtensionDirection};
+use crate::types::{RtpHeaderExtension, RtpHeaderExtensionDirection};
 use std::borrow::Cow;
 
 #[test]
@@ -376,7 +376,10 @@ fn get_producer_rtp_parameters_mapping_get_consumable_rtp_parameters_get_consume
                 rtcp_feedback: vec![
                     RtcpFeedback::Nack,
                     RtcpFeedback::NackPli,
-                    RtcpFeedback::Unsupported,
+                    RtcpFeedback::Unsupported {
+                        type_: "foo".to_owned(),
+                        parameter: "FOO".to_owned(),
+                    },
                 ],
             },
             RtpCodecCapability::Video {
@@ -421,7 +424,10 @@ fn get_producer_rtp_parameters_mapping_get_consumable_rtp_parameters_get_consume
                 rtcp_feedback: vec![
                     RtcpFeedback::Nack,
                     RtcpFeedback::NackPli,
-                    RtcpFeedback::Unsupported,
+                    RtcpFeedback::Unsupported {
+                        type_: "foo".to_owned(),
+                        parameter: "FOO".to_owned()
+                    },
                 ],
             },
             RtpCodecParameters::Video {
@@ -685,6 +691,102 @@ fn h265_codecs_match_if_they_have_the_same_profile_tier_and_transmission_mode() 
 }
 
 #[test]
+fn get_producer_rtp_parameters_mapping_with_a_h264_profile_level_id_parsed_as_a_number_succeeds() {
+    let router_rtp_capabilities =
+        generate_router_rtp_capabilities(vec![RouterRtpCodecCapability::Video {
+            mime_type: MimeTypeVideo::H264,
+            preferred_payload_type: None,
+            clock_rate: NonZeroU32::new(90000).unwrap(),
+            parameters: RtpCodecParametersParameters::from([
+                ("packetization-mode", 1_u32.into()),
+                ("profile-level-id", "640032".into()),
+            ]),
+            rtcp_feedback: vec![],
+        }])
+        .expect("Failed to generate router RTP capabilities");
+
+    let mut rtp_parameters = RtpParameters {
+        codecs: vec![RtpCodecParameters::Video {
+            mime_type: MimeTypeVideo::H264,
+            payload_type: 111,
+            clock_rate: NonZeroU32::new(90000).unwrap(),
+            parameters: RtpCodecParametersParameters::from([
+                ("packetization-mode", 1_u32.into()),
+                ("profile-level-id", 640032_u32.into()),
+            ]),
+            rtcp_feedback: vec![],
+        }],
+        encodings: vec![RtpEncodingParameters {
+            ssrc: Some(11111111),
+            ..RtpEncodingParameters::default()
+        }],
+        ..RtpParameters::default()
+    };
+
+    let rtp_mapping =
+        get_producer_rtp_parameters_mapping(&mut rtp_parameters, &router_rtp_capabilities)
+            .expect("Failed to get producer RTP parameters mapping");
+
+    assert_eq!(
+        rtp_mapping.codecs,
+        vec![RtpCodecsEncodingsMappingCodec {
+            payload_type: 111,
+            mapped_payload_type: 100,
+        }]
+    );
+    assert_eq!(
+        rtp_parameters.codecs[0].parameters(),
+        &RtpCodecParametersParameters::from([
+            ("packetization-mode", 1_u32.into()),
+            ("profile-level-id", "640032".into()),
+        ])
+    );
+}
+
+#[test]
+fn get_producer_rtp_parameters_mapping_with_empty_codec_parameters_succeeds() {
+    for (mime_type, parameter) in [
+        (MimeTypeVideo::Vp9, "profile-id"),
+        (MimeTypeVideo::H264, "packetization-mode"),
+    ] {
+        let caps = generate_router_rtp_capabilities(vec![RouterRtpCodecCapability::Video {
+            mime_type,
+            preferred_payload_type: None,
+            clock_rate: NonZeroU32::new(90000).unwrap(),
+            parameters: RtpCodecParametersParameters::default(),
+            rtcp_feedback: vec![],
+        }])
+        .expect("Failed to generate router RTP capabilities");
+        let mapping = |value: RtpCodecParametersParametersValue| {
+            get_producer_rtp_parameters_mapping(
+                &mut RtpParameters {
+                    codecs: vec![video_parameters(
+                        mime_type,
+                        111,
+                        RtpCodecParametersParameters::from([(parameter, value)]),
+                    )],
+                    encodings: vec![RtpEncodingParameters {
+                        ssrc: Some(11111111),
+                        ..RtpEncodingParameters::default()
+                    }],
+                    ..RtpParameters::default()
+                },
+                &caps,
+            )
+        };
+
+        assert_eq!(
+            mapping("".into()).unwrap().codecs,
+            [RtpCodecsEncodingsMappingCodec {
+                payload_type: 111,
+                mapped_payload_type: 100,
+            }]
+        );
+        assert!(mapping(1_u32.into()).is_err());
+    }
+}
+
+#[test]
 fn get_producer_rtp_parameters_mapping_with_incompatible_params_fails() {
     let media_codecs = vec![
         RouterRtpCodecCapability::Audio {
@@ -717,7 +819,13 @@ fn get_producer_rtp_parameters_mapping_with_incompatible_params_fails() {
             payload_type: 120,
             clock_rate: NonZeroU32::new(90000).unwrap(),
             parameters: RtpCodecParametersParameters::default(),
-            rtcp_feedback: vec![RtcpFeedback::Nack, RtcpFeedback::Unsupported],
+            rtcp_feedback: vec![
+                RtcpFeedback::Nack,
+                RtcpFeedback::Unsupported {
+                    type_: "nack".to_owned(),
+                    parameter: "fir".to_owned(),
+                },
+            ],
         }],
         header_extensions: vec![],
         encodings: vec![RtpEncodingParameters {
@@ -1428,6 +1536,37 @@ fn ids_of_a_consumer_are_the_ones_of_the_remote_side() {
             vec![(111, none), (63, red())],
             vec![],
             vec![(100, 111), (101, 63)],
+        )
+    );
+}
+
+#[test]
+fn ids_of_a_consumer_are_the_ones_of_the_router_just_in_codecs_whose_payload_type_is_not_valid() {
+    let apt = |apt: u32| RtpCodecParametersParameters::from([("apt", apt.into())]);
+    let caps = consumer_ids_router_capabilities();
+
+    assert_eq!(
+        get_consumer_ids(
+            &consumer_ids_consumable_rtp_parameters(MediaKind::Video, &caps),
+            &RtpCapabilities {
+                codecs: vec![
+                    video_capability(
+                        MimeTypeVideo::Vp8,
+                        96,
+                        RtpCodecParametersParameters::default()
+                    ),
+                    video_capability(MimeTypeVideo::Rtx, u8::MAX, apt(96)),
+                ],
+                header_extensions: vec![],
+            },
+        ),
+        (
+            vec![
+                (96, RtpCodecParametersParameters::default()),
+                (103, apt(96))
+            ],
+            vec![],
+            vec![(102, 96), (103, 103)],
         )
     );
 }

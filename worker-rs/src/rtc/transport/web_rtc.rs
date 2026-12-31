@@ -52,7 +52,7 @@ pub(crate) struct WebRtcTransport {
     connect_called: bool,
     srtp: Option<SrtpSessions>,
     /// Those that happened while sending.
-    pending_events: Vec<TransportEvent>,
+    events: Vec<TransportEvent>,
     closed: bool,
 }
 
@@ -119,7 +119,7 @@ impl WebRtcTransport {
             dtls_role: DtlsRole::Auto,
             connect_called: false,
             srtp: None,
-            pending_events: Vec::new(),
+            events: Vec::new(),
             closed: false,
         };
 
@@ -290,7 +290,7 @@ impl WebRtcTransport {
 
     /// What happened since the last call.
     pub(crate) fn take_events(&mut self) -> Vec<TransportEvent> {
-        std::mem::take(&mut self.pending_events)
+        std::mem::take(&mut self.events)
     }
 
     pub(crate) fn handle_packet(
@@ -336,8 +336,7 @@ impl WebRtcTransport {
     }
 
     fn data_received(&mut self, data: &[u8]) {
-        self.pending_events
-            .push(TransportEvent::PacketReceived(data.len()));
+        self.events.push(TransportEvent::PacketReceived(data.len()));
     }
 
     fn handle_dtls(&mut self, tuple: &TransportTuple, data: &[u8], now_us: i64) {
@@ -402,11 +401,10 @@ impl WebRtcTransport {
             return;
         }
 
-        if let Some(packet) = receive_rtp(Some(&mut srtp.recv), data, &mut self.pending_events) {
+        if let Some(packet) = receive_rtp(Some(&mut srtp.recv), data, &mut self.events) {
             // Trick for clients performing aggressive ICE regardless we are ICE-Lite.
             self.ice.may_force_selected_tuple(tuple);
-            self.pending_events
-                .push(TransportEvent::Rtp { packet, ecn });
+            self.events.push(TransportEvent::Rtp { packet, ecn });
         }
     }
 
@@ -448,7 +446,7 @@ impl WebRtcTransport {
         if let Some(packet) = receive_rtcp(Some(&mut srtp.recv), data) {
             // Trick for clients performing aggressive ICE regardless we are ICE-Lite.
             self.ice.may_force_selected_tuple(tuple);
-            self.pending_events.push(TransportEvent::Rtcp(packet));
+            self.events.push(TransportEvent::Rtcp(packet));
         }
     }
 
@@ -524,7 +522,7 @@ impl WebRtcTransport {
                     tuple: tuple.dump(),
                 });
                 // The new path may differ in IP version or in protocol.
-                self.pending_events.push(TransportEvent::PathChanged);
+                self.events.push(TransportEvent::PathChanged);
             }
             IceServerEvent::Connected => {
                 self.notify_ice_state(IceState::Connected);
@@ -538,7 +536,7 @@ impl WebRtcTransport {
                 self.notify_ice_state(IceState::Disconnected);
 
                 if self.dtls.state() == DtlsState::Connected {
-                    self.pending_events.push(TransportEvent::Disconnected);
+                    self.events.push(TransportEvent::Disconnected);
                 }
             }
         }
@@ -549,7 +547,7 @@ impl WebRtcTransport {
 
         // It may be connected since before ICE was disconnected.
         if self.dtls.state() == DtlsState::Connected {
-            self.pending_events.push(TransportEvent::Connected);
+            self.events.push(TransportEvent::Connected);
         }
     }
 
@@ -575,7 +573,7 @@ impl WebRtcTransport {
                         .map(|certificate| certificate.pem.clone());
 
                     self.notify_dtls_state(DtlsState::Connected, certificate);
-                    self.pending_events.push(TransportEvent::Connected);
+                    self.events.push(TransportEvent::Connected);
                 }
             }
             DtlsEvent::Failed => {
@@ -585,7 +583,7 @@ impl WebRtcTransport {
             DtlsEvent::Closed => {
                 ms_warn_tag!(Dtls, FUNC, "DTLS remotely closed");
                 self.notify_dtls_state(DtlsState::Closed, None);
-                self.pending_events.push(TransportEvent::Disconnected);
+                self.events.push(TransportEvent::Disconnected);
             }
             DtlsEvent::SendData(data) => match self.ice.selected_tuple() {
                 Some(tuple) => {
@@ -595,13 +593,12 @@ impl WebRtcTransport {
                         Ecn::NotEct,
                         &data,
                     );
-                    self.pending_events
-                        .push(TransportEvent::PacketSent(data.len()));
+                    self.events.push(TransportEvent::PacketSent(data.len()));
                 }
                 None => ms_warn_tag!(Dtls, FUNC, "no selected tuple set, cannot send DTLS packet"),
             },
             DtlsEvent::ApplicationData(data) => {
-                self.pending_events.push(TransportEvent::Sctp(data));
+                self.events.push(TransportEvent::Sctp(data));
             }
         }
     }

@@ -1,6 +1,6 @@
 //! RTP capabilities supported by mediasoup.
 
-use mediasoup_worker::types::{
+use crate::types::{
     MediaKind, MimeTypeAudio, MimeTypeVideo, RouterRtpCapabilities, RouterRtpCodecCapability,
     RtcpFeedback, RtpCodecParametersParameters, RtpHeaderExtension, RtpHeaderExtensionDirection,
     RtpHeaderExtensionUri,
@@ -15,7 +15,7 @@ use std::num::{NonZeroU32, NonZeroU8};
 /// libmediasoupclient's
 /// [device.Load()](https://mediasoup.org/documentation/v3/libmediasoupclient/api/#device-Load)
 /// methods. There you must use
-/// [`Router::rtp_capabilities`](crate::router::Router::rtp_capabilities) getter instead.
+/// `Router::rtp_capabilities()` getter instead.
 #[must_use]
 pub fn get_supported_rtp_capabilities() -> RouterRtpCapabilities {
     RouterRtpCapabilities {

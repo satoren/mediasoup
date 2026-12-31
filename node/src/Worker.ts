@@ -1,5 +1,4 @@
 import * as process from 'node:process';
-import * as path from 'node:path';
 import type { Buffer } from 'node:buffer';
 import { version } from './';
 import { Logger } from './Logger';
@@ -7,6 +6,7 @@ import { EnhancedEventEmitter } from './enhancedEvents';
 import { Channel } from './Channel';
 import type { ChannelNotification } from './channelTypes';
 import { loadNativeAddon } from './nativeWorker';
+import type { NativeWorkerExit, NativeWorkerSettings } from './nativeWorker';
 import type {
 	WorkerSettings,
 	WorkerUpdateableSettings,
@@ -28,11 +28,6 @@ import * as ortc from './ortc';
 import * as protocolConversions from './protocolConversions';
 
 const logger = new Logger('Worker');
-
-// Exit code of the worker if the given settings are wrong.
-const EXIT_SETTINGS_ERROR = 42;
-
-export const defaultWorkerBin: string = getDefaultWorkerBin();
 
 export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	extends EnhancedEventEmitter<WorkerEvents>
@@ -83,39 +78,37 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 
 		logger.debug('constructor()');
 
-		const args: string[] = [];
+		const settings: NativeWorkerSettings = {};
 
 		if (typeof logLevel === 'string' && logLevel) {
-			args.push(`--logLevel=${logLevel}`);
+			settings.logLevel = logLevel;
 		}
 
-		for (const logTag of Array.isArray(logTags) ? logTags : []) {
-			if (typeof logTag === 'string' && logTag) {
-				args.push(`--logTag=${logTag}`);
-			}
+		if (Array.isArray(logTags)) {
+			settings.logTags = logTags.filter(logTag => typeof logTag === 'string');
 		}
 
 		if (typeof rtcMinPort === 'number' && !Number.isNaN(rtcMinPort)) {
-			args.push(`--rtcMinPort=${rtcMinPort}`);
+			settings.rtcMinPort = rtcMinPort;
 		}
 
 		if (typeof rtcMaxPort === 'number' && !Number.isNaN(rtcMaxPort)) {
-			args.push(`--rtcMaxPort=${rtcMaxPort}`);
+			settings.rtcMaxPort = rtcMaxPort;
 		}
 
 		if (typeof dtlsCertificateFile === 'string' && dtlsCertificateFile) {
-			args.push(`--dtlsCertificateFile=${dtlsCertificateFile}`);
+			settings.dtlsCertificateFile = dtlsCertificateFile;
 		}
 
 		if (typeof dtlsPrivateKeyFile === 'string' && dtlsPrivateKeyFile) {
-			args.push(`--dtlsPrivateKeyFile=${dtlsPrivateKeyFile}`);
+			settings.dtlsPrivateKeyFile = dtlsPrivateKeyFile;
 		}
 
-		logger.debug(`starting worker thread: ${args.join(' ')}`);
+		logger.debug(`starting worker thread: ${JSON.stringify(settings)}`);
 
 		// This may throw.
-		const { NativeWorker } = loadNativeAddon(workerBin ?? defaultWorkerBin);
-		const nativeWorker = new NativeWorker(args, version, this.onOutput);
+		const { NativeWorker } = loadNativeAddon(workerBin);
+		const nativeWorker = new NativeWorker(settings, version, this.onOutput);
 
 		this.#channel = new Channel({ nativeWorker, pid: this.#pid });
 
@@ -325,48 +318,41 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	private onOutput = (
 		messages: string | null,
 		payloads: Buffer | null,
-		exitCode: number | null
+		exit: NativeWorkerExit | null
 	): void => {
 		if (messages) {
 			this.#channel.receive(messages, payloads);
 		}
 
-		if (exitCode !== null) {
+		if (exit !== null) {
 			// NOTE: The Channel emits notifications later (see
 			// Channel.processNotification()), so do the same here.
-			setImmediate(() => this.onExit(exitCode));
+			setImmediate(() => this.onExit(exit));
 		}
 	};
 
-	private onExit(exitCode: number): void {
-		logger.debug(
-			`worker thread terminated [pid:${this.#pid}, code:${exitCode}]`
-		);
+	private onExit({ error, wrongSettings }: NativeWorkerExit): void {
+		logger.debug(`worker thread terminated [pid:${this.#pid}, error:${error}]`);
 
 		if (!this.#closed) {
 			if (this.#running) {
 				logger.error(
-					`worker thread died unexpectedly [pid:${this.#pid}, code:${exitCode}]`
+					`worker thread died unexpectedly [pid:${this.#pid}, error:${error}]`
 				);
 
-				this.workerDied(new Error(`[pid:${this.#pid}, code:${exitCode}]`));
-			} else if (exitCode === EXIT_SETTINGS_ERROR) {
-				logger.error(
-					`worker thread failed due to wrong settings [pid:${this.#pid}]`
-				);
+				this.workerDied(new Error(`[pid:${this.#pid}, error:${error}]`));
+			} else if (wrongSettings) {
+				logger.error(`worker thread failed [pid:${this.#pid}]: ${error}`);
 
 				this.close();
-				this.emit('@failure', new TypeError('wrong settings'));
+				this.emit('@failure', new TypeError(error));
 			} else {
 				logger.error(
-					`worker thread failed unexpectedly [pid:${this.#pid}, code:${exitCode}]`
+					`worker thread failed unexpectedly [pid:${this.#pid}, error:${error}]`
 				);
 
 				this.close();
-				this.emit(
-					'@failure',
-					new Error(`[pid:${this.#pid}, code:${exitCode}]`)
-				);
+				this.emit('@failure', new Error(`[pid:${this.#pid}, error:${error}]`));
 			}
 		}
 
@@ -422,58 +408,4 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 			);
 		});
 	}
-}
-
-function getDefaultWorkerBin(): string {
-	// If MEDIASOUP_WORKER_BIN env is given, use it as worker native addon.
-	if (process.env['MEDIASOUP_WORKER_BIN']) {
-		logger.debug(
-			`getDefaultWorkerBin() | using MEDIASOUP_WORKER_BIN environment variable: ${process.env['MEDIASOUP_WORKER_BIN']}`
-		);
-
-		return process.env['MEDIASOUP_WORKER_BIN'];
-	}
-
-	// Obtain the path of the mediasoup module.
-	let mediasoupModulePath: string | undefined;
-
-	try {
-		// NOTE: This will throw `MODULE_NOT_FOUND` if mediasoup is installed
-		// globally.
-		mediasoupModulePath = require.resolve('mediasoup');
-
-		// NOTE: Returned path will include 'node/lib/index.js' since that's the
-		// main entry point in package.json, so remove it.
-		mediasoupModulePath = path.join(
-			path.dirname(mediasoupModulePath),
-			'..',
-			'..'
-		);
-	} catch (error) {
-		logger.warn(
-			`getDefaultWorkerBin() | require.resolve('mediasoup') failed, using __dirname: ${error}`
-		);
-
-		// mediasoup module path is two folders above this file.
-		mediasoupModulePath = path.join(__dirname, '..', '..');
-	}
-
-	// If env MEDIASOUP_BUILDTYPE is 'Debug' use the Debug addon. Otherwise use
-	// the Release addon.
-	const buildType: 'Release' | 'Debug' =
-		process.env['MEDIASOUP_BUILDTYPE'] === 'Debug' ? 'Debug' : 'Release';
-
-	const defaultWorkerBinPath = path.join(
-		mediasoupModulePath,
-		'worker',
-		'out',
-		buildType,
-		'mediasoup-worker.node'
-	);
-
-	logger.debug(
-		`getDefaultWorkerBin() | detected worker native addon path: ${defaultWorkerBinPath}`
-	);
-
-	return defaultWorkerBinPath;
 }

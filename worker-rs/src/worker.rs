@@ -44,7 +44,7 @@ pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> i
     mio_waker.wake()?;
 
     let dtls_context = match settings::dtls_files() {
-        Some((certificate, private_key)) => DtlsContext::from_files(&certificate, &private_key),
+        Some(files) => DtlsContext::from_files(&files.certificate, &files.private_key),
         None => DtlsContext::generate(),
     }
     .map_err(|error| io::Error::other(error.to_string()))?;
@@ -242,17 +242,6 @@ impl Worker {
                 settings::handle_update_request(request, body)?;
             }
             RequestBody::WorkerCreateRouter(body) => {
-                if self
-                    .routers
-                    .values()
-                    .any(|router| router.id() == body.router_id)
-                {
-                    return Err(ms_new_error!(
-                        "CheckNoRouter",
-                        "a Router with same routerId already exists [method:{method}]"
-                    ));
-                }
-
                 self.routers
                     .try_insert_with_key(|key| Router::new(&self.shared, key, &body.router_id))?;
                 request.accept();
@@ -277,17 +266,6 @@ impl Worker {
                 request.accept();
             }
             RequestBody::WorkerCreateWebRtcServer(body) => {
-                if self
-                    .web_rtc_servers
-                    .values()
-                    .any(|server| server.id() == body.web_rtc_server_id)
-                {
-                    return Err(ms_new_error!(
-                        "CheckNoWebRtcServer",
-                        "a WebRtcServer with same webRtcServerId already exists [method:{method}]"
-                    ));
-                }
-
                 self.web_rtc_servers.try_insert_with_key(|key| {
                     WebRtcServer::new(
                         &self.shared,

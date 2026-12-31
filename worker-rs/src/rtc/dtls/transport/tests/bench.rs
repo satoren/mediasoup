@@ -60,7 +60,7 @@ fn bench_dtls_handshake() {
     const COUNT: usize = 2000;
 
     // Logs would be measured otherwise.
-    settings::set_configuration(&[]).unwrap();
+    settings::apply(settings::Settings::default()).unwrap();
 
     let contexts = SCENARIOS.map(contexts);
     let mut times: [[Vec<Duration>; 2]; SCENARIOS.len()] = Default::default();
@@ -171,7 +171,7 @@ fn bench_dtls_handshake_with_losses() {
     };
     let run = &run;
 
-    settings::set_configuration(&[]).unwrap();
+    settings::apply(settings::Settings::default()).unwrap();
 
     for (index, scenario) in SCENARIOS.into_iter().enumerate() {
         println!("{}", scenario.0);

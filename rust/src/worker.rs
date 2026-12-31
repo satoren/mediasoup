@@ -5,21 +5,23 @@
 mod tests;
 
 use crate::channel::{expect_response, BufferMessagesGuard, Channel, SubscriptionTarget};
+use crate::protocol_conversions;
 use crate::router::{Router, WeakRouter};
 use crate::webrtc_server::{WeakWebRtcServer, WebRtcServer};
 use crate::worker_manager::WorkerManager;
-use crate::{ortc, protocol_conversions};
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
-use futures_lite::FutureExt;
+use futures_lite::{future, FutureExt};
 use hash_hasher::HashedMap;
 use log::{debug, warn};
+use mediasoup_worker::ortc;
 use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, CreateRouterError, CreateWebRtcServerError, ExitError, RequestError, RouterId,
     RouterOptions, WebRtcServerId, WebRtcServerOptions, WorkerDump, WorkerId, WorkerSettings,
     WorkerUpdateableSettings,
 };
+use mediasoup_worker::Settings;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -48,7 +50,7 @@ fn run_worker_with_channels<OE>(
     executor: &Executor<'static>,
     id: WorkerId,
     thread_initializer: Option<Arc<dyn Fn() + Send + Sync>>,
-    args: Vec<String>,
+    settings: Settings,
     worker_closed: Arc<AtomicBool>,
     on_exit: OE,
 ) -> WorkerRunResult
@@ -65,15 +67,13 @@ where
             if let Some(thread_initializer) = thread_initializer {
                 thread_initializer();
             }
-            let status_code =
-                mediasoup_worker::run(&args, env!("CARGO_PKG_VERSION"), input, on_message);
 
-            on_exit(match status_code {
-                0 => Ok(()),
-                1 => Err(ExitError::Generic),
-                42 => Err(ExitError::Settings),
-                status_code => Err(ExitError::Unknown { status_code }),
-            });
+            on_exit(mediasoup_worker::run(
+                settings,
+                env!("CARGO_PKG_VERSION"),
+                input,
+                on_message,
+            ));
         })
         .expect("Failed to spawn mediasoup-worker thread");
 
@@ -122,35 +122,14 @@ impl Inner {
     ) -> io::Result<Arc<Self>> {
         debug!("new()");
 
-        let mut spawn_args = vec![format!("--logLevel={}", log_level.as_str())];
-
-        for log_tag in log_tags {
-            spawn_args.push(format!("--logTag={}", log_tag.as_str()));
-        }
-
-        if let Some(dtls_files) = dtls_files {
-            spawn_args.push(format!(
-                "--dtlsCertificateFile={}",
-                dtls_files
-                    .certificate
-                    .to_str()
-                    .expect("Paths are only expected to be utf8")
-            ));
-            spawn_args.push(format!(
-                "--dtlsPrivateKeyFile={}",
-                dtls_files
-                    .private_key
-                    .to_str()
-                    .expect("Paths are only expected to be utf8")
-            ));
-        }
-
+        let settings = Settings {
+            log_level,
+            log_tags,
+            dtls_files,
+            ..Default::default()
+        };
         let id = WorkerId::new();
-        debug!(
-            "spawning worker with arguments [id:{}]: {}",
-            id,
-            spawn_args.join(" ")
-        );
+        debug!("spawning worker [id:{id}]: {settings:?}");
 
         let closed = Arc::new(AtomicBool::new(false));
 
@@ -162,7 +141,7 @@ impl Inner {
             &executor,
             id,
             thread_initializer,
-            spawn_args,
+            settings,
             Arc::clone(&closed),
             move |result| {
                 let _ = status_sender.send(result);
@@ -193,7 +172,7 @@ impl Inner {
                 .executor
                 .spawn(async move {
                     let status = status_receiver.await.unwrap_or(Err(ExitError::Unexpected));
-                    let _ = early_status_sender.send(status);
+                    let _ = early_status_sender.send(status.clone());
 
                     if let Some(inner) = inner_weak.upgrade() {
                         warn!("worker exited [id:{}]: {:?}", id, status);
@@ -202,7 +181,7 @@ impl Inner {
                             inner.handlers.routers_close.call_simple();
                             inner.handlers.webrtc_servers_close.call_simple();
                             inner.handlers.dead.call(|callback| {
-                                callback(status);
+                                callback(status.clone());
                             });
                             inner.handlers.close.call_simple();
                         }
@@ -259,9 +238,12 @@ impl Inner {
         // Allow worker messages to go through
         drop(buffer_worker_messages_guard);
 
-        receiver
-            .await
-            .map_err(|_closed| io::Error::other("Worker dropped before it is ready"))?
+        match receiver.await {
+            Ok(result) => result,
+            // The Channel was closed because the worker exited. The caller also waits for the reason,
+            // which is about to arrive.
+            Err(_closed) => future::pending().await,
+        }
     }
 
     fn close(&self) {
