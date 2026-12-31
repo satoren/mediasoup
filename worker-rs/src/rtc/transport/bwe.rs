@@ -301,15 +301,25 @@ impl Bwe {
         None
     }
 
+    /// `None` if the retransmissions must not be limited.
     pub(super) fn retransmission_limiter(
         &mut self,
+        packet_overhead: usize,
         now_us: i64,
     ) -> Option<&mut RetransmissionLimiter> {
+        // NOTE: Otherwise the bitrate is not measured here, so it may stay well below the real one if
+        // there are some losses. REMB just limits it.
+        if self.send_support.transport_feedback() == TransportFeedback::None {
+            return None;
+        }
+
         let sender = self.sender.as_mut()?;
 
-        sender
-            .retransmission_limiter
-            .refill(sender.controller.available_bitrate(), now_us);
+        sender.retransmission_limiter.refill(
+            sender.controller.available_bitrate(),
+            packet_overhead,
+            now_us,
+        );
 
         Some(&mut sender.retransmission_limiter)
     }

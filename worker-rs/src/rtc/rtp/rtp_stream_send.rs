@@ -385,9 +385,8 @@ impl RtpStreamSend {
         self.retransmitter.as_ref()?.timer_us
     }
 
-    /// Returns the packets to be sent.
+    /// Returns the packets to be sent. `limiter` is `None` if they must not be limited.
     #[must_use]
-    /// `limiter` is `None` if there is no estimation of the bandwidth.
     pub(crate) fn handle_timeout(
         &mut self,
         limiter: Option<&mut RetransmissionLimiter>,

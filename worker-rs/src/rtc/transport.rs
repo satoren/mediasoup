@@ -437,6 +437,12 @@ impl Transport {
         }
     }
 
+    /// The one of the headers of the network. The one above also has what SRTP adds.
+    fn network_overhead(&self) -> usize {
+        self.packet_overhead()
+            .saturating_sub(self.rtp_trailer_len())
+    }
+
     pub(crate) fn packet_overhead_changed(&mut self) {
         let packet_overhead = self.packet_overhead();
 
@@ -542,6 +548,17 @@ impl Transport {
     }
 
     pub(crate) fn data_sent(&mut self, len: usize, now_us: i64) {
+        self.account_sent(len, now_us);
+
+        let packet_overhead = self.network_overhead();
+
+        if let Some(limiter) = self.bwe.retransmission_limiter(packet_overhead, now_us) {
+            limiter.packet_sent(len);
+        }
+    }
+
+    /// Just in the statistics.
+    fn account_sent(&mut self, len: usize, now_us: i64) {
         self.traffic.packets_sent += 1;
         self.traffic.sent.update(len, now_us);
     }
@@ -660,17 +677,19 @@ impl Transport {
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(ecn, packet.buffer_mut()),
         };
 
-        self.account_outcome(outcome, now_us);
+        if is_retransmission && consumer.kind == MediaKind::Video {
+            // The limiter already took it into account.
+            if let SendOutcome::Sent(len) | SendOutcome::SocketFailed(len) = outcome {
+                self.account_sent(len, now_us);
+            }
+        } else {
+            self.account_outcome(outcome, now_us);
+        }
+
         self.bwe
             .packet_sent(sequence_number, packet_len, outcome, now_us);
 
         if let SendOutcome::Sent(_) = outcome {
-            if !is_retransmission {
-                if let Some(limiter) = self.bwe.retransmission_limiter(now_us) {
-                    limiter.media_sent(len);
-                }
-            }
-
             let calculator = if is_retransmission {
                 &mut self.media.sent_rtx
             } else {
@@ -694,7 +713,8 @@ impl Transport {
             return None;
         }
 
-        self.bwe.retransmission_limiter(now_us)
+        self.bwe
+            .retransmission_limiter(self.packet_overhead(), now_us)
     }
 
     /// Tells the remote side that it is being closed.

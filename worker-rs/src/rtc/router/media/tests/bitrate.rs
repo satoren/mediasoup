@@ -61,6 +61,10 @@ impl Simulcast {
     }
 
     fn consume(&mut self, id: &str, ssrc: u32) {
+        self.consume_with_feedback(id, ssrc, "goog-remb");
+    }
+
+    fn consume_with_feedback(&mut self, id: &str, ssrc: u32, feedback: &str) {
         let mut request = consume_request("video/VP8", 2);
 
         request.consumer_id = id.to_owned();
@@ -69,7 +73,7 @@ impl Simulcast {
         request.rtp_parameters.codecs[0]
             .rtcp_feedback
             .push(RtcpFeedback {
-                r#type: "goog-remb".to_owned(),
+                r#type: feedback.to_owned(),
                 parameter: None,
             });
         self.tester
@@ -311,14 +315,17 @@ fn losses_lower_the_available_bitrate() {
     }
 }
 
-/// Otherwise they may keep a link full by themselves, since what is lost is requested again.
-#[test]
-fn retransmissions_fit_in_the_available_bitrate() {
-    const DURATION_MS: i64 = 6000;
+/// Bitrate of the retransmissions if packets of the layer of 500 kbps are requested all the time, while
+/// SCTP packets take `sctp_bitrate`.
+fn retransmission_bitrate(available_bitrate: u64, feedback: &str, sctp_bitrate: i64) -> i64 {
+    // Later the available bitrate goes down, since there is no transport feedback.
+    const DURATION_MS: i64 = 2000;
+    const INTERVAL_MS: i64 = 200;
+    const SCTP_PACKET_LEN: usize = 1000;
 
-    let mut simulcast = Simulcast::new(700_000);
+    let mut simulcast = Simulcast::new(available_bitrate);
 
-    simulcast.consume("consumer", CONSUMER_SSRC);
+    simulcast.consume_with_feedback("consumer", CONSUMER_SSRC, feedback);
     simulcast.layers();
     simulcast
         .tester
@@ -335,8 +342,15 @@ fn retransmissions_fit_in_the_available_bitrate() {
     let mut last_seq = simulcast.tester.take().traced_seqs.last().unwrap().1;
     let mut num_retransmitted = 0;
 
-    for _ in 0..DURATION_MS / 200 {
-        simulcast.tester.receive_rtcp(
+    for _ in 0..DURATION_MS / INTERVAL_MS {
+        let tester = &mut simulcast.tester;
+        let key = tester.transport("plain");
+
+        for _ in 0..sctp_bitrate * INTERVAL_MS / 1000 / (SCTP_PACKET_LEN as i64 * 8) {
+            tester.router.transports[key].send_sctp(&[0; SCTP_PACKET_LEN], tester.now_us);
+        }
+
+        tester.receive_rtcp(
             "plain",
             rtcp::Nack {
                 sender_ssrc: 0,
@@ -349,7 +363,7 @@ fn retransmissions_fit_in_the_available_bitrate() {
                     .collect(),
             },
         );
-        simulcast.send(200, false);
+        simulcast.send(INTERVAL_MS, false);
 
         for (ssrc, seq) in simulcast.tester.take().traced_seqs {
             if ssrc == CONSUMER_RTX_SSRC {
@@ -360,10 +374,63 @@ fn retransmissions_fit_in_the_available_bitrate() {
         }
     }
 
-    // Packets of the layer that is sent, which takes 500 kbps.
-    let bitrate = num_retransmitted * 1250 * 8 * 1000 / DURATION_MS;
+    num_retransmitted * 1250 * 8 * 1000 / DURATION_MS
+}
+
+/// Otherwise they may keep a link full by themselves, since what is lost is requested again.
+#[test]
+fn retransmissions_fit_in_the_available_bitrate() {
+    let bitrate = retransmission_bitrate(700_000, "transport-cc", 0);
 
     assert!((50_000..=400_000).contains(&bitrate), "{bitrate}");
+
+    // Everything else is taken into account.
+    let without_sctp = retransmission_bitrate(2_000_000, "transport-cc", 0);
+    let with_sctp = retransmission_bitrate(2_000_000, "transport-cc", 1_000_000);
+
+    assert!(without_sctp > 1_000_000, "{without_sctp}");
+    assert!(
+        (100_000..=600_000).contains(&with_sctp),
+        "{without_sctp} {with_sctp}"
+    );
+}
+
+/// The available bitrate may be well below the real one.
+#[test]
+fn retransmissions_are_not_limited_without_transport_feedback() {
+    for feedback in ["goog-remb", "nack"] {
+        let bitrate = retransmission_bitrate(700_000, feedback, 0);
+
+        assert!(bitrate > 1_000_000, "{feedback}: {bitrate}");
+    }
+}
+
+/// As the available bitrate does.
+#[test]
+fn headers_of_the_network_count_as_sent() {
+    let mut simulcast = Simulcast::new(1_000_000);
+
+    simulcast.consume_with_feedback("consumer", CONSUMER_SSRC, "transport-cc");
+
+    let tester = &mut simulcast.tester;
+    let key = tester.transport("plain");
+    let before = tester.router.transports[key]
+        .retransmission_limiter(MediaKind::Video, tester.now_us)
+        .unwrap()
+        .spare_bits();
+
+    tester.router.transports[key].send_sctp(&[0; 100], tester.now_us);
+
+    let transport = &mut tester.router.transports[key];
+    let limiter = transport
+        .retransmission_limiter(MediaKind::Video, tester.now_us)
+        .unwrap();
+    let after = limiter.spare_bits();
+
+    // Those of IPv4 and UDP.
+    assert_eq!(before - after, 128 * 8);
+    assert!(limiter.try_retransmit(100));
+    assert_eq!(after - limiter.spare_bits(), 128 * 8);
 }
 
 /// Whoever measures it, it is the one of the Transport.
