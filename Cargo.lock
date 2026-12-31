@@ -2029,7 +2029,6 @@ dependencies = [
  "planus",
  "planus-codegen",
  "planus-translation",
- "rustix",
  "serde",
  "serde_repr",
  "sha1",

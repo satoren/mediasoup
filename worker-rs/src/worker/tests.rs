@@ -245,7 +245,6 @@ impl Tester {
             self.worker.handle_net_event(event);
         }
 
-        self.worker.shared.net.flush();
         self.read_channel();
     }
 

@@ -1,5 +1,4 @@
 use super::*;
-use crate::rtc::ecn::Ecn;
 use crate::types::TransportStatsSrtpCipher as SrtpCipher;
 use base64ct::{Base64, Encoding};
 use rtc::srtp::types::{SrtpCryptoSuite, SrtpParameters};
@@ -621,47 +620,6 @@ fn worker_requests() {
     tester.worker.handle_message(&[1; 64]);
     tester.notify("", Notification::WorkerClose(Box::default()));
     assert!(tester.worker.closed);
-}
-
-#[test]
-fn packets_do_not_wait_for_many_messages() {
-    let mut tester = Tester::new();
-    let (peer, address) = peer();
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-
-    socket.set_nonblocking(true).unwrap();
-    peer.set_nonblocking(true).unwrap();
-
-    let shared = Rc::clone(&tester.worker.shared);
-    let id = shared
-        .net
-        .add_udp_socket(socket.into(), SocketOwner::WebRtcServer(Default::default()))
-        .unwrap();
-    let receive = || peer.recv(&mut [0; 10]).ok();
-
-    // Just the first one for each address does not wait.
-    assert!(shared.net.send(id, address, Ecn::NotEct, b"a"));
-
-    let start = Instant::now();
-
-    while receive().is_none() {
-        assert!(start.elapsed() < TIMEOUT, "timeout");
-    }
-
-    assert!(shared.net.send(id, address, Ecn::NotEct, b"b"));
-    // Packets were just sent.
-    tester.worker.flushed_us = i64::MAX;
-    tester.worker.handle_message(&[]);
-    assert_eq!(receive(), None);
-    // It was long ago.
-    tester.worker.flushed_us = 0;
-    tester.worker.handle_message(&[]);
-
-    let start = Instant::now();
-
-    while receive().is_none() {
-        assert!(start.elapsed() < TIMEOUT, "timeout");
-    }
 }
 
 #[test]
