@@ -430,6 +430,38 @@ impl Packet {
         self.extension_mapping = mapping;
     }
 
+    /// Gives the extensions the ids of the given mapping. Those without id in it, or whose id does not
+    /// fit in the form of the packet, become padding.
+    pub(crate) fn replace_extension_ids(&mut self, mapping: &ExtensionMapping) {
+        let Some(form) = self.extensions_form() else {
+            return;
+        };
+
+        for (id, range) in &mut self.extensions {
+            let new_id = self
+                .extension_mapping
+                .uri(*id)
+                .map(|uri| mapping.id(uri))
+                .filter(|id| form == ExtensionsForm::TwoByte || *id <= ONE_BYTE_EXTENSION_MAX_ID)
+                .unwrap_or(0);
+            let header = range.start - form.header_len();
+
+            if new_id == 0 {
+                self.data[header..range.end].fill(0);
+            } else {
+                self.data[header] = match form {
+                    ExtensionsForm::OneByte => (new_id << 4) | (self.data[header] & 0x0F),
+                    ExtensionsForm::TwoByte => new_id,
+                };
+            }
+
+            *id = new_id;
+        }
+
+        self.extensions.retain(|(id, _)| *id != 0);
+        self.extension_mapping = *mapping;
+    }
+
     #[cfg(test)]
     pub(crate) fn remove_header_extension(&mut self) {
         if !self.has_header_extension() {

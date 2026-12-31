@@ -82,8 +82,18 @@ impl Peer {
     }
 
     fn send_message(&mut self, tester: &Tester, stream_id: u16, payload: Vec<u8>) {
+        self.send_message_with_ppid(tester, stream_id, 51, payload);
+    }
+
+    fn send_message_with_ppid(
+        &mut self,
+        tester: &Tester,
+        stream_id: u16,
+        ppid: u32,
+        payload: Vec<u8>,
+    ) {
         let status = self.association.send_message(
-            Message::new(stream_id, 51, payload),
+            Message::new(stream_id, ppid, payload),
             &SendMessageOptions::default(),
             tester.worker.shared.clock.now_us(),
         );
@@ -342,6 +352,56 @@ fn data_channels_over_web_rtc() {
         })),
     );
     tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(1).then_some(()));
+}
+
+#[test]
+fn data_channels_opened_in_band() {
+    const DCEP_PPID: u32 = 50;
+    /// Reliable and ordered, without label nor protocol.
+    const OPEN: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    let mut tester = Tester::new();
+    let mut peer = tester.connect_plain_peer(data_channel_options(), /*is_pipe*/ false);
+
+    tester.create_data_entities();
+    tester.run_with_peer(&mut peer, |_, peer| peer.is_connected().then_some(()));
+    peer.events.clear();
+
+    // There is no DataProducer for the last one.
+    for stream_id in [1, 5] {
+        peer.send_message_with_ppid(&tester, stream_id, DCEP_PPID, OPEN.to_vec());
+    }
+
+    // What is not known is not answered.
+    peer.send_message_with_ppid(&tester, 1, DCEP_PPID, vec![9]);
+    peer.send_message(&tester, 1, b"hello".to_vec());
+
+    // The DataConsumers just get the last message.
+    assert_eq!(
+        tester.run_with_peer(&mut peer, |tester, _| {
+            Some(tester.direct_messages()).filter(|messages| !messages.is_empty())
+        }),
+        [b"hello"]
+    );
+
+    let mut answers = Vec::new();
+
+    tester.run_with_peer(&mut peer, |_, peer| {
+        answers.extend(peer.events.drain(..).filter_map(|event| match event {
+            AssociationEvent::MessageReceived(message) => {
+                Some((message.stream_id, message.ppid, message.payload))
+            }
+            _ => None,
+        }));
+        (answers.len() >= 2).then_some(())
+    });
+    assert_eq!(answers, [(1, DCEP_PPID, vec![2]), (5, DCEP_PPID, vec![2])]);
+
+    // Nobody else would reset it, so the remote side could not use the stream again.
+    let now_us = tester.worker.shared.clock.now_us();
+
+    peer.association.reset_streams(&[5], now_us);
+    tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(5).then_some(()));
 }
 
 #[test]

@@ -20,7 +20,9 @@ export type ConsumerOptions<ConsumerAppData extends AppData = AppData> = {
 	producerId: string;
 
 	/**
-	 * RTP capabilities of the consuming endpoint.
+	 * RTP capabilities of the consuming endpoint. The Consumer uses the payload
+	 * types and the header extension ids in them, which do not need to be the ones
+	 * of the Router.
 	 */
 	rtpCapabilities: RtpCapabilities;
 
@@ -42,7 +44,8 @@ export type ConsumerOptions<ConsumerAppData extends AppData = AppData> = {
 
 	/**
 	 * The MID for the Consumer. If not specified or empty, a sequentially
-	 * growing number will be assigned, unless `pipe` is set, in which case the
+	 * growing number that no Producer of the Transport has as MID will be
+	 * assigned, unless `pipe` is set, in which case the
 	 * Consumer has no MID and does not announce the MID header extension.
 	 */
 	mid?: string;

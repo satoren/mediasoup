@@ -14,7 +14,7 @@ use mediasoup_worker::fbs;
 use mediasoup_worker::types::{
     AppData, MediaKind, NotificationError, ProducerDump, ProducerId, ProducerScore,
     ProducerTraceEventData, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
-    RequestError, RtpParameters, Stats,
+    RequestError, RtpParameters, Stats, TransportId,
 };
 use parking_lot::Mutex;
 use std::fmt;
@@ -302,6 +302,10 @@ impl Producer {
         } else {
             Self::Regular(RegularProducer { inner })
         }
+    }
+
+    pub(crate) fn transport_id(&self) -> TransportId {
+        self.inner().transport.id()
     }
 
     /// Producer identifier.

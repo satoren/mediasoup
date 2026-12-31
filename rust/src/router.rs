@@ -1715,6 +1715,40 @@ impl Router {
         self.inner.producers.read().get(producer_id)?.upgrade()
     }
 
+    /// Producers of the given transport.
+    pub(crate) fn transport_producers(&self, transport_id: TransportId) -> Vec<Producer> {
+        // NOTE: Release the lock before dropping any of them, since closing it takes the lock.
+        let producers = self
+            .inner
+            .producers
+            .read()
+            .values()
+            .filter_map(WeakProducer::upgrade)
+            .collect::<Vec<_>>();
+
+        producers
+            .into_iter()
+            .filter(|producer| producer.transport_id() == transport_id)
+            .collect()
+    }
+
+    /// Data producers of the given transport.
+    pub(crate) fn transport_data_producers(&self, transport_id: TransportId) -> Vec<DataProducer> {
+        // NOTE: Release the lock before dropping any of them, since closing it takes the lock.
+        let data_producers = self
+            .inner
+            .data_producers
+            .read()
+            .values()
+            .filter_map(WeakDataProducer::upgrade)
+            .collect::<Vec<_>>();
+
+        data_producers
+            .into_iter()
+            .filter(|data_producer| data_producer.transport_id() == transport_id)
+            .collect()
+    }
+
     pub(crate) fn has_data_producer(&self, data_producer_id: &DataProducerId) -> bool {
         self.inner
             .data_producers

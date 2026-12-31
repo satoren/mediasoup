@@ -130,6 +130,23 @@ test('transport.consumeData() with maxRetransmits replaces DataProducer maxPacke
 	expect(dataConsumer.sctpStreamParameters!.maxRetransmits).toBe(2);
 }, 2000);
 
+test('transport.consumeData() does not use the SCTP stream id of a DataProducer of the same Transport', async () => {
+	const { sctpStreamParameters } = await ctx.webRtcTransport2!.consumeData({
+		dataProducerId: ctx.sctpDataProducer!.id,
+	});
+	const streamId = sctpStreamParameters!.streamId;
+
+	await ctx.webRtcTransport2!.produceData({
+		sctpStreamParameters: { streamId: streamId + 1 },
+	});
+
+	const dataConsumer = await ctx.webRtcTransport2!.consumeData({
+		dataProducerId: ctx.sctpDataProducer!.id,
+	});
+
+	expect(dataConsumer.sctpStreamParameters!.streamId).toBe(streamId + 2);
+}, 2000);
+
 test('dataConsumer.dump() succeeds', async () => {
 	const dataConsumer = await ctx.webRtcTransport2!.consumeData({
 		dataProducerId: ctx.sctpDataProducer!.id,
