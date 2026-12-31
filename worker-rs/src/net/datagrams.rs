@@ -207,6 +207,7 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     /// Socket of the event loop, along with that of its peer. `None` if there is no support for
     /// that IP version.
@@ -252,10 +253,16 @@ mod tests {
                 }
 
                 let mut received = Vec::new();
-                let mut drained = false;
+                let start = Instant::now();
 
-                while !drained {
-                    drained = receiver.receive(&socket, is_ipv4);
+                // They may take a while to arrive, even through a loopback interface.
+                while received.len() < expected.len() {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(10),
+                        "timeout, received: {}",
+                        received.len()
+                    );
+                    receiver.receive(&socket, is_ipv4);
 
                     for (remote_address, data) in receiver.datagrams() {
                         assert_eq!(remote_address, peer.local_addr().unwrap());
@@ -263,7 +270,14 @@ mod tests {
                     }
                 }
 
+                let lens =
+                    |datagrams: &[Vec<u8>]| datagrams.iter().map(Vec::len).collect::<Vec<_>>();
+
+                assert_eq!(lens(&received), lens(expected));
                 assert!(received == expected);
+                // There is nothing else.
+                assert!(receiver.receive(&socket, is_ipv4));
+                assert_eq!(receiver.datagrams().count(), 0);
             }
         }
     }
