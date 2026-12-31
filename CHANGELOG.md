@@ -24,6 +24,7 @@
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.
 - Worker: Reduce system calls by sending and receiving many UDP datagrams at once (`sendmmsg()` and `recvmmsg()`, just in Linux), writing TCP packets together, and not waking up the event loop every time that something is sent.
+- `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 
 ### 3.40.0
 

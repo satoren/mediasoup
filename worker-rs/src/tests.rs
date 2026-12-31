@@ -8,6 +8,7 @@ use crate::fbs::channel::{
     ChannelRequestBody as Request, ChannelRequestResponseBody as Response, ChannelSocketMessage,
     ChannelSocketMessageBody as Message, ChannelSocketMessageRef,
 };
+use crate::types::{WorkerDtlsFiles, WorkerLogLevel, WorkerLogTag};
 use planus::ReadAsRoot;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver};
@@ -45,25 +46,24 @@ struct Tester {
     sent: Receiver<Message>,
     /// Responses that are not serialized.
     responses: Receiver<(u32, ResponseData)>,
-    thread: Option<JoinHandle<i32>>,
+    thread: Option<JoinHandle<Result<(), ExitError>>>,
 }
 
 impl Tester {
     /// `messages` are available before the Worker starts.
-    fn new(args: &[&str], messages: Vec<Message>) -> Self {
+    fn new(settings: Settings, messages: Vec<Message>) -> Self {
         let (sender, sent) = mpsc::channel();
         let (response_sender, responses) = mpsc::channel();
         let pending = Arc::new(Mutex::new(Pending {
             messages: messages.into_iter().map(serialize).collect(),
             waker: None,
         }));
-        let args: Vec<_> = args.iter().map(ToString::to_string).collect();
         let input = Input {
             pending: Arc::clone(&pending),
             current: Vec::new(),
         };
         let thread = thread::spawn(move || {
-            run(&args, "test", input, move |message| {
+            run(settings, "test", input, move |message| {
                 let message = match message {
                     WorkerMessage::Serialized(message) => message,
                     WorkerMessage::Response { id, data } => {
@@ -117,8 +117,23 @@ impl Tester {
     }
 
     /// Waits until the Worker terminates.
-    fn exit_code(&mut self) -> i32 {
+    fn exit_result(&mut self) -> Result<(), ExitError> {
         self.thread.take().unwrap().join().unwrap()
+    }
+}
+
+fn debug_settings() -> Settings {
+    Settings {
+        log_level: WorkerLogLevel::Debug,
+        log_tags: vec![WorkerLogTag::Info],
+        ..Default::default()
+    }
+}
+
+fn dtls_files(certificate: &str, private_key: &str) -> WorkerDtlsFiles {
+    WorkerDtlsFiles {
+        certificate: certificate.into(),
+        private_key: private_key.into(),
     }
 }
 
@@ -174,7 +189,8 @@ fn response(message: Message) -> (u32, Option<Response>) {
 #[test]
 fn worker_in_a_thread() {
     // Two of them at the same time, which have nothing in common.
-    let mut testers = ["a", "b"].map(|id| Tester::new(&[], vec![create_router(1, id)]));
+    let mut testers =
+        ["a", "b"].map(|id| Tester::new(Settings::default(), vec![create_router(1, id)]));
 
     for (tester, id) in testers.iter().zip(["a", "b"]) {
         assert_running(&tester.receive());
@@ -211,7 +227,7 @@ fn worker_in_a_thread() {
     // It is not read.
     closed.give(create_router(200, "late"));
     assert!(closed.wake());
-    assert_eq!(closed.exit_code(), EXIT_OK);
+    assert_eq!(closed.exit_result(), Ok(()));
     assert_eq!(closed.pending.lock().unwrap().messages.len(), 1);
     assert!(closed.sent.try_recv().is_err());
     // The library may still use its waker.
@@ -222,14 +238,14 @@ fn worker_in_a_thread() {
     assert_eq!(response(running.receive()), (200, None));
     running.give(close());
     assert!(running.wake());
-    assert_eq!(running.exit_code(), EXIT_OK);
+    assert_eq!(running.exit_result(), Ok(()));
 }
 
 #[test]
 fn logs_go_through_the_channel() {
-    let mut tester = Tester::new(&["--logLevel=debug", "--logTag=info"], vec![close()]);
+    let mut tester = Tester::new(debug_settings(), vec![close()]);
 
-    assert_eq!(tester.exit_code(), EXIT_OK);
+    assert_eq!(tester.exit_result(), Ok(()));
 
     let logs = tester.logs();
 
@@ -253,16 +269,14 @@ fn dtls_files_are_logged() {
     let certificate = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dtls-cert.pem");
     let private_key = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dtls-key.pem");
     let mut tester = Tester::new(
-        &[
-            "--logLevel=debug",
-            "--logTag=info",
-            &format!("--dtlsCertificateFile={certificate}"),
-            &format!("--dtlsPrivateKeyFile={private_key}"),
-        ],
+        Settings {
+            dtls_files: Some(dtls_files(certificate, private_key)),
+            ..debug_settings()
+        },
         vec![close()],
     );
 
-    assert_eq!(tester.exit_code(), EXIT_OK);
+    assert_eq!(tester.exit_result(), Ok(()));
 
     let logs = tester.logs();
 
@@ -275,34 +289,42 @@ fn dtls_files_are_logged() {
 }
 
 #[test]
-fn exit_codes() {
+fn exit_results() {
     let not_a_certificate = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
     let certificate = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dtls-cert.pem");
     let private_key = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dtls-key.pem");
-    let args = |certificate: &str, private_key: &str| {
-        vec![
-            format!("--dtlsCertificateFile={certificate}"),
-            format!("--dtlsPrivateKeyFile={private_key}"),
-        ]
+    let with_files = |certificate: &str, private_key: &str| Settings {
+        dtls_files: Some(dtls_files(certificate, private_key)),
+        ..Default::default()
     };
+    let is_settings_error =
+        |result: &Result<(), ExitError>| matches!(result, Err(ExitError::Settings { .. }));
 
-    for (args, expected) in [
-        (vec!["--rtcMinPort=0".to_owned()], EXIT_SETTINGS_ERROR),
-        (args(certificate, "/notfound"), EXIT_SETTINGS_ERROR),
-        (args(not_a_certificate, private_key), EXIT_UNKNOWN_ERROR),
-        (args(certificate, private_key), EXIT_OK),
+    for (settings, is_expected) in [
+        (
+            Settings {
+                rtc_min_port: 0,
+                ..Default::default()
+            },
+            is_settings_error as fn(&Result<(), ExitError>) -> bool,
+        ),
+        (with_files(certificate, "/notfound"), is_settings_error),
+        (with_files(not_a_certificate, private_key), |result| {
+            matches!(result, Err(ExitError::Failure { .. }))
+        }),
+        (with_files(certificate, private_key), Result::is_ok),
     ] {
-        let args: Vec<_> = args.iter().map(String::as_str).collect();
-        let mut tester = Tester::new(&args, vec![close()]);
+        let mut tester = Tester::new(settings, vec![close()]);
+        let result = tester.exit_result();
 
-        assert_eq!(tester.exit_code(), expected, "{args:?}");
+        assert!(is_expected(&result), "{result:?}");
         // Nobody is told that it is running if it is not.
         assert_eq!(
             tester
                 .sent
                 .try_iter()
                 .any(|message| matches!(message, Message::ChannelNotification(_))),
-            expected == EXIT_OK
+            result.is_ok()
         );
     }
 }
@@ -318,5 +340,8 @@ fn panics_abort_the_worker() {
         }
     }
 
-    assert_eq!(run(&[], "test", PanickingInput, |_| {}), EXIT_ABORT);
+    assert_eq!(
+        run(Settings::default(), "test", PanickingInput, |_| {}),
+        Err(ExitError::Unexpected)
+    );
 }

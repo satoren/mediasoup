@@ -57,23 +57,23 @@ pub enum NotificationError {
     ChannelClosed,
 }
 
-/// Worker exit error.
-#[derive(Debug, Copy, Clone, Error)]
+/// Reason why a worker terminated without being asked to.
+#[derive(Debug, Clone, Eq, PartialEq, Error)]
 pub enum ExitError {
-    /// Generic error.
-    #[error("Worker exited with generic error")]
-    Generic,
-    /// Settings error.
-    #[error("Worker exited with settings error")]
-    Settings,
-    /// Unknown error.
-    #[error("Worker exited with unknown error and status code {status_code}")]
-    Unknown {
-        /// Status code returned by worker.
-        status_code: i32,
+    /// Wrong settings.
+    #[error("wrong settings: {reason}")]
+    Settings {
+        /// What is wrong.
+        reason: String,
     },
-    /// Unexpected error.
-    #[error("Worker exited unexpectedly")]
+    /// Something that the worker needs failed.
+    #[error("worker failed: {reason}")]
+    Failure {
+        /// What failed.
+        reason: String,
+    },
+    /// The worker panicked, which is a bug.
+    #[error("worker exited unexpectedly")]
     Unexpected,
 }
 

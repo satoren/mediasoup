@@ -49,7 +49,7 @@ pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> i
     mio_waker.wake()?;
 
     let dtls_context = match settings::dtls_files() {
-        Some((certificate, private_key)) => DtlsContext::from_files(&certificate, &private_key),
+        Some(files) => DtlsContext::from_files(&files.certificate, &files.private_key),
         None => DtlsContext::generate(),
     }
     .map_err(|error| io::Error::other(error.to_string()))?;

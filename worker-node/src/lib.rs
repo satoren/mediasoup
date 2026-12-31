@@ -4,7 +4,8 @@
 use mediasoup_worker::fbs::channel::{
     ChannelNotification, ChannelNotificationBody, ChannelSocketMessage, ChannelSocketMessageBody,
 };
-use mediasoup_worker::{ResponseData, Waker, WorkerInput, WorkerMessage};
+use mediasoup_worker::types::{ExitError, WorkerDtlsFiles};
+use mediasoup_worker::{ResponseData, Settings, Waker, WorkerInput, WorkerMessage};
 use napi::bindgen_prelude::{Buffer, FnArgs, Function, Uint8ArraySlice};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Error, Result, Status};
@@ -38,7 +39,7 @@ struct Output {
     data: Vec<u8>,
     /// Items of a JSON array of `[id, data]`, each one followed by a comma.
     responses: Vec<u8>,
-    exit_code: Option<i32>,
+    exit: Option<WorkerExit>,
 }
 
 #[derive(Default)]
@@ -69,7 +70,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type OnOutputArgs = FnArgs<(Option<Buffer>, Option<String>, Option<i32>)>;
+type OnOutputArgs = FnArgs<(Option<Buffer>, Option<String>, Option<WorkerExit>)>;
 type OnOutput = ThreadsafeFunction<(), (), OnOutputArgs, Status, false>;
 
 /// Gives the messages to the Worker.
@@ -111,7 +112,7 @@ fn notify_output(on_output: &OnOutput) {
     on_output.call((), ThreadsafeFunctionCallMode::NonBlocking);
 }
 
-fn run(args: &[String], version: &str, shared: &Arc<Shared>, on_output: OnOutput) {
+fn run(settings: WorkerSettings, version: &str, shared: &Arc<Shared>, on_output: OnOutput) {
     let input = Input {
         shared: Arc::clone(shared),
         data: Vec::new(),
@@ -120,41 +121,43 @@ fn run(args: &[String], version: &str, shared: &Arc<Shared>, on_output: OnOutput
     let on_output = Arc::new(on_output);
     // It is reused.
     let mut json = Vec::new();
-    let exit_code = mediasoup_worker::run(args, version, input, {
-        let shared = Arc::clone(shared);
-        let on_output = Arc::clone(&on_output);
+    let result = settings.try_into().and_then(|settings| {
+        mediasoup_worker::run(settings, version, input, {
+            let shared = Arc::clone(shared);
+            let on_output = Arc::clone(&on_output);
 
-        move |message| {
-            json.clear();
+            move |message| {
+                json.clear();
 
-            // NOTE: Responses are turned into JSON here, rather than when JavaScript takes them, since
-            // they have a lot of small allocations that this thread must release, see [`Requests`].
-            let bytes = match message {
-                WorkerMessage::Serialized(bytes) => bytes,
-                WorkerMessage::Response { id, data } => {
-                    write_response(&mut json, id, &data);
-                    &[]
+                // NOTE: Responses are turned into JSON here, rather than when JavaScript takes them, since
+                // they have a lot of small allocations that this thread must release, see [`Requests`].
+                let bytes = match message {
+                    WorkerMessage::Serialized(bytes) => bytes,
+                    WorkerMessage::Response { id, data } => {
+                        write_response(&mut json, id, &data);
+                        &[]
+                    }
+                };
+                let mut output = lock(&shared.output);
+                // Otherwise JavaScript was already told, and it takes everything at once.
+                let must_notify = output.data.is_empty();
+
+                output.responses.extend_from_slice(&json);
+
+                output
+                    .data
+                    .extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                output.data.extend_from_slice(bytes);
+                drop(output);
+
+                if must_notify {
+                    notify_output(&on_output);
                 }
-            };
-            let mut output = lock(&shared.output);
-            // Otherwise JavaScript was already told, and it takes everything at once.
-            let must_notify = output.data.is_empty();
-
-            output.responses.extend_from_slice(&json);
-
-            output
-                .data
-                .extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-            output.data.extend_from_slice(bytes);
-            drop(output);
-
-            if must_notify {
-                notify_output(&on_output);
             }
-        }
+        })
     });
 
-    lock(&shared.output).exit_code = Some(exit_code);
+    lock(&shared.output).exit = Some(result.into());
     notify_output(&on_output);
 }
 
@@ -179,6 +182,81 @@ fn into_json_array(mut items: Vec<u8>) -> Result<Option<String>> {
         .map_err(|error| Error::from_reason(error.to_string()))
 }
 
+/// Settings of the Worker, as the application gave them. Those not given have the default value.
+#[napi(object, object_to_js = false)]
+pub struct WorkerSettings {
+    pub log_level: Option<String>,
+    /// Unknown ones are ignored.
+    pub log_tags: Option<Vec<String>>,
+    pub rtc_min_port: Option<f64>,
+    pub rtc_max_port: Option<f64>,
+    pub dtls_certificate_file: Option<String>,
+    pub dtls_private_key_file: Option<String>,
+}
+
+impl TryFrom<WorkerSettings> for Settings {
+    type Error = ExitError;
+
+    fn try_from(settings: WorkerSettings) -> std::result::Result<Self, ExitError> {
+        let error = |reason: String| ExitError::Settings { reason };
+        let port = |name: &str, port: Option<f64>, default: u16| match port {
+            None => Ok(default),
+            Some(port) if (1.0..=65535.0).contains(&port) => Ok(port as u16),
+            Some(port) => Err(error(format!(
+                "{name} must be between 1 and 65535 [value:{port}]"
+            ))),
+        };
+        let default = Self::default();
+
+        Ok(Self {
+            log_level: match settings.log_level {
+                Some(level) => level.parse().map_err(error)?,
+                None => default.log_level,
+            },
+            log_tags: settings
+                .log_tags
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|tag| tag.parse().ok())
+                .collect(),
+            rtc_min_port: port("rtcMinPort", settings.rtc_min_port, default.rtc_min_port)?,
+            rtc_max_port: port("rtcMaxPort", settings.rtc_max_port, default.rtc_max_port)?,
+            dtls_files: match (
+                settings.dtls_certificate_file,
+                settings.dtls_private_key_file,
+            ) {
+                (Some(certificate), Some(private_key)) => Some(WorkerDtlsFiles {
+                    certificate: certificate.into(),
+                    private_key: private_key.into(),
+                }),
+                (None, None) => None,
+                (Some(_), None) => return Err(error("missing dtlsPrivateKeyFile".to_owned())),
+                (None, Some(_)) => return Err(error("missing dtlsCertificateFile".to_owned())),
+            },
+        })
+    }
+}
+
+/// How a Worker terminated.
+#[napi(object, object_from_js = false)]
+pub struct WorkerExit {
+    /// `None` if it was closed.
+    pub error: Option<String>,
+    /// Whether the error is due to wrong settings.
+    pub wrong_settings: bool,
+}
+
+impl From<std::result::Result<(), ExitError>> for WorkerExit {
+    fn from(result: std::result::Result<(), ExitError>) -> Self {
+        let error = result.err();
+
+        Self {
+            wrong_settings: matches!(error, Some(ExitError::Settings { .. })),
+            error: error.map(|error| error.to_string()),
+        }
+    }
+}
+
 /// Worker running in its own thread.
 #[napi]
 pub struct NativeWorker {
@@ -190,10 +268,10 @@ pub struct NativeWorker {
 impl NativeWorker {
     /// `on_output` is called with the messages sent by the Worker since the previous call, if any,
     /// each one with its size prefix, with the responses that the empty ones stand for as a JSON
-    /// array of `[id, data]`, if any, and with the exit code if it terminated.
+    /// array of `[id, data]`, if any, and with the reason of the exit if it terminated.
     #[napi(constructor)]
     pub fn new(
-        args: Vec<String>,
+        settings: WorkerSettings,
         version: String,
         on_output: Function<'_, OnOutputArgs, ()>,
     ) -> Result<Self> {
@@ -207,14 +285,14 @@ impl NativeWorker {
                     let Output {
                         data,
                         responses,
-                        exit_code,
+                        exit,
                     } = mem::take(&mut *lock(&shared.output));
                     let responses = into_json_array(responses)?;
 
                     Ok(FnArgs::from((
                         (!data.is_empty()).then(|| Buffer::from(data)),
                         responses,
-                        exit_code,
+                        exit,
                     )))
                 })?
         };
@@ -223,7 +301,7 @@ impl NativeWorker {
             .spawn({
                 let shared = Arc::clone(&shared);
 
-                move || run(&args, &version, &shared, on_output)
+                move || run(settings, &version, &shared, on_output)
             })
             .map_err(|error| Error::from_reason(format!("cannot create thread: {error}")))?;
 

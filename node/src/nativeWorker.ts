@@ -12,22 +12,48 @@ export interface NativeWorker {
 	send(message: Uint8Array): void;
 }
 
+/**
+ * Settings of a worker. Those not given have the default value.
+ */
+export type NativeWorkerSettings = {
+	logLevel?: string;
+	logTags?: string[];
+	rtcMinPort?: number;
+	rtcMaxPort?: number;
+	dtlsCertificateFile?: string;
+	dtlsPrivateKeyFile?: string;
+};
+
+/**
+ * How a worker terminated.
+ */
+export type NativeWorkerExit = {
+	/**
+	 * Not given if it was closed.
+	 */
+	error?: string;
+	/**
+	 * Whether the error is due to wrong settings.
+	 */
+	wrongSettings: boolean;
+};
+
 type NativeAddon = {
 	NativeWorker: new (
-		args: string[],
+		settings: NativeWorkerSettings,
 		version: string,
 		/**
 		 * Called with all the messages sent by the worker since the previous call,
 		 * each one with its size prefix, with the responses that the empty ones
-		 * stand for (as a JSON array of `[id, data]`), and with the exit code once
-		 * the worker terminates.
+		 * stand for (as a JSON array of `[id, data]`), and with how the worker
+		 * terminated once it does.
 		 *
 		 * NOTE: It's never called synchronously.
 		 */
 		onOutput: (
 			data: Buffer | null,
 			responses: string | null,
-			exitCode: number | null
+			exit: NativeWorkerExit | null
 		) => void
 	) => NativeWorker;
 };

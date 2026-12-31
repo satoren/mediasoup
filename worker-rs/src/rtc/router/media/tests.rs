@@ -25,6 +25,7 @@ use crate::rtc::rtp::packet::Extension;
 use crate::rtc::rtp::parameters::tests::{codec, integer_parameter, rtx_codec};
 use crate::rtc::rtp::red::tests::red;
 use crate::rtc::stats::Stats;
+use crate::settings::{LogLevel, LogTag};
 use crate::shared::Shared;
 use crate::{logger, settings};
 use planus::ReadAsRoot;
@@ -48,20 +49,20 @@ const MAPPED_SSRC: u32 = 5000;
 const CONSUMER_SSRC: u32 = 7000;
 const CONSUMER_RTX_SSRC: u32 = 7001;
 const NOTHING: [&str; 0] = [];
-const LOG_TAGS: [&str; 13] = [
-    "info",
-    "ice",
-    "dtls",
-    "rtp",
-    "srtp",
-    "rtcp",
-    "rtx",
-    "bwe",
-    "score",
-    "simulcast",
-    "svc",
-    "codec",
-    "sctp",
+const LOG_TAGS: [LogTag; 13] = [
+    LogTag::Info,
+    LogTag::Ice,
+    LogTag::Dtls,
+    LogTag::Rtp,
+    LogTag::Srtp,
+    LogTag::Rtcp,
+    LogTag::Rtx,
+    LogTag::Bwe,
+    LogTag::Score,
+    LogTag::Simulcast,
+    LogTag::Svc,
+    LogTag::Codec,
+    LogTag::Sctp,
 ];
 
 /// Whatever the Router told.
@@ -95,7 +96,7 @@ impl Drop for Tester {
     fn drop(&mut self) {
         // NOTE: The thread may run other tests.
         logger::set_channel(None);
-        settings::set_configuration(&[]).unwrap();
+        settings::apply(settings::Settings::default()).unwrap();
     }
 }
 
@@ -120,10 +121,13 @@ impl Tester {
             }
         });
         let shared = Rc::new(Shared::with_channel_for_tests(channel));
-        let mut args = vec!["--logLevel=debug".to_owned()];
 
-        args.extend(LOG_TAGS.map(|tag| format!("--logTag={tag}")));
-        settings::set_configuration(&args).unwrap();
+        settings::apply(settings::Settings {
+            log_level: LogLevel::Debug,
+            log_tags: LOG_TAGS.to_vec(),
+            ..Default::default()
+        })
+        .unwrap();
         logger::set_channel(Some(Rc::clone(&shared.channel)));
 
         let mut tester = Self {

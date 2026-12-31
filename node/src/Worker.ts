@@ -6,6 +6,7 @@ import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
 import { Channel } from './Channel';
 import { loadNativeAddon } from './nativeWorker';
+import type { NativeWorkerExit, NativeWorkerSettings } from './nativeWorker';
 import type {
 	WorkerSettings,
 	WorkerUpdateableSettings,
@@ -37,9 +38,6 @@ import { WorkerGetResourceUsageResponse as FbsWorkerGetResourceUsageResponse } f
 import { WorkerUpdateSettingsRequest as FbsWorkerUpdateSettingsRequest } from './fbs/worker-update-settings-request';
 
 const logger = new Logger('Worker');
-
-// Exit code of the worker if the given settings are wrong.
-const EXIT_SETTINGS_ERROR = 42;
 
 export const defaultWorkerBin: string = getDefaultWorkerBin();
 
@@ -92,39 +90,37 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 
 		logger.debug('constructor()');
 
-		const args: string[] = [];
+		const settings: NativeWorkerSettings = {};
 
 		if (typeof logLevel === 'string' && logLevel) {
-			args.push(`--logLevel=${logLevel}`);
+			settings.logLevel = logLevel;
 		}
 
-		for (const logTag of Array.isArray(logTags) ? logTags : []) {
-			if (typeof logTag === 'string' && logTag) {
-				args.push(`--logTag=${logTag}`);
-			}
+		if (Array.isArray(logTags)) {
+			settings.logTags = logTags.filter(logTag => typeof logTag === 'string');
 		}
 
 		if (typeof rtcMinPort === 'number' && !Number.isNaN(rtcMinPort)) {
-			args.push(`--rtcMinPort=${rtcMinPort}`);
+			settings.rtcMinPort = rtcMinPort;
 		}
 
 		if (typeof rtcMaxPort === 'number' && !Number.isNaN(rtcMaxPort)) {
-			args.push(`--rtcMaxPort=${rtcMaxPort}`);
+			settings.rtcMaxPort = rtcMaxPort;
 		}
 
 		if (typeof dtlsCertificateFile === 'string' && dtlsCertificateFile) {
-			args.push(`--dtlsCertificateFile=${dtlsCertificateFile}`);
+			settings.dtlsCertificateFile = dtlsCertificateFile;
 		}
 
 		if (typeof dtlsPrivateKeyFile === 'string' && dtlsPrivateKeyFile) {
-			args.push(`--dtlsPrivateKeyFile=${dtlsPrivateKeyFile}`);
+			settings.dtlsPrivateKeyFile = dtlsPrivateKeyFile;
 		}
 
-		logger.debug(`starting worker thread: ${args.join(' ')}`);
+		logger.debug(`starting worker thread: ${JSON.stringify(settings)}`);
 
 		// This may throw.
 		const { NativeWorker } = loadNativeAddon(workerBin ?? defaultWorkerBin);
-		const nativeWorker = new NativeWorker(args, version, this.onOutput);
+		const nativeWorker = new NativeWorker(settings, version, this.onOutput);
 
 		this.#channel = new Channel({ nativeWorker, pid: this.#pid });
 
@@ -401,48 +397,41 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	private onOutput = (
 		data: Buffer | null,
 		responses: string | null,
-		exitCode: number | null
+		exit: NativeWorkerExit | null
 	): void => {
 		if (data) {
 			this.#channel.receive(data, responses);
 		}
 
-		if (exitCode !== null) {
+		if (exit !== null) {
 			// NOTE: The Channel emits notifications later (see
 			// Channel.processNotification()), so do the same here.
-			setImmediate(() => this.onExit(exitCode));
+			setImmediate(() => this.onExit(exit));
 		}
 	};
 
-	private onExit(exitCode: number): void {
-		logger.debug(
-			`worker thread terminated [pid:${this.#pid}, code:${exitCode}]`
-		);
+	private onExit({ error, wrongSettings }: NativeWorkerExit): void {
+		logger.debug(`worker thread terminated [pid:${this.#pid}, error:${error}]`);
 
 		if (!this.#closed) {
 			if (this.#running) {
 				logger.error(
-					`worker thread died unexpectedly [pid:${this.#pid}, code:${exitCode}]`
+					`worker thread died unexpectedly [pid:${this.#pid}, error:${error}]`
 				);
 
-				this.workerDied(new Error(`[pid:${this.#pid}, code:${exitCode}]`));
-			} else if (exitCode === EXIT_SETTINGS_ERROR) {
-				logger.error(
-					`worker thread failed due to wrong settings [pid:${this.#pid}]`
-				);
+				this.workerDied(new Error(`[pid:${this.#pid}, error:${error}]`));
+			} else if (wrongSettings) {
+				logger.error(`worker thread failed [pid:${this.#pid}]: ${error}`);
 
 				this.close();
-				this.emit('@failure', new TypeError('wrong settings'));
+				this.emit('@failure', new TypeError(error));
 			} else {
 				logger.error(
-					`worker thread failed unexpectedly [pid:${this.#pid}, code:${exitCode}]`
+					`worker thread failed unexpectedly [pid:${this.#pid}, error:${error}]`
 				);
 
 				this.close();
-				this.emit(
-					'@failure',
-					new Error(`[pid:${this.#pid}, code:${exitCode}]`)
-				);
+				this.emit('@failure', new Error(`[pid:${this.#pid}, error:${error}]`));
 			}
 		}
 

@@ -57,7 +57,7 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
         .collect();
 
     // Logs would be measured otherwise.
-    settings::set_configuration(&[]).unwrap();
+    settings::apply(settings::Settings::default()).unwrap();
 
     let packets: Vec<_> = (0..PACKETS)
         .map(|index| {

@@ -4,6 +4,7 @@ use crate::types::AppData;
 use serde::Serialize;
 use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::Arc;
 
 uuid_based_wrapper_type!(
@@ -44,6 +45,18 @@ impl WorkerLogLevel {
     }
 }
 
+impl FromStr for WorkerLogLevel {
+    type Err = String;
+
+    /// Case insensitive.
+    fn from_str(level: &str) -> Result<Self, Self::Err> {
+        [Self::Debug, Self::Warn, Self::Error, Self::None]
+            .into_iter()
+            .find(|other| other.as_str().eq_ignore_ascii_case(level))
+            .ok_or_else(|| format!("invalid value '{level}' for logLevel"))
+    }
+}
+
 /// Log tags for debugging. Check the meaning of each available tag in the
 /// [Debugging](https://mediasoup.org/documentation/v3/mediasoup/debugging/) documentation.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
@@ -80,6 +93,23 @@ pub enum WorkerLogTag {
 }
 
 impl WorkerLogTag {
+    pub(crate) const ALL: [Self; 14] = [
+        Self::Info,
+        Self::Ice,
+        Self::Dtls,
+        Self::Rtp,
+        Self::Srtp,
+        Self::Rtcp,
+        Self::Rtx,
+        Self::Bwe,
+        Self::Score,
+        Self::Simulcast,
+        Self::Svc,
+        Self::Codec,
+        Self::Sctp,
+        Self::Message,
+    ];
+
     /// String representation of the log tag.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -102,8 +132,19 @@ impl WorkerLogTag {
     }
 }
 
+impl FromStr for WorkerLogTag {
+    type Err = String;
+
+    fn from_str(tag: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|other| other.as_str() == tag)
+            .ok_or_else(|| format!("invalid log tag '{tag}'"))
+    }
+}
+
 /// DTLS certificate and private key.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct WorkerDtlsFiles {
     /// Path to the DTLS public certificate file in PEM format.
     pub certificate: PathBuf,
