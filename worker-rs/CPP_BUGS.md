@@ -100,3 +100,4 @@ By reading unless told otherwise.
 - `Utils/IP.cpp`, `NormalizeIp()`: it drops the zone of a link-local IPv6 address, so listening on it probably fails. Same in Rust.
 - `Utils/String.cpp`: Base64 decoding accepts some malformed inputs. Harmless, same in Rust.
 - `RTC/NackGenerator.cpp`: a packet is forgotten right after its 10th NACK, so it is ignored if it then arrives by RTX. Same in Rust.
+- `RTC/SCTP/association/Association.cpp`: an ABORT chunk that answers our INIT is discarded, since its verification tag is compared with 0 while there is no TCB. The rejection is not noticed and INIT is sent again until the retries run out. Same in Rust, where it was reproduced.
