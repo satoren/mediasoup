@@ -8,7 +8,7 @@
 //! * [`PipeTransport`](crate::pipe_transport::PipeTransport)
 //! * [`DirectTransport`](crate::direct_transport::DirectTransport)
 
-use crate::channel::{Channel, ChannelRequestResponse};
+use crate::channel::Channel;
 use crate::consumer::Consumer;
 use crate::data_consumer::DataConsumer;
 use crate::data_producer::DataProducer;
@@ -20,14 +20,15 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::HandlerId;
 use log::warn;
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerId, ConsumerOptions, ConsumerType,
     DataConsumerId, DataConsumerOptions, DataConsumerType, DataProducerId, DataProducerOptions,
     DataProducerType, MediaKind, ProduceDataError, ProduceError, ProducerId, ProducerOptions,
     RequestError, RtpEncodingParameters, SctpStreamParameters, Stats, TransportId,
     TransportTraceEventData, TransportTraceEventType, TransportType,
 };
-use mediasoup_worker::fbs;
+use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::error::Error;
 use std::fmt::Debug;
@@ -224,12 +225,13 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
         }
     }
 
-    async fn dump_impl(
-        &self,
-    ) -> Result<ChannelRequestResponse<fbs::rtc::TransportDumpRequest>, RequestError> {
-        self.channel()
+    async fn dump_impl(&self) -> Result<ResponseData, RequestError> {
+        let response = self
+            .channel()
             .request(fbs::rtc::TransportDumpRequest::builder(), self.id())
-            .await
+            .await?;
+
+        Ok(response.into_data())
     }
 
     async fn get_stats_impl(&self) -> Result<Vec<Stats>, RequestError> {
@@ -238,7 +240,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             .request(fbs::rtc::TransportGetStatsRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::stats_from_fbs(response.body()?).map_err(RequestError::ResponseConversion)
+        Ok(response.into_data())
     }
 
     async fn set_max_incoming_bitrate_impl(&self, bitrate: u64) -> Result<(), RequestError> {
@@ -604,10 +606,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             )
             .await
             .map_err(ProduceDataError::Request)?;
-        let dump = fbs_conversions::data_producer_dump_from_fbs(
-            response.body().map_err(ProduceDataError::Request)?,
-        )
-        .map_err(|error| ProduceDataError::Request(RequestError::ResponseConversion(error)))?;
+        let dump = response.into_data();
 
         Ok(DataProducer::new(
             data_producer_id,
@@ -724,10 +723,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
 
                 ConsumeDataError::Request(error)
             })?;
-        let dump = fbs_conversions::data_consumer_dump_from_fbs(
-            response.body().map_err(ConsumeDataError::Request)?,
-        )
-        .map_err(|error| ConsumeDataError::Request(RequestError::ResponseConversion(error)))?;
+        let dump = response.into_data();
 
         let data_consumer = DataConsumer::new(
             data_consumer_id,

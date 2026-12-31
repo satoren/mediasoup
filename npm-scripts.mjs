@@ -2,7 +2,7 @@ import * as process from 'node:process';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import fetch from 'node-fetch';
 import * as tar from 'tar';
 import pkg from './package.json' with { type: 'json' };
@@ -12,8 +12,14 @@ const MAIN_BRANCH = 'main';
 const PYTHON = getPython();
 const PIP_INVOKE_DIR = path.resolve('worker/pip_invoke');
 const WORKER_RELEASE_DIR = 'worker/out/Release';
-const WORKER_RELEASE_BIN = 'mediasoup-worker';
+// It's a native addon rather than an executable.
+const WORKER_RELEASE_BIN = 'mediasoup-worker.node';
 const WORKER_RELEASE_BIN_PATH = `${WORKER_RELEASE_DIR}/${WORKER_RELEASE_BIN}`;
+// Name that Cargo gives to it.
+const WORKER_CARGO_LIB =
+	os.platform() === 'darwin'
+		? 'libmediasoup_worker_node.dylib'
+		: 'libmediasoup_worker_node.so';
 const WORKER_PREBUILD_DIR = 'worker/prebuild';
 // It is not the one of the Cargo workspace since it's removed after the
 // installation.
@@ -253,7 +259,7 @@ function getPython() {
 }
 
 function getWorkerPrebuildTarName() {
-	let workerPrebuildTarName = `mediasoup-worker-rs-${pkg.version}-${os.platform()}-${os.arch()}`;
+	let workerPrebuildTarName = `mediasoup-worker-node-${pkg.version}-${os.platform()}-${os.arch()}`;
 
 	// In Linux we want to know about kernel version.
 	if (os.platform() === 'linux') {
@@ -324,6 +330,13 @@ function checkWorkerPlatform() {
 	}
 }
 
+function isMusl() {
+	return (
+		os.platform() === 'linux' &&
+		!process.report.getReport().header.glibcVersionRuntime
+	);
+}
+
 function buildWorker() {
 	logInfo('buildWorker()');
 
@@ -339,25 +352,32 @@ function buildWorker() {
 		exitWithError();
 	}
 
-	// There is no Cargo workspace in the NPM package, so worker-rs needs its own
+	// There is no Cargo workspace in the NPM package, so worker-node needs its own
 	// Cargo.lock to be built with the very same dependencies.
 	if (!fs.existsSync('Cargo.toml') && fs.existsSync('Cargo.lock')) {
-		fs.copyFileSync('Cargo.lock', 'worker-rs/Cargo.lock');
+		fs.copyFileSync('Cargo.lock', 'worker-node/Cargo.lock');
+	}
+
+	// Rust links musl statically by default, which does not allow building addons.
+	if (isMusl()) {
+		process.env.RUSTFLAGS =
+			`${process.env.RUSTFLAGS ?? ''} -C target-feature=-crt-static`.trim();
 	}
 
 	const isDebug = process.env.MEDIASOUP_BUILDTYPE === 'Debug';
 	const outDir = `worker/out/${isDebug ? 'Debug' : 'Release'}`;
 
 	executeCmd(
-		`cargo build ${isDebug ? '' : '--release '}--manifest-path worker-rs/Cargo.toml --bin mediasoup-worker --target-dir ${WORKER_CARGO_TARGET_DIR}`
+		`cargo build ${isDebug ? '' : '--release '}--manifest-path worker-node/Cargo.toml --target-dir ${WORKER_CARGO_TARGET_DIR}`
 	);
 
 	ensureDir(outDir);
 
-	// NOTE: Remove it first since the binary cannot be overwritten while it runs.
+	// NOTE: Remove it first since overwriting it would break the processes using
+	// it.
 	fs.rmSync(`${outDir}/${WORKER_RELEASE_BIN}`, { force: true });
 	fs.copyFileSync(
-		`${WORKER_CARGO_TARGET_DIR}/${isDebug ? 'debug' : 'release'}/${WORKER_RELEASE_BIN}`,
+		`${WORKER_CARGO_TARGET_DIR}/${isDebug ? 'debug' : 'release'}/${WORKER_CARGO_LIB}`,
 		`${outDir}/${WORKER_RELEASE_BIN}`
 	);
 }
@@ -548,8 +568,12 @@ async function checkRelease() {
 	lintNode();
 	testNode();
 	// Same with the worker.
-	executeCmd('cargo fmt -p mediasoup-worker -- --check');
-	executeCmd('cargo clippy -p mediasoup-worker --all-targets -- -D warnings');
+	executeCmd(
+		'cargo fmt -p mediasoup-worker -p mediasoup-worker-node -- --check'
+	);
+	executeCmd(
+		'cargo clippy -p mediasoup-worker -p mediasoup-worker-node --all-targets -- -D warnings'
+	);
 	executeCmd('cargo test -p mediasoup-worker');
 	// Validate packaging (the `files` list in package.json) before the
 	// irreversible release steps (git push, GitHub release, npm publish).
@@ -725,46 +749,38 @@ async function downloadPrebuiltWorker() {
 
 	logInfo('downloadPrebuiltWorker() | got mediasoup-worker prebuilt binary');
 
-	try {
-		// Give execution permission to the binary.
-		fs.chmodSync(WORKER_RELEASE_BIN_PATH, 0o775);
-	} catch (error) {
-		logWarn(
-			`downloadPrebuiltWorker() | failed to give execution permissions to the mediasoup-worker prebuilt binary: ${error}`
-		);
-	}
-
-	// Let's confirm that the fetched mediasoup-worker prebuit binary does
-	// run in current host. This is to prevent weird issues related to
-	// different versions of libc in the system and so on.
-	// So run mediasoup-worker without the required MEDIASOUP_VERSION env
-	// and expect exit code 41 (see main.rs).
+	// Let's confirm that the fetched mediasoup-worker prebuit native addon can be
+	// loaded in current host. This is to prevent weird issues related to
+	// different versions of libc in the system and so on. Do it in another process
+	// since otherwise it could not be replaced if it is not valid.
 
 	logInfo(
 		'downloadPrebuiltWorker() | checking fetched mediasoup-worker prebuilt binary in current host'
 	);
 
-	let status = 0;
+	let status;
 
 	try {
-		const resolvedBinPath = path.resolve(WORKER_RELEASE_BIN_PATH);
+		execFileSync(
+			process.execPath,
+			[
+				'-e',
+				'if (!require(process.argv[1]).NativeWorker) process.exit(1)',
+				path.resolve(WORKER_RELEASE_BIN_PATH),
+			],
+			{
+				stdio: ['ignore', 'ignore', 'ignore'],
+				// Ensure no env is passed to avoid accidents.
+				env: {},
+			}
+		);
 
-		// This will always fail on purpose, but if status code is 41 then
-		// it's good.
-		execSync(`"${resolvedBinPath}"`, {
-			stdio: ['ignore', 'ignore', 'ignore'],
-			// Ensure no env is passed to avoid accidents.
-			env: {},
-		});
+		logInfo(
+			'downloadPrebuiltWorker() | fetched mediasoup-worker prebuilt binary is valid for current host'
+		);
+
+		return true;
 	} catch (error) {
-		if (error.status === 41) {
-			logInfo(
-				'downloadPrebuiltWorker() | fetched mediasoup-worker prebuilt binary is valid for current host'
-			);
-
-			return true;
-		}
-
 		status = error.status;
 	}
 
@@ -894,11 +910,6 @@ function executeInteractiveCmd(command, { cwd } = {}) {
 function logInfo(...args) {
 	// eslint-disable-next-line no-console
 	console.log(`npm-scripts.mjs \x1b[36m[INFO] [${task}]\x1b[0m`, ...args);
-}
-
-function logWarn(...args) {
-	// eslint-disable-next-line no-console
-	console.warn(`npm-scripts.mjs \x1b[33m[WARN] [${task}]\x1b\0m`, ...args);
 }
 
 function logError(...args) {

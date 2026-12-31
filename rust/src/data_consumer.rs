@@ -11,17 +11,16 @@ mod tests;
 
 use crate::channel::{Channel, SubscriptionHandler};
 use crate::data_producer::{DataProducer, WeakDataProducer};
-use crate::fbs_conversions;
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, DataConsumerDump, DataConsumerId, DataConsumerStats, DataConsumerType, DataMessage,
     DataProducerId, RequestError, SctpStreamParameters, Stats,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -457,8 +456,7 @@ impl DataConsumer {
             .request(fbs::rtc::DataConsumerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::data_consumer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Returns current statistics of the data consumer.
@@ -474,8 +472,7 @@ impl DataConsumer {
             .request(fbs::rtc::DataConsumerGetStatsRequest::builder(), self.id())
             .await?;
 
-        Ok(fbs_conversions::stats_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)?
+        Ok(Ok(response.into_data())?
             .into_iter()
             .map(|stats| match stats {
                 Stats::DataConsumer(stats) => stats,

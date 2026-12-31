@@ -219,7 +219,7 @@ impl Tester {
     ) -> Remote {
         let crypto_suite = SrtpCryptoSuite::AesCm128HmacSha180;
         let key = [7; 30];
-        let response = self.ok(
+        let response = self.data(
             "router",
             Request::RouterCreatePlainTransport(Box::new(rtc::RouterCreatePlainTransportRequest {
                 transport_id: "t".to_owned(),
@@ -233,7 +233,7 @@ impl Tester {
                 }),
             })),
         );
-        let Some(Response::PlainTransportDump(dump)) = response else {
+        let ResponseData::PlainTransportDump(dump) = response else {
             panic!("not a dump: {response:?}");
         };
         let connect = |port| {
@@ -243,8 +243,8 @@ impl Tester {
             socket.set_nonblocking(true).unwrap();
             socket
         };
-        let socket = connect(dump.tuple.local_port);
-        let rtcp_socket = dump.rtcp_tuple.map(|tuple| connect(tuple.local_port));
+        let socket = connect(dump.tuple.local_port());
+        let rtcp_socket = dump.rtcp_tuple.map(|tuple| connect(tuple.local_port()));
         let port = |socket: &UdpSocket| socket.local_addr().unwrap().port();
 
         self.ok(
@@ -271,7 +271,7 @@ impl Tester {
 
     fn connect_pipe_with_srtp(&mut self, base: Box<rtc::TransportOptions>) -> Remote {
         let key = [7; 44];
-        let response = self.ok(
+        let response = self.data(
             "router",
             Request::RouterCreatePipeTransport(Box::new(rtc::RouterCreatePipeTransportRequest {
                 transport_id: "t".to_owned(),
@@ -283,14 +283,19 @@ impl Tester {
                 }),
             })),
         );
-        let Some(Response::PipeTransportDump(dump)) = response else {
+        let ResponseData::PipeTransportDump(dump) = response else {
             panic!("not a dump: {response:?}");
         };
         let parameters = dump.srtp_parameters.unwrap();
+        // The only one that these Transports use.
+        let crypto_suite = SrtpCryptoSuite::AeadAes256Gcm;
+
+        assert_eq!(parameters.crypto_suite, crypto_suite.into());
+
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
 
         socket
-            .connect(("127.0.0.1", dump.tuple.local_port))
+            .connect(("127.0.0.1", dump.tuple.local_port()))
             .unwrap();
         socket.set_nonblocking(true).unwrap();
         self.ok(
@@ -299,7 +304,7 @@ impl Tester {
                 ip: "127.0.0.1".to_owned(),
                 port: Some(socket.local_addr().unwrap().port()),
                 srtp_parameters: Some(Box::new(SrtpParameters {
-                    crypto_suite: parameters.crypto_suite,
+                    crypto_suite,
                     key_base64: Base64::encode_string(&key),
                 })),
             })),
@@ -310,7 +315,7 @@ impl Tester {
         Remote::Plain {
             socket,
             rtcp_socket: None,
-            srtp: Box::new(SrtpPeer::new(parameters.crypto_suite, &key, &their_key)),
+            srtp: Box::new(SrtpPeer::new(crypto_suite, &key, &their_key)),
         }
     }
 
@@ -392,12 +397,12 @@ impl Tester {
             .collect()
     }
 
-    pub(super) fn transport_base_dump(&mut self, id: &str) -> rtc::TransportBaseDump {
-        match self.ok(id, Request::TransportDump(Box::default())) {
-            Some(Response::WebRtcTransportDump(dump)) => *dump.base,
-            Some(Response::PlainTransportDump(dump)) => *dump.base,
-            Some(Response::PipeTransportDump(dump)) => *dump.base,
-            Some(Response::DirectTransportDump(dump)) => *dump.base,
+    pub(super) fn transport_base_dump(&mut self, id: &str) -> types::TransportBaseDump {
+        match self.data(id, Request::TransportDump(Box::default())) {
+            ResponseData::WebRtcTransportDump(dump) => dump.base,
+            ResponseData::PlainTransportDump(dump) => dump.base,
+            ResponseData::PipeTransportDump(dump) => dump.base,
+            ResponseData::DirectTransportDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
     }
@@ -532,9 +537,9 @@ fn sent_media_and_its_feedback() {
             rtx.len() as u64 + trailer_len
         );
 
-        let entry = |ssrc| rtc::TransportSsrcConsumerEntry {
-            ssrc,
-            consumer_id: "ct".to_owned(),
+        let entry = |ssrc| types::DumpEntry {
+            key: ssrc,
+            value: "ct".to_owned(),
         };
         let dump = tester.transport_base_dump("t");
 

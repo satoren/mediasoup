@@ -1,7 +1,8 @@
-//! Tests of Workers that run in a thread of the owner and talk with it by means of functions, which is
-//! what the Rust library does.
+//! Tests of Workers that run in a thread of the owner and talk with it which is what the Node and Rust
+//! libraries do.
 
 use super::*;
+use crate::channel::ResponseData;
 use crate::fbs::channel::{
     ChannelNotification, ChannelNotificationBody as Notification, ChannelRequest,
     ChannelRequestBody as Request, ChannelRequestResponseBody as Response, ChannelSocketMessage,
@@ -9,125 +10,78 @@ use crate::fbs::channel::{
 };
 use planus::ReadAsRoot;
 use std::collections::VecDeque;
-use std::ffi::CString;
-use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// What the functions given to the Worker use.
-struct Owner {
-    /// Messages for the Worker.
-    messages: Mutex<VecDeque<Vec<u8>>>,
-    /// To tell it that there are messages. It is known once it reads for first time.
-    handle: Mutex<Option<UvAsyncT>>,
-    /// Those given to it that were not freed yet.
-    borrowed: AtomicUsize,
-    sent: Mutex<Sender<Message>>,
+#[derive(Default)]
+struct Pending {
+    messages: VecDeque<Vec<u8>>,
+    /// It is known once the Worker reads for first time.
+    waker: Option<Waker>,
 }
 
-unsafe extern "C" fn read(
-    message: *mut *mut u8,
-    message_len: *mut u32,
-    message_ctx: *mut usize,
-    handle: UvAsyncT,
-    ctx: ChannelReadCtx,
-) -> ChannelReadFreeFn {
-    let owner = &*ctx.0.cast::<Owner>();
-
-    *owner.handle.lock().unwrap() = Some(handle);
-
-    let data = owner
-        .messages
-        .lock()
-        .unwrap()
-        .pop_front()?
-        .into_boxed_slice();
-
-    *message_len = data.len() as u32;
-    *message = Box::into_raw(data).cast();
-    *message_ctx = ctx.0 as usize;
-    owner.borrowed.fetch_add(1, Ordering::SeqCst);
-
-    Some(free)
+struct Input {
+    pending: Arc<Mutex<Pending>>,
+    current: Vec<u8>,
 }
 
-unsafe extern "C" fn free(message: *mut u8, message_len: u32, message_ctx: usize) {
-    drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
-        message,
-        message_len as usize,
-    )));
-    (*(message_ctx as *const Owner))
-        .borrowed
-        .fetch_sub(1, Ordering::SeqCst);
-}
+impl WorkerInput for Input {
+    fn next(&mut self, waker: &Waker) -> Option<&[u8]> {
+        let mut pending = self.pending.lock().unwrap();
 
-unsafe extern "C" fn write(message: *const u8, message_len: u32, ctx: ChannelWriteCtx) {
-    let owner = &*ctx.0.cast::<Owner>();
-    let data = slice::from_raw_parts(message, message_len as usize);
-    let (prefix, data) = data.split_first_chunk().unwrap();
+        pending.waker = Some(waker.clone());
+        self.current = pending.messages.pop_front()?;
 
-    assert_eq!(u32::from_le_bytes(*prefix) as usize, data.len());
-
-    let message = ChannelSocketMessageRef::read_as_root(data)
-        .and_then(ChannelSocketMessage::try_from)
-        .unwrap();
-
-    owner.sent.lock().unwrap().send(message.data).unwrap();
+        Some(&self.current)
+    }
 }
 
 struct Tester {
-    owner: Arc<Owner>,
+    pending: Arc<Mutex<Pending>>,
     sent: Receiver<Message>,
-    thread: Option<JoinHandle<c_int>>,
+    /// Responses that are not serialized.
+    responses: Receiver<(u32, ResponseData)>,
+    thread: Option<JoinHandle<i32>>,
 }
 
 impl Tester {
     /// `messages` are available before the Worker starts.
     fn new(args: &[&str], messages: Vec<Message>) -> Self {
         let (sender, sent) = mpsc::channel();
-        let owner = Arc::new(Owner {
-            messages: Mutex::new(messages.into_iter().map(serialize).collect()),
-            handle: Mutex::new(None),
-            borrowed: AtomicUsize::new(0),
-            sent: Mutex::new(sender),
-        });
-        let args: Vec<_> = ["mediasoup-worker"]
-            .iter()
-            .chain(args)
-            .map(|arg| CString::new(*arg).unwrap())
-            .collect();
-        let thread = {
-            let owner = Arc::clone(&owner);
-
-            thread::spawn(move || {
-                let argv: Vec<_> = args.iter().map(|arg| arg.as_ptr()).collect();
-                let ctx = Arc::as_ptr(&owner).cast();
-
-                // SAFETY: Everything outlives the call.
-                unsafe {
-                    mediasoup_worker_run(
-                        argv.len() as c_int,
-                        argv.as_ptr(),
-                        c"test".as_ptr(),
-                        0,
-                        0,
-                        read,
-                        ChannelReadCtx(ctx),
-                        write,
-                        ChannelWriteCtx(ctx),
-                    )
-                }
-            })
+        let (response_sender, responses) = mpsc::channel();
+        let pending = Arc::new(Mutex::new(Pending {
+            messages: messages.into_iter().map(serialize).collect(),
+            waker: None,
+        }));
+        let args: Vec<_> = args.iter().map(ToString::to_string).collect();
+        let input = Input {
+            pending: Arc::clone(&pending),
+            current: Vec::new(),
         };
+        let thread = thread::spawn(move || {
+            run(&args, "test", input, move |message| {
+                let message = match message {
+                    WorkerMessage::Serialized(message) => message,
+                    WorkerMessage::Response { id, data } => {
+                        return response_sender.send((id, data)).unwrap();
+                    }
+                };
+                let message = ChannelSocketMessageRef::read_as_root(message)
+                    .and_then(ChannelSocketMessage::try_from)
+                    .unwrap();
+
+                sender.send(message.data).unwrap();
+            })
+        });
 
         Self {
-            owner,
+            pending,
             sent,
+            responses,
             thread: Some(thread),
         }
     }
@@ -136,19 +90,18 @@ impl Tester {
         self.sent.recv_timeout(TIMEOUT).unwrap()
     }
 
-    /// Result of telling the Worker that there are messages.
-    fn wake(&self) -> c_int {
-        let handle = self.owner.handle.lock().unwrap().unwrap();
+    /// Returns `false` if the Worker already terminated.
+    fn wake(&self) -> bool {
+        let pending = self.pending.lock().unwrap();
 
-        // SAFETY: It is always safe.
-        unsafe { uv_async_send(handle) }
+        pending.waker.as_ref().unwrap().wake()
     }
 
     fn give(&self, message: Message) {
-        self.owner
-            .messages
+        self.pending
             .lock()
             .unwrap()
+            .messages
             .push_back(serialize(message));
     }
 
@@ -164,7 +117,7 @@ impl Tester {
     }
 
     /// Waits until the Worker terminates.
-    fn exit_code(&mut self) -> c_int {
+    fn exit_code(&mut self) -> i32 {
         self.thread.take().unwrap().join().unwrap()
     }
 }
@@ -233,16 +186,17 @@ fn worker_in_a_thread() {
             tester.give(create_router(request_id, &format!("{id}{request_id}")));
         }
 
-        assert_eq!(tester.wake(), 0);
+        assert!(tester.wake());
 
         for request_id in 2..=100 {
             assert_eq!(response(tester.receive()), (request_id, None));
         }
 
         tester.give(request(101, Request::WorkerDump(Box::default())));
-        assert_eq!(tester.wake(), 0);
+        assert!(tester.wake());
 
-        let (101, Some(Response::WorkerDump(dump))) = response(tester.receive()) else {
+        let Ok((101, ResponseData::WorkerDump(dump))) = tester.responses.recv_timeout(TIMEOUT)
+        else {
             panic!("not a dump");
         };
 
@@ -256,19 +210,18 @@ fn worker_in_a_thread() {
     closed.give(close());
     // It is not read.
     closed.give(create_router(200, "late"));
-    assert_eq!(closed.wake(), 0);
+    assert!(closed.wake());
     assert_eq!(closed.exit_code(), EXIT_OK);
-    assert_eq!(closed.owner.messages.lock().unwrap().len(), 1);
-    assert_eq!(closed.owner.borrowed.load(Ordering::SeqCst), 0);
+    assert_eq!(closed.pending.lock().unwrap().messages.len(), 1);
     assert!(closed.sent.try_recv().is_err());
-    // The library may still use its handle.
-    assert_eq!(closed.wake(), -1);
+    // The library may still use its waker.
+    assert!(!closed.wake());
 
     running.give(create_router(200, "c"));
-    assert_eq!(running.wake(), 0);
+    assert!(running.wake());
     assert_eq!(response(running.receive()), (200, None));
     running.give(close());
-    assert_eq!(running.wake(), 0);
+    assert!(running.wake());
     assert_eq!(running.exit_code(), EXIT_OK);
 }
 
@@ -352,9 +305,18 @@ fn exit_codes() {
             expected == EXIT_OK
         );
     }
+}
 
-    // SAFETY: A file descriptor that is not open is just an error.
-    let exit_code = unsafe { run_process(&[], "test", -1, -1) };
+/// It must terminate the Worker but not the process, since others may be running in it.
+#[test]
+fn panics_abort_the_worker() {
+    struct PanickingInput;
 
-    assert_eq!(exit_code, EXIT_UNKNOWN_ERROR);
+    impl WorkerInput for PanickingInput {
+        fn next(&mut self, _waker: &Waker) -> Option<&[u8]> {
+            panic!("on purpose");
+        }
+    }
+
+    assert_eq!(run(&[], "test", PanickingInput, |_| {}), EXIT_ABORT);
 }

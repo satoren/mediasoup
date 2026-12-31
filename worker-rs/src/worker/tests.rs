@@ -9,6 +9,7 @@ mod transports;
 mod web_rtc;
 
 use super::*;
+use crate::channel::{ResponseData, WorkerMessage};
 use crate::error::ErrorKind;
 use crate::fbs::channel::{
     ChannelNotification, ChannelRequest as OwnedRequest, ChannelRequestBody as Request,
@@ -21,11 +22,9 @@ use crate::logger;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
-use std::fs::File;
-use std::io::Read;
+use crate::types::{self as types, Stats, TransportStats};
+use std::cell::RefCell;
 use std::net::{SocketAddr, UdpSocket};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream as StdUnixStream;
 use std::time::Instant;
 
 use ChannelNotificationBody as Notification;
@@ -42,27 +41,43 @@ enum Sent {
     Notification(String, Notification),
 }
 
+enum Received {
+    Message(ChannelSocketMessage),
+    /// Response that is not serialized.
+    Data(ResponseData),
+}
+
 struct Tester {
     worker: Worker,
     poll: Poll,
-    channel: StdUnixStream,
-    /// Bytes read from the channel that are not a whole message yet.
-    received: Vec<u8>,
+    /// Messages sent through the channel that were not read yet.
+    received: Rc<RefCell<Vec<Received>>>,
     sent: Vec<Sent>,
     logs: Vec<String>,
     last_reply: Option<Reply<Option<Response>>>,
+    /// That of the last successful request, if it is not serialized. The reply is then empty.
+    last_data: Option<ResponseData>,
 }
 
 impl Tester {
     /// It has a Router called 'router'.
     fn new() -> Self {
-        let (ours, theirs) = StdUnixStream::pair().unwrap();
         let poll = Poll::new().unwrap();
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let channel = Rc::new(ChannelSocket::new({
+            let received = Rc::clone(&received);
 
-        ours.set_nonblocking(true).unwrap();
-        theirs.set_nonblocking(true).unwrap();
-
-        let channel = Rc::new(ChannelSocket::from_pipe(File::from(OwnedFd::from(theirs))));
+            move |message| {
+                received.borrow_mut().push(match message {
+                    WorkerMessage::Serialized(message) => Received::Message(
+                        ChannelSocketMessageRef::read_as_root(message)
+                            .and_then(ChannelSocketMessage::try_from)
+                            .unwrap(),
+                    ),
+                    WorkerMessage::Response { data, .. } => Received::Data(data),
+                });
+            }
+        }));
 
         // They tell why something was ignored, see [`Self::has_logged()`].
         logger::set_channel(Some(Rc::clone(&channel)));
@@ -76,11 +91,11 @@ impl Tester {
                 DtlsContext::generate().unwrap(),
             ))),
             poll,
-            channel: ours,
-            received: Vec::new(),
+            received,
             sent: Vec::new(),
             logs: Vec::new(),
             last_reply: None,
+            last_data: None,
         };
 
         this.create_router("router");
@@ -108,29 +123,18 @@ impl Tester {
     }
 
     fn read_channel(&mut self) {
-        loop {
-            let mut chunk = [0; 65536];
+        for received in self.received.take() {
+            let message = match received {
+                Received::Message(message) => message,
+                Received::Data(data) => {
+                    self.sent.push(Sent::Reply(None));
+                    assert!(self.last_reply.is_none(), "replied twice");
+                    self.last_reply = Some(Ok(None));
+                    self.last_data = Some(data);
 
-            self.worker.shared.channel.flush();
-
-            match self.channel.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(len) => self.received.extend_from_slice(&chunk[..len]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => panic!("{error}"),
-            }
-        }
-
-        while let Some(prefix) = self.received.first_chunk::<4>() {
-            let end = 4 + u32::from_le_bytes(*prefix) as usize;
-            let Some(data) = self.received.get(4..end) else {
-                break;
+                    continue;
+                }
             };
-            let message = ChannelSocketMessageRef::read_as_root(data)
-                .and_then(ChannelSocketMessage::try_from)
-                .unwrap();
-
-            self.received.drain(..end);
 
             match message.data {
                 ChannelSocketMessageBody::ChannelRequestResponse(response) => {
@@ -174,6 +178,7 @@ impl Tester {
     /// Returns the body of the response, or the error.
     fn request(&mut self, handler_id: &str, body: Request) -> Reply<Option<Response>> {
         self.last_reply = None;
+        self.last_data = None;
         self.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
             OwnedRequest {
                 id: 1,
@@ -187,6 +192,13 @@ impl Tester {
 
     fn ok(&mut self, handler_id: &str, body: Request) -> Option<Response> {
         self.request(handler_id, body).unwrap()
+    }
+
+    /// Returns what was responded without serializing it.
+    fn data(&mut self, handler_id: &str, body: Request) -> ResponseData {
+        self.ok(handler_id, body);
+
+        self.last_data.take().expect("no data")
     }
 
     fn notify(&mut self, handler_id: &str, body: Notification) {
@@ -264,7 +276,7 @@ impl Tester {
             .then_some(())
     }
 
-    fn stats(&mut self, handler_id: &str) -> Vec<rtc::StatsCollectorStatsData> {
+    fn stats(&mut self, handler_id: &str) -> Vec<Stats> {
         let request = if handler_id.starts_with("dp") {
             Request::DataProducerGetStats(Box::default())
         } else if handler_id.starts_with("dc") {
@@ -273,24 +285,22 @@ impl Tester {
             Request::TransportGetStats(Box::default())
         };
 
-        match self.ok(handler_id, request) {
-            Some(Response::StatsCollectorGetStatsResponse(response)) => {
-                response.stats.into_iter().map(|stats| stats.data).collect()
-            }
+        match self.data(handler_id, request) {
+            ResponseData::Stats(stats) => stats,
             other => panic!("not stats: {other:?}"),
         }
     }
 
-    fn transport_stats(&mut self, handler_id: &str) -> rtc::TransportStats {
+    fn transport_stats(&mut self, handler_id: &str) -> TransportStats {
         match self.stats(handler_id).remove(0) {
-            rtc::StatsCollectorStatsData::TransportStats(stats) => *stats,
+            Stats::Transport(stats) => stats,
             other => panic!("not transport stats: {other:?}"),
         }
     }
 
-    fn router_dump(&mut self) -> rtc::RouterDump {
-        match self.ok("router", Request::RouterDump(Box::default())) {
-            Some(Response::RouterDump(dump)) => *dump,
+    fn router_dump(&mut self) -> types::RouterDump {
+        match self.data("router", Request::RouterDump(Box::default())) {
+            ResponseData::RouterDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
     }

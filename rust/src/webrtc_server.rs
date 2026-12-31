@@ -11,15 +11,16 @@
 mod tests;
 
 use crate::channel::Channel;
-use crate::fbs_conversions;
 use crate::transport::Transport;
 use crate::webrtc_transport::WebRtcTransport;
 use crate::worker::Worker;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{AppData, RequestError, TransportId, WebRtcServerDump, WebRtcServerId};
 use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
+    AppData, RequestError, TransportId, WebRtcServerDump, WebRtcServerId,
+};
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -187,8 +188,7 @@ impl WebRtcServer {
             .request(fbs::rtc::WebRtcServerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::webrtc_server_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Callback is called when the worker this WebRTC server belongs to is closed for whatever

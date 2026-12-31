@@ -2,7 +2,7 @@ mod data;
 mod media;
 mod observers;
 
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, Result};
 use crate::fbs::channel::{
     ChannelNotificationBodyRef, ChannelRequestBodyRef, ChannelRequestResponseBody,
@@ -27,6 +27,7 @@ use crate::rtc::transport::{
     WebRtcTransport,
 };
 use crate::shared::{Shared, SocketOwner};
+use crate::types::{DumpEntries, DumpEntry, RouterDump};
 use media::trace_events;
 use observers::RegisteredRtpObserver;
 use slotmap::SlotMap;
@@ -89,9 +90,7 @@ impl Router {
 
         match request.body {
             ChannelRequestBodyRef::RouterDump(_) => {
-                request.accept_with(ChannelRequestResponseBody::RouterDump(Box::new(
-                    self.dump(),
-                )));
+                request.accept_with_data(ResponseData::RouterDump(Box::new(self.dump())));
             }
             ChannelRequestBodyRef::RouterCreateDirectTransport(body) => {
                 let base = body.options()?.base()?;
@@ -99,7 +98,7 @@ impl Router {
                     Ok(TransportKind::Direct)
                 })?;
 
-                request.accept_with(self.dump_transport(key));
+                request.accept_with_data(self.dump_transport(key));
             }
             ChannelRequestBodyRef::RouterCreatePlainTransport(body) => {
                 let (id, options) = (body.transport_id()?, body.options()?);
@@ -109,7 +108,7 @@ impl Router {
                         .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
 
-                request.accept_with(self.dump_transport(key));
+                request.accept_with_data(self.dump_transport(key));
             }
             ChannelRequestBodyRef::RouterCreatePipeTransport(body) => {
                 let (id, options) = (body.transport_id()?, body.options()?);
@@ -119,7 +118,7 @@ impl Router {
                         .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
 
-                request.accept_with(self.dump_transport(key));
+                request.accept_with_data(self.dump_transport(key));
             }
             ChannelRequestBodyRef::RouterCreateActiveSpeakerObserver(body) => {
                 self.create_rtp_observer(method, body.rtp_observer_id()?, || {
@@ -148,7 +147,7 @@ impl Router {
                         .map(|web_rtc| TransportKind::WebRtc(Box::new(web_rtc)))
                 })?;
 
-                request.accept_with(self.dump_transport(key));
+                request.accept_with_data(self.dump_transport(key));
             }
             ChannelRequestBodyRef::RouterCloseTransport(body) => {
                 let id = body.transport_id()?;
@@ -292,8 +291,8 @@ impl Router {
         }
     }
 
-    fn dump(&self) -> fbs::RouterDump {
-        fbs::RouterDump {
+    fn dump(&self) -> RouterDump {
+        RouterDump {
             id: self.id().to_owned(),
             transport_ids: self
                 .transports
@@ -308,9 +307,9 @@ impl Router {
             map_producer_id_consumer_ids: self
                 .producers
                 .values()
-                .map(|producer| fbs::RouterProducerIdConsumerIdsEntry {
-                    producer_id: producer.id().to_owned(),
-                    consumer_ids: producer
+                .map(|producer| DumpEntries {
+                    key: producer.id().to_owned(),
+                    values: producer
                         .consumers
                         .iter()
                         .map(|key| self.consumers[*key].id().to_owned())
@@ -320,17 +319,17 @@ impl Router {
             map_consumer_id_producer_id: self
                 .consumers
                 .values()
-                .map(|consumer| fbs::RouterConsumerIdProducerIdEntry {
-                    consumer_id: consumer.id().to_owned(),
-                    producer_id: self.producers[consumer.producer].id().to_owned(),
+                .map(|consumer| DumpEntry {
+                    key: consumer.id().to_owned(),
+                    value: self.producers[consumer.producer].id().to_owned(),
                 })
                 .collect(),
             map_producer_id_observer_ids: self
                 .producers
                 .values()
-                .map(|producer| fbs::RouterProducerIdObserverIdsEntry {
-                    producer_id: producer.id().to_owned(),
-                    observer_ids: producer
+                .map(|producer| DumpEntries {
+                    key: producer.id().to_owned(),
+                    values: producer
                         .observers
                         .iter()
                         .map(|key| self.rtp_observers[*key].registration.id().to_owned())
@@ -340,9 +339,9 @@ impl Router {
             map_data_producer_id_data_consumer_ids: self
                 .data_producers
                 .values()
-                .map(|producer| fbs::RouterDataProducerIdDataConsumerIdsEntry {
-                    data_producer_id: producer.id().to_owned(),
-                    data_consumer_ids: producer
+                .map(|producer| DumpEntries {
+                    key: producer.id().to_owned(),
+                    values: producer
                         .consumers
                         .iter()
                         .map(|key| self.data_consumers[*key].id().to_owned())
@@ -352,9 +351,9 @@ impl Router {
             map_data_consumer_id_data_producer_id: self
                 .data_consumers
                 .values()
-                .map(|consumer| fbs::RouterDataConsumerIdDataProducerIdEntry {
-                    data_consumer_id: consumer.id().to_owned(),
-                    data_producer_id: self.data_producers[consumer.producer].id().to_owned(),
+                .map(|consumer| DumpEntry {
+                    key: consumer.id().to_owned(),
+                    value: self.data_producers[consumer.producer].id().to_owned(),
                 })
                 .collect(),
         }
@@ -458,7 +457,7 @@ impl Router {
         self.schedule(RouterEntity::Transport(key), None);
     }
 
-    fn dump_transport(&self, key: TransportKey) -> ChannelRequestResponseBody {
+    fn dump_transport(&self, key: TransportKey) -> ResponseData {
         let transport = &self.transports[key];
 
         transport.dump(
@@ -635,10 +634,10 @@ impl Router {
 
         match request.body {
             ChannelRequestBodyRef::TransportDump(_) => {
-                request.accept_with(self.dump_transport(key));
+                request.accept_with_data(self.dump_transport(key));
             }
             ChannelRequestBodyRef::TransportGetStats(_) => {
-                request.accept_with(stats_response(self.transports[key].stats(now_us)));
+                request.accept_with_data(stats_response(self.transports[key].stats(now_us)));
             }
             ChannelRequestBodyRef::PlainTransportConnect(body) => {
                 self.connect_transport(key, request, ConnectRequest::Plain(body))?;
@@ -711,7 +710,7 @@ impl Router {
             ChannelRequestBodyRef::TransportProduceData(body) => {
                 let producer = self.create_data_producer(key, method, body)?;
 
-                request.accept_with(ChannelRequestResponseBody::DataProducerDump(Box::new(
+                request.accept_with_data(ResponseData::DataProducerDump(Box::new(
                     self.data_producers[producer].dump(),
                 )));
                 self.may_connect_sctp(key, now_us);
@@ -719,7 +718,7 @@ impl Router {
             ChannelRequestBodyRef::TransportConsumeData(body) => {
                 let consumer = self.create_data_consumer(key, method, body)?;
 
-                request.accept_with(self.dump_data_consumer(consumer));
+                request.accept_with_data(self.dump_data_consumer(consumer));
                 self.may_connect_sctp(key, now_us);
             }
             ChannelRequestBodyRef::TransportCloseDataProducer(body) => {

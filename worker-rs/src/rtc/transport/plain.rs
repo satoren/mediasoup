@@ -2,6 +2,7 @@
 
 use super::srtp_endpoint::{encrypt_rtcp, encrypt_rtp, receive_rtcp, receive_rtp, SrtpEndpoint};
 use super::{send, SendOutcome, TransportEvent};
+use crate::channel::ResponseData;
 use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
@@ -16,6 +17,9 @@ use crate::rtc::sctp::is_sctp;
 use crate::rtc::srtp::SrtpCryptoSuite;
 use crate::rtc::transport_tuple::{StoredTuple, TransportTuple};
 use crate::shared::{Shared, SocketOwner};
+use crate::types::{
+    self as types, PipeTransportDump, PlainTransportDump, TransportBaseDump, TupleStats,
+};
 use crate::utils::ip::parse_ip;
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -58,18 +62,16 @@ impl Endpoint {
         })
     }
 
-    fn to_fbs(&self) -> fbs::TransportTuple {
+    fn dump_tuple(&self) -> types::TransportTuple {
         match &self.tuple {
-            Some(stored) => stored.tuple.to_fbs(),
-            None => fbs::TransportTuple {
+            Some(stored) => stored.tuple.dump(),
+            None => types::TransportTuple::LocalOnly {
                 local_address: match &self.announced_address {
                     Some(address) => address.to_string(),
                     None => self.socket.local_ip().to_string(),
                 },
                 local_port: self.socket.local_port(),
-                remote_ip: None,
-                remote_port: None,
-                protocol: fbs::transport_types::Protocol::Udp,
+                protocol: Protocol::Udp.into(),
             },
         }
     }
@@ -188,39 +190,33 @@ impl PlainTransport {
         }
     }
 
-    pub(crate) fn dump(&self, base: Box<fbs::TransportBaseDump>) -> ChannelRequestResponseBody {
-        let tuple = Box::new(self.rtp.to_fbs());
-        let srtp_parameters = self.srtp.as_ref().map(|srtp| Box::new(srtp.to_fbs()));
+    pub(crate) fn dump(&self, base: TransportBaseDump) -> ResponseData {
+        let tuple = self.rtp.dump_tuple();
+        let srtp_parameters = self.srtp.as_ref().map(SrtpEndpoint::dump_parameters);
 
         match self.mode {
             Mode::Plain { comedia, .. } => {
-                ChannelRequestResponseBody::PlainTransportDump(Box::new(fbs::PlainTransportDump {
+                ResponseData::PlainTransportDump(Box::new(PlainTransportDump {
                     base,
                     rtcp_mux: self.rtcp.is_none(),
                     comedia,
                     tuple,
-                    rtcp_tuple: self.rtcp.as_ref().map(|rtcp| Box::new(rtcp.to_fbs())),
+                    rtcp_tuple: self.rtcp.as_ref().map(Endpoint::dump_tuple),
                     srtp_parameters,
                 }))
             }
-            Mode::Pipe { rtx } => {
-                ChannelRequestResponseBody::PipeTransportDump(Box::new(fbs::PipeTransportDump {
-                    base,
-                    tuple,
-                    rtx,
-                    srtp_parameters,
-                }))
-            }
+            Mode::Pipe { rtx } => ResponseData::PipeTransportDump(Box::new(PipeTransportDump {
+                base,
+                tuple,
+                rtx,
+                srtp_parameters,
+            })),
         }
     }
 
-    pub(crate) fn tuple_stats(
-        &self,
-        timestamp: i64,
-        transport_stats_id: &str,
-    ) -> Vec<fbs::TransportTupleStats> {
+    pub(crate) fn tuple_stats(&self, timestamp: i64, transport_stats_id: &str) -> Vec<TupleStats> {
         let rtp = self.rtp.tuple.as_ref().map(|stored| {
-            stored.to_fbs_stats(
+            stored.stats(
                 timestamp,
                 transport_stats_id,
                 self.rtcp.as_ref().map(|_| false),
@@ -230,7 +226,7 @@ impl PlainTransport {
             .rtcp
             .as_ref()
             .and_then(|rtcp| rtcp.tuple.as_ref())
-            .map(|stored| stored.to_fbs_stats(timestamp, transport_stats_id, Some(true)));
+            .map(|stored| stored.stats(timestamp, transport_stats_id, Some(true)));
 
         rtp.into_iter().chain(rtcp).collect()
     }

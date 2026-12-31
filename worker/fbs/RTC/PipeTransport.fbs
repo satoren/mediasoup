@@ -12,13 +12,6 @@ table PipeTransportOptions {
     enable_srtp: bool;
 }
 
-table PipeTransportDump {
-    base: TransportBaseDump (required);
-    tuple: TransportTuple (required);
-    rtx: bool;
-    srtp_parameters: FBS.RTC.SRTP.Types.SrtpParameters;
-}
-
 // Requests to Worker.
 
 table PipeTransportConnectRequest {

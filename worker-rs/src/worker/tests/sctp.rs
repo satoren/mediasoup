@@ -4,7 +4,6 @@ use super::data::{consume_data, produce_data, sctp_options, send_message};
 use super::web_rtc::{individual, options, Client};
 use super::*;
 use crate::rtc::data_message::MessageFilter;
-use crate::rtc::ice::IceState;
 use crate::rtc::sctp::{
     Association, AssociationEvent, Message, SctpOptions, SendMessageOptions, SendMessageStatus,
 };
@@ -199,9 +198,9 @@ impl Tester {
                 })),
             )
         };
-        let local_port = match self.ok("router", create) {
-            Some(Response::PlainTransportDump(dump)) => dump.tuple.local_port,
-            Some(Response::PipeTransportDump(dump)) => dump.tuple.local_port,
+        let local_port = match self.data("router", create) {
+            ResponseData::PlainTransportDump(dump) => dump.tuple.local_port(),
+            ResponseData::PipeTransportDump(dump) => dump.tuple.local_port(),
             other => panic!("not a dump: {other:?}"),
         };
 
@@ -271,7 +270,7 @@ fn data_channels_over_web_rtc() {
 
     client.change_socket(&dump, Protocol::Tcp);
     tester.run_until(|tester| {
-        (tester.web_rtc_dump("t").ice_state == IceState::Disconnected).then_some(())
+        (tester.web_rtc_dump("t").ice_state == types::IceState::Disconnected).then_some(())
     });
     assert_eq!(tester.consumer_send("dct", 10), Ok(0));
     assert!(tester.has_logged("not connected, cannot send SCTP data"));
@@ -284,8 +283,8 @@ fn data_channels_over_web_rtc() {
     );
 
     // What is known about them.
-    let Some(Response::DataProducerDump(dump)) =
-        tester.ok("dpt", Request::DataProducerDump(Box::default()))
+    let ResponseData::DataProducerDump(dump) =
+        tester.data("dpt", Request::DataProducerDump(Box::default()))
     else {
         panic!("not a dump");
     };
@@ -293,8 +292,8 @@ fn data_channels_over_web_rtc() {
     assert_eq!((dump.id.as_str(), dump.paused), ("dpt", false));
     assert_eq!(dump.sctp_stream_parameters.unwrap().stream_id, 1);
 
-    let Some(Response::DataConsumerDump(dump)) =
-        tester.ok("dct", Request::DataConsumerDump(Box::default()))
+    let ResponseData::DataConsumerDump(dump) =
+        tester.data("dct", Request::DataConsumerDump(Box::default()))
     else {
         panic!("not a dump");
     };
@@ -382,7 +381,7 @@ fn restart_and_closure_by_the_remote_side() {
     );
     assert_eq!(
         tester.transport_stats("t").sctp_state,
-        Some(SctpState::Closed)
+        Some(crate::types::SctpState::Closed)
     );
 }
 

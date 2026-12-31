@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::TransportStatsSrtpCipher as SrtpCipher;
 use base64ct::{Base64, Encoding};
 use rtc::srtp::types::{SrtpCryptoSuite, SrtpParameters};
 use rtc::PlainTransportConnectRequest as PlainConnect;
@@ -34,16 +35,18 @@ impl Tester {
         )
     }
 
-    fn create_plain(&mut self, options: rtc::PlainTransportOptions) -> rtc::PlainTransportDump {
-        match self.try_plain("t", options).unwrap() {
-            Some(Response::PlainTransportDump(dump)) => *dump,
+    fn create_plain(&mut self, options: rtc::PlainTransportOptions) -> types::PlainTransportDump {
+        self.try_plain("t", options).unwrap();
+
+        match self.last_data.take() {
+            Some(ResponseData::PlainTransportDump(dump)) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
     }
 
-    fn plain_dump(&mut self) -> rtc::PlainTransportDump {
-        match self.ok("t", Request::TransportDump(Box::default())) {
-            Some(Response::PlainTransportDump(dump)) => *dump,
+    fn plain_dump(&mut self) -> types::PlainTransportDump {
+        match self.data("t", Request::TransportDump(Box::default())) {
+            ResponseData::PlainTransportDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
     }
@@ -214,8 +217,11 @@ fn announced_address() {
             ..plain_options(false)
         });
 
-        assert_eq!(dump.tuple.local_address, expected);
-        assert_eq!((dump.tuple.remote_ip, dump.tuple.remote_port), (None, None));
+        assert_eq!(dump.tuple.local_address(), expected);
+        assert_eq!(
+            (dump.tuple.remote_ip(), dump.tuple.remote_port()),
+            (None, None)
+        );
         tester.close_transport("t");
     }
 }
@@ -343,15 +349,15 @@ fn plain_connect() {
     let is_rtcp: Vec<_> = stats
         .iter()
         .filter_map(|stats| match stats {
-            rtc::StatsCollectorStatsData::TransportTupleStats(tuple) => tuple.rtcp,
+            Stats::Tuple(tuple) => tuple.rtcp,
             _ => None,
         })
         .collect();
 
     assert_eq!(is_rtcp, [false, true]);
     assert_eq!(
-        tester.transport_stats("t").srtp_cipher.as_deref(),
-        Some("SRTP_AEAD_AES_128_GCM")
+        tester.transport_stats("t").srtp_cipher,
+        Some(SrtpCipher::SrtpAeadAes128Gcm)
     );
 }
 
@@ -363,8 +369,8 @@ fn comedia() {
         ..plain_options(true)
     });
     let address = |port| SocketAddr::from(([127, 0, 0, 1], port));
-    let rtp_address = address(dump.tuple.local_port);
-    let rtcp_address = address(dump.rtcp_tuple.unwrap().local_port);
+    let rtp_address = address(dump.tuple.local_port());
+    let rtcp_address = address(dump.rtcp_tuple.unwrap().local_port());
     let (rtp_peer, rtp_peer_address) = peer();
     let (rtcp_peer, rtcp_peer_address) = peer();
     let (other, _) = peer();
@@ -381,7 +387,7 @@ fn comedia() {
                 if notification.tuple.remote_port == Some(rtcp_peer_address.port()))
         })
     });
-    assert_eq!(tester.plain_dump().tuple.remote_port, None);
+    assert_eq!(tester.plain_dump().tuple.remote_port(), None);
 
     rtp_peer.send_to(&RTP, rtp_address).unwrap();
     tester.run_until(|this| {
@@ -404,7 +410,7 @@ fn comedia() {
     assert!(tester.has_logged("ignoring SCTP packet from unknown IP:port"));
     assert_eq!(tester.take_notifications("t"), []);
     assert_eq!(
-        tester.plain_dump().tuple.remote_port,
+        tester.plain_dump().tuple.remote_port(),
         Some(rtp_peer_address.port())
     );
 
@@ -432,7 +438,7 @@ fn comedia_with_srtp_only_accepts_authenticated_packets() {
         srtp_crypto_suite: Some(suite),
         ..plain_options(true)
     });
-    let address = SocketAddr::from(([127, 0, 0, 1], dump.tuple.local_port));
+    let address = SocketAddr::from(([127, 0, 0, 1], dump.tuple.local_port()));
     let (peer, peer_address) = peer();
     let (attacker, _) = self::peer();
     let mut srtp = [&RTP[..], &[0; 16]].concat();
@@ -448,7 +454,7 @@ fn comedia_with_srtp_only_accepts_authenticated_packets() {
     }
 
     tester.run_until(|this| (this.transport_stats("t").packets_received == 3).then_some(()));
-    assert_eq!(tester.plain_dump().tuple.remote_port, None);
+    assert_eq!(tester.plain_dump().tuple.remote_port(), None);
 
     tester
         .connect_plain(PlainConnect {
@@ -461,12 +467,12 @@ fn comedia_with_srtp_only_accepts_authenticated_packets() {
         .unwrap();
     attacker.send_to(&RTP, address).unwrap();
     tester.run_until(|this| (this.transport_stats("t").packets_received == 4).then_some(()));
-    assert_eq!(tester.plain_dump().tuple.remote_port, None);
+    assert_eq!(tester.plain_dump().tuple.remote_port(), None);
 
     peer.send_to(&srtp, address).unwrap();
     tester.run_until(|this| (this.transport_stats("t").packets_received == 5).then_some(()));
     assert_eq!(
-        tester.plain_dump().tuple.remote_port,
+        tester.plain_dump().tuple.remote_port(),
         Some(peer_address.port())
     );
 }
@@ -597,13 +603,13 @@ fn worker_requests() {
         })),
     );
 
-    let Some(Response::WorkerDump(dump)) = tester.ok("", Request::WorkerDump(Box::default()))
+    let ResponseData::WorkerDump(dump) = tester.data("", Request::WorkerDump(Box::default()))
     else {
         panic!("not a dump");
     };
 
     assert_eq!(dump.router_ids, [""; 0]);
-    assert_eq!(dump.web_rtc_server_ids, ["server"]);
+    assert_eq!(dump.webrtc_server_ids, ["server"]);
     assert_eq!(
         dump.channel_message_handlers.channel_request_handlers,
         ["server"]
@@ -652,17 +658,25 @@ fn srtp_crypto_suites() {
     let mut tester = Tester::new();
 
     for (crypto_suite, key_len, name) in [
-        (SrtpCryptoSuite::AeadAes256Gcm, 44, "SRTP_AEAD_AES_256_GCM"),
-        (SrtpCryptoSuite::AeadAes128Gcm, 28, "SRTP_AEAD_AES_128_GCM"),
+        (
+            SrtpCryptoSuite::AeadAes256Gcm,
+            44,
+            SrtpCipher::SrtpAeadAes256Gcm,
+        ),
+        (
+            SrtpCryptoSuite::AeadAes128Gcm,
+            28,
+            SrtpCipher::SrtpAeadAes128Gcm,
+        ),
         (
             SrtpCryptoSuite::AesCm128HmacSha180,
             30,
-            "SRTP_AES128_CM_HMAC_SHA1_80",
+            SrtpCipher::SrtpAes128CmHmacSha180,
         ),
         (
             SrtpCryptoSuite::AesCm128HmacSha132,
             30,
-            "SRTP_AES128_CM_HMAC_SHA1_32",
+            SrtpCipher::SrtpAes128CmHmacSha132,
         ),
     ] {
         let dump = tester.create_plain(rtc::PlainTransportOptions {
@@ -672,7 +686,7 @@ fn srtp_crypto_suites() {
         });
         let parameters = dump.srtp_parameters.unwrap();
 
-        assert_eq!(parameters.crypto_suite, crypto_suite);
+        assert_eq!(parameters.crypto_suite, crypto_suite.into());
         assert_eq!(
             Base64::decode_vec(&parameters.key_base64).unwrap().len(),
             key_len
@@ -688,10 +702,7 @@ fn srtp_crypto_suites() {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(
-            tester.transport_stats("t").srtp_cipher.as_deref(),
-            Some(name)
-        );
+        assert_eq!(tester.transport_stats("t").srtp_cipher, Some(name));
         tester.close_transport("t");
     }
 }
@@ -710,10 +721,10 @@ fn rtcp_needs_its_own_address_without_rtcp_mux() {
     rtp_peer
         .send_to(
             super::media::key_frame(1, 100).data(),
-            ("127.0.0.1", dump.tuple.local_port),
+            ("127.0.0.1", dump.tuple.local_port()),
         )
         .unwrap();
-    tester.run_until(|this| this.plain_dump().tuple.remote_port);
+    tester.run_until(|this| this.plain_dump().tuple.remote_port());
 
     // More than what is needed to send a Receiver Report.
     let start = Instant::now();
@@ -722,7 +733,7 @@ fn rtcp_needs_its_own_address_without_rtcp_mux() {
     assert_eq!(tester.transport_stats("t").packets_sent, 0);
 
     rtcp_peer
-        .send_to(&RTCP, ("127.0.0.1", dump.rtcp_tuple.unwrap().local_port))
+        .send_to(&RTCP, ("127.0.0.1", dump.rtcp_tuple.unwrap().local_port()))
         .unwrap();
     rtcp_peer.set_nonblocking(true).unwrap();
 

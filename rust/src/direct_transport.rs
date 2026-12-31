@@ -33,13 +33,14 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerOptions, DataConsumerOptions,
     DataConsumerType, DataProducerOptions, DataProducerType, DirectTransportDump,
     NotificationError, ProduceDataError, ProduceError, ProducerOptions, RequestError, Stats,
     TransportId, TransportTraceEventData, TransportTraceEventType, TransportType,
 };
-use mediasoup_worker::fbs;
+use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -329,15 +330,11 @@ impl TransportGeneric for DirectTransport {
     async fn dump(&self) -> Result<Self::Dump, RequestError> {
         debug!("dump()");
 
-        let response = self.dump_impl().await?;
-        let fbs::channel::ChannelRequestResponseBodyRef::DirectTransportDump(dump) =
-            response.body()?
-        else {
+        let ResponseData::DirectTransportDump(dump) = self.dump_impl().await? else {
             panic!("Wrong message from worker [method:dump]");
         };
 
-        fbs_conversions::direct_transport_dump_from_fbs(dump)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*dump)
     }
 }
 

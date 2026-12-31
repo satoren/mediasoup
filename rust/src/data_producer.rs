@@ -9,17 +9,16 @@
 mod tests;
 
 use crate::channel::Channel;
-use crate::fbs_conversions;
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, DataMessage, DataProducerDump, DataProducerId, DataProducerStats, DataProducerType,
     NotificationError, RequestError, SctpStreamParameters, Stats,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -309,8 +308,7 @@ impl DataProducer {
             .request(fbs::rtc::DataProducerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::data_producer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Returns current statistics of the data producer.
@@ -326,8 +324,7 @@ impl DataProducer {
             .request(fbs::rtc::DataProducerGetStatsRequest::builder(), self.id())
             .await?;
 
-        Ok(fbs_conversions::stats_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)?
+        Ok(Ok(response.into_data())?
             .into_iter()
             .map(|stats| match stats {
                 Stats::DataProducer(stats) => stats,

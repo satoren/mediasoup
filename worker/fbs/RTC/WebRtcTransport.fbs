@@ -1,7 +1,6 @@
 include "Transport.fbs";
 include "TransportTuple.fbs";
 include "TransportTypes.fbs";
-include "ICE/IceCandidate.fbs";
 include "ICE/IceTypes.fbs";
 include "DTLS/DtlsTypes.fbs";
 
@@ -28,17 +27,6 @@ table WebRtcTransportOptions {
     prefer_udp: bool = false;
     prefer_tcp: bool = false;
     ice_consent_timeout: uint8 = 30;
-}
-
-table WebRtcTransportDump {
-    base: TransportBaseDump (required);
-    ice_role: FBS.RTC.ICE.Types.IceRole;
-    ice_parameters: FBS.RTC.ICE.Types.IceParameters (required);
-    ice_candidates: [FBS.RTC.ICE.IceCandidate] (required);
-    ice_state: FBS.RTC.ICE.Types.IceState;
-    ice_selected_tuple: TransportTuple;
-    dtls_parameters: FBS.RTC.DTLS.Types.DtlsParameters (required);
-    dtls_state: FBS.RTC.DTLS.Types.DtlsState;
 }
 
 // Requests to Worker.

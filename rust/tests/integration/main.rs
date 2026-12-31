@@ -10,6 +10,7 @@ mod plain_transport;
 mod producer;
 mod red;
 mod router;
+mod rtp_types;
 mod smoke;
 mod test_utils;
 mod webrtc_server;

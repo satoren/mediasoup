@@ -2,6 +2,7 @@ use crate::fbs::rtc as fbs;
 use crate::net::SocketId;
 use crate::rtc::consts;
 use crate::rtc::port_manager::Protocol;
+use crate::types::{self as types, TransportProtocol, TupleStats};
 use crate::utils::crypto;
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
@@ -61,6 +62,16 @@ impl TransportTuple {
         };
 
         ip_overhead + transport_overhead
+    }
+
+    pub(crate) fn dump(&self) -> types::TransportTuple {
+        types::TransportTuple::WithRemote {
+            local_address: self.local_address_to_expose(),
+            local_port: self.local_address.port(),
+            remote_ip: self.remote_address.ip(),
+            remote_port: self.remote_address.port(),
+            protocol: self.protocol.into(),
+        }
     }
 
     pub(crate) fn to_fbs(&self) -> fbs::TransportTuple {
@@ -126,24 +137,33 @@ impl StoredTuple {
 
     /// `rtcp` is whether this is the RTCP tuple of a Transport with RTCP not multiplexed, or `None`
     /// if the Transport has no such tuple.
-    pub(crate) fn to_fbs_stats(
+    pub(crate) fn stats(
         &self,
         timestamp_ms: i64,
         transport_stats_id: &str,
         rtcp: Option<bool>,
-    ) -> fbs::TransportTupleStats {
+    ) -> TupleStats {
         let tuple = &self.tuple;
 
-        fbs::TransportTupleStats {
+        TupleStats {
             id: self.stats_id.clone(),
             timestamp: timestamp_ms,
             transport_id: transport_stats_id.to_owned(),
             local_address: tuple.local_address_to_expose(),
             local_port: tuple.local_address.port(),
-            remote_ip: tuple.remote_address.ip().to_string(),
+            remote_ip: tuple.remote_address.ip(),
             remote_port: tuple.remote_address.port(),
-            protocol: protocol_to_fbs(tuple.protocol),
+            protocol: tuple.protocol.into(),
             rtcp,
+        }
+    }
+}
+
+impl From<Protocol> for TransportProtocol {
+    fn from(protocol: Protocol) -> Self {
+        match protocol {
+            Protocol::Udp => Self::Udp,
+            Protocol::Tcp => Self::Tcp,
         }
     }
 }
@@ -213,13 +233,13 @@ mod tests {
             tuple(1, "[::1]:1000", Some("foo.bar"), "[::2]:5000"),
             "tuple-rtp",
         );
-        let stats = stored.to_fbs_stats(1234, "transport-1", Some(false));
+        let stats = stored.stats(1234, "transport-1", Some(false));
 
         assert!(stored.stats_id().starts_with("tuple-rtp-"));
         assert_eq!(stored.stats_id().len(), 18);
         assert_eq!(stats.id, stored.stats_id());
         assert_eq!(stats.local_address, "foo.bar");
-        assert_eq!(stats.remote_ip, "::2");
+        assert_eq!(stats.remote_ip.to_string(), "::2");
         assert_eq!(stats.rtcp, Some(false));
     }
 

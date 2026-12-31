@@ -1,7 +1,7 @@
 //! Data messages: what goes through DataProducers and DataConsumers.
 
 use super::{unknown_method, Router, Work};
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, ErrorKind, Result};
 use crate::fbs::channel::{
     ChannelNotificationBody, ChannelRequestBodyRef, ChannelRequestResponseBody,
@@ -258,11 +258,11 @@ impl Router {
             .ok_or_else(|| entity_not_found("DataConsumer", method))
     }
 
-    pub(super) fn dump_data_consumer(&self, key: DataConsumerKey) -> ChannelRequestResponseBody {
+    pub(super) fn dump_data_consumer(&self, key: DataConsumerKey) -> ResponseData {
         let consumer = &self.data_consumers[key];
         let stream = self.transports[consumer.transport].sctp_stream_info(consumer.stream_id());
 
-        ChannelRequestResponseBody::DataConsumerDump(Box::new(consumer.dump(stream)))
+        ResponseData::DataConsumerDump(Box::new(consumer.dump(stream)))
     }
 
     pub(super) fn handle_data_producer_request(
@@ -274,9 +274,7 @@ impl Router {
 
         match request.body {
             ChannelRequestBodyRef::DataProducerDump(_) => {
-                request.accept_with(ChannelRequestResponseBody::DataProducerDump(Box::new(
-                    producer.dump(),
-                )));
+                request.accept_with_data(ResponseData::DataProducerDump(Box::new(producer.dump())));
             }
             ChannelRequestBodyRef::DataProducerGetStats(_) => {
                 let state = self.transports[producer.transport]
@@ -284,7 +282,7 @@ impl Router {
                     .state;
                 let stats = producer.stats(self.shared.clock.epoch_ms(), state);
 
-                request.accept_with(stats_response(vec![stats]));
+                request.accept_with_data(stats_response(vec![stats]));
             }
             ChannelRequestBodyRef::DataProducerPause(_)
             | ChannelRequestBodyRef::DataProducerResume(_) => {
@@ -315,12 +313,12 @@ impl Router {
 
         match request.body {
             ChannelRequestBodyRef::DataConsumerDump(_) => {
-                request.accept_with(self.dump_data_consumer(key));
+                request.accept_with_data(self.dump_data_consumer(key));
             }
             ChannelRequestBodyRef::DataConsumerGetStats(_) => {
                 let stats = consumer.stats(self.shared.clock.epoch_ms(), stream);
 
-                request.accept_with(stats_response(vec![stats]));
+                request.accept_with_data(stats_response(vec![stats]));
             }
             ChannelRequestBodyRef::DataConsumerPause(_) => {
                 consumer.paused = true;

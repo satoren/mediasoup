@@ -11,10 +11,10 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,7 @@ use std::sync::{Arc, Weak};
 
 /// Represents dominant speaker.
 pub type ActiveSpeakerObserverDominantSpeaker =
-    mediasoup_types::ActiveSpeakerObserverDominantSpeaker<Producer>;
+    mediasoup_worker::types::ActiveSpeakerObserverDominantSpeaker<Producer>;
 
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
@@ -352,7 +352,7 @@ impl ActiveSpeakerObserver {
         Self { inner }
     }
 
-    /// Callback is called at most every interval (see [`mediasoup_types::ActiveSpeakerObserverOptions`]).
+    /// Callback is called at most every interval (see [`mediasoup_worker::types::ActiveSpeakerObserverOptions`]).
     pub fn on_dominant_speaker<
         F: Fn(&ActiveSpeakerObserverDominantSpeaker) + Send + Sync + 'static,
     >(

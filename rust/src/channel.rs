@@ -1,17 +1,17 @@
 //! Channel between Rust and the worker.
 
-mod ffi;
-
 use async_executor::Executor;
 use atomic_take::AtomicTake;
-use ffi::{prepare_channel_read_fn, prepare_channel_write_fn};
-pub(crate) use ffi::{PreparedChannelRead, PreparedChannelWrite};
 use hash_hasher::HashedMap;
 use log::{debug, error, warn};
 use lru::LruCache;
-use mediasoup_types::{NotificationError, RequestError, WorkerId};
 use mediasoup_worker::fbs;
-use mediasoup_worker::UvAsyncT;
+use mediasoup_worker::types::{
+    ConsumerDump, DataConsumerDump, DataProducerDump, DirectTransportDump, NotificationError,
+    PipeTransportDump, PlainTransportDump, ProducerDump, RequestError, RouterDump, Stats,
+    WebRtcServerDump, WebRtcTransportDump, WorkerDump, WorkerId,
+};
+use mediasoup_worker::{ResponseData, Waker, WorkerInput, WorkerMessage};
 use nohash_hasher::IntMap;
 use parking_lot::Mutex;
 use planus::{Builder, ReadAsRoot, UnionOffset, WriteAsOffset};
@@ -46,6 +46,14 @@ pub(crate) trait ChannelRequest: Sized {
     ) -> Result<Self::Response<'a>, Box<dyn Error + Send + Sync>>;
 }
 
+/// A request whose response is given by the worker as is rather than serialized.
+pub(crate) trait DataRequest: ChannelRequest {
+    type Data;
+
+    /// `None` if it is that of another request.
+    fn data(response: ResponseData) -> Option<Self::Data>;
+}
+
 /// A notification to the worker, implemented on its FBS notification table.
 pub(crate) trait ChannelNotification: Sized {
     /// Name of the notification body, for logs.
@@ -59,18 +67,25 @@ pub(crate) trait ChannelNotification: Sized {
     ) -> UnionOffset<fbs::channel::ChannelNotificationBody>;
 }
 
-/// Response to a request, holding the buffer it was received in.
+/// Content of a successful response.
+enum ResponseContent {
+    Empty,
+    /// Received message.
+    Serialized(Vec<u8>),
+    Data(ResponseData),
+}
+
+/// Response to a request, holding what was received.
 pub(crate) struct ChannelRequestResponse<R: ChannelRequest> {
-    /// Received message, `None` if the response has no body.
-    bytes: Option<Vec<u8>>,
+    content: ResponseContent,
     request: PhantomData<fn() -> R>,
 }
 
 impl<R: ChannelRequest> ChannelRequestResponse<R> {
     /// Body of the response, read from its buffer.
     pub(crate) fn body(&self) -> Result<R::Response<'_>, RequestError> {
-        let body = match &self.bytes {
-            Some(bytes) => {
+        let body = match &self.content {
+            ResponseContent::Serialized(bytes) => {
                 let Ok(fbs::channel::ChannelSocketMessageBodyRef::ChannelRequestResponse(response)) =
                     fbs::channel::ChannelSocketMessageRef::read_as_root(bytes)
                         .and_then(|message| message.data())
@@ -82,10 +97,23 @@ impl<R: ChannelRequest> ChannelRequestResponse<R> {
                     .body()
                     .map_err(|error| RequestError::ResponseConversion(Box::new(error)))?
             }
-            None => None,
+            ResponseContent::Empty => None,
+            ResponseContent::Data(data) => {
+                panic!("Wrong message from worker [method:{}]: {data:?}", R::METHOD)
+            }
         };
 
         R::response_from_body(body).map_err(RequestError::ResponseConversion)
+    }
+}
+
+impl<R: DataRequest> ChannelRequestResponse<R> {
+    pub(crate) fn into_data(self) -> R::Data {
+        match self.content {
+            ResponseContent::Data(data) => R::data(data),
+            _ => None,
+        }
+        .unwrap_or_else(|| panic!("Wrong message from worker [method:{}]", R::METHOD))
     }
 }
 
@@ -231,15 +259,15 @@ macro_rules! impl_subscription_target_from_id {
 }
 
 impl_subscription_target_from_id!(
-    mediasoup_types::WorkerId,
-    mediasoup_types::RouterId,
-    mediasoup_types::WebRtcServerId,
-    mediasoup_types::TransportId,
-    mediasoup_types::RtpObserverId,
-    mediasoup_types::ProducerId,
-    mediasoup_types::ConsumerId,
-    mediasoup_types::DataProducerId,
-    mediasoup_types::DataConsumerId,
+    mediasoup_worker::types::WorkerId,
+    mediasoup_worker::types::RouterId,
+    mediasoup_worker::types::WebRtcServerId,
+    mediasoup_worker::types::TransportId,
+    mediasoup_worker::types::RtpObserverId,
+    mediasoup_worker::types::ProducerId,
+    mediasoup_worker::types::ConsumerId,
+    mediasoup_worker::types::DataProducerId,
+    mediasoup_worker::types::DataConsumerId,
 );
 
 /// Subscription handler, will remove corresponding subscription when dropped
@@ -262,7 +290,7 @@ impl Drop for SubscriptionHandler {
     }
 }
 
-type ResponseResult = Result<Option<Vec<u8>>, RequestError>;
+type ResponseResult = Result<ResponseContent, RequestError>;
 
 /// Keeps the notifications for a target while the target is being created, and delivers them
 /// when dropped, so that none is lost because it arrived before the target subscribed to them.
@@ -338,8 +366,36 @@ struct Sents {
 }
 
 struct OutgoingMessageBuffer {
-    handle: Option<UvAsyncT>,
+    waker: Option<Waker>,
     messages: VecDeque<Arc<AtomicTake<Vec<u8>>>>,
+}
+
+/// Gives the outgoing messages to the worker.
+struct Input {
+    outgoing_message_buffer: Arc<Mutex<OutgoingMessageBuffer>>,
+    /// Message being processed by the worker.
+    current: Vec<u8>,
+}
+
+impl WorkerInput for Input {
+    fn next(&mut self, waker: &Waker) -> Option<&[u8]> {
+        let mut outgoing_message_buffer = self.outgoing_message_buffer.lock();
+
+        if outgoing_message_buffer.waker.is_none() {
+            outgoing_message_buffer.waker = Some(waker.clone());
+        }
+
+        while let Some(maybe_message) = outgoing_message_buffer.messages.pop_front() {
+            // The request may have been cancelled already.
+            if let Some(message) = maybe_message.take() {
+                self.current = message;
+
+                return Some(&self.current);
+            }
+        }
+
+        None
+    }
 }
 
 struct Inner {
@@ -368,9 +424,9 @@ impl Channel {
         executor: &Executor<'static>,
         worker_id: WorkerId,
         worker_closed: Arc<AtomicBool>,
-    ) -> (Self, PreparedChannelRead, PreparedChannelWrite) {
+    ) -> (Self, impl WorkerInput, impl FnMut(WorkerMessage<'_>) + Send) {
         let outgoing_message_buffer = Arc::new(Mutex::new(OutgoingMessageBuffer {
-            handle: None,
+            waker: None,
             messages: VecDeque::with_capacity(10),
         }));
         let sents = Arc::<Mutex<Sents>>::default();
@@ -396,38 +452,26 @@ impl Channel {
             })
             .detach();
 
-        let prepared_channel_read = prepare_channel_read_fn({
-            let outgoing_message_buffer = Arc::clone(&outgoing_message_buffer);
-
-            move |handle| {
-                let mut outgoing_message_buffer = outgoing_message_buffer.lock();
-
-                if outgoing_message_buffer.handle.is_none() {
-                    outgoing_message_buffer.handle.replace(handle);
-                }
-
-                while let Some(maybe_message) = outgoing_message_buffer.messages.pop_front() {
-                    // The request may have been cancelled already.
-                    if let Some(message) = maybe_message.take() {
-                        return Some(message);
-                    }
-                }
-
-                None
-            }
-        });
-
-        let prepared_channel_write = prepare_channel_write_fn({
+        let input = Input {
+            outgoing_message_buffer: Arc::clone(&outgoing_message_buffer),
+            current: Vec::new(),
+        };
+        let on_message = {
             let buffered_notifications_for = Arc::clone(&buffered_notifications_for);
             // Targets known not to buffer notifications, to avoid locking for them.
             let mut non_buffered_notifications = LruCache::<SubscriptionTarget, ()>::new(
                 NonZeroUsize::new(1000).expect("Not zero; qed"),
             );
 
-            move |bytes| {
-                // Remove the 4 bytes prefix with the size of the message.
-                let payload = &bytes[4..];
+            move |message: WorkerMessage<'_>| {
+                let payload = match message {
+                    WorkerMessage::Serialized(payload) => payload,
+                    WorkerMessage::Response { id, data } => {
+                        Self::resolve_request(&sents, id, Ok(ResponseContent::Data(data)));
 
+                        return;
+                    }
+                };
                 let message = match fbs::channel::ChannelSocketMessageRef::read_as_root(payload)
                     .and_then(|message| message.data())
                 {
@@ -472,7 +516,7 @@ impl Channel {
                     }
                 }
             }
-        });
+        };
 
         let inner = Arc::new(Inner {
             outgoing_message_buffer,
@@ -483,11 +527,7 @@ impl Channel {
             worker_closed,
         });
 
-        (
-            Self { inner },
-            prepared_channel_read,
-            prepared_channel_write,
-        )
+        (Self { inner }, input, on_message)
     }
 
     /// Enable buffering of notifications for a target while the target itself is being created.
@@ -537,20 +577,15 @@ impl Channel {
             .messages
             .push_back(Arc::clone(&buffer));
 
-        if let Some(handle) = outgoing_message_buffer.handle {
+        if let Some(waker) = &outgoing_message_buffer.waker {
             // Once the worker is closed only the notification that closes it goes through.
             if self.inner.worker_closed.load(Ordering::Acquire) && N::EVENT != "WorkerClose" {
                 return Err(NotificationError::ChannelClosed);
             }
 
             // Tell the worker that there is something to read.
-            let ret = unsafe { mediasoup_worker::uv_async_send(handle) };
-
-            if ret != 0 {
-                error!(
-                    "notify() | uv_async_send() failed [event:{}, code:{ret}]",
-                    N::EVENT
-                );
+            if !waker.wake() {
+                error!("notify() | cannot wake the worker [event:{}]", N::EVENT);
 
                 return Err(NotificationError::ChannelClosed);
             }
@@ -633,19 +668,14 @@ impl Channel {
 
             outgoing_message_buffer.messages.push_back(buffer);
 
-            if let Some(handle) = outgoing_message_buffer.handle {
+            if let Some(waker) = &outgoing_message_buffer.waker {
                 if self.inner.worker_closed.load(Ordering::Acquire) {
                     return Err(RequestError::ChannelClosed);
                 }
 
                 // Tell the worker that there is something to read.
-                let ret = unsafe { mediasoup_worker::uv_async_send(handle) };
-
-                if ret != 0 {
-                    error!(
-                        "request() | uv_async_send() failed [method:{}, code:{ret}]",
-                        R::METHOD
-                    );
+                if !waker.wake() {
+                    error!("request() | cannot wake the worker [method:{}]", R::METHOD);
 
                     return Err(RequestError::ChannelClosed);
                 }
@@ -675,11 +705,11 @@ impl Channel {
         drop_guard.remove();
 
         match result {
-            Ok(Ok(bytes)) => {
+            Ok(Ok(content)) => {
                 debug!("request succeeded [method:{}, id:{id}]", R::METHOD);
 
                 Ok(ChannelRequestResponse {
-                    bytes,
+                    content,
                     request: PhantomData,
                 })
             }
@@ -718,17 +748,11 @@ impl Channel {
             return;
         };
 
-        let Some(mut sender) = sents.lock().handlers.remove(&id) else {
-            error!("received response does not match any sent request [id:{id}]");
-
-            return;
-        };
-
         let result = match response.error() {
             // The message is only kept if the response has a body.
             Ok(None) => match response.body() {
-                Ok(Some(_)) => Ok(Some(Vec::from(payload))),
-                Ok(None) => Ok(None),
+                Ok(Some(_)) => Ok(ResponseContent::Serialized(Vec::from(payload))),
+                Ok(None) => Ok(ResponseContent::Empty),
                 Err(error) => Err(RequestError::ResponseConversion(Box::new(error))),
             },
             Ok(Some(error)) => {
@@ -745,6 +769,16 @@ impl Channel {
                 }
             }
             Err(error) => Err(RequestError::ResponseConversion(Box::new(error))),
+        };
+
+        Self::resolve_request(sents, id, result);
+    }
+
+    fn resolve_request(sents: &Mutex<Sents>, id: u32, result: ResponseResult) {
+        let Some(mut sender) = sents.lock().handlers.remove(&id) else {
+            error!("received response does not match any sent request [id:{id}]");
+
+            return;
         };
 
         let _ = sender.send(result);
@@ -831,28 +865,30 @@ macro_rules! channel_request {
             }
         }
     };
-    // Request whose response body depends on the target, so the caller extracts it.
-    ($method:ident: $request:ty => $create:ident, *) => {
-        impl ChannelRequest for $request {
-            const METHOD: &'static str = stringify!($method);
+    // Request whose response is not serialized.
+    ($method:ident: $request:ty => $create:ident, $variant:ident($data:ty)) => {
+        channel_request!($method: $request => $create);
 
-            type Response<'a> = fbs::channel::ChannelRequestResponseBodyRef<'a>;
+        impl DataRequest for $request {
+            type Data = $data;
 
-            fn write_body(
-                builder: &mut Builder,
-                request: &impl WriteAsOffset<Self>,
-            ) -> UnionOffset<fbs::channel::ChannelRequestBody> {
-                fbs::channel::ChannelRequestBody::$create(builder, request)
+            fn data(response: ResponseData) -> Option<Self::Data> {
+                match response {
+                    ResponseData::$variant(data) => Some(data),
+                    _ => None,
+                }
             }
+        }
+    };
+    // Request whose response depends on the target, so the caller extracts it.
+    ($method:ident: $request:ty => $create:ident, *) => {
+        channel_request!($method: $request => $create);
 
-            fn response_from_body<'a>(
-                body: Option<fbs::channel::ChannelRequestResponseBodyRef<'a>>,
-            ) -> Result<Self::Response<'a>, Box<dyn Error + Send + Sync>> {
-                let Some(body) = body else {
-                    panic!("Wrong message from worker [method:{}]: no body", Self::METHOD);
-                };
+        impl DataRequest for $request {
+            type Data = ResponseData;
 
-                Ok(body)
+            fn data(response: ResponseData) -> Option<Self::Data> {
+                Some(response)
             }
         }
     };
@@ -904,31 +940,31 @@ macro_rules! channel_notification {
 
 // Requests, in the order of `fbs::channel::ChannelRequestBody`.
 
-channel_request!(WorkerDump: fbs::WorkerDumpRequest => create_worker_dump, fbs::WorkerDumpRef => WorkerDump);
+channel_request!(WorkerDump: fbs::WorkerDumpRequest => create_worker_dump, WorkerDump(Box<WorkerDump>));
 channel_request!(WorkerUpdateSettings: fbs::WorkerUpdateSettingsRequest => create_worker_update_settings);
 channel_request!(WorkerCreateRouter: fbs::WorkerCreateRouterRequest => create_worker_create_router);
 channel_request!(WorkerCloseRouter: fbs::WorkerCloseRouterRequest => create_worker_close_router);
 channel_request!(WorkerCreateWebRtcServer: fbs::WorkerCreateWebRtcServerRequest => create_worker_create_web_rtc_server);
 channel_request!(WorkerCloseWebRtcServer: fbs::WorkerCloseWebRtcServerRequest => create_worker_close_web_rtc_server);
-channel_request!(RouterDump: fbs::rtc::RouterDumpRequest => create_router_dump, fbs::rtc::RouterDumpRef => RouterDump);
-channel_request!(RouterCreateWebRtcTransport: fbs::rtc::RouterCreateWebRtcTransportRequest => create_router_create_web_rtc_transport, fbs::rtc::WebRtcTransportDumpRef => WebRtcTransportDump);
-channel_request!(RouterCreatePlainTransport: fbs::rtc::RouterCreatePlainTransportRequest => create_router_create_plain_transport, fbs::rtc::PlainTransportDumpRef => PlainTransportDump);
-channel_request!(RouterCreatePipeTransport: fbs::rtc::RouterCreatePipeTransportRequest => create_router_create_pipe_transport, fbs::rtc::PipeTransportDumpRef => PipeTransportDump);
-channel_request!(RouterCreateDirectTransport: fbs::rtc::RouterCreateDirectTransportRequest => create_router_create_direct_transport, fbs::rtc::DirectTransportDumpRef => DirectTransportDump);
+channel_request!(RouterDump: fbs::rtc::RouterDumpRequest => create_router_dump, RouterDump(Box<RouterDump>));
+channel_request!(RouterCreateWebRtcTransport: fbs::rtc::RouterCreateWebRtcTransportRequest => create_router_create_web_rtc_transport, WebRtcTransportDump(Box<WebRtcTransportDump>));
+channel_request!(RouterCreatePlainTransport: fbs::rtc::RouterCreatePlainTransportRequest => create_router_create_plain_transport, PlainTransportDump(Box<PlainTransportDump>));
+channel_request!(RouterCreatePipeTransport: fbs::rtc::RouterCreatePipeTransportRequest => create_router_create_pipe_transport, PipeTransportDump(Box<PipeTransportDump>));
+channel_request!(RouterCreateDirectTransport: fbs::rtc::RouterCreateDirectTransportRequest => create_router_create_direct_transport, DirectTransportDump(Box<DirectTransportDump>));
 channel_request!(RouterCloseTransport: fbs::rtc::RouterCloseTransportRequest => create_router_close_transport);
 channel_request!(RouterCreateAudioLevelObserver: fbs::rtc::RouterCreateAudioLevelObserverRequest => create_router_create_audio_level_observer);
 channel_request!(RouterCreateActiveSpeakerObserver: fbs::rtc::RouterCreateActiveSpeakerObserverRequest => create_router_create_active_speaker_observer);
 channel_request!(RouterCloseRtpObserver: fbs::rtc::RouterCloseRtpObserverRequest => create_router_close_rtp_observer);
-channel_request!(WebRtcServerDump: fbs::rtc::WebRtcServerDumpRequest => create_web_rtc_server_dump, fbs::rtc::WebRtcServerDumpRef => WebRtcServerDump);
+channel_request!(WebRtcServerDump: fbs::rtc::WebRtcServerDumpRequest => create_web_rtc_server_dump, WebRtcServerDump(Box<WebRtcServerDump>));
 channel_request!(TransportDump: fbs::rtc::TransportDumpRequest => create_transport_dump, *);
-channel_request!(TransportGetStats: fbs::rtc::TransportGetStatsRequest => create_transport_get_stats, fbs::rtc::StatsCollectorGetStatsResponseRef => StatsCollectorGetStatsResponse);
+channel_request!(TransportGetStats: fbs::rtc::TransportGetStatsRequest => create_transport_get_stats, Stats(Vec<Stats>));
 channel_request!(TransportSetMaxIncomingBitrate: fbs::rtc::TransportSetMaxIncomingBitrateRequest => create_transport_set_max_incoming_bitrate);
 channel_request!(TransportSetMaxOutgoingBitrate: fbs::rtc::TransportSetMaxOutgoingBitrateRequest => create_transport_set_max_outgoing_bitrate);
 channel_request!(TransportSetMinOutgoingBitrate: fbs::rtc::TransportSetMinOutgoingBitrateRequest => create_transport_set_min_outgoing_bitrate);
 channel_request!(TransportProduce: fbs::rtc::TransportProduceRequest => create_transport_produce, fbs::rtc::TransportProduceResponseRef => TransportProduceResponse);
-channel_request!(TransportProduceData: fbs::rtc::TransportProduceDataRequest => create_transport_produce_data, fbs::rtc::DataProducerDumpRef => DataProducerDump);
+channel_request!(TransportProduceData: fbs::rtc::TransportProduceDataRequest => create_transport_produce_data, DataProducerDump(Box<DataProducerDump>));
 channel_request!(TransportConsume: fbs::rtc::TransportConsumeRequest => create_transport_consume, fbs::rtc::TransportConsumeResponseRef => TransportConsumeResponse);
-channel_request!(TransportConsumeData: fbs::rtc::TransportConsumeDataRequest => create_transport_consume_data, fbs::rtc::DataConsumerDumpRef => DataConsumerDump);
+channel_request!(TransportConsumeData: fbs::rtc::TransportConsumeDataRequest => create_transport_consume_data, DataConsumerDump(Box<DataConsumerDump>));
 channel_request!(TransportEnableTraceEvent: fbs::rtc::TransportEnableTraceEventRequest => create_transport_enable_trace_event);
 channel_request!(TransportCloseProducer: fbs::rtc::TransportCloseProducerRequest => create_transport_close_producer);
 channel_request!(TransportCloseConsumer: fbs::rtc::TransportCloseConsumerRequest => create_transport_close_consumer);
@@ -942,25 +978,25 @@ channel_request!(RtpObserverPause: fbs::rtc::RtpObserverPauseRequest => create_r
 channel_request!(RtpObserverResume: fbs::rtc::RtpObserverResumeRequest => create_rtp_observer_resume);
 channel_request!(RtpObserverAddProducer: fbs::rtc::RtpObserverAddProducerRequest => create_rtp_observer_add_producer);
 channel_request!(RtpObserverRemoveProducer: fbs::rtc::RtpObserverRemoveProducerRequest => create_rtp_observer_remove_producer);
-channel_request!(ProducerDump: fbs::rtc::ProducerDumpRequest => create_producer_dump, fbs::rtc::ProducerDumpRef => ProducerDump);
-channel_request!(ProducerGetStats: fbs::rtc::ProducerGetStatsRequest => create_producer_get_stats, fbs::rtc::StatsCollectorGetStatsResponseRef => StatsCollectorGetStatsResponse);
+channel_request!(ProducerDump: fbs::rtc::ProducerDumpRequest => create_producer_dump, ProducerDump(Box<ProducerDump>));
+channel_request!(ProducerGetStats: fbs::rtc::ProducerGetStatsRequest => create_producer_get_stats, Stats(Vec<Stats>));
 channel_request!(ProducerPause: fbs::rtc::ProducerPauseRequest => create_producer_pause);
 channel_request!(ProducerResume: fbs::rtc::ProducerResumeRequest => create_producer_resume);
 channel_request!(ProducerEnableTraceEvent: fbs::rtc::ProducerEnableTraceEventRequest => create_producer_enable_trace_event);
-channel_request!(ConsumerDump: fbs::rtc::ConsumerDumpRequest => create_consumer_dump, fbs::rtc::ConsumerDumpRef => ConsumerDump);
-channel_request!(ConsumerGetStats: fbs::rtc::ConsumerGetStatsRequest => create_consumer_get_stats, fbs::rtc::StatsCollectorGetStatsResponseRef => StatsCollectorGetStatsResponse);
+channel_request!(ConsumerDump: fbs::rtc::ConsumerDumpRequest => create_consumer_dump, ConsumerDump(Box<ConsumerDump>));
+channel_request!(ConsumerGetStats: fbs::rtc::ConsumerGetStatsRequest => create_consumer_get_stats, Stats(Vec<Stats>));
 channel_request!(ConsumerPause: fbs::rtc::ConsumerPauseRequest => create_consumer_pause);
 channel_request!(ConsumerResume: fbs::rtc::ConsumerResumeRequest => create_consumer_resume);
 channel_request!(ConsumerSetPreferredLayers: fbs::rtc::ConsumerSetPreferredLayersRequest => create_consumer_set_preferred_layers, fbs::rtc::ConsumerSetPreferredLayersResponseRef => ConsumerSetPreferredLayersResponse);
 channel_request!(ConsumerSetPriority: fbs::rtc::ConsumerSetPriorityRequest => create_consumer_set_priority, fbs::rtc::ConsumerSetPriorityResponseRef => ConsumerSetPriorityResponse);
 channel_request!(ConsumerRequestKeyFrame: fbs::rtc::ConsumerRequestKeyFrameRequest => create_consumer_request_key_frame);
 channel_request!(ConsumerEnableTraceEvent: fbs::rtc::ConsumerEnableTraceEventRequest => create_consumer_enable_trace_event);
-channel_request!(DataProducerDump: fbs::rtc::DataProducerDumpRequest => create_data_producer_dump, fbs::rtc::DataProducerDumpRef => DataProducerDump);
-channel_request!(DataProducerGetStats: fbs::rtc::DataProducerGetStatsRequest => create_data_producer_get_stats, fbs::rtc::StatsCollectorGetStatsResponseRef => StatsCollectorGetStatsResponse);
+channel_request!(DataProducerDump: fbs::rtc::DataProducerDumpRequest => create_data_producer_dump, DataProducerDump(Box<DataProducerDump>));
+channel_request!(DataProducerGetStats: fbs::rtc::DataProducerGetStatsRequest => create_data_producer_get_stats, Stats(Vec<Stats>));
 channel_request!(DataProducerPause: fbs::rtc::DataProducerPauseRequest => create_data_producer_pause);
 channel_request!(DataProducerResume: fbs::rtc::DataProducerResumeRequest => create_data_producer_resume);
-channel_request!(DataConsumerDump: fbs::rtc::DataConsumerDumpRequest => create_data_consumer_dump, fbs::rtc::DataConsumerDumpRef => DataConsumerDump);
-channel_request!(DataConsumerGetStats: fbs::rtc::DataConsumerGetStatsRequest => create_data_consumer_get_stats, fbs::rtc::StatsCollectorGetStatsResponseRef => StatsCollectorGetStatsResponse);
+channel_request!(DataConsumerDump: fbs::rtc::DataConsumerDumpRequest => create_data_consumer_dump, DataConsumerDump(Box<DataConsumerDump>));
+channel_request!(DataConsumerGetStats: fbs::rtc::DataConsumerGetStatsRequest => create_data_consumer_get_stats, Stats(Vec<Stats>));
 channel_request!(DataConsumerPause: fbs::rtc::DataConsumerPauseRequest => create_data_consumer_pause);
 channel_request!(DataConsumerResume: fbs::rtc::DataConsumerResumeRequest => create_data_consumer_resume);
 channel_request!(DataConsumerGetBufferedAmount: fbs::rtc::DataConsumerGetBufferedAmountRequest => create_data_consumer_get_buffered_amount, fbs::rtc::DataConsumerGetBufferedAmountResponseRef => DataConsumerGetBufferedAmountResponse);

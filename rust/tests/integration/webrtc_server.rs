@@ -1,5 +1,4 @@
 use futures_lite::future;
-use hash_hasher::HashedSet;
 use mediasoup::prelude::*;
 use mediasoup::router::NewTransport;
 use parking_lot::Mutex;
@@ -96,12 +95,15 @@ fn create_webrtc_server_succeeds() {
 
         let worker_dump = worker.dump().await.expect("Failed to dump worker");
 
-        assert_eq!(worker_dump.router_ids, vec![]);
-        assert_eq!(worker_dump.webrtc_server_ids, vec![webrtc_server.id()]);
+        assert!(worker_dump.router_ids.is_empty());
+        assert_eq!(
+            worker_dump.webrtc_server_ids,
+            vec![webrtc_server.id().to_string()]
+        );
         assert_eq!(
             worker_dump.channel_message_handlers,
             WorkerDumpChannelMessageHandlers {
-                channel_request_handlers: vec![webrtc_server.id().into()],
+                channel_request_handlers: vec![webrtc_server.id().to_string()],
                 channel_notification_handlers: vec![],
             }
         );
@@ -111,7 +113,7 @@ fn create_webrtc_server_succeeds() {
             .await
             .expect("Failed to dump WebRTC server");
 
-        assert_eq!(webrtc_server_dump.id, webrtc_server.id());
+        assert_eq!(webrtc_server_dump.id, webrtc_server.id().to_string());
         assert_eq!(
             webrtc_server_dump.udp_sockets,
             vec![WebRtcServerDumpIpPort {
@@ -126,10 +128,7 @@ fn create_webrtc_server_succeeds() {
                 port: port2,
             }]
         );
-        assert_eq!(
-            webrtc_server_dump.webrtc_transport_ids,
-            HashedSet::default()
-        );
+        assert!(webrtc_server_dump.webrtc_transport_ids.is_empty());
         assert_eq!(webrtc_server_dump.local_ice_username_fragments, vec![]);
     });
 }
@@ -198,12 +197,15 @@ fn create_webrtc_server_with_port_range_succeeds() {
 
         let worker_dump = worker.dump().await.expect("Failed to dump worker");
 
-        assert_eq!(worker_dump.router_ids, vec![]);
-        assert_eq!(worker_dump.webrtc_server_ids, vec![webrtc_server.id()]);
+        assert!(worker_dump.router_ids.is_empty());
+        assert_eq!(
+            worker_dump.webrtc_server_ids,
+            vec![webrtc_server.id().to_string()]
+        );
         assert_eq!(
             worker_dump.channel_message_handlers,
             WorkerDumpChannelMessageHandlers {
-                channel_request_handlers: vec![webrtc_server.id().into()],
+                channel_request_handlers: vec![webrtc_server.id().to_string()],
                 channel_notification_handlers: vec![],
             }
         );
@@ -213,7 +215,7 @@ fn create_webrtc_server_with_port_range_succeeds() {
             .await
             .expect("Failed to dump WebRTC server");
 
-        assert_eq!(webrtc_server_dump.id, webrtc_server.id());
+        assert_eq!(webrtc_server_dump.id, webrtc_server.id().to_string());
         assert_eq!(
             webrtc_server_dump.udp_sockets,
             vec![WebRtcServerDumpIpPort {
@@ -228,10 +230,7 @@ fn create_webrtc_server_with_port_range_succeeds() {
                 port: port2,
             }]
         );
-        assert_eq!(
-            webrtc_server_dump.webrtc_transport_ids,
-            HashedSet::default()
-        );
+        assert!(webrtc_server_dump.webrtc_transport_ids.is_empty());
         assert_eq!(webrtc_server_dump.local_ice_username_fragments, vec![]);
     });
 }
@@ -297,12 +296,15 @@ fn create_webrtc_server_without_specifying_port_or_port_range_succeeds() {
 
         let worker_dump = worker.dump().await.expect("Failed to dump worker");
 
-        assert_eq!(worker_dump.router_ids, vec![]);
-        assert_eq!(worker_dump.webrtc_server_ids, vec![webrtc_server.id()]);
+        assert!(worker_dump.router_ids.is_empty());
+        assert_eq!(
+            worker_dump.webrtc_server_ids,
+            vec![webrtc_server.id().to_string()]
+        );
         assert_eq!(
             worker_dump.channel_message_handlers,
             WorkerDumpChannelMessageHandlers {
-                channel_request_handlers: vec![webrtc_server.id().into()],
+                channel_request_handlers: vec![webrtc_server.id().to_string()],
                 channel_notification_handlers: vec![],
             }
         );
@@ -312,7 +314,7 @@ fn create_webrtc_server_without_specifying_port_or_port_range_succeeds() {
             .await
             .expect("Failed to dump WebRTC server");
 
-        assert_eq!(webrtc_server_dump.id, webrtc_server.id());
+        assert_eq!(webrtc_server_dump.id, webrtc_server.id().to_string());
         assert_eq!(webrtc_server_dump.udp_sockets.len(), 1);
         assert_eq!(
             webrtc_server_dump.udp_sockets[0].ip,
@@ -323,10 +325,7 @@ fn create_webrtc_server_without_specifying_port_or_port_range_succeeds() {
             webrtc_server_dump.tcp_servers[0].ip,
             IpAddr::V4(Ipv4Addr::LOCALHOST)
         );
-        assert_eq!(
-            webrtc_server_dump.webrtc_transport_ids,
-            HashedSet::default()
-        );
+        assert!(webrtc_server_dump.webrtc_transport_ids.is_empty());
         assert_eq!(webrtc_server_dump.local_ice_username_fragments, vec![]);
     });
 }
@@ -584,11 +583,7 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_transport_is_closed()
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(transport.id());
-            set
-        });
+        assert_eq!(router_dump.transport_ids, vec![transport.id().to_string()]);
 
         assert_eq!(*handled_transport_ids.lock(), vec![transport.id()]);
         assert_eq!(*new_transport_ids.lock(), vec![transport.id()]);
@@ -629,7 +624,7 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_transport_is_closed()
             .await
             .expect("Failed to dump WebRTC server");
 
-        assert_eq!(webrtc_server_dump.id, webrtc_server.id());
+        assert_eq!(webrtc_server_dump.id, webrtc_server.id().to_string());
         assert_eq!(
             webrtc_server_dump.udp_sockets,
             vec![WebRtcServerDumpIpPort {
@@ -644,15 +639,14 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_transport_is_closed()
                 port: port2,
             }]
         );
-        assert_eq!(webrtc_server_dump.webrtc_transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(transport.id());
-            set
-        });
+        assert_eq!(
+            webrtc_server_dump.webrtc_transport_ids,
+            vec![transport.id().to_string()]
+        );
         assert_eq!(webrtc_server_dump.local_ice_username_fragments.len(), 1);
         assert_eq!(
             webrtc_server_dump.local_ice_username_fragments[0].webrtc_transport_id,
-            transport.id()
+            transport.id().to_string()
         );
 
         let transport_id = transport.id();
@@ -673,7 +667,7 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_transport_is_closed()
             .await
             .expect("Failed to dump WebRTC server");
 
-        assert_eq!(webrtc_server_dump.id, webrtc_server.id());
+        assert_eq!(webrtc_server_dump.id, webrtc_server.id().to_string());
         assert_eq!(
             webrtc_server_dump.udp_sockets,
             vec![WebRtcServerDumpIpPort {
@@ -688,10 +682,7 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_transport_is_closed()
                 port: port2,
             }]
         );
-        assert_eq!(
-            webrtc_server_dump.webrtc_transport_ids,
-            HashedSet::default()
-        );
+        assert!(webrtc_server_dump.webrtc_transport_ids.is_empty());
         assert_eq!(webrtc_server_dump.local_ice_username_fragments, vec![]);
     });
 }

@@ -1,13 +1,13 @@
 //! Worker and its event loop.
 
-use crate::channel::{ChannelRequest, ChannelSocket, ConsumerSocket, HandlerId, ReadStatus};
+use crate::channel::{ChannelRequest, ChannelSocket, HandlerId, ResponseData, Waker, WorkerInput};
 use crate::error::{ms_new_error, ms_new_not_found_error, Result};
 use crate::fbs;
 use crate::fbs::channel::{
     ChannelNotificationBody, ChannelNotificationBodyRef, ChannelRequestBodyRef,
     ChannelRequestResponseBody, ChannelSocketMessageBodyRef, ChannelSocketMessageRef,
 };
-use crate::logger::{ms_error, ms_error_std};
+use crate::logger::ms_error;
 use crate::net::NetEvent;
 use crate::rtc::dtls::DtlsContext;
 use crate::rtc::keys::{RouterKey, WebRtcServerKey};
@@ -15,13 +15,13 @@ use crate::rtc::router::Router;
 use crate::rtc::web_rtc_server::WebRtcServer;
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
+use crate::types::WorkerDump;
 use mio::event::Event;
-use mio::net::UnixStream;
-use mio::{Events, Interest, Poll, Token};
+use mio::{Events, Poll, Token};
 use planus::ReadAsRoot;
-use signal_hook::consts::{SIGALRM, SIGHUP, SIGINT, SIGPIPE, SIGTERM, SIGUSR1, SIGUSR2};
 use slotmap::SlotMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 use std::{io, mem, process};
 
@@ -30,32 +30,19 @@ mod tests;
 
 const MS_CLASS: &str = "Worker";
 
-const CHANNEL_CONSUMER_TOKEN: Token = Token(0);
-const CHANNEL_PRODUCER_TOKEN: Token = Token(1);
-const SIGNAL_TOKEN: Token = Token(2);
+const CHANNEL_TOKEN: Token = Token(0);
 
 const EVENTS_CAPACITY: usize = 1024;
 
 /// Runs a Worker until it is closed.
-pub(crate) fn run(
-    channel: &Rc<ChannelSocket>,
-    mut consumer: ConsumerSocket,
-    handle_signals: bool,
-) -> io::Result<()> {
+pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> io::Result<()> {
     let mut poll = Poll::new()?;
     let mut events = Events::with_capacity(EVENTS_CAPACITY);
+    let mio_waker = Arc::new(mio::Waker::new(poll.registry(), CHANNEL_TOKEN)?);
+    let waker = Waker::new(&mio_waker);
 
-    consumer.register(poll.registry(), CHANNEL_CONSUMER_TOKEN)?;
-    channel.register(poll.registry(), CHANNEL_PRODUCER_TOKEN)?;
-
-    // NOTE: It must be kept alive in order to receive signals.
-    let _signal_receiver = if handle_signals {
-        ignore_signals()?;
-
-        Some(register_closing_signals(&poll)?)
-    } else {
-        None
-    };
+    // The owner only knows the waker once we read, so do it as soon as the loop starts.
+    mio_waker.wake()?;
 
     let dtls_context = match settings::dtls_files() {
         Some((certificate, private_key)) => DtlsContext::from_files(&certificate, &private_key),
@@ -85,22 +72,15 @@ pub(crate) fn run(
 
         for event in &events {
             match event.token() {
-                CHANNEL_CONSUMER_TOKEN => {
-                    let status = consumer.read(|message| {
+                CHANNEL_TOKEN => {
+                    while !worker.closed {
+                        let Some(message) = input.next(&waker) else {
+                            break;
+                        };
+
                         worker.handle_message(message);
-
-                        !worker.closed
-                    });
-
-                    if status == ReadStatus::Closed && !worker.closed {
-                        // It may mean that the process that owns us abruptly died, so we must die.
-                        ms_error_std!("OnChannelClosed", "channel remotely closed, closing myself");
-
-                        worker.close();
                     }
                 }
-                CHANNEL_PRODUCER_TOKEN => channel.flush(),
-                SIGNAL_TOKEN => worker.close(),
                 _ => worker.handle_net_event(event),
             }
 
@@ -111,35 +91,6 @@ pub(crate) fn run(
     }
 
     Ok(())
-}
-
-fn ignore_signals() -> io::Result<()> {
-    for signal in [SIGPIPE, SIGHUP, SIGALRM, SIGUSR1, SIGUSR2] {
-        // SAFETY: Ignoring a signal does not run any handler.
-        if unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
-            return Err(io::Error::last_os_error());
-        }
-    }
-
-    Ok(())
-}
-
-/// Makes the event loop tell when a signal that must close the Worker is received.
-fn register_closing_signals(poll: &Poll) -> io::Result<UnixStream> {
-    let (sender, receiver) = std::os::unix::net::UnixStream::pair()?;
-
-    receiver.set_nonblocking(true)?;
-
-    let mut receiver = UnixStream::from_std(receiver);
-
-    for signal in [SIGINT, SIGTERM] {
-        signal_hook::low_level::pipe::register(signal, sender.try_clone()?)?;
-    }
-
-    poll.registry()
-        .register(&mut receiver, SIGNAL_TOKEN, Interest::READABLE)?;
-
-    Ok(receiver)
 }
 
 struct Worker {
@@ -289,9 +240,7 @@ impl Worker {
 
         match request.body {
             ChannelRequestBodyRef::WorkerDump(_) => {
-                request.accept_with(ChannelRequestResponseBody::WorkerDump(Box::new(
-                    self.dump(),
-                )));
+                request.accept_with_data(ResponseData::WorkerDump(Box::new(self.dump())));
             }
             ChannelRequestBodyRef::WorkerGetResourceUsage(_) => {
                 request.accept_with(ChannelRequestResponseBody::WorkerGetResourceUsageResponse(
@@ -436,23 +385,30 @@ impl Worker {
         }
     }
 
-    fn dump(&self) -> fbs::WorkerDump {
-        fbs::WorkerDump {
+    fn dump(&self) -> WorkerDump {
+        WorkerDump {
             pid: process::id(),
             router_ids: self
                 .routers
                 .values()
                 .map(|router| router.id().to_owned())
                 .collect(),
-            web_rtc_server_ids: self
+            webrtc_server_ids: self
                 .web_rtc_servers
                 .values()
                 .map(|server| server.id().to_owned())
                 .collect(),
-            channel_message_handlers: Box::new(self.shared.registrator.dump()),
+            channel_message_handlers: self.shared.registrator.dump(),
         }
     }
 }
+
+/// The one of the thread of the Worker, since others may run in the same process.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+const RUSAGE_WHO: libc::c_int = libc::RUSAGE_THREAD;
+/// There is nothing else.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+const RUSAGE_WHO: libc::c_int = libc::RUSAGE_SELF;
 
 // The type of the fields of `rusage` depends on the platform.
 #[allow(clippy::unnecessary_cast)]
@@ -461,7 +417,7 @@ fn resource_usage() -> Result<fbs::WorkerGetResourceUsageResponse> {
     let mut usage = unsafe { mem::zeroed::<libc::rusage>() };
 
     // SAFETY: `usage` is valid to be written.
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+    if unsafe { libc::getrusage(RUSAGE_WHO, &mut usage) } != 0 {
         return Err(ms_new_error!(
             "resource_usage",
             "getrusage() failed: {}",

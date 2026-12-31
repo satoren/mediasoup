@@ -1,6 +1,6 @@
 //! RTP capabilities supported by mediasoup.
 
-use mediasoup_types::{
+use mediasoup_worker::types::{
     MediaKind, MimeTypeAudio, MimeTypeVideo, RouterRtpCapabilities, RouterRtpCodecCapability,
     RtcpFeedback, RtpCodecParametersParameters, RtpHeaderExtension, RtpHeaderExtensionDirection,
     RtpHeaderExtensionUri,

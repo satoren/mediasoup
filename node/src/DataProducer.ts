@@ -14,16 +14,13 @@ import type { SctpStreamParameters } from './sctpTypes';
 import type { DataProducerStats } from './statsTypes';
 import type { AppData } from './types';
 import * as utils from './utils';
-import * as fbsConversions from './fbsConversions';
 import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
 import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { DataProducerDump as FbsDataProducerDump } from './fbs/rtc/data-producer-dump';
 import { DataProducerDumpRequest as FbsDataProducerDumpRequest } from './fbs/rtc/data-producer-dump-request';
 import { DataProducerGetStatsRequest as FbsDataProducerGetStatsRequest } from './fbs/rtc/data-producer-get-stats-request';
 import { DataProducerPauseRequest as FbsDataProducerPauseRequest } from './fbs/rtc/data-producer-pause-request';
 import { DataProducerResumeRequest as FbsDataProducerResumeRequest } from './fbs/rtc/data-producer-resume-request';
 import { DataProducerSendNotification as FbsDataProducerSendNotification } from './fbs/rtc/data-producer-send-notification';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
 import { TransportCloseDataProducerRequestT as FbsTransportCloseDataProducerRequestT } from './fbs/rtc/transport-close-data-producer-request';
 
 type DataProducerInternal = TransportInternal & {
@@ -184,39 +181,25 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 	async dump(): Promise<DataProducerDump> {
 		logger.debug('dump()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<DataProducerDump>(
 			FbsChannelRequestBody.DataProducerDump,
 			FbsDataProducerDumpRequest.createDataProducerDumpRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.dataProducerId
 		);
-
-		/* Decode Response. */
-		const produceResponse = new FbsDataProducerDump();
-
-		response.body(produceResponse);
-
-		return fbsConversions.dataProducerDumpFromFbs(produceResponse);
 	}
 
 	async getStats(): Promise<DataProducerStats[]> {
 		logger.debug('getStats()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<DataProducerStats[]>(
 			FbsChannelRequestBody.DataProducerGetStats,
 			FbsDataProducerGetStatsRequest.createDataProducerGetStatsRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.dataProducerId
 		);
-
-		/* Decode Response. */
-		const data = new FbsStatsCollectorGetStatsResponse();
-
-		response.body(data);
-
-		return fbsConversions.statsFromFbs<DataProducerStats>(data);
 	}
 
 	async pause(): Promise<void> {

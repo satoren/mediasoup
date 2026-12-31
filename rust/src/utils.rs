@@ -4,7 +4,7 @@
 mod tests;
 
 use base64::prelude::*;
-use mediasoup_types::{DataMessage, ScalabilityMode};
+use mediasoup_worker::types::{DataMessage, ScalabilityMode};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use std::borrow::Cow;

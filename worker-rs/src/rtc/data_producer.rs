@@ -7,6 +7,7 @@ use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataConsumerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
+use crate::types::{DataProducerDump, DataProducerStats, DataProducerType};
 
 const MS_CLASS: &str = "RTC::DataProducer";
 
@@ -60,16 +61,14 @@ impl DataProducer {
         self.registration.id()
     }
 
-    pub(crate) fn dump(&self) -> fbs::DataProducerDump {
-        fbs::DataProducerDump {
+    pub(crate) fn dump(&self) -> DataProducerDump {
+        DataProducerDump {
             id: self.id().to_owned(),
-            type_: match self.stream_parameters {
-                Some(_) => Type::Sctp,
-                None => Type::Direct,
+            r#type: match self.stream_parameters {
+                Some(_) => DataProducerType::Sctp,
+                None => DataProducerType::Direct,
             },
-            sctp_stream_parameters: self
-                .stream_parameters
-                .map(|parameters| Box::new(parameters.to_fbs())),
+            sctp_stream_parameters: self.stream_parameters.map(SctpStreamParameters::dump),
             label: self.label.clone(),
             protocol: self.protocol.clone(),
             paused: self.paused,
@@ -77,7 +76,7 @@ impl DataProducer {
     }
 
     pub(crate) fn stats(&self, timestamp: i64, sctp_state: Option<SctpState>) -> Stats {
-        Stats::DataProducerStats(Box::new(fbs::DataProducerStats {
+        Stats::DataProducer(DataProducerStats {
             id: format!("data-producer-{}", self.id()),
             timestamp,
             label: self.label.clone(),
@@ -85,10 +84,10 @@ impl DataProducer {
             sctp_stream_id: self
                 .stream_parameters
                 .map(|parameters| parameters.stream_id),
-            sctp_state: sctp_state.filter(|_| self.stream_parameters.is_some()),
+            sctp_state: self.stream_parameters.and(sctp_state).map(Into::into),
             messages_received: self.messages_received,
             bytes_received: self.bytes_received,
-        }))
+        })
     }
 
     /// Takes the message that the other side of the channel wants to send.

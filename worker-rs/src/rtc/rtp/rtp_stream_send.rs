@@ -6,13 +6,13 @@ use super::rtp_stream::{
     compute_score, discount_repaired, fraction_lost, RtpStream, RtpStreamParams, ScoreChange,
     SenderReportMapping, MAX_SCORE,
 };
-use crate::fbs::rtc::rtp as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::rtc::rtcp::{self, Nack, ReportBlock, SenderReport};
 use crate::rtc::rtp::codecs::Encoder;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::parameters::MediaKind;
 use crate::rtc::stats::Stats;
+use crate::types::{OutboundRtpStats, RemoteInboundRtpStats};
 use crate::utils::crypto;
 use crate::utils::time::{self, Ntp};
 use crate::utils::unwrapped_sequence_number::Unwrapper;
@@ -330,7 +330,7 @@ impl RtpStreamSend {
         Self {
             retransmitter: params
                 .use_nack
-                .then(|| Retransmitter::new(params.mime_type.kind, params.clock_rate)),
+                .then(|| Retransmitter::new(params.mime_type.kind(), params.clock_rate)),
             stream: RtpStream::new(params),
             mid: mid.unwrap_or_default().to_owned(),
             rtx_seq: 0,
@@ -680,37 +680,36 @@ impl RtpStreamSend {
     ) -> Vec<Stats> {
         let send_bitrate = self.bitrate(now_us).unsigned_abs();
         let ssrc = self.ssrc();
-        let kind = self.mime_type().kind;
+        let kind = self.mime_type().kind();
         let outbound_id = format!("outbound-rtp-{ssrc}");
         let remote_inbound_id = format!("remote-inbound-rtp-{ssrc}");
-        let remote_inbound =
-            (self.receiver_reports_count > 0).then(|| fbs::RemoteInboundRtpStats {
-                id: remote_inbound_id.clone(),
-                timestamp,
-                transport_id: transport_stats_id.to_owned(),
-                codec_id: codec_stats_id.to_owned(),
-                ssrc,
-                kind,
-                local_id: outbound_id.clone(),
-                packets_received: self.remote_packets_received,
-                packets_lost: self.packets_lost.into(),
-                fraction_lost: f64::from(self.fraction_lost) / 256.0,
-                reports_received: self.receiver_reports_count,
-                jitter: self.jitter_secs(),
-                round_trip_time: self.stream.rtt.last_secs(),
-                total_round_trip_time: self.stream.rtt.total_secs(),
-                round_trip_time_measurements: self.stream.rtt.measurements(),
-            });
-        let outbound = fbs::OutboundRtpStats {
+        let remote_inbound = (self.receiver_reports_count > 0).then(|| RemoteInboundRtpStats {
+            id: remote_inbound_id.clone(),
+            timestamp,
+            transport_id: transport_stats_id.to_owned(),
+            codec_id: codec_stats_id.to_owned(),
+            ssrc,
+            kind: kind.into(),
+            local_id: outbound_id.clone(),
+            packets_received: self.remote_packets_received,
+            packets_lost: self.packets_lost.into(),
+            fraction_lost: f64::from(self.fraction_lost) / 256.0,
+            reports_received: self.receiver_reports_count,
+            jitter: self.jitter_secs(),
+            round_trip_time: self.stream.rtt.last_secs(),
+            total_round_trip_time: self.stream.rtt.total_secs(),
+            round_trip_time_measurements: self.stream.rtt.measurements(),
+        });
+        let outbound = OutboundRtpStats {
             id: outbound_id,
             timestamp,
             transport_id: transport_stats_id.to_owned(),
             codec_id: codec_stats_id.to_owned(),
             ssrc,
-            kind,
+            kind: kind.into(),
             remote_id: remote_inbound.is_some().then_some(remote_inbound_id),
             mid: Some(self.mid.clone()).filter(|mid| !mid.is_empty()),
-            rid: self.fbs_rid(),
+            rid: self.rid_to_expose(),
             rtx_ssrc: self.rtx_ssrc(),
             active,
             scalability_mode: (kind != MediaKind::Audio).then(|| scalability_mode.to_owned()),
@@ -732,8 +731,8 @@ impl RtpStreamSend {
             send_bitrate,
         };
 
-        std::iter::once(Stats::OutboundRtpStats(Box::new(outbound)))
-            .chain(remote_inbound.map(|stats| Stats::RemoteInboundRtpStats(Box::new(stats))))
+        std::iter::once(Stats::OutboundRtp(outbound))
+            .chain(remote_inbound.map(Stats::RemoteInboundRtp))
             .collect()
     }
 }
@@ -1412,8 +1411,7 @@ mod tests {
         let stats = stream
             .stream
             .stats(NOW_US + 100_000, 5000, "transport", "codec", true, "L1T3");
-        let [Stats::OutboundRtpStats(outbound), Stats::RemoteInboundRtpStats(remote)] = &stats[..]
-        else {
+        let [Stats::OutboundRtp(outbound), Stats::RemoteInboundRtp(remote)] = &stats[..] else {
             panic!("wrong stats");
         };
 

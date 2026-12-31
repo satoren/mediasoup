@@ -119,12 +119,12 @@ fn data_consumer_close_succeeds() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_data_producer_id_data_consumer_ids
-                .get(&ctx.sctp_data_producer.id()),
-            Some(&Default::default())
-        );
+        assert!(router_dump
+            .map_data_producer_id_data_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.sctp_data_producer.id().to_string(),
+                values: vec![]
+            }));
         assert!(router_dump.map_data_consumer_id_data_producer_id.is_empty());
 
         let webrtc_transport2_dump = ctx
@@ -133,9 +133,12 @@ fn data_consumer_close_succeeds() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(webrtc_transport2_dump.id, ctx.webrtc_transport2.id());
-        assert_eq!(webrtc_transport2_dump.data_producer_ids, vec![]);
-        assert_eq!(webrtc_transport2_dump.data_consumer_ids, vec![]);
+        assert_eq!(
+            webrtc_transport2_dump.base.id,
+            ctx.webrtc_transport2.id().to_string()
+        );
+        assert!(webrtc_transport2_dump.base.data_producer_ids.is_empty());
+        assert!(webrtc_transport2_dump.base.data_consumer_ids.is_empty());
     });
 }
 
@@ -228,12 +231,12 @@ fn transport_close_event() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_data_producer_id_data_consumer_ids
-                .get(&ctx.sctp_data_producer.id()),
-            Some(&Default::default())
-        );
+        assert!(router_dump
+            .map_data_producer_id_data_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.sctp_data_producer.id().to_string(),
+                values: vec![]
+            }));
         assert!(router_dump.map_data_consumer_id_data_producer_id.is_empty());
     });
 }

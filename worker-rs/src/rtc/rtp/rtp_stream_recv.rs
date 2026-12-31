@@ -6,7 +6,6 @@ use super::rtp_stream::{
     SenderReportMapping, SenderReportTiming, MAX_SCORE,
 };
 use super::rtx_stream_recv::RtxStreamRecv;
-use crate::fbs::rtc::rtp as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::rtc::consts::{OUTGOING_RTCP_PACKET_MAX_SIZE, RTCP_REPORT_BLOCK_TIMEOUT_US};
 use crate::rtc::nack_generator::{NackGenerator, NackGeneratorEvent};
@@ -15,9 +14,10 @@ use crate::rtc::rtcp::{self, DlrrSubBlock, Fir, FirItem, Nack, Pli, ReportBlock,
 use crate::rtc::rtp::codecs::{CodecKind, ParsingContext};
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::stats::Stats;
+use crate::types::{InboundRtpStats, RemoteOutboundRtpStats};
 use crate::utils::time::{self, Ntp};
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::{Deref, RangeInclusive};
 
 const MS_CLASS: &str = "RTC::RTP::RtpStreamRecv";
@@ -954,18 +954,18 @@ impl RtpStreamRecv {
         mid: Option<&str>,
     ) -> Vec<Stats> {
         let ssrc = self.ssrc();
-        let kind = self.mime_type().kind;
+        let kind = self.mime_type().kind();
         let inbound_id = format!("inbound-rtp-{ssrc}");
         let remote_outbound_id = format!("remote-outbound-rtp-{ssrc}");
         let remote_outbound = self
             .last_sender_report
-            .map(|report| fbs::RemoteOutboundRtpStats {
+            .map(|report| RemoteOutboundRtpStats {
                 id: remote_outbound_id.clone(),
                 timestamp,
                 transport_id: transport_stats_id.to_owned(),
                 codec_id: codec_stats_id.to_owned(),
                 ssrc,
-                kind,
+                kind: kind.into(),
                 local_id: inbound_id.clone(),
                 packets_sent: report.packet_count.into(),
                 bytes_sent: report.octet_count.into(),
@@ -984,16 +984,16 @@ impl RtpStreamRecv {
         let with_rtx = |value: u64, rtx_value: fn(&RtxStreamRecv) -> u64| {
             value + rtx_stream.map_or(0, rtx_value)
         };
-        let inbound = fbs::InboundRtpStats {
+        let inbound = InboundRtpStats {
             id: inbound_id,
             timestamp,
             transport_id: transport_stats_id.to_owned(),
             codec_id: codec_stats_id.to_owned(),
             ssrc,
-            kind,
+            kind: kind.into(),
             remote_id: remote_outbound.is_some().then_some(remote_outbound_id),
             mid: mid.filter(|mid| !mid.is_empty()).map(str::to_owned),
-            rid: self.fbs_rid(),
+            rid: self.rid_to_expose(),
             rtx_ssrc: self.rtx_ssrc(),
             packets_received: with_rtx(self.packets_received, RtxStreamRecv::packets),
             bytes_received: with_rtx(self.payload_bytes, RtxStreamRecv::payload_bytes),
@@ -1018,8 +1018,8 @@ impl RtpStreamRecv {
             recv_bitrate_by_layer,
         };
 
-        std::iter::once(Stats::InboundRtpStats(Box::new(inbound)))
-            .chain(remote_outbound.map(|stats| Stats::RemoteOutboundRtpStats(Box::new(stats))))
+        std::iter::once(Stats::InboundRtp(inbound))
+            .chain(remote_outbound.map(Stats::RemoteOutboundRtp))
             .collect()
     }
 
@@ -1058,14 +1058,14 @@ impl RtpStreamRecv {
     }
 
     /// What it takes to receive up to each layer. `None` if there is just one.
-    fn bitrate_by_layer(&self, now_us: i64) -> Option<Vec<fbs::BitrateByLayer>> {
+    fn bitrate_by_layer(&self, now_us: i64) -> Option<BTreeMap<String, u64>> {
         let (spatial_layers, temporal_layers) = (self.spatial_layers(), self.temporal_layers());
 
         if spatial_layers <= 1 && temporal_layers <= 1 {
             return None;
         }
 
-        let mut bitrates = Vec::new();
+        let mut bitrates = BTreeMap::new();
 
         for spatial in 0..spatial_layers {
             for temporal in 0..temporal_layers {
@@ -1075,10 +1075,7 @@ impl RtpStreamRecv {
                     self.cumulative_bitrate(now_us, spatial, temporal)
                 };
 
-                bitrates.push(fbs::BitrateByLayer {
-                    layer: format!("{spatial}.{temporal}"),
-                    bitrate: bitrate.unsigned_abs(),
-                });
+                bitrates.insert(format!("{spatial}.{temporal}"), bitrate.unsigned_abs());
             }
         }
 
@@ -1981,8 +1978,7 @@ mod tests {
         let by_layer = recv.bitrate_by_layer(now_us).unwrap();
 
         assert_eq!(by_layer.len(), 4);
-        assert_eq!(by_layer[2].layer, "1.0");
-        assert_eq!(by_layer[2].bitrate, layer.unsigned_abs() * 2);
+        assert_eq!(by_layer["1.0"], layer.unsigned_abs() * 2);
 
         assert_eq!(stream.stream.next_timeout(), Some(NOW_US + 1_500_000));
         stream.now_us = NOW_US + 1_500_000;
@@ -2072,8 +2068,7 @@ mod tests {
         stream.report_block();
         stream.score();
 
-        let [Stats::InboundRtpStats(inbound), Stats::RemoteOutboundRtpStats(remote)] =
-            &stats(&stream)[..]
+        let [Stats::InboundRtp(inbound), Stats::RemoteOutboundRtp(remote)] = &stats(&stream)[..]
         else {
             panic!("wrong stats");
         };
@@ -2103,7 +2098,7 @@ mod tests {
 
         let dump = stream.stream.dump();
 
-        assert_eq!(dump.params.mime_type, "video/VP8");
+        assert_eq!(dump.params.mime_type.as_str(), "video/VP8");
         assert_eq!(dump.params.rtx_payload_type, Some(RTX_PAYLOAD_TYPE));
         assert_eq!(dump.score, stream.stream.stream.score());
     }

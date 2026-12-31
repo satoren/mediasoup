@@ -1,6 +1,5 @@
 use crate::prelude::*;
 use futures_lite::future;
-use hash_hasher::HashedSet;
 use parking_lot::Mutex;
 use portpicker::pick_unused_port;
 use std::env;
@@ -243,11 +242,7 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_webrtc_server_is_clos
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(transport.id());
-            set
-        });
+        assert_eq!(router_dump.transport_ids, vec![transport.id().to_string()]);
 
         assert!(!transport.closed());
         assert_eq!(
@@ -282,7 +277,7 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_webrtc_server_is_clos
             .await
             .expect("Failed to dump WebRTC server");
 
-        assert_eq!(webrtc_server_dump.id, webrtc_server.id());
+        assert_eq!(webrtc_server_dump.id, webrtc_server.id().to_string());
         assert_eq!(
             webrtc_server_dump.udp_sockets,
             vec![WebRtcServerDumpIpPort {
@@ -297,15 +292,14 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_webrtc_server_is_clos
                 port: port2,
             }]
         );
-        assert_eq!(webrtc_server_dump.webrtc_transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(transport.id());
-            set
-        });
+        assert_eq!(
+            webrtc_server_dump.webrtc_transport_ids,
+            vec![transport.id().to_string()]
+        );
         assert_eq!(webrtc_server_dump.local_ice_username_fragments.len(), 1);
         assert_eq!(
             webrtc_server_dump.local_ice_username_fragments[0].webrtc_transport_id,
-            transport.id()
+            transport.id().to_string()
         );
 
         // Let's restart ICE in the transport so it should add a new entry in
@@ -320,7 +314,7 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_webrtc_server_is_clos
             .await
             .expect("Failed to dump WebRTC server");
 
-        assert_eq!(webrtc_server_dump.id, webrtc_server.id());
+        assert_eq!(webrtc_server_dump.id, webrtc_server.id().to_string());
         assert_eq!(
             webrtc_server_dump.udp_sockets,
             vec![WebRtcServerDumpIpPort {
@@ -335,19 +329,18 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_webrtc_server_is_clos
                 port: port2,
             }]
         );
-        assert_eq!(webrtc_server_dump.webrtc_transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(transport.id());
-            set
-        });
+        assert_eq!(
+            webrtc_server_dump.webrtc_transport_ids,
+            vec![transport.id().to_string()]
+        );
         assert_eq!(webrtc_server_dump.local_ice_username_fragments.len(), 2);
         assert_eq!(
             webrtc_server_dump.local_ice_username_fragments[0].webrtc_transport_id,
-            transport.id()
+            transport.id().to_string()
         );
         assert_eq!(
             webrtc_server_dump.local_ice_username_fragments[1].webrtc_transport_id,
-            transport.id()
+            transport.id().to_string()
         );
 
         let (mut close_tx, close_rx) = async_oneshot::oneshot::<()>();
@@ -380,20 +373,20 @@ fn create_webrtc_transport_with_webrtc_server_succeeds_and_webrtc_server_is_clos
 
         let worker_dump = worker.dump().await.expect("Failed to dump worker");
 
-        assert_eq!(worker_dump.router_ids, vec![router.id()]);
-        assert_eq!(worker_dump.webrtc_server_ids, vec![]);
+        assert_eq!(worker_dump.router_ids, vec![router.id().to_string()]);
+        assert!(worker_dump.webrtc_server_ids.is_empty());
         assert_eq!(
             worker_dump.channel_message_handlers,
             WorkerDumpChannelMessageHandlers {
-                channel_request_handlers: vec![router.id().into()],
+                channel_request_handlers: vec![router.id().to_string()],
                 channel_notification_handlers: vec![],
             }
         );
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.id, router.id());
-        assert_eq!(router_dump.transport_ids, HashedSet::default());
+        assert_eq!(router_dump.id, router.id().to_string());
+        assert!(router_dump.transport_ids.is_empty());
     });
 }
 

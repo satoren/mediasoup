@@ -35,7 +35,7 @@ fn packets_given_by_the_owner() {
     assert_eq!(tester.sent_seqs().len(), 1);
     // It counts as received by the Transport.
     match &tester.stats("send")[0] {
-        Stats::TransportStats(stats) => {
+        Stats::Transport(stats) => {
             assert_eq!((stats.packets_received, stats.bytes_received), (1, 16));
             assert_eq!(stats.rtp_bytes_received, 16);
         }
@@ -140,7 +140,7 @@ fn rtx_streams_are_found_by_rid() {
     tester.receive(&received(7, 3, Some(1)));
 
     match &tester.stats("producer")[0] {
-        Stats::InboundRtpStats(stats) => {
+        Stats::InboundRtp(stats) => {
             assert_eq!(stats.rid.as_deref(), Some("r1"));
             assert_eq!(stats.rtx_ssrc, Some(6));
             assert_eq!(stats.packets_repaired, 1);
@@ -301,7 +301,7 @@ fn h264() {
         assert_eq!(tester.take().packets[0].payload(), payload);
     }
 
-    let Stats::InboundRtpStats(stats) = &tester.stats("producer")[0] else {
+    let Stats::InboundRtp(stats) = &tester.stats("producer")[0] else {
         panic!("no stats");
     };
 

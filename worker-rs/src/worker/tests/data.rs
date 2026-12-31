@@ -1,6 +1,5 @@
 use super::*;
 use rtc::sctp::types::{SctpState, SctpStreamParameters};
-use rtc::StatsCollectorStatsData as Stats;
 
 fn stream(stream_id: u16) -> Option<Box<SctpStreamParameters>> {
     Some(Box::new(SctpStreamParameters {
@@ -150,18 +149,18 @@ impl Tester {
         )
     }
 
-    fn data_consumer_stats(&mut self, id: &str) -> rtc::DataConsumerStats {
+    fn data_consumer_stats(&mut self, id: &str) -> types::DataConsumerStats {
         match self.stats(id).remove(0) {
-            Stats::DataConsumerStats(stats) => *stats,
+            Stats::DataConsumer(stats) => stats,
             other => panic!("not DataConsumer stats: {other:?}"),
         }
     }
 
     /// Creates two transports, 'a' and 'b', connected with each other.
     fn create_connected_pair(&mut self, create: impl Fn(&str) -> Request) {
-        let ports = ["a", "b"].map(|id| match self.ok("router", create(id)) {
-            Some(Response::PlainTransportDump(dump)) => dump.tuple.local_port,
-            Some(Response::PipeTransportDump(dump)) => dump.tuple.local_port,
+        let ports = ["a", "b"].map(|id| match self.data("router", create(id)) {
+            ResponseData::PlainTransportDump(dump) => dump.tuple.local_port(),
+            ResponseData::PipeTransportDump(dump) => dump.tuple.local_port(),
             other => panic!("not a dump: {other:?}"),
         });
 
@@ -243,7 +242,7 @@ fn direct_messages() {
         assert_eq!(tester.take_sent(), expected);
     }
 
-    let Stats::DataProducerStats(stats) = tester.stats("dp").remove(0) else {
+    let Stats::DataProducer(stats) = tester.stats("dp").remove(0) else {
         panic!("not DataProducer stats");
     };
 
@@ -308,12 +307,12 @@ fn pause_and_close() {
     assert_eq!(tester.take_sent(), []);
 
     // Those created while it is paused know it.
-    let response = tester.ok(
+    let response = tester.data(
         "t2",
         Request::TransportConsumeData(Box::new(consume_data("dc3", "dp", None))),
     );
 
-    let Some(Response::DataConsumerDump(dump)) = response else {
+    let ResponseData::DataConsumerDump(dump) = response else {
         panic!("not a dump");
     };
 
@@ -664,9 +663,9 @@ fn messages_over_sctp() {
         assert!(matches!(
             &stats[..],
             [
-                Stats::TransportStats(_),
-                Stats::TransportTupleStats(_),
-                Stats::SctpTransportStats(sctp),
+                Stats::Transport(_),
+                Stats::Tuple(_),
+                Stats::SctpTransport(sctp),
             ] if sctp.id == "sctp-transport-a" && sctp.transport_id == "transport-a"
         ));
 
@@ -725,9 +724,9 @@ fn data_channels_are_closed_by_the_remote_side() {
     let consumers = dump
         .map_data_producer_id_data_consumer_ids
         .into_iter()
-        .find(|entry| entry.data_producer_id == "dp")
+        .find(|entry| entry.key == "dp")
         .unwrap()
-        .data_consumer_ids;
+        .values;
 
     assert_eq!(consumers, ["dca2", "dca1"]);
 }

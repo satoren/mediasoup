@@ -18,11 +18,10 @@ use crate::rtc::consts::{
 };
 use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtp::packet::{Extension, Packet};
-use crate::rtc::rtp::parameters::{
-    CodecMimeType, MediaKind, MimeSubtype, RtpHeaderExtensionUriType,
-};
+use crate::rtc::rtp::parameters::{CodecMimeType, MediaKind, RtpHeaderExtensionUriType};
 use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_send::RtpStreamSend;
+use crate::types::{MimeType, MimeTypeVideo, TransportStats};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::Transport";
@@ -352,7 +351,7 @@ impl Bwe {
     }
 
     /// The one that the remote side can send, if known, and the one that can be sent to it.
-    pub(super) fn fill_stats(&self, stats: &mut fbs::TransportStats) {
+    pub(super) fn fill_stats(&self, stats: &mut TransportStats) {
         let to_u64 = |bitrate: i64| u64::try_from(bitrate).unwrap_or(0);
 
         stats.available_outgoing_bitrate = self
@@ -382,10 +381,7 @@ fn probator_params() -> RtpStreamParams {
     let mut params = RtpStreamParams::new(
         BWE_PROBE_RTP_SSRC,
         BWE_PROBE_RTP_PAYLOAD_TYPE,
-        CodecMimeType {
-            kind: MediaKind::Video,
-            subtype: MimeSubtype::Vp8,
-        },
+        CodecMimeType(MimeType::Video(MimeTypeVideo::Vp8)),
         BWE_PROBE_RTP_CLOCK_RATE,
     );
 

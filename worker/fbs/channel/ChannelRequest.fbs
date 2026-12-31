@@ -11,7 +11,6 @@ include "../RTC/Producer.fbs";
 include "../RTC/Consumer.fbs";
 include "../RTC/DataProducer.fbs";
 include "../RTC/DataConsumer.fbs";
-include "../RTC/StatsCollector.fbs";
 
 namespace FBS.Channel;
 
@@ -91,32 +90,20 @@ table ChannelRequest {
 }
 
 union ChannelRequestResponseBody {
-    WorkerDump: FBS.WorkerDump,
     WorkerGetResourceUsageResponse: FBS.WorkerGetResourceUsageResponse,
-    RouterDump: FBS.RTC.RouterDump,
-    WebRtcServerDump: FBS.RTC.WebRtcServerDump,
     TransportProduceResponse: FBS.RTC.TransportProduceResponse,
     TransportConsumeResponse: FBS.RTC.TransportConsumeResponse,
-    WebRtcTransportDump: FBS.RTC.WebRtcTransportDump,
     WebRtcTransportConnectResponse: FBS.RTC.WebRtcTransportConnectResponse,
     WebRtcTransportRestartIceResponse: FBS.RTC.WebRtcTransportRestartIceResponse,
-    PlainTransportDump: FBS.RTC.PlainTransportDump,
     PlainTransportConnectResponse: FBS.RTC.PlainTransportConnectResponse,
-    PipeTransportDump: FBS.RTC.PipeTransportDump,
     PipeTransportConnectResponse: FBS.RTC.PipeTransportConnectResponse,
-    DirectTransportDump: FBS.RTC.DirectTransportDump,
-    ProducerDump: FBS.RTC.ProducerDump,
-    ConsumerDump: FBS.RTC.ConsumerDump,
     ConsumerSetPreferredLayersResponse: FBS.RTC.ConsumerSetPreferredLayersResponse,
     ConsumerSetPriorityResponse: FBS.RTC.ConsumerSetPriorityResponse,
-    DataProducerDump: FBS.RTC.DataProducerDump,
-    DataConsumerDump: FBS.RTC.DataConsumerDump,
     DataConsumerGetBufferedAmountResponse: FBS.RTC.DataConsumerGetBufferedAmountResponse,
     DataConsumerSendResponse: FBS.RTC.DataConsumerSendResponse,
     DataConsumerSetSubchannelsResponse: FBS.RTC.DataConsumerSetSubchannelsResponse,
     DataConsumerAddSubchannelResponse: FBS.RTC.DataConsumerAddSubchannelResponse,
-    DataConsumerRemoveSubchannelResponse: FBS.RTC.DataConsumerRemoveSubchannelResponse,
-    StatsCollectorGetStatsResponse: FBS.RTC.StatsCollectorGetStatsResponse
+    DataConsumerRemoveSubchannelResponse: FBS.RTC.DataConsumerRemoveSubchannelResponse
 }
 
 // NOTE (windows): ERROR is a macro defined in wingdi.h.

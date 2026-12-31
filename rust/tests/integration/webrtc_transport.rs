@@ -1,5 +1,4 @@
 use futures_lite::future;
-use hash_hasher::HashedSet;
 use mediasoup::prelude::*;
 use mediasoup::router::NewTransport;
 use parking_lot::Mutex;
@@ -204,11 +203,10 @@ fn create_webrtc_transport_succeeds() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(webrtc_transport.id());
-            set
-        });
+        assert_eq!(
+            router_dump.transport_ids,
+            vec![webrtc_transport.id().to_string()]
+        );
 
         assert_eq!(*new_transport_ids.lock(), vec![webrtc_transport.id()]);
         assert!(!webrtc_transport.closed());
@@ -296,9 +294,9 @@ fn create_webrtc_transport_succeeds() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(dump.id, webrtc_transport.id());
-        assert_eq!(dump.producer_ids, vec![]);
-        assert_eq!(dump.consumer_ids, vec![]);
+        assert_eq!(dump.base.id, webrtc_transport.id().to_string());
+        assert!(dump.base.producer_ids.is_empty());
+        assert!(dump.base.consumer_ids.is_empty());
         assert_eq!(dump.ice_role, webrtc_transport.ice_role());
         assert_eq!(dump.ice_parameters, webrtc_transport.ice_parameters());
         assert_eq!(&dump.ice_candidates, webrtc_transport.ice_candidates());
@@ -309,10 +307,13 @@ fn create_webrtc_transport_succeeds() {
         );
         assert_eq!(dump.dtls_parameters, webrtc_transport.dtls_parameters());
         assert_eq!(dump.dtls_state, webrtc_transport.dtls_state());
-        assert_eq!(dump.sctp_parameters, webrtc_transport.sctp_parameters());
-        assert_eq!(dump.sctp_state, webrtc_transport.sctp_state());
         assert_eq!(
-            dump.sctp_negotiated_capabilities,
+            dump.base.sctp_parameters,
+            webrtc_transport.sctp_parameters()
+        );
+        assert_eq!(dump.base.sctp_state, webrtc_transport.sctp_state());
+        assert_eq!(
+            dump.base.sctp_negotiated_capabilities,
             Some(SctpNegotiatedCapabilities {
                 negotiated_max_outbound_streams: 0,
                 negotiated_max_inbound_streams: 0,
@@ -901,6 +902,7 @@ fn enable_trace_event_succeeds() {
                 .dump()
                 .await
                 .expect("Failed to dump WebRTC transport")
+                .base
                 .trace_event_types,
             vec![TransportTraceEventType::Probation]
         );
@@ -915,6 +917,7 @@ fn enable_trace_event_succeeds() {
                 .dump()
                 .await
                 .expect("Failed to dump WebRTC transport")
+                .base
                 .trace_event_types,
             vec![]
         );
@@ -932,6 +935,7 @@ fn enable_trace_event_succeeds() {
                 .dump()
                 .await
                 .expect("Failed to dump WebRTC transport")
+                .base
                 .trace_event_types,
             vec![
                 TransportTraceEventType::Probation,
@@ -949,6 +953,7 @@ fn enable_trace_event_succeeds() {
                 .dump()
                 .await
                 .expect("Failed to dump WebRTC transport")
+                .base
                 .trace_event_types,
             vec![]
         );
@@ -1005,7 +1010,7 @@ fn drop_closes_webrtc_transport() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, HashedSet::default());
+        assert!(router_dump.transport_ids.is_empty());
     });
 }
 

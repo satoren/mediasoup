@@ -15,18 +15,25 @@ import type { Transport } from './TransportTypes';
 import type {
 	WebRtcTransportOptions,
 	WebRtcTransport,
+	WebRtcTransportDump,
 } from './WebRtcTransportTypes';
 import { WebRtcTransportImpl } from './WebRtcTransport';
 import type {
 	PlainTransportOptions,
 	PlainTransport,
+	PlainTransportDump,
 } from './PlainTransportTypes';
 import { PlainTransportImpl } from './PlainTransport';
-import type { PipeTransportOptions, PipeTransport } from './PipeTransportTypes';
+import type {
+	PipeTransportOptions,
+	PipeTransport,
+	PipeTransportDump,
+} from './PipeTransportTypes';
 import { PipeTransportImpl } from './PipeTransport';
 import type {
 	DirectTransportOptions,
 	DirectTransport,
+	DirectTransportDump,
 } from './DirectTransportTypes';
 import { DirectTransportImpl } from './DirectTransport';
 import type { Producer } from './ProducerTypes';
@@ -53,11 +60,8 @@ import * as fbsConversions from './fbsConversions';
 import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
 import { ActiveSpeakerObserverOptionsT as FbsActiveSpeakerObserverOptionsT } from './fbs/rtc/active-speaker-observer-options';
 import { AudioLevelObserverOptionsT as FbsAudioLevelObserverOptionsT } from './fbs/rtc/audio-level-observer-options';
-import { DirectTransportDump as FbsDirectTransportDump } from './fbs/rtc/direct-transport-dump';
 import { DirectTransportOptionsT as FbsDirectTransportOptionsT } from './fbs/rtc/direct-transport-options';
-import { PipeTransportDump as FbsPipeTransportDump } from './fbs/rtc/pipe-transport-dump';
 import { PipeTransportOptionsT as FbsPipeTransportOptionsT } from './fbs/rtc/pipe-transport-options';
-import { PlainTransportDump as FbsPlainTransportDump } from './fbs/rtc/plain-transport-dump';
 import { PlainTransportOptionsT as FbsPlainTransportOptionsT } from './fbs/rtc/plain-transport-options';
 import { RouterCreateActiveSpeakerObserverRequestT as FbsRouterCreateActiveSpeakerObserverRequestT } from './fbs/rtc/router-create-active-speaker-observer-request';
 import { RouterCreateAudioLevelObserverRequestT as FbsRouterCreateAudioLevelObserverRequestT } from './fbs/rtc/router-create-audio-level-observer-request';
@@ -65,10 +69,8 @@ import { RouterCreateDirectTransportRequestT as FbsRouterCreateDirectTransportRe
 import { RouterCreatePipeTransportRequestT as FbsRouterCreatePipeTransportRequestT } from './fbs/rtc/router-create-pipe-transport-request';
 import { RouterCreatePlainTransportRequestT as FbsRouterCreatePlainTransportRequestT } from './fbs/rtc/router-create-plain-transport-request';
 import { RouterCreateWebRtcTransportRequestT as FbsRouterCreateWebRtcTransportRequestT } from './fbs/rtc/router-create-web-rtc-transport-request';
-import { RouterDump as FbsRouterDump } from './fbs/rtc/router-dump';
 import { RouterDumpRequest as FbsRouterDumpRequest } from './fbs/rtc/router-dump-request';
 import { TransportOptionsT as FbsTransportOptionsT } from './fbs/rtc/transport-options';
-import { WebRtcTransportDump as FbsWebRtcTransportDump } from './fbs/rtc/web-rtc-transport-dump';
 import { WebRtcTransportListen as FbsWebRtcTransportListen } from './fbs/rtc/web-rtc-transport-listen';
 import { WebRtcTransportListenIndividualT as FbsWebRtcTransportListenIndividualT } from './fbs/rtc/web-rtc-transport-listen-individual';
 import { WebRtcTransportListenServerT as FbsWebRtcTransportListenServerT } from './fbs/rtc/web-rtc-transport-listen-server';
@@ -280,18 +282,11 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		logger.debug('dump()');
 
 		// Send the request and wait for the response.
-		const response = await this.#channel.request(
+		return this.#channel.request<RouterDump>(
 			FbsChannelRequestBody.RouterDump,
 			FbsRouterDumpRequest.createRouterDumpRequest(this.#channel.bufferBuilder),
 			this.#internal.routerId
 		);
-
-		/* Decode Response. */
-		const dump = new FbsRouterDump();
-
-		response.body(dump);
-
-		return fbsConversions.routerDumpFromFbs(dump);
 	}
 
 	async createWebRtcTransport<
@@ -433,18 +428,12 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			webRtcTransportOptions
 		).pack(this.#channel.bufferBuilder);
 
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.RouterCreateWebRtcTransport,
-			requestOffset,
-			this.#internal.routerId
-		);
-
-		/* Decode Response. */
-		const data = new FbsWebRtcTransportDump();
-
-		response.body(data);
-
-		const webRtcTransportData = fbsConversions.webRtcTransportDumpFromFbs(data);
+		const webRtcTransportData =
+			await this.#channel.request<WebRtcTransportDump>(
+				FbsChannelRequestBody.RouterCreateWebRtcTransport,
+				requestOffset,
+				this.#internal.routerId
+			);
 
 		const transport: WebRtcTransport<WebRtcTransportAppData> =
 			new WebRtcTransportImpl({
@@ -591,18 +580,11 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			plainTransportOptions
 		).pack(this.#channel.bufferBuilder);
 
-		const response = await this.#channel.request(
+		const plainTransportData = await this.#channel.request<PlainTransportDump>(
 			FbsChannelRequestBody.RouterCreatePlainTransport,
 			requestOffset,
 			this.#internal.routerId
 		);
-
-		/* Decode Response. */
-		const data = new FbsPlainTransportDump();
-
-		response.body(data);
-
-		const plainTransportData = fbsConversions.plainTransportDumpFromFbs(data);
 
 		const transport: PlainTransport<PlainTransportAppData> =
 			new PlainTransportImpl({
@@ -704,18 +686,11 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			pipeTransportOptions
 		).pack(this.#channel.bufferBuilder);
 
-		const response = await this.#channel.request(
+		const pipeTransportData = await this.#channel.request<PipeTransportDump>(
 			FbsChannelRequestBody.RouterCreatePipeTransport,
 			requestOffset,
 			this.#internal.routerId
 		);
-
-		/* Decode Response. */
-		const data = new FbsPipeTransportDump();
-
-		response.body(data);
-
-		const pipeTransportData = fbsConversions.pipeTransportDumpFromFbs(data);
 
 		const transport: PipeTransport<PipeTransportAppData> =
 			new PipeTransportImpl({
@@ -805,18 +780,12 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			directTransportOptions
 		).pack(this.#channel.bufferBuilder);
 
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.RouterCreateDirectTransport,
-			requestOffset,
-			this.#internal.routerId
-		);
-
-		/* Decode Response. */
-		const data = new FbsDirectTransportDump();
-
-		response.body(data);
-
-		const directTransportData = fbsConversions.directTransportDumpFromFbs(data);
+		const directTransportData =
+			await this.#channel.request<DirectTransportDump>(
+				FbsChannelRequestBody.RouterCreateDirectTransport,
+				requestOffset,
+				this.#internal.routerId
+			);
 
 		const transport: DirectTransport<DirectTransportAppData> =
 			new DirectTransportImpl({

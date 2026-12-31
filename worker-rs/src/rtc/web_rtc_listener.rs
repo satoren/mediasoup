@@ -10,6 +10,7 @@ use crate::rtc::listen_socket::{ListenInfo, ListenSocket};
 use crate::rtc::port_manager::Protocol;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::{Shared, SocketOwner};
+use crate::types::{self as types, WebRtcServerDumpIceUsernameFragment};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -108,7 +109,7 @@ impl WebRtcListener {
         self.sockets.iter().map(|socket| &socket.socket)
     }
 
-    pub(crate) fn candidates(&self, options: CandidateOptions) -> Vec<fbs::ice::IceCandidate> {
+    pub(crate) fn candidates(&self, options: CandidateOptions) -> Vec<types::IceCandidate> {
         let mut candidates = Vec::new();
 
         for (index, socket) in (0..).zip(&self.sockets) {
@@ -134,7 +135,7 @@ impl WebRtcListener {
             let mut add = |address, priority| {
                 candidates.push(
                     IceCandidate::new(protocol, address, socket.socket.local_port(), priority)
-                        .to_fbs(),
+                        .dump(),
                 );
             };
 
@@ -224,17 +225,15 @@ impl WebRtcListener {
         self.table.borrow().transports.values().cloned().collect()
     }
 
-    pub(crate) fn local_username_fragments_to_fbs(
-        &self,
-    ) -> Vec<fbs::WebRtcServerIceUserNameFragment> {
+    pub(crate) fn dump_local_username_fragments(&self) -> Vec<WebRtcServerDumpIceUsernameFragment> {
         let table = self.table.borrow();
 
         table
             .local_username_fragments
             .iter()
-            .map(|(fragment, key)| fbs::WebRtcServerIceUserNameFragment {
+            .map(|(fragment, key)| WebRtcServerDumpIceUsernameFragment {
                 local_ice_username_fragment: fragment.clone(),
-                web_rtc_transport_id: table.transports.get(key).cloned().unwrap_or_default(),
+                webrtc_transport_id: table.transports.get(key).cloned().unwrap_or_default(),
             })
             .collect()
     }

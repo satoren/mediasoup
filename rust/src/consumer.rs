@@ -11,12 +11,12 @@ use crate::transport::TransportChildren;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, ConsumerDump, ConsumerId, ConsumerLayers, ConsumerScore, ConsumerTraceEventData,
     ConsumerTraceEventType, ConsumerType, MediaKind, ProducerId, RequestError, RtpParameters,
     Stats,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -407,8 +407,7 @@ impl Consumer {
             .request(fbs::rtc::ConsumerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::consumer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Returns current RTC statistics of the consumer.
@@ -424,7 +423,7 @@ impl Consumer {
             .request(fbs::rtc::ConsumerGetStatsRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::stats_from_fbs(response.body()?).map_err(RequestError::ResponseConversion)
+        Ok(response.into_data())
     }
 
     /// Pauses the consumer (no RTP is sent to the consuming endpoint).

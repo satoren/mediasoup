@@ -38,7 +38,7 @@ const observer: Observer = new EnhancedEventEmitter<ObserverEvents>();
 export { observer };
 
 /**
- * Absolute path of the mediasoup-worker binary.
+ * Absolute path of the mediasoup-worker native addon.
  */
 export { defaultWorkerBin as workerBin } from './Worker';
 

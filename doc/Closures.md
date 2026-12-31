@@ -10,17 +10,17 @@ Some considerations:
 ## JS worker.close()
 
 - Public API.
-- Kills the mediasoup-worker process (if not already died) via signal.
+- Sends the notification `WORKER_CLOSE` to the worker, whose thread terminates.
 - Iterates all JS Routers and calls `router.workerClosed()`.
 
-## mediasoup-worker process dies unexpectely
+## Worker thread terminates unexpectedly
 
 - The JS Worker emits public JS `worker.on('died')`.
 - Iterates all JS Routers and calls `router.workerClosed()`.
 
 ## C++ Worker::Close()
 
-- Called when the mediasoup-worker process is killed.
+- Called when the notification `WORKER_CLOSE` is received.
 - Iterates all C++ Routers and calls `delete router`.
 
 ## JS router.workerClosed()

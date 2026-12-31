@@ -10,6 +10,7 @@ use crate::rtc::keys::{DataProducerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
+use crate::types::{DataConsumerDump, DataConsumerStats, DataConsumerType};
 use std::collections::BTreeSet;
 use std::mem;
 use std::rc::Rc;
@@ -126,17 +127,15 @@ impl DataConsumer {
         Ok(())
     }
 
-    pub(crate) fn dump(&self, stream: SctpStreamInfo) -> fbs::DataConsumerDump {
-        fbs::DataConsumerDump {
+    pub(crate) fn dump(&self, stream: SctpStreamInfo) -> DataConsumerDump {
+        DataConsumerDump {
             id: self.id().to_owned(),
             data_producer_id: self.producer_id.clone(),
-            type_: match self.stream_parameters {
-                Some(_) => Type::Sctp,
-                None => Type::Direct,
+            r#type: match self.stream_parameters {
+                Some(_) => DataConsumerType::Sctp,
+                None => DataConsumerType::Direct,
             },
-            sctp_stream_parameters: self
-                .stream_parameters
-                .map(|parameters| Box::new(parameters.to_fbs())),
+            sctp_stream_parameters: self.stream_parameters.map(SctpStreamParameters::dump),
             label: self.label.clone(),
             protocol: self.protocol.clone(),
             buffered_amount: stream.buffered_amount,
@@ -152,17 +151,17 @@ impl DataConsumer {
     }
 
     pub(crate) fn stats(&self, timestamp: i64, stream: SctpStreamInfo) -> Stats {
-        Stats::DataConsumerStats(Box::new(fbs::DataConsumerStats {
+        Stats::DataConsumer(DataConsumerStats {
             id: format!("data-consumer-{}", self.id()),
             timestamp,
             label: self.label.clone(),
             protocol: self.protocol.clone(),
             sctp_stream_id: self.stream_id(),
-            sctp_state: stream.state.filter(|_| self.stream_parameters.is_some()),
+            sctp_state: self.stream_parameters.and(stream.state).map(Into::into),
             messages_sent: self.messages_sent,
             bytes_sent: self.bytes_sent,
             buffered_amount: stream.buffered_amount,
-        }))
+        })
     }
 
     fn is_active(&self) -> bool {

@@ -10,9 +10,7 @@ import type {
 } from './WebRtcServerTypes';
 import type { WebRtcTransport } from './WebRtcTransportTypes';
 import type { AppData } from './types';
-import * as fbsConversions from './fbsConversions';
 import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { WebRtcServerDump as FbsWebRtcServerDump } from './fbs/rtc/web-rtc-server-dump';
 import { WebRtcServerDumpRequest as FbsWebRtcServerDumpRequest } from './fbs/rtc/web-rtc-server-dump-request';
 import { WorkerCloseWebRtcServerRequestT as FbsWorkerCloseWebRtcServerRequestT } from './fbs/worker-close-web-rtc-server-request';
 
@@ -145,20 +143,13 @@ export class WebRtcServerImpl<WebRtcServerAppData extends AppData = AppData>
 	async dump(): Promise<WebRtcServerDump> {
 		logger.debug('dump()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<WebRtcServerDump>(
 			FbsChannelRequestBody.WebRtcServerDump,
 			FbsWebRtcServerDumpRequest.createWebRtcServerDumpRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.webRtcServerId
 		);
-
-		/* Decode Response. */
-		const dump = new FbsWebRtcServerDump();
-
-		response.body(dump);
-
-		return fbsConversions.webRtcServerDumpFromFbs(dump);
 	}
 
 	handleWebRtcTransport(webRtcTransport: WebRtcTransport): void {

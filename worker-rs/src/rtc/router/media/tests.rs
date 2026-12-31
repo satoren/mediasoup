@@ -9,6 +9,7 @@ mod streams;
 mod timers;
 
 use super::*;
+use crate::channel::{ChannelSocket, ResponseData, WorkerMessage};
 use crate::fbs::channel::{
     ChannelNotificationBody, ChannelRequest as FbsRequest, ChannelRequestBody as Body,
     ChannelRequestRef, ChannelSocketMessage, ChannelSocketMessageBody, ChannelSocketMessageRef,
@@ -27,10 +28,7 @@ use crate::rtc::stats::Stats;
 use crate::shared::Shared;
 use crate::{logger, settings};
 use planus::ReadAsRoot;
-use std::fs::File;
-use std::io::{ErrorKind, Read};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
+use std::cell::RefCell;
 use RtpHeaderExtensionUriType as Uri;
 
 const PAYLOAD_TYPE: u8 = 100;
@@ -81,7 +79,10 @@ struct Output {
 struct Tester {
     router: Router,
     shared: Rc<Shared>,
-    pipe: UnixStream,
+    /// Messages sent through the channel.
+    messages: Rc<RefCell<Vec<ChannelSocketMessage>>>,
+    /// Those that are not serialized.
+    responses: Rc<RefCell<Vec<ResponseData>>>,
     now_us: i64,
 }
 
@@ -96,23 +97,36 @@ impl Drop for Tester {
 impl Tester {
     /// It has a Transport for Producers ('send') and other for Consumers ('recv').
     fn new() -> Self {
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let messages = Rc::new(RefCell::new(Vec::new()));
+        let responses = Rc::new(RefCell::new(Vec::new()));
+        let channel = ChannelSocket::new({
+            let messages = Rc::clone(&messages);
+            let responses = Rc::clone(&responses);
 
-        ours.set_nonblocking(true).unwrap();
-        theirs.set_nonblocking(true).unwrap();
+            move |message| match message {
+                WorkerMessage::Serialized(message) => {
+                    let message = ChannelSocketMessageRef::read_as_root(message)
+                        .and_then(TryInto::try_into)
+                        .unwrap();
 
-        let shared = Rc::new(Shared::with_pipe_for_tests(File::from(OwnedFd::from(ours))));
-        let options = ["", "--logLevel=debug"].into_iter().map(str::to_owned);
-        let tags = LOG_TAGS.map(|tag| format!("--logTag={tag}"));
+                    messages.borrow_mut().push(message);
+                }
+                WorkerMessage::Response { data, .. } => responses.borrow_mut().push(data),
+            }
+        });
+        let shared = Rc::new(Shared::with_channel_for_tests(channel));
+        let mut args = vec!["--logLevel=debug".to_owned()];
 
-        settings::set_configuration(&options.chain(tags).collect::<Vec<_>>()).unwrap();
+        args.extend(LOG_TAGS.map(|tag| format!("--logTag={tag}")));
+        settings::set_configuration(&args).unwrap();
         logger::set_channel(Some(Rc::clone(&shared.channel)));
 
         let mut tester = Self {
             router: Router::new(&shared, RouterKey::default(), "router").unwrap(),
             now_us: shared.clock.now_us(),
             shared,
-            pipe: theirs,
+            messages,
+            responses,
         };
 
         for id in ["send", "recv"] {
@@ -255,31 +269,9 @@ impl Tester {
 
     /// Reads what was sent through the channel since the last call.
     fn take(&mut self) -> Output {
-        let mut data = Vec::new();
-
-        loop {
-            let len = data.len();
-
-            self.shared.channel.flush();
-
-            if let Err(error) = self.pipe.read_to_end(&mut data) {
-                assert_eq!(error.kind(), ErrorKind::WouldBlock);
-            }
-
-            if data.len() == len {
-                break;
-            }
-        }
-
         let mut output = Output::default();
-        let mut rest = &data[..];
 
-        while let Some((prefix, tail)) = rest.split_first_chunk::<4>() {
-            let (message, tail) = tail.split_at(u32::from_le_bytes(*prefix) as usize);
-            let message: ChannelSocketMessage = ChannelSocketMessageRef::read_as_root(message)
-                .and_then(TryInto::try_into)
-                .unwrap();
-
+        for message in self.messages.take() {
             match message.data {
                 ChannelSocketMessageBody::ChannelNotification(notification) => {
                     output.add_notification(&notification.handler_id, notification.body);
@@ -290,8 +282,6 @@ impl Tester {
                 ChannelSocketMessageBody::ChannelSocketLog(log) => output.logs.push(log.data),
                 ChannelSocketMessageBody::ChannelRequest(_) => panic!("unexpected request"),
             }
-
-            rest = tail;
         }
 
         output
@@ -361,10 +351,8 @@ impl Tester {
 
         self.request(id, body).unwrap();
 
-        match self.take().responses.pop() {
-            Some(ChannelRequestResponseBody::StatsCollectorGetStatsResponse(response)) => {
-                response.stats.into_iter().map(|stats| stats.data).collect()
-            }
+        match self.responses.borrow_mut().pop() {
+            Some(ResponseData::Stats(stats)) => stats,
             response => panic!("not stats: {response:?}"),
         }
     }

@@ -25,7 +25,8 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerOptions, DataConsumerOptions,
     DataConsumerType, DataProducerOptions, DataProducerType, PipeConsumerOptions,
     PipeTransportDump, PipeTransportRemoteParameters, ProduceDataError, ProduceError,
@@ -33,7 +34,7 @@ use mediasoup_types::{
     SctpState, SrtpParameters, Stats, TransportId, TransportTraceEventData,
     TransportTraceEventType, TransportTuple, TransportType,
 };
-use mediasoup_worker::fbs;
+use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -327,15 +328,11 @@ impl TransportGeneric for PipeTransport {
     async fn dump(&self) -> Result<Self::Dump, RequestError> {
         debug!("dump()");
 
-        let response = self.dump_impl().await?;
-        let fbs::channel::ChannelRequestResponseBodyRef::PipeTransportDump(dump) =
-            response.body()?
-        else {
+        let ResponseData::PipeTransportDump(dump) = self.dump_impl().await? else {
             panic!("Wrong message from worker [method:dump]");
         };
 
-        fbs_conversions::pipe_transport_dump_from_fbs(dump)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*dump)
     }
 }
 
@@ -391,8 +388,8 @@ impl PipeTransport {
         let handlers = Arc::<Handlers>::default();
         let data = Arc::new(Data {
             tuple: Mutex::new(dump.tuple),
-            sctp_parameters: dump.sctp_parameters,
-            sctp_state: Mutex::new(dump.sctp_state),
+            sctp_parameters: dump.base.sctp_parameters,
+            sctp_state: Mutex::new(dump.base.sctp_state),
             sctp_negotiated_capabilities: Mutex::new(None),
             rtx: dump.rtx,
             srtp_parameters: Mutex::new(dump.srtp_parameters),

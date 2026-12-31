@@ -752,14 +752,14 @@ test('producer.dump() succeeds', async () => {
 		{ codecPayloadType: 112, ssrc: 22222228, rtx: { ssrc: 22222229 } },
 	]);
 	// These encodings have no rid, so it must be undefined in rtpMapping.
-	expect(dump2.rtpMapping).toMatchObject({
-		encodings: [
-			{ rid: undefined, ssrc: 22222222 },
-			{ rid: undefined, ssrc: 22222224 },
-			{ rid: undefined, ssrc: 22222226 },
-			{ rid: undefined, ssrc: 22222228 },
-		],
-	});
+	expect(
+		dump2.rtpMapping.encodings.map(({ rid, ssrc }) => ({ rid, ssrc }))
+	).toEqual([
+		{ rid: undefined, ssrc: 22222222 },
+		{ rid: undefined, ssrc: 22222224 },
+		{ rid: undefined, ssrc: 22222226 },
+		{ rid: undefined, ssrc: 22222228 },
+	]);
 	expect(dump2.rtpStreams).toEqual([]);
 	expect(dump2.type).toBe('simulcast');
 }, 2000);
@@ -790,13 +790,13 @@ test('producer.dump() exposes rid in rtpMapping.encodings', async () => {
 	const dump = await videoProducer.dump();
 
 	expect(dump.type).toBe('simulcast');
-	expect(dump.rtpMapping).toMatchObject({
-		encodings: [
-			{ rid: 'r0', ssrc: undefined },
-			{ rid: 'r1', ssrc: undefined },
-			{ rid: 'r2', ssrc: undefined },
-		],
-	});
+	expect(
+		dump.rtpMapping.encodings.map(({ rid, ssrc }) => ({ rid, ssrc }))
+	).toEqual([
+		{ rid: 'r0', ssrc: undefined },
+		{ rid: 'r1', ssrc: undefined },
+		{ rid: 'r2', ssrc: undefined },
+	]);
 }, 2000);
 
 test('producer.dump() exposes rtpStreams once RTP is received', async () => {
@@ -843,10 +843,10 @@ test('producer.dump() exposes rtpStreams once RTP is received', async () => {
 		mimeType: 'audio/opus',
 		clockRate: 48000,
 		cname: 'audio-rtp',
-		rid: undefined,
-		rtxSsrc: undefined,
-		rtxPayloadType: undefined,
 	});
+	expect(dump.rtpStreams[0]!.params.rid).toBeUndefined();
+	expect(dump.rtpStreams[0]!.params.rtxSsrc).toBeUndefined();
+	expect(dump.rtpStreams[0]!.params.rtxPayloadType).toBeUndefined();
 }, 2000);
 
 test('producer.getStats() succeeds', async () => {

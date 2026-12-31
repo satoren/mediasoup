@@ -217,23 +217,24 @@ fn router_dump() {
 
     assert_eq!(
         tester.router_dump(),
-        rtc::RouterDump {
+        types::RouterDump {
             id: "router".to_owned(),
             transport_ids: vec!["direct".to_owned()],
             rtp_observer_ids: vec!["speaker".to_owned(), "level".to_owned()],
-            map_producer_id_consumer_ids: vec![rtc::RouterProducerIdConsumerIdsEntry {
-                producer_id: "pdirect".to_owned(),
-                consumer_ids: vec!["cdirect".to_owned()],
+            map_producer_id_consumer_ids: vec![types::DumpEntries {
+                key: "pdirect".to_owned(),
+                values: vec!["cdirect".to_owned()],
             }],
-            map_consumer_id_producer_id: vec![rtc::RouterConsumerIdProducerIdEntry {
-                consumer_id: "cdirect".to_owned(),
-                producer_id: "pdirect".to_owned(),
+            map_consumer_id_producer_id: vec![types::DumpEntry {
+                key: "cdirect".to_owned(),
+                value: "pdirect".to_owned(),
             }],
-            map_producer_id_observer_ids: vec![rtc::RouterProducerIdObserverIdsEntry {
-                producer_id: "pdirect".to_owned(),
-                observer_ids: vec![],
+            map_producer_id_observer_ids: vec![types::DumpEntries {
+                key: "pdirect".to_owned(),
+                values: vec![],
             }],
-            ..Default::default()
+            map_data_producer_id_data_consumer_ids: vec![],
+            map_data_consumer_id_data_producer_id: vec![],
         }
     );
 
@@ -253,26 +254,24 @@ fn router_dump() {
     tester.consume("other", "pdirect", RtpParametersType::Simple, "goog-remb");
     tester.consume_data("other", consume_data("dc", "dp", None));
     assert_eq!(
-        tester.router_dump().map_producer_id_consumer_ids[0].consumer_ids,
+        tester.router_dump().map_producer_id_consumer_ids[0].values,
         ["cdirect", "cother"]
     );
     assert_eq!(
         tester.router_dump().map_data_consumer_id_data_producer_id,
-        [rtc::RouterDataConsumerIdDataProducerIdEntry {
-            data_consumer_id: "dc".to_owned(),
-            data_producer_id: "dp".to_owned(),
+        [types::DumpEntry {
+            key: "dc".to_owned(),
+            value: "dp".to_owned(),
         }]
     );
     tester.close_transport("other");
     assert_eq!(
         tester.router_dump(),
-        rtc::RouterDump {
-            map_data_producer_id_data_consumer_ids: vec![
-                rtc::RouterDataProducerIdDataConsumerIdsEntry {
-                    data_producer_id: "dp".to_owned(),
-                    data_consumer_ids: vec![],
-                }
-            ],
+        types::RouterDump {
+            map_data_producer_id_data_consumer_ids: vec![types::DumpEntries {
+                key: "dp".to_owned(),
+                values: vec![],
+            }],
             ..dump
         }
     );
@@ -281,10 +280,15 @@ fn router_dump() {
     tester.close_transport("direct");
     assert_eq!(
         tester.router_dump(),
-        rtc::RouterDump {
+        types::RouterDump {
             id: "router".to_owned(),
+            transport_ids: vec![],
             rtp_observer_ids: vec!["level".to_owned()],
-            ..Default::default()
+            map_producer_id_consumer_ids: vec![],
+            map_consumer_id_producer_id: vec![],
+            map_producer_id_observer_ids: vec![],
+            map_data_producer_id_data_consumer_ids: vec![],
+            map_data_consumer_id_data_producer_id: vec![],
         }
     );
     assert!(tester
@@ -313,8 +317,8 @@ fn listen_options() {
 
         socket.local_addr().unwrap().port()
     };
-    let port = |tester: &mut Tester, info| match tester.ok("router", create_plain(info)) {
-        Some(Response::PlainTransportDump(dump)) => dump.tuple.local_port,
+    let port = |tester: &mut Tester, info| match tester.data("router", create_plain(info)) {
+        ResponseData::PlainTransportDump(dump) => dump.tuple.local_port(),
         other => panic!("not a dump: {other:?}"),
     };
 
@@ -405,15 +409,15 @@ fn ipv6() {
         }),
         ..listen_info(Protocol::Udp)
     };
-    let Some(Response::PlainTransportDump(dump)) = tester.ok("router", create_plain(info)) else {
+    let ResponseData::PlainTransportDump(dump) = tester.data("router", create_plain(info)) else {
         panic!("not a dump");
     };
 
-    assert_eq!(dump.tuple.local_address, "::1");
+    assert_eq!(dump.tuple.local_address(), "::1");
     // Empty Receiver Report.
     peer.send_to(
         &[0x80, 201, 0, 1, 0, 0, 0, 5],
-        ("::1", dump.tuple.local_port),
+        ("::1", dump.tuple.local_port()),
     )
     .unwrap();
 

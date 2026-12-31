@@ -23,7 +23,6 @@ import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/cha
 import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
 import { PlainTransportConnectRequest as FbsPlainTransportConnectRequest } from './fbs/rtc/plain-transport-connect-request';
 import { PlainTransportConnectResponse as FbsPlainTransportConnectResponse } from './fbs/rtc/plain-transport-connect-response';
-import { PlainTransportDump as FbsPlainTransportDump } from './fbs/rtc/plain-transport-dump';
 import { PlainTransportRtcpTupleNotification as FbsPlainTransportRtcpTupleNotification } from './fbs/rtc/plain-transport-rtcp-tuple-notification';
 import { PlainTransportTupleNotification as FbsPlainTransportTupleNotification } from './fbs/rtc/plain-transport-tuple-notification';
 import { TransportDumpRequest as FbsTransportDumpRequest } from './fbs/rtc/transport-dump-request';
@@ -145,20 +144,13 @@ export class PlainTransportImpl<PlainTransportAppData extends AppData = AppData>
 	async dump(): Promise<PlainTransportDump> {
 		logger.debug('dump()');
 
-		const response = await this.channel.request(
+		return this.channel.request<PlainTransportDump>(
 			FbsChannelRequestBody.TransportDump,
 			FbsTransportDumpRequest.createTransportDumpRequest(
 				this.channel.bufferBuilder
 			),
 			this.internal.transportId
 		);
-
-		/* Decode Response. */
-		const data = new FbsPlainTransportDump();
-
-		response.body(data);
-
-		return fbsConversions.plainTransportDumpFromFbs(data);
 	}
 
 	async connect({

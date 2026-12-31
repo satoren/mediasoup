@@ -1,8 +1,8 @@
 use crate::error::{ms_new_error, Error, Result};
-use crate::fbs::rtc::dtls::types as fbs;
 use crate::logger::ms_debug_tag;
 use crate::rtc::consts::OUTGOING_DTLS_PACKET_MAX_SIZE;
 use crate::rtc::dtls::{DtlsFingerprint, DtlsFingerprintAlgorithm};
+use crate::types::CertificateStats;
 use crate::utils::crypto::random_index;
 use base64ct::{Base64, Encoding};
 use der::DateTime;
@@ -72,12 +72,12 @@ impl DtlsCertificate {
         }
     }
 
-    pub(crate) fn to_fbs_stats(&self, timestamp_ms: i64) -> fbs::DtlsCertificateStats {
-        fbs::DtlsCertificateStats {
+    pub(crate) fn stats(&self, timestamp_ms: i64) -> CertificateStats {
+        CertificateStats {
             id: self.stats_id.clone(),
             timestamp: timestamp_ms,
             fingerprint: self.fingerprint.value.clone(),
-            fingerprint_algorithm: self.fingerprint.algorithm,
+            fingerprint_algorithm: self.fingerprint.algorithm.into(),
             base64_certificate: self.base64.clone(),
         }
     }
@@ -412,10 +412,7 @@ mod tests {
             DtlsContext::generate().unwrap().fingerprints(),
             fingerprints
         );
-        assert_eq!(
-            certificate.to_fbs_stats(1).base64_certificate,
-            certificate.base64
-        );
+        assert_eq!(certificate.stats(1).base64_certificate, certificate.base64);
     }
 
     #[test]

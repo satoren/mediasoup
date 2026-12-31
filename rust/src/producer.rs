@@ -10,12 +10,12 @@ use crate::transport::TransportChildren;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::fbs;
+use mediasoup_worker::types::{
     AppData, MediaKind, NotificationError, ProducerDump, ProducerId, ProducerScore,
     ProducerTraceEventData, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
     RequestError, RtpParameters, Stats,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::future::Future;
@@ -367,8 +367,7 @@ impl Producer {
             .request(fbs::rtc::ProducerDumpRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::producer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*response.into_data())
     }
 
     /// Returns current RTC statistics of the producer.
@@ -384,7 +383,7 @@ impl Producer {
             .request(fbs::rtc::ProducerGetStatsRequest::builder(), self.id())
             .await?;
 
-        fbs_conversions::stats_from_fbs(response.body()?).map_err(RequestError::ResponseConversion)
+        Ok(response.into_data())
     }
 
     /// Pauses the producer (no RTP is sent to its associated consumers).  Calls

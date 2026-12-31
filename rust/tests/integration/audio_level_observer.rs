@@ -84,7 +84,7 @@ fn create_audio_level_observer_succeeds() {
 
         assert_eq!(
             router_dump.rtp_observer_ids,
-            [audio_level_observer.id()].into_iter().collect()
+            vec![audio_level_observer.id().to_string()]
         );
     });
 }
@@ -217,7 +217,7 @@ fn drop_closes_audio_level_observer() {
 
         assert_eq!(
             router_dump.rtp_observer_ids,
-            [audio_level_observer1.id()].into_iter().collect()
+            vec![audio_level_observer1.id().to_string()]
         );
     });
 }

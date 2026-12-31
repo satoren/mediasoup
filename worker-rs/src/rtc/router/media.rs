@@ -1,7 +1,7 @@
 //! RTP and RTCP: what goes through Producers, Consumers and RtpObservers.
 
 use super::{unknown_method, Router, Work};
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};
 use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
@@ -330,12 +330,10 @@ impl Router {
 
         match request.body {
             ChannelRequestBodyRef::ProducerDump(_) => {
-                request.accept_with(ChannelRequestResponseBody::ProducerDump(Box::new(
-                    producer.dump(),
-                )));
+                request.accept_with_data(ResponseData::ProducerDump(Box::new(producer.dump())));
             }
             ChannelRequestBodyRef::ProducerGetStats(_) => {
-                request.accept_with(stats_response(producer.stats(now_us)));
+                request.accept_with_data(stats_response(producer.stats(now_us)));
             }
             ChannelRequestBodyRef::ProducerPause(_) => {
                 if producer.pause() {
@@ -394,12 +392,10 @@ impl Router {
 
         match request.body {
             ChannelRequestBodyRef::ConsumerDump(_) => {
-                request.accept_with(ChannelRequestResponseBody::ConsumerDump(Box::new(
-                    consumer.dump(),
-                )));
+                request.accept_with_data(ResponseData::ConsumerDump(Box::new(consumer.dump())));
             }
             ChannelRequestBodyRef::ConsumerGetStats(_) => {
-                request.accept_with(stats_response(consumer.stats(now_us)));
+                request.accept_with_data(stats_response(consumer.stats(now_us)));
             }
             ChannelRequestBodyRef::ConsumerPause(_) => {
                 consumer.pause(producer, now_us);

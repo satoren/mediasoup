@@ -1,5 +1,5 @@
 use super::*;
-use mediasoup_types::{RtpHeaderExtension, RtpHeaderExtensionDirection};
+use mediasoup_worker::types::{RtpHeaderExtension, RtpHeaderExtensionDirection};
 
 #[test]
 fn generate_router_rtp_capabilities_succeeds() {

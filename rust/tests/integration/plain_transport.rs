@@ -1,5 +1,4 @@
 use futures_lite::future;
-use hash_hasher::HashedSet;
 use mediasoup::prelude::*;
 use mediasoup::router::NewTransport;
 use parking_lot::Mutex;
@@ -108,11 +107,10 @@ fn create_plain_transport_succeeds() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(plain_transport.id());
-            set
-        });
+        assert_eq!(
+            router_dump.transport_ids,
+            vec![plain_transport.id().to_string()]
+        );
 
         let new_transport_ids = Arc::new(Mutex::new(Vec::<TransportId>::new()));
 
@@ -176,13 +174,16 @@ fn create_plain_transport_succeeds() {
             .await
             .expect("Failed to dump Plain transport");
 
-        assert_eq!(dump1.id, plain_transport2.id());
-        assert_eq!(dump1.producer_ids, vec![]);
-        assert_eq!(dump1.consumer_ids, vec![]);
+        assert_eq!(dump1.base.id, plain_transport2.id().to_string());
+        assert!(dump1.base.producer_ids.is_empty());
+        assert!(dump1.base.consumer_ids.is_empty());
         assert_eq!(dump1.tuple, plain_transport2.tuple());
         assert_eq!(dump1.rtcp_tuple, plain_transport2.rtcp_tuple());
-        assert_eq!(dump1.sctp_parameters, plain_transport2.sctp_parameters());
-        assert_eq!(dump1.sctp_state, Some(SctpState::New));
+        assert_eq!(
+            dump1.base.sctp_parameters,
+            plain_transport2.sctp_parameters()
+        );
+        assert_eq!(dump1.base.sctp_state, Some(SctpState::New));
 
         drop(plain_transport2);
 
@@ -236,10 +237,10 @@ fn create_plain_transport_succeeds() {
             .await
             .expect("Failed to dump Plain transport");
 
-        assert_eq!(dump2.id, transport2.id());
+        assert_eq!(dump2.base.id, transport2.id().to_string());
         assert_eq!(dump2.tuple, transport2.tuple());
         assert_eq!(dump2.rtcp_tuple, transport2.rtcp_tuple());
-        assert_eq!(dump2.sctp_state, None);
+        assert_eq!(dump2.base.sctp_state, None);
     });
 }
 
@@ -1047,6 +1048,6 @@ fn drop_closes_plain_transport() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, HashedSet::default());
+        assert!(router_dump.transport_ids.is_empty());
     });
 }

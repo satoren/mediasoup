@@ -6,7 +6,6 @@ use crate::rtc::bwe::receiver_transport_congestion_controller::{
     ReceivedRtpPacket, ReceiverTransportCongestionController,
 };
 use crate::rtc::consts::BWE_PROBE_RTP_SSRC;
-use crate::rtc::ice::IceState;
 use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtcp::{DlrrSubBlock, ExtendedReport};
 use crate::rtc::rtp::packet::Extension;
@@ -76,7 +75,10 @@ impl Sender {
 
         assert_eq!(
             tester.transport_base_dump("t").trace_event_types,
-            [TraceEventType::Bwe, TraceEventType::Probation]
+            [
+                types::TransportTraceEventType::Bwe,
+                types::TransportTraceEventType::Probation
+            ]
         );
         // There is no need of it until something is sent.
         assert_eq!(tester.transport_stats("t").available_outgoing_bitrate, None);
@@ -106,7 +108,7 @@ impl Sender {
 
         client.change_socket(&dump, Protocol::Tcp);
         self.tester.run_until(|tester| {
-            (tester.web_rtc_dump("t").ice_state == IceState::Disconnected).then_some(())
+            (tester.web_rtc_dump("t").ice_state == types::IceState::Disconnected).then_some(())
         });
     }
 
@@ -117,7 +119,7 @@ impl Sender {
 
         client.bind();
         self.tester.run_until(|tester| {
-            (tester.web_rtc_dump("t").ice_state == IceState::Completed).then_some(())
+            (tester.web_rtc_dump("t").ice_state == types::IceState::Completed).then_some(())
         });
     }
 

@@ -14,15 +14,6 @@ table PlainTransportOptions {
     srtp_crypto_suite: FBS.RTC.SRTP.Types.SrtpCryptoSuite = null;
 }
 
-table PlainTransportDump {
-    base: TransportBaseDump (required);
-    rtcp_mux: bool;
-    comedia: bool;
-    tuple: TransportTuple (required);
-    rtcp_tuple: TransportTuple;
-    srtp_parameters: FBS.RTC.SRTP.Types.SrtpParameters;
-}
-
 // Requests to Worker.
 
 table PlainTransportConnectRequest {

@@ -26,7 +26,6 @@ import * as fbsConversions from './fbsConversions';
 import type { ChannelNotification as FbsChannelNotification } from './fbs/channel/channel-notification';
 import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
 import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { ProducerDump as FbsProducerDump } from './fbs/rtc/producer-dump';
 import { ProducerDumpRequest as FbsProducerDumpRequest } from './fbs/rtc/producer-dump-request';
 import { ProducerEnableTraceEventRequestT as FbsProducerEnableTraceEventRequestT } from './fbs/rtc/producer-enable-trace-event-request';
 import { ProducerGetStatsRequest as FbsProducerGetStatsRequest } from './fbs/rtc/producer-get-stats-request';
@@ -37,7 +36,6 @@ import { ProducerSendNotification as FbsProducerSendNotification } from './fbs/r
 import type { TraceEventType as FbsProducerTraceEventType } from './fbs/rtc/producer-types/trace-event-type';
 import { ProducerTraceNotification as FbsProducerTraceNotification } from './fbs/rtc/producer-trace-notification';
 import { ProducerVideoOrientationChangeNotification as FbsProducerVideoOrientationChangeNotification } from './fbs/rtc/producer-video-orientation-change-notification';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
 import { TransportCloseProducerRequestT as FbsTransportCloseProducerRequestT } from './fbs/rtc/transport-close-producer-request';
 
 type ProducerInternal = TransportInternal & {
@@ -214,20 +212,13 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	async dump(): Promise<ProducerDump> {
 		logger.debug('dump()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<ProducerDump>(
 			FbsChannelRequestBody.ProducerDump,
 			FbsProducerDumpRequest.createProducerDumpRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.producerId
 		);
-
-		/* Decode Response. */
-		const dumpResponse = new FbsProducerDump();
-
-		response.body(dumpResponse);
-
-		return fbsConversions.producerDumpFromFbs(dumpResponse);
 	}
 
 	async getStats(): Promise<
@@ -235,22 +226,15 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	> {
 		logger.debug('getStats()');
 
-		const response = await this.#channel.request(
+		return this.#channel.request<
+			(InboundRtpStats | RemoteOutboundRtpStats | CodecStats)[]
+		>(
 			FbsChannelRequestBody.ProducerGetStats,
 			FbsProducerGetStatsRequest.createProducerGetStatsRequest(
 				this.#channel.bufferBuilder
 			),
 			this.#internal.producerId
 		);
-
-		/* Decode Response. */
-		const data = new FbsStatsCollectorGetStatsResponse();
-
-		response.body(data);
-
-		return fbsConversions.statsFromFbs<
-			InboundRtpStats | RemoteOutboundRtpStats | CodecStats
-		>(data);
 	}
 
 	async pause(): Promise<void> {

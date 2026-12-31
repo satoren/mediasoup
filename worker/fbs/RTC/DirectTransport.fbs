@@ -6,10 +6,6 @@ table DirectTransportOptions {
     base: TransportOptions (required);
 }
 
-table DirectTransportDump {
-    base: TransportBaseDump (required);
-}
-
 // Notifications from Worker.
 
 table DirectTransportRtcpNotification {
