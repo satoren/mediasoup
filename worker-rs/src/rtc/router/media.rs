@@ -1204,6 +1204,25 @@ impl Router {
             });
         }
 
+        self.update_desired_bitrate(key, now_us);
+    }
+
+    /// The desired bitrate is otherwise updated only along with the available one or if some Consumer
+    /// asks for it, so it may be the one before any media was sent. That is 0, which does not limit the
+    /// probing at all.
+    pub(super) fn may_update_desired_bitrate(&mut self, key: TransportKey, now_us: i64) {
+        if self.transports[key]
+            .bwe
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.controller.is_time_for_alr_probe(now_us))
+        {
+            self.update_desired_bitrate(key, now_us);
+        }
+    }
+
+    fn update_desired_bitrate(&mut self, key: TransportKey, now_us: i64) {
+        let packet_overhead = self.transports[key].packet_overhead();
         let desired_bitrate = self.transports[key]
             .consumers
             .iter()

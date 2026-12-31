@@ -401,3 +401,102 @@ fn round_trip_time() {
         .into()
     });
 }
+
+/// If the media starts a while after the Consumer is created, the available bitrate may not change
+/// between that and the first periodic probe.
+#[test]
+fn desired_bitrate_is_up_to_date_when_probing() {
+    const BITRATE: u64 = 100_000_000;
+
+    let mut tester = Tester::new();
+    let mut request = consume_request("video/VP8", 1);
+
+    tester.produce(produce_request("video/VP8", encodings(1)));
+    tester.create_plain_transport(
+        ("127.0.0.1", 9),
+        fbs::TransportOptions {
+            initial_available_outgoing_bitrate: Some(BITRATE),
+            // So that the estimate does not change.
+            max_outgoing_bitrate: Some(BITRATE),
+            ..Default::default()
+        },
+    );
+    request.rtp_parameters.codecs[0]
+        .rtcp_feedback
+        .get_or_insert_default()
+        .push(RtcpFeedback {
+            type_: "transport-cc".to_owned(),
+            parameter: None,
+        });
+    tester
+        .request("plain", Body::TransportConsume(Box::new(request)))
+        .unwrap();
+    tester
+        .request(
+            "consumer",
+            Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
+                events: vec![consumer_types::TraceEventType::Rtp],
+            })),
+        )
+        .unwrap();
+
+    let start_us = tester.now_us;
+    let report = |tester: &mut Tester, wide_seq| {
+        let mut builder = rtcp::TransportWideCcBuilder::new(1200, true);
+        let received_at_us = tester.now_us - start_us + 1_000_000;
+
+        builder.set_base(wide_seq, received_at_us);
+        assert!(builder.add_received_packet(wide_seq, received_at_us));
+        tester.receive_rtcp("plain", builder.build());
+    };
+    let bwe = |tester: &Tester| {
+        let bwe = &tester.router.transports[tester.transport("plain")].bwe;
+
+        (
+            bwe.sender.as_ref().unwrap().controller.available_bitrate(),
+            bwe.outgoing_desired_bitrate,
+        )
+    };
+    let probation_bytes = |tester: &mut Tester| match &tester.stats("plain")[0] {
+        Stats::Transport(stats) => stats.probation_rtp_bytes_sent,
+        stats => panic!("{stats:?}"),
+    };
+
+    // The initial probes, and then nothing.
+    tester.advance(100);
+    report(&mut tester, 0);
+    tester.advance(1500);
+    assert_eq!(bwe(&tester), (BITRATE as i64, 0));
+
+    let initial_bytes = probation_bytes(&mut tester);
+    let mut burst_bytes = 0;
+
+    // About 500 kbps.
+    for seq in 1..300 {
+        let mut payload = [0; 1238];
+
+        payload[..4].copy_from_slice(&vp8(seq == 1));
+
+        let mut packet = packet(SSRC, seq, &payload);
+
+        packet.set_timestamp(u32::from(seq) * 1800);
+        tester.receive(&packet);
+
+        for wide_seq in tester.take().traced_wide_seqs {
+            report(&mut tester, wide_seq);
+        }
+
+        tester.advance(20);
+        burst_bytes = probation_bytes(&mut tester) - initial_bytes;
+
+        if burst_bytes > 0 {
+            break;
+        }
+    }
+
+    // Otherwise this does not test anything.
+    assert_eq!(bwe(&tester).0, BITRATE as i64);
+    assert!((400_000..700_000).contains(&bwe(&tester).1));
+    // It lasts 15 ms at twice the desired bitrate, rather than at the available one.
+    assert!((1..10_000).contains(&burst_bytes), "{burst_bytes}");
+}
