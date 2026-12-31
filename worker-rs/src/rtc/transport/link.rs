@@ -11,7 +11,7 @@ use std::rc::Rc;
 const MS_CLASS: &str = "RTC::LinkTransport";
 
 /// End of a link with the same Router in other thread. It works as a PipeTransport, but packets are
-/// copied rather than sent through the network. It is always connected.
+/// moved rather than sent through the network. It is always connected.
 ///
 /// The end in the thread of the Producer has a Consumer of type pipe, and the other end has a copy of
 /// the Producer. None of them, nor the link itself, are known by the owner of the Worker.
@@ -53,24 +53,26 @@ impl LinkTransport {
             .send(self.thread, Message::Link(self.id, message));
     }
 
-    pub(super) fn send_packet(&self, data: &[u8]) -> SendOutcome {
-        self.shared.threads.send_packet(self.thread, self.id, data);
+    pub(super) fn send_packet(&self, data: Vec<u8>) -> SendOutcome {
+        let len = data.len();
 
-        SendOutcome::Sent(data.len())
+        self.send(LinkMessage::Packet(data));
+
+        SendOutcome::Sent(len)
     }
 
-    pub(super) fn handle_packet(data: &[u8], events: &mut Vec<TransportEvent>) {
+    pub(super) fn handle_packet(data: Vec<u8>, events: &mut Vec<TransportEvent>) {
         const FUNC: &str = "HandlePacket";
 
         events.push(TransportEvent::PacketReceived(data.len()));
 
-        if rtcp::is_rtcp(data) {
-            match rtcp::CompoundPacket::parse(data) {
+        if rtcp::is_rtcp(&data) {
+            match rtcp::CompoundPacket::parse(&data) {
                 Some(packet) => events.push(TransportEvent::Rtcp(packet)),
                 None => ms_warn_tag!(Rtcp, FUNC, "received data is not a valid RTCP packet"),
             }
         } else {
-            match Packet::parse(data.to_vec()) {
+            match Packet::parse(data) {
                 Some(packet) => events.push(TransportEvent::Rtp(packet)),
                 None => ms_warn_tag!(Rtp, FUNC, "received data is not a valid RTP packet"),
             }

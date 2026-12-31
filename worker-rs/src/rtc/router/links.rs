@@ -216,17 +216,6 @@ impl Router {
         Some(ProducerCopy::Data(Box::new(producer.copy_request())))
     }
 
-    pub(crate) fn handle_link_packet(&mut self, key: TransportKey, data: &[u8], now_us: i64) {
-        // It may have been closed by a previous message.
-        let Some(transport) = self.transports.get_mut(key) else {
-            return;
-        };
-
-        transport.handle_link_packet(data);
-        self.handle_transport_events(key, now_us);
-        self.settle(now_us);
-    }
-
     pub(crate) fn handle_link_message(
         &mut self,
         key: TransportKey,
@@ -234,13 +223,17 @@ impl Router {
         now_us: i64,
     ) {
         // It may have been closed by a previous message.
-        let Some(transport) = self.transports.get(key) else {
+        let Some(transport) = self.transports.get_mut(key) else {
             return;
         };
         let producer = transport.producers.first().copied();
         let data_producer = transport.data_producers.first().copied();
 
         match message {
+            LinkMessage::Packet(data) => {
+                transport.handle_link_packet(data);
+                self.handle_transport_events(key, now_us);
+            }
             LinkMessage::Data(message, filter) => {
                 if let Some(producer) = data_producer {
                     self.receive_message(producer, message, &filter, now_us);

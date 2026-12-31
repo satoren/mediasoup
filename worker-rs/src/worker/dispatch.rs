@@ -54,23 +54,27 @@ impl Worker {
     pub(super) fn handle_thread_messages(&mut self) {
         let shared = Rc::clone(&self.shared);
         let now_us = shared.clock.now_us();
-        let mut batch = shared.threads.take();
-        let mut packets = batch.packets.as_slice();
-        let mut messages = batch.messages.drain(..).peekable();
+        let mut messages = shared.threads.take().into_iter().peekable();
 
         while let Some(message) = messages.next() {
             match message {
                 Message::Output(message) => shared.channel.write(&message),
                 // Nothing else matters.
                 _ if self.closed => {}
-                Message::Link(..) | Message::Packet(..) => shared.net.batched(|| {
-                    let mut next = Some(message);
+                Message::Link(id, message) => shared.net.batched(|| {
+                    let mut next = Some((id, message));
 
-                    while let Some(message) = next {
-                        self.handle_link(message, &mut packets, now_us);
-                        next = messages.next_if(|next| {
-                            matches!(next, Message::Link(..) | Message::Packet(..))
-                        });
+                    while let Some((id, message)) = next {
+                        if let Some((router, transport)) = shared.threads.end(id) {
+                            if let Some(router) = self.routers.get_mut(router) {
+                                router.handle_link_message(transport, message, now_us);
+                            }
+                        }
+
+                        next = match messages.next_if(|next| matches!(next, Message::Link(..))) {
+                            Some(Message::Link(id, message)) => Some((id, message)),
+                            _ => None,
+                        };
                     }
                 }),
                 Message::Channel(message) => self.handle_or_park_message(&message),
@@ -88,8 +92,6 @@ impl Worker {
             }
         }
 
-        drop(messages);
-        shared.threads.recycle(batch);
         self.flush_threads();
 
         let dropped = self.shared.threads.take_dropped();
@@ -100,34 +102,6 @@ impl Worker {
                 "HandleThreadMessages",
                 "other threads are too busy, {dropped} packets dropped"
             );
-        }
-    }
-
-    /// Handles something that comes through a link. `packets` are those not handled yet.
-    fn handle_link(&mut self, message: Message, packets: &mut &[u8], now_us: i64) {
-        let (Message::Link(id, _) | Message::Packet(id, _)) = message else {
-            return;
-        };
-        // NOTE: It must be taken even if the link is already closed.
-        let packet = match message {
-            Message::Packet(_, len) => {
-                let (packet, rest) = packets.split_at(len);
-
-                *packets = rest;
-                packet
-            }
-            _ => &[],
-        };
-        let Some((router, transport)) = self.shared.threads.end(id) else {
-            return;
-        };
-        let Some(router) = self.routers.get_mut(router) else {
-            return;
-        };
-
-        match message {
-            Message::Link(_, message) => router.handle_link_message(transport, message, now_us),
-            _ => router.handle_link_packet(transport, packet, now_us),
         }
     }
 
