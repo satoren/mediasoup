@@ -839,3 +839,25 @@ test('WebRtcServer closes TCP connections that do not become an ICE tuple', asyn
 	// The worker closes the three connections gracefully.
 	expect(hadErrors).toEqual([false, false, false]);
 }, 4000);
+
+test('router.createWebRtcTransport() rejects if the WebRtcServer is closed in the meanwhile', async () => {
+	const webRtcServer = await ctx.worker!.createWebRtcServer({
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
+	});
+	const router = await ctx.worker!.createRouter();
+	const onObserverNewTransport = jest.fn();
+
+	router.observer.on('newtransport', onObserverNewTransport);
+
+	const promise = router.createWebRtcTransport({ webRtcServer });
+
+	webRtcServer.close();
+
+	await expect(promise).rejects.toThrow(NotFoundError);
+	await expect(router.dump()).resolves.toMatchObject({ transportIds: [] });
+
+	expect(onObserverNewTransport).not.toHaveBeenCalled();
+	expect(
+		(webRtcServer as WebRtcServerImpl).webRtcTransportsForTesting.size
+	).toBe(0);
+}, 2000);

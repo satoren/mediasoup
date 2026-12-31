@@ -385,6 +385,12 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			}
 		);
 
+		this.assertNotClosed();
+
+		if (webRtcServer?.closed) {
+			throw new NotFoundError('WebRtcServer closed');
+		}
+
 		const transport: WebRtcTransport<WebRtcTransportAppData> =
 			new WebRtcTransportImpl({
 				internal: {
@@ -404,26 +410,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		if (webRtcServer) {
 			webRtcServer.handleWebRtcTransport(transport);
@@ -536,6 +523,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			}
 		);
 
+		this.assertNotClosed();
+
 		const transport: PlainTransport<PlainTransportAppData> =
 			new PlainTransportImpl({
 				internal: {
@@ -555,26 +544,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		return transport;
 	}
@@ -637,6 +607,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			}
 		);
 
+		this.assertNotClosed();
+
 		const transport: PipeTransport<PipeTransportAppData> =
 			new PipeTransportImpl({
 				internal: {
@@ -656,26 +628,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		return transport;
 	}
@@ -712,6 +665,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			}
 		);
 
+		this.assertNotClosed();
+
 		const transport: DirectTransport<DirectTransportAppData> =
 			new DirectTransportImpl({
 				internal: {
@@ -731,26 +686,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		return transport;
 	}
@@ -978,6 +914,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			{ rtpObserverId, interval: protocolConversions.toUint16(interval) }
 		);
 
+		this.assertNotClosed();
+
 		const activeSpeakerObserver: ActiveSpeakerObserver<ActiveSpeakerObserverAppData> =
 			new ActiveSpeakerObserverImpl({
 				internal: {
@@ -1041,6 +979,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				interval: protocolConversions.toUint16(interval),
 			}
 		);
+
+		this.assertNotClosed();
 
 		const audioLevelObserver: AudioLevelObserver<AudioLevelObserverAppData> =
 			new AudioLevelObserverImpl({
@@ -1108,6 +1048,39 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			ortc.generateRouterRtpCapabilities(clonedMediaCodecs);
 
 		this.#data.rtpCapabilities = rtpCapabilities;
+	}
+
+	/**
+	 * To be called once the worker creates something. If this Router was closed in
+	 * the meanwhile, the worker already closed it too.
+	 */
+	private assertNotClosed(): void {
+		if (this.#closed) {
+			throw new NotFoundError('Router closed');
+		}
+	}
+
+	private handleNewTransport(transport: Transport): void {
+		this.#transports.set(transport.id, transport);
+		transport.on('@close', () => this.#transports.delete(transport.id));
+		transport.on('@listenserverclose', () =>
+			this.#transports.delete(transport.id)
+		);
+		transport.on('@newproducer', (producer: Producer) =>
+			this.#producers.set(producer.id, producer)
+		);
+		transport.on('@producerclose', (producer: Producer) =>
+			this.#producers.delete(producer.id)
+		);
+		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
+			this.#dataProducers.set(dataProducer.id, dataProducer)
+		);
+		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
+			this.#dataProducers.delete(dataProducer.id)
+		);
+
+		// Emit observer event.
+		this.#observer.safeEmit('newtransport', transport);
 	}
 
 	/**

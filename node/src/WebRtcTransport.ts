@@ -141,11 +141,7 @@ export class WebRtcTransportImpl<
 		return utils.clone(this.#data.sctpNegotiatedCapabilities);
 	}
 
-	override close(): void {
-		if (this.closed) {
-			return;
-		}
-
+	protected override handleClosed(): void {
 		this.#data.iceState = 'closed';
 		this.#data.iceSelectedTuple = undefined;
 		this.#data.dtlsState = 'closed';
@@ -153,40 +149,6 @@ export class WebRtcTransportImpl<
 		if (this.#data.sctpState) {
 			this.#data.sctpState = 'closed';
 		}
-
-		super.close();
-	}
-
-	override routerClosed(): void {
-		if (this.closed) {
-			return;
-		}
-
-		this.#data.iceState = 'closed';
-		this.#data.iceSelectedTuple = undefined;
-		this.#data.dtlsState = 'closed';
-
-		if (this.#data.sctpState) {
-			this.#data.sctpState = 'closed';
-		}
-
-		super.routerClosed();
-	}
-
-	override listenServerClosed(): void {
-		if (this.closed) {
-			return;
-		}
-
-		this.#data.iceState = 'closed';
-		this.#data.iceSelectedTuple = undefined;
-		this.#data.dtlsState = 'closed';
-
-		if (this.#data.sctpState) {
-			this.#data.sctpState = 'closed';
-		}
-
-		super.listenServerClosed();
 	}
 
 	async dump(): Promise<WebRtcTransportDump> {

@@ -247,3 +247,124 @@ test('Router emits "workerclose" after its Transports are closed', async () => {
 	expect(events).toEqual(['transport routerclose', 'router workerclose']);
 	expect(transportClosedInWorkerClose).toBe(true);
 }, 2000);
+
+test('creating something in a Router rejects if the Router is closed in the meanwhile', async () => {
+	const router = await ctx.worker!.createRouter({
+		mediaCodecs: ctx.mediaCodecs,
+	});
+	const listenInfo: mediasoup.types.TransportListenInfo = {
+		protocol: 'udp',
+		ip: '127.0.0.1',
+	};
+	const onObserverNew = jest.fn();
+
+	router.observer.on('newtransport', onObserverNew);
+	router.observer.on('newrtpobserver', onObserverNew);
+
+	const promises = [
+		router.createWebRtcTransport({ listenInfos: [listenInfo] }),
+		router.createPlainTransport({ listenInfo }),
+		router.createPipeTransport({ listenInfo }),
+		router.createDirectTransport(),
+		router.createActiveSpeakerObserver(),
+		router.createAudioLevelObserver(),
+	];
+
+	router.close();
+
+	for (const result of await Promise.allSettled(promises)) {
+		expect(result).toMatchObject({
+			status: 'rejected',
+			reason: expect.any(NotFoundError),
+		});
+	}
+
+	expect(onObserverNew).not.toHaveBeenCalled();
+}, 2000);
+
+test('creating something in a Transport rejects if the Transport is closed in the meanwhile', async () => {
+	const router = await ctx.worker!.createRouter({
+		mediaCodecs: ctx.mediaCodecs,
+	});
+	const audioProducerOptions: mediasoup.types.ProducerOptions = {
+		kind: 'audio',
+		rtpParameters: {
+			codecs: [
+				{
+					mimeType: 'audio/opus',
+					payloadType: 111,
+					clockRate: 48000,
+					channels: 2,
+				},
+			],
+			encodings: [{ ssrc: 1111 }],
+		},
+	};
+	const producerTransport = await router.createDirectTransport();
+	const producer = await producerTransport.produce(audioProducerOptions);
+	const dataProducer = await producerTransport.produceData();
+	const transport = await router.createDirectTransport();
+	const pipeTransport = await router.createPipeTransport({
+		listenInfo: { protocol: 'udp', ip: '127.0.0.1' },
+	});
+	const onObserverNew = jest.fn();
+
+	transport.observer.on('newproducer', onObserverNew);
+	transport.observer.on('newconsumer', onObserverNew);
+	transport.observer.on('newdataproducer', onObserverNew);
+	transport.observer.on('newdataconsumer', onObserverNew);
+	pipeTransport.observer.on('newconsumer', onObserverNew);
+
+	const pendingProducerId = '00000000-0000-4000-8000-000000000001';
+	const promises = [
+		transport.produce({ ...audioProducerOptions, id: pendingProducerId }),
+		transport.consume({
+			producerId: producer.id,
+			rtpCapabilities: router.rtpCapabilities,
+		}),
+		transport.produceData(),
+		transport.consumeData({ dataProducerId: dataProducer.id }),
+		pipeTransport.consume({ producerId: producer.id }),
+	];
+
+	transport.close();
+	pipeTransport.close();
+
+	for (const result of await Promise.allSettled(promises)) {
+		expect(result).toMatchObject({
+			status: 'rejected',
+			reason: expect.any(NotFoundError),
+		});
+	}
+
+	expect(onObserverNew).not.toHaveBeenCalled();
+	// The Router must not know the Producer.
+	expect(
+		router.canConsume({
+			producerId: pendingProducerId,
+			rtpCapabilities: router.rtpCapabilities,
+		})
+	).toBe(false);
+}, 2000);
+
+test('worker.createRouter() rejects with WorkerClosedError if Worker is closed in the meanwhile', async () => {
+	// The response to the second request may already be received at this time.
+	const onObserverNewRouter = jest.fn(() => ctx.worker!.close());
+
+	ctx.worker!.observer.on('newrouter', onObserverNewRouter);
+
+	const [result1, result2] = await Promise.allSettled([
+		ctx.worker!.createRouter(),
+		ctx.worker!.createRouter(),
+	]);
+
+	expect(result1).toMatchObject({
+		status: 'fulfilled',
+		value: { closed: true },
+	});
+	expect(result2).toMatchObject({
+		status: 'rejected',
+		reason: expect.any(WorkerClosedError),
+	});
+	expect(onObserverNewRouter).toHaveBeenCalledTimes(1);
+}, 2000);
