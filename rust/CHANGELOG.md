@@ -22,6 +22,7 @@
   - Accept RTX packets if the Producer has a single encoding and its `rtx.ssrc` is not given. Before, they were silently discarded.
 - Do not use FlatBuffers to communicate with the worker, and remove the `planus` dependency.
 - Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
+- Worker: Reach the available bitrate of a link sooner once its limit is gone, in some cases in which it took almost a minute.
 
 ### 1.0.0
 

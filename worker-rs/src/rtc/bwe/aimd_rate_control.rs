@@ -19,6 +19,8 @@ const DECREASE_MARGIN: i64 = 5000;
 const MIN_MULTIPLICATIVE_INCREASE: i64 = 1000;
 /// 8% per second.
 const MULTIPLICATIVE_INCREASE_ALPHA: f64 = 1.08;
+/// How long without reducing the bitrate until the estimated capacity of the link is forgotten.
+const LINK_CAPACITY_TIMEOUT_US: i64 = 30_000_000;
 /// Values assumed when computing the additive increase.
 const FRAME_INTERVAL_US: i64 = 1_000_000 / 30;
 const PACKET_SIZE_BYTES: f64 = 1200.0;
@@ -77,6 +79,8 @@ pub(crate) struct AimdRateControl {
     network_estimate: Option<NetworkStateEstimate>,
     state: State,
     last_bitrate_change_us: Option<i64>,
+    /// Last time that there was congestion.
+    last_decrease_us: Option<i64>,
     first_throughput_estimate_us: Option<i64>,
     bitrate_is_initialized: bool,
     in_alr: bool,
@@ -102,6 +106,7 @@ impl AimdRateControl {
             network_estimate: None,
             state: State::Hold,
             last_bitrate_change_us: None,
+            last_decrease_us: None,
             first_throughput_estimate_us: None,
             bitrate_is_initialized: false,
             in_alr: false,
@@ -141,6 +146,12 @@ impl AimdRateControl {
         self.bitrate_is_initialized = true;
         self.current_bitrate = self.clamp_bitrate(bitrate);
         self.last_bitrate_change_us = Some(now_us);
+    }
+
+    /// Same as above because of congestion that comes from elsewhere.
+    pub(crate) fn reduce(&mut self, bitrate: i64, now_us: i64) {
+        self.set_estimate(bitrate, now_us);
+        self.last_decrease_us = Some(now_us);
     }
 
     pub(crate) fn set_start_bitrate(&mut self, bitrate: i64) {
@@ -249,6 +260,16 @@ impl AimdRateControl {
             self.link_capacity.reset();
         }
 
+        // Same if there was no congestion for a while. Otherwise the bitrate may take minutes to reach
+        // the new capacity. It is disabled by default in libwebrtc (WebRTC-Bwe-AimdFastRecovery).
+        if self.options.send_side
+            && self
+                .last_decrease_us
+                .is_some_and(|last_us| now_us - last_us >= LINK_CAPACITY_TIMEOUT_US)
+        {
+            self.link_capacity.reset();
+        }
+
         // In the application limited region nothing tells whether the increase is correct.
         let limit =
             if self.options.send_side && self.in_alr && self.options.no_bitrate_increase_in_alr {
@@ -299,6 +320,7 @@ impl AimdRateControl {
         // Wait until the queues are drained.
         self.state = State::Hold;
         self.last_bitrate_change_us = Some(now_us);
+        self.last_decrease_us = Some(now_us);
 
         // Do not increase while overusing.
         (bitrate < self.current_bitrate).then_some(bitrate)
@@ -422,6 +444,46 @@ mod tests {
         );
         assert_eq!(control.latest_estimate(), 216_000);
         assert_eq!(control.near_max_increase_rate(), 12_000);
+    }
+
+    #[test]
+    fn the_link_capacity_is_forgotten_without_congestion() {
+        const THROUGHPUT: i64 = 1_000_000;
+
+        // Increase during the second that follows the given time without an overuse.
+        let increase = |options, elapsed_us, reduced_us: Option<i64>| {
+            let mut control = AimdRateControl::new(options);
+
+            control.set_estimate(THROUGHPUT, START_US);
+            update(&mut control, Overusing, Some(THROUGHPUT), START_US);
+
+            if let Some(reduced_us) = reduced_us {
+                control.reduce(control.latest_estimate(), START_US + reduced_us);
+            }
+
+            // It is not updated meanwhile so that the bitrate is always the same.
+            let now_us = START_US + elapsed_us;
+
+            update(&mut control, Normal, Some(THROUGHPUT), now_us);
+
+            let bitrate = control.latest_estimate();
+
+            run(&mut control, 11, Some(THROUGHPUT), now_us);
+
+            control.latest_estimate() - bitrate
+        };
+        let additive = 5000..30_000;
+        let multiplicative = 60_000..80_000;
+
+        assert!(additive.contains(&increase(send_side(), 29_000_000 - 100_000, None)));
+        assert!(multiplicative.contains(&increase(send_side(), 30_000_000, None)));
+        // Other kinds of congestion count.
+        assert!(additive.contains(&increase(send_side(), 30_000_000, Some(10_000_000))));
+        assert!(additive.contains(&increase(
+            AimdRateControlOptions::default(),
+            30_000_000,
+            None
+        )));
     }
 
     #[test]
