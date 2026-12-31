@@ -21,6 +21,7 @@ The last column tells whether the Rust worker has the same problem.
 | 8 | DataConsumer statistics count messages that were never sent | `RTC/DataConsumer.cpp` | By reading | Same |
 | 9 | Transport statistics count RTP packets that were never sent | `RTC/Transport.cpp` | By reading | Same |
 | 10 | 'connected' is notified although the sending SRTP session could not be created | `RTC/WebRtcTransport.cpp` | By reading | Fixed |
+| 11 | A SVC Consumer never sends anything if there is no BWE and a single spatial layer | `RTC/SvcProducerStreamManager.cpp` | Reproduced | Fixed |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -79,6 +80,13 @@ The last column tells whether the Rust worker has the same problem.
 - **What**: `OnDtlsTransportConnected()` just logs the failure of the sending session and goes on.
 - **Consequence**: media is never sent and the application is not told. Very unlikely.
 
+### 11. A SVC Consumer never sends anything if there is no BWE and a single spatial layer
+
+- **What**: `RecalculateTargetLayers()` ignores the spatial layers whose measured bitrate is 0, which is the case of all of them when the first packet arrives. With several spatial layers, they are chosen again once their activity changes, but with a single one nothing does it.
+- **Trigger**: a stream with a single spatial layer and several temporal ones (`L1T3`), a Transport without BWE (a DirectTransport or `enableBwe: false`), and a Consumer created before the first packet.
+- **Consequence**: the Consumer sends nothing until something else makes it choose layers, such as being paused and resumed.
+- **Possible fix**: do not require bitrate when there is a single spatial layer.
+
 ## Suspected or minor
 
 By reading unless told otherwise.
@@ -91,3 +99,4 @@ By reading unless told otherwise.
 - `RTC/SCTP/association/Association.cpp`: an INIT-ACK chunk with Initiate Tag 0 is accepted, against RFC 9260 section 3.3.3. Same in Rust.
 - `Utils/IP.cpp`, `NormalizeIp()`: it drops the zone of a link-local IPv6 address, so listening on it probably fails. Same in Rust.
 - `Utils/String.cpp`: Base64 decoding accepts some malformed inputs. Harmless, same in Rust.
+- `RTC/NackGenerator.cpp`: a packet is forgotten right after its 10th NACK, so it is ignored if it then arrives by RTX. Same in Rust.
