@@ -11,9 +11,14 @@ use crate::rtc::sctp::{
 use crate::types::{
     DumpEntry, SctpListenerDump, SctpNegotiatedCapabilities, SctpTransportStats, TransportBaseDump,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MS_CLASS: &str = "RTC::Transport";
+
+/// Identifies the messages of the Data Channel Establishment Protocol.
+pub(crate) const DCEP_PPID: u32 = 50;
+const DCEP_DATA_CHANNEL_ACK: u8 = 0x02;
+const DCEP_DATA_CHANNEL_OPEN: u8 = 0x03;
 
 /// What depends on the kind of Transport.
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +34,8 @@ pub(crate) struct Sctp {
     pub(crate) association: Association,
     pub(crate) stream_producers: HashMap<u16, DataProducerKey>,
     pub(crate) stream_consumers: HashMap<u16, DataConsumerKey>,
+    /// Streams of the data channels that the remote side opened in-band and are not closed yet.
+    in_band_streams: HashSet<u16>,
     per_stream_send_queue_limit: u32,
 }
 
@@ -96,6 +103,7 @@ impl Sctp {
             association: Association::new(options, is_data_channel),
             stream_producers: HashMap::new(),
             stream_consumers: HashMap::new(),
+            in_band_streams: HashSet::new(),
             per_stream_send_queue_limit,
         })
     }
@@ -111,6 +119,34 @@ impl Sctp {
         self.stream_producers.insert(stream_id, key);
 
         Ok(())
+    }
+
+    /// Handles a message of the Data Channel Establishment Protocol (RFC 8832).
+    ///
+    /// NOTE: DataProducers and DataConsumers are only created by the application, so there is nothing
+    /// to do with the parameters of the channel. However, until it is acknowledged the remote side must
+    /// send everything in order.
+    pub(crate) fn receive_dcep_message(&mut self, stream_id: u16, payload: &[u8], now_us: i64) {
+        if payload.first() != Some(&DCEP_DATA_CHANNEL_OPEN) {
+            return;
+        }
+
+        self.in_band_streams.insert(stream_id);
+        self.association.send_message(
+            Message {
+                stream_id,
+                ppid: DCEP_PPID,
+                payload: vec![DCEP_DATA_CHANNEL_ACK],
+            },
+            &SendMessageOptions::default(),
+            now_us,
+        );
+    }
+
+    /// Returns whether the data channel closed by the remote side was opened in-band and nobody else is
+    /// going to reset our side of it, without which the remote one cannot reuse the stream.
+    pub(crate) fn close_in_band_stream(&mut self, stream_id: u16) -> bool {
+        self.in_band_streams.remove(&stream_id) && !self.stream_producers.contains_key(&stream_id)
     }
 
     pub(super) fn stream_info(&self, stream_id: Option<u16>) -> SctpStreamInfo {

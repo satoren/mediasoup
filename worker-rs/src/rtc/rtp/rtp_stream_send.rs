@@ -1,5 +1,6 @@
 //! RTP stream sent by a Consumer.
 
+use super::consumer_mapping::ConsumerMapping;
 use super::retransmission_buffer::{Item, RetransmissionBuffer, RetransmissionBufferParams};
 use super::rtp_rate_calculator::{self, RtpRateCalculator};
 use super::rtp_stream::{
@@ -286,6 +287,7 @@ pub(crate) struct RtpStreamSend {
     stream: RtpStream,
     /// Empty if there is not.
     mid: String,
+    mapping: Option<Rc<ConsumerMapping>>,
     /// `None` if NACK is not used.
     retransmitter: Option<Retransmitter>,
     /// Last one sent.
@@ -323,14 +325,20 @@ impl Deref for RtpStreamSend {
 }
 
 impl RtpStreamSend {
-    /// `mid` is written in retransmitted packets. The Consumer writes it in the remaining ones.
-    pub(crate) fn new(params: RtpStreamParams, mid: Option<&str>) -> Self {
+    /// `mid` and `mapping` are applied to retransmitted packets. The Consumer does it with the remaining
+    /// ones.
+    pub(crate) fn new(
+        params: RtpStreamParams,
+        mid: Option<&str>,
+        mapping: Option<Rc<ConsumerMapping>>,
+    ) -> Self {
         Self {
             retransmitter: params.use_nack.then(|| {
                 Retransmitter::new(params.mime_type.kind(), params.ssrc, params.clock_rate)
             }),
             stream: RtpStream::new(params),
             mid: mid.unwrap_or_default().to_owned(),
+            mapping,
             rtx_seq: 0,
             traffic: Traffic::default(),
             transmission: RtpRateCalculator::new(true, rtp_rate_calculator::DEFAULT_WINDOW_US),
@@ -459,6 +467,10 @@ impl RtpStreamSend {
             else {
                 break;
             };
+
+            if let Some(mapping) = &self.mapping {
+                mapping.apply(&mut packet);
+            }
 
             if !self.mid.is_empty() {
                 packet.update_mid(&self.mid);
@@ -790,7 +802,7 @@ mod tests {
     impl TestStream {
         fn new(params: RtpStreamParams) -> Self {
             Self {
-                stream: RtpStreamSend::new(params, None),
+                stream: RtpStreamSend::new(params, None, None),
                 now_us: NOW_US,
             }
         }
@@ -1094,7 +1106,7 @@ mod tests {
                         ..Default::default()
                     },
                 );
-                let mut stream = RtpStreamSend::new(params(), Some("sent"));
+                let mut stream = RtpStreamSend::new(params(), Some("sent"), None);
 
                 if rtx {
                     stream.set_rtx(96, RTX_SSRC);

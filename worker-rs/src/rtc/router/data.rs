@@ -14,6 +14,7 @@ use crate::rtc::data_producer::DataProducer;
 use crate::rtc::keys::{DataConsumerKey, DataProducerKey, TransportKey};
 use crate::rtc::sctp::{AssociationEvent, Message};
 use crate::rtc::stats::stats_response;
+use crate::rtc::transport::sctp::DCEP_PPID;
 use crate::rtc::transport::{entity_not_found, SendMessageStatus, Transport};
 use std::rc::Rc;
 
@@ -206,6 +207,15 @@ impl Router {
                 self.transports[key]
                     .data_consumers
                     .retain(|other| *other != consumer_key);
+                streams_to_reset.push(*stream_id);
+            }
+
+            let is_unattended = self.transports[key]
+                .sctp
+                .as_mut()
+                .is_some_and(|sctp| sctp.close_in_band_stream(*stream_id));
+
+            if is_unattended && consumer_key.is_none() {
                 streams_to_reset.push(*stream_id);
             }
         }
@@ -625,7 +635,20 @@ impl Router {
     fn receive_sctp_message(&mut self, key: TransportKey, message: Message, now_us: i64) {
         const FUNC: &str = "OnAssociationMessageReceived";
 
-        let transport = &self.transports[key];
+        let transport = &mut self.transports[key];
+
+        // NOTE: It must be answered even if there is no DataProducer yet, since the application may only
+        // learn the id of the stream once the channel is open.
+        if let Some(sctp) = transport
+            .sctp
+            .as_mut()
+            .filter(|sctp| message.ppid == DCEP_PPID && sctp.association.is_data_channel())
+        {
+            sctp.receive_dcep_message(message.stream_id, &message.payload, now_us);
+
+            return;
+        }
+
         let producer = transport
             .sctp
             .as_ref()

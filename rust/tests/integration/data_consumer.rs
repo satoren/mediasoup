@@ -256,6 +256,42 @@ fn consume_data_with_max_retransmits_replaces_data_producer_max_packet_life_time
 }
 
 #[test]
+fn consume_data_does_not_use_the_sctp_stream_id_of_a_data_producer_of_the_same_transport() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let consume_data = || async {
+            ctx.webrtc_transport2
+                .consume_data(DataConsumerOptions::new_sctp(ctx.sctp_data_producer.id()))
+                .await
+                .expect("Failed to consume data")
+        };
+        let stream_id = |data_consumer: &DataConsumer| {
+            data_consumer
+                .sctp_stream_parameters()
+                .expect("Missing SCTP stream parameters")
+                .stream_id()
+        };
+
+        let data_consumer1 = consume_data().await;
+        let stream_id1 = stream_id(&data_consumer1);
+
+        let _data_producer = ctx
+            .webrtc_transport2
+            .produce_data(DataProducerOptions::new_sctp(
+                SctpStreamParameters::new_ordered(stream_id1 + 1),
+            ))
+            .await
+            .expect("Failed to produce data");
+
+        let data_consumer2 = consume_data().await;
+
+        assert_eq!(stream_id(&data_consumer2), stream_id1 + 2);
+    });
+}
+
+#[test]
 fn dump_succeeds() {
     #[derive(Debug, PartialEq)]
     struct CustomAppData {

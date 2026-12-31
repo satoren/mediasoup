@@ -186,6 +186,14 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     fn next_sctp_stream_id(&self) -> &Mutex<u16>;
 
     fn allocate_sctp_stream_id(&self) -> Option<u16> {
+        // The remote side may use the same connection for its data producers, and a WebRTC data channel
+        // takes the stream in both directions.
+        let producer_stream_ids = self
+            .router()
+            .transport_data_producers(self.id())
+            .into_iter()
+            .filter_map(|data_producer| Some(data_producer.sctp_stream_parameters()?.stream_id))
+            .collect::<Vec<_>>();
         let mut used = self.used_sctp_stream_ids().lock();
         let mut next_guard = self.next_sctp_stream_id().lock();
 
@@ -204,10 +212,11 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
         for i in 0..len {
             let candidate = (start + i) % len;
             if let Some(is_used) = used.get_mut(candidate) {
-                if !*is_used {
+                let candidate = candidate as u16;
+
+                if !*is_used && !producer_stream_ids.contains(&candidate) {
                     *is_used = true;
 
-                    let candidate = candidate as u16;
                     *next_guard = candidate.wrapping_add(1);
 
                     return Some(candidate);
@@ -473,17 +482,38 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
                     return None;
                 }
 
-                // We use up to 8 bytes for MID (string).
-                let next_mid_for_consumers = self
-                    .next_mid_for_consumers()
-                    .fetch_add(1, Ordering::Relaxed);
-                let mid = next_mid_for_consumers % 100_000_000;
-                Some(format!("{mid}"))
+                // The remote side may use the same connection for its producers.
+                let used_mids = self
+                    .router()
+                    .transport_producers(self.id())
+                    .into_iter()
+                    .filter_map(|producer| producer.rtp_parameters().mid.clone())
+                    .collect::<Vec<_>>();
+
+                loop {
+                    // We use up to 8 bytes for MID (string).
+                    let next_mid_for_consumers = self
+                        .next_mid_for_consumers()
+                        .fetch_add(1, Ordering::Relaxed);
+                    let mid = format!("{}", next_mid_for_consumers % 100_000_000);
+
+                    if !used_mids.contains(&mid) {
+                        return Some(mid);
+                    }
+                }
             });
 
             rtp_parameters
         };
 
+        let codecs_mapping = if transport_type == TransportType::Pipe {
+            Vec::new()
+        } else {
+            ortc::get_consumer_rtp_codecs_mapping(
+                producer.consumable_rtp_parameters(),
+                &rtp_capabilities,
+            )
+        };
         let consumer_id = ConsumerId::new();
 
         let r#type = if transport_type == TransportType::Pipe || pipe {
@@ -512,7 +542,10 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
                     ))
                     .paused(paused)
                     .preferred_layers(preferred_layers.map(fbs_conversions::consumer_layers_to_fbs))
-                    .ignore_dtx(ignore_dtx),
+                    .ignore_dtx(ignore_dtx)
+                    .codecs_mapping(fbs_conversions::consumer_rtp_codecs_mapping_to_fbs(
+                        &codecs_mapping,
+                    )),
                 self.id(),
             )
             .await

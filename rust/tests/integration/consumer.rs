@@ -402,7 +402,7 @@ fn expected_video_consumer_codecs() -> Vec<RtpCodecParameters> {
     vec![
         RtpCodecParameters::Video {
             mime_type: MimeTypeVideo::H264,
-            payload_type: 103,
+            payload_type: 101,
             clock_rate: NonZeroU32::new(90000).unwrap(),
             parameters: RtpCodecParametersParameters::from([
                 ("packetization-mode", 1_u32.into()),
@@ -417,9 +417,9 @@ fn expected_video_consumer_codecs() -> Vec<RtpCodecParameters> {
         },
         RtpCodecParameters::Video {
             mime_type: MimeTypeVideo::Rtx,
-            payload_type: 104,
+            payload_type: 102,
             clock_rate: NonZeroU32::new(90000).unwrap(),
-            parameters: RtpCodecParametersParameters::from([("apt", 103_u32.into())]),
+            parameters: RtpCodecParametersParameters::from([("apt", 101_u32.into())]),
             rtcp_feedback: vec![],
         },
     ]
@@ -867,6 +867,33 @@ fn consume_can_be_created_with_user_provided_mid() {
 }
 
 #[test]
+fn consume_does_not_use_the_mid_of_a_producer_of_the_same_transport() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+
+        let _producer = ctx
+            .webrtc_transport2
+            .produce({
+                let mut options = audio_producer_options();
+
+                options.rtp_parameters.mid = Some("0".to_string());
+
+                options
+            })
+            .await
+            .expect("Failed to produce audio");
+
+        let audio_consumer = consume(&ctx.webrtc_transport2, &ctx.audio_producer, |_| {})
+            .await
+            .expect("Failed to consume audio");
+
+        assert_eq!(audio_consumer.rtp_parameters().mid, Some("1".to_string()));
+    });
+}
+
+#[test]
 fn consume_with_pipe_uses_the_given_mid_and_without_it_has_no_mid_nor_mid_header_extension() {
     init();
 
@@ -1117,7 +1144,7 @@ fn dump_succeeds() {
             dump2.rtp_parameters.codecs[0],
             RtpCodecParametersDump {
                 mime_type: MimeType::Video(MimeTypeVideo::H264),
-                payload_type: 103,
+                payload_type: 101,
                 clock_rate: 90_000,
                 channels: None,
                 parameters: RtpCodecParametersParameters::from([
@@ -1158,7 +1185,7 @@ fn dump_succeeds() {
         assert_eq!(dump2.rtp_parameters.encodings.len(), 1);
         assert_eq!(
             dump2.rtp_parameters.encodings[0].codec_payload_type,
-            Some(103)
+            Some(101)
         );
         assert_eq!(
             dump2.rtp_parameters.encodings[0].ssrc,
@@ -1190,7 +1217,7 @@ fn dump_succeeds() {
             );
         }
 
-        assert_eq!(dump2.supported_codec_payload_types, vec![103]);
+        assert_eq!(dump2.supported_codec_payload_types, vec![101]);
         assert!(dump2.paused);
         assert!(!dump2.producer_paused);
         assert_eq!(dump2.priority, 1);
@@ -1323,7 +1350,7 @@ fn get_stats_succeeds() {
                 id: video_codec_stats.id.clone(),
                 timestamp: video_codec_stats.timestamp,
                 transport_id: video_codec_stats.transport_id.clone(),
-                payload_type: 103,
+                payload_type: 101,
                 mime_type: MimeType::Video(MimeTypeVideo::H264),
                 clock_rate: 90000,
                 channels: None,

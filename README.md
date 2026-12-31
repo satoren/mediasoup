@@ -11,6 +11,7 @@ This is an independently maintained fork of [mediasoup](https://github.com/versa
 - The worker is a port to pure Rust ([`worker-rs`](https://github.com/satoren/mediasoup/tree/main/worker-rs)). No C or C++ code is compiled for it.
 - The original C++ worker has been removed.
 - Windows is not supported.
+- [Clients that do not use mediasoup-client](#without-mediasoup-client) can choose their own payload types, header extension ids and MIDs.
 - DTLS certificates must be ECDSA ones. See the other [limitations](https://github.com/satoren/mediasoup/blob/main/worker-rs/README.md#limitations).
 - Some [bugs of the C++ worker](https://github.com/satoren/mediasoup/blob/main/worker-rs/CPP_BUGS.md) are fixed in the Rust one.
 
@@ -52,6 +53,17 @@ For developers:
 - [Contributing](https://github.com/satoren/mediasoup/blob/main/CONTRIBUTING.md)
 - [Internal documentation](https://github.com/satoren/mediasoup/tree/main/doc)
 - [Rust worker](https://github.com/satoren/mediasoup/blob/main/worker-rs/README.md)
+
+### Without mediasoup-client
+
+mediasoup-client is not required: A plain `RTCPeerConnection`, or any other WebRTC endpoint, can send and receive everything in a single connection. See [`e2e/raw-client.mjs`](https://github.com/satoren/mediasoup/blob/main/e2e/raw-client.mjs), which offers from the browser and builds the answer. These are the things that must be taken into account:
+
+- `transport.produce()`: Give the values in the offer, but just the codecs and the header extensions in `router.rtpCapabilities`. The answer must not have the other ones.
+- `transport.consume()`: Give the codecs and the header extensions in the offer as `rtpCapabilities`, and the MID of the section as `mid`. The answer must have the ones in `consumer.rtpParameters`, whose payload types and ids are the ones in the offer.
+- In the answer, the `a=ssrc` lines of a Consumer must have the SSRC of the media before the one of RTX.
+- mediasoup is ICE Lite, so the answer must have `a=ice-lite`.
+- `transport.produceData()`: The data channel can be created as usual. Give its `id`, which is known once it is open, as `streamId`.
+- `transport.consumeData()`: mediasoup does not open data channels in-band, so create them in the client with `negotiated: true` and the `streamId` in `dataConsumer.sctpStreamParameters` as `id`.
 
 ## Features
 
