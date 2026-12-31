@@ -60,6 +60,7 @@ fn create_worker_succeeds() {
             .await
             .expect("Failed to create worker");
 
+        assert_ne!(worker2.id(), worker1.id());
         assert!(!worker2.closed());
         assert_eq!(
             worker2.app_data().downcast_ref::<CustomAppData>(),

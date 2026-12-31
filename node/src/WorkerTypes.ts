@@ -203,8 +203,13 @@ export interface Worker<
 	WorkerAppData extends AppData = AppData,
 > extends EnhancedEventEmitter<WorkerEvents> {
 	/**
+	 * Worker id. It is also in the logs of the Worker.
+	 */
+	get id(): string;
+
+	/**
 	 * PID of the process in which the worker thread runs, which is the current
-	 * one.
+	 * one. So it is the same in all Workers.
 	 */
 	get pid(): number;
 

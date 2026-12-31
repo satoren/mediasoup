@@ -49,8 +49,8 @@ export class Channel extends EnhancedEventEmitter {
 	// Worker to which messages are sent.
 	readonly #nativeWorker: NativeWorker;
 
-	// Process PID, just for logging purposes.
-	readonly #pid: number;
+	// Id of the Worker, just for logging purposes.
+	readonly #workerId: string;
 
 	// Next id for messages sent to the worker process.
 	#nextId = 0;
@@ -60,17 +60,17 @@ export class Channel extends EnhancedEventEmitter {
 
 	constructor({
 		nativeWorker,
-		pid,
+		workerId,
 	}: {
 		nativeWorker: NativeWorker;
-		pid: number;
+		workerId: string;
 	}) {
 		super();
 
 		logger.debug('constructor()');
 
 		this.#nativeWorker = nativeWorker;
-		this.#pid = pid;
+		this.#workerId = workerId;
 	}
 
 	close(): void {
@@ -327,21 +327,21 @@ export class Channel extends EnhancedEventEmitter {
 		switch (logData[0]) {
 			// 'D' (a debug log).
 			case 'D': {
-				logger.debug(`[pid:${this.#pid}] ${logData.slice(1)}`);
+				logger.debug(`[id:${this.#workerId}] ${logData.slice(1)}`);
 
 				break;
 			}
 
 			// 'W' (a warn log).
 			case 'W': {
-				logger.warn(`[pid:${this.#pid}] ${logData.slice(1)}`);
+				logger.warn(`[id:${this.#workerId}] ${logData.slice(1)}`);
 
 				break;
 			}
 
 			// 'E' (a error log).
 			case 'E': {
-				logger.error(`[pid:${this.#pid}] ${logData.slice(1)}`);
+				logger.error(`[id:${this.#workerId}] ${logData.slice(1)}`);
 
 				break;
 			}
