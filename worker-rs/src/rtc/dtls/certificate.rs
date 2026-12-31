@@ -8,7 +8,7 @@ use base64ct::{Base64, Encoding};
 use der::DateTime;
 use dimpl::crypto::rust_crypto;
 use dimpl::crypto::{Buf, CryptoProvider, SignatureScheme};
-use dimpl::Config;
+use dimpl::{Config, NamedGroup};
 use sha1::{Digest, Sha1};
 use sha2::{Sha224, Sha256, Sha384, Sha512};
 use std::fmt::Write;
@@ -32,6 +32,14 @@ const MAX_RETRANSMISSIONS: usize = 8;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(37);
 /// Datagrams, so that huge certificates can be exchanged.
 const MAX_QUEUE_LEN: usize = 64;
+/// From the most to the least preferred.
+///
+/// NOTE: X25519MLKEM768 is not enabled, since its cost for the server has not been measured yet.
+const KEY_EXCHANGE_GROUPS: [NamedGroup; 3] = [
+    NamedGroup::X25519,
+    NamedGroup::Secp256r1,
+    NamedGroup::Secp384r1,
+];
 /// 10 years.
 const CERTIFICATE_VALIDITY: Duration = Duration::from_secs(315_360_000);
 
@@ -89,6 +97,9 @@ pub(crate) struct DtlsContext {
     pub(super) key_pair: dimpl::DtlsCertificate,
     certificate: DtlsCertificate,
     fingerprints: Vec<DtlsFingerprint>,
+    /// To test how we deal with peers without DTLS 1.3.
+    #[cfg(test)]
+    pub(super) is_dtls12_only: bool,
 }
 
 impl DtlsContext {
@@ -155,6 +166,7 @@ impl DtlsContext {
             .flight_start_rto(RETRANSMISSION_START_TIMEOUT)
             .flight_retries(MAX_RETRANSMISSIONS)
             .handshake_timeout(HANDSHAKE_TIMEOUT)
+            .kx_groups(&KEY_EXCHANGE_GROUPS)
             .require_client_certificate(true)
             // ICE already proves that the peer owns its address.
             .use_server_cookie(false)
@@ -180,6 +192,8 @@ impl DtlsContext {
             certificate: DtlsCertificate::from_der(&key_pair.certificate),
             key_pair,
             fingerprints,
+            #[cfg(test)]
+            is_dtls12_only: false,
         })
     }
 

@@ -104,6 +104,7 @@ async function startCall(
 		loss,
 		client = 'client.mjs',
 		withCcfb = false,
+		workerDtlsRole = 'auto',
 	}
 ) {
 	const worker = await mediasoup.createWorker({ logLevel: 'warn' });
@@ -136,7 +137,7 @@ async function startCall(
 
 	const handlers = {
 		getCapabilities: () => router.rtpCapabilities,
-		createTransport: async () => {
+		createTransport: async ({ direction }) => {
 			const transport = await router.createWebRtcTransport({
 				...(webRtcServer
 					? { webRtcServer, enableUdp: false, enableTcp: true }
@@ -162,7 +163,12 @@ async function startCall(
 				id: transport.id,
 				iceParameters: transport.iceParameters,
 				iceCandidates,
-				dtlsParameters: transport.dtlsParameters,
+				dtlsParameters: {
+					...transport.dtlsParameters,
+					// NOTE: The browser is always the client when receiving, since it
+					// chooses it when answering the offers of mediasoup-client.
+					role: direction === 'send' ? workerDtlsRole : 'auto',
+				},
 				sctpParameters: transport.sctpParameters,
 			};
 		},
@@ -396,6 +402,31 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 			for (const transport of transports.values()) {
 				assert.equal(transport.dtlsState, 'connected');
 				assert.equal(transport.iceSelectedTuple.protocol, protocol);
+			}
+		});
+	}
+
+	for (const workerDtlsRole of ['server', 'client']) {
+		test(`DTLS 1.3 works with the worker as ${workerDtlsRole}`, async t => {
+			const call = await startCall(t, {
+				mimeType: 'video/VP8',
+				encodings: SIMULCAST,
+				workerDtlsRole,
+			});
+
+			await checkMediaFlows(call.getState);
+			await checkMessages(call);
+
+			// The first one is that through which the browser sends.
+			for (const [index, transport] of [
+				...call.transports.values(),
+			].entries()) {
+				const [stats] = await transport.getStats();
+
+				assert.equal(stats.dtlsRole, index === 0 ? workerDtlsRole : 'server');
+				assert.equal(stats.tlsVersion, 'FEFC');
+				assert.equal(stats.dtlsCipher, 'TLS_AES_128_GCM_SHA256');
+				assert.equal(stats.tlsGroup, 'x25519');
 			}
 		});
 	}

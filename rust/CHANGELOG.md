@@ -12,6 +12,7 @@
   - `RtcpFeedback`: Add `AckCcfb`.
   - `TransportStats`: Add `ccfb_messages_sent` and `ccfb_messages_received`.
 - `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enable_l4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). Video is paced in that case. It requires congestion control feedback (RFC 8888), and it has no effect in macOS nor Windows.
+- Add support for DTLS 1.3 in `WebRtcTransport`. DTLS 1.2 is still used with endpoints that do not support it. The negotiated version is in the `tls_version` stat.
 - Fix problems with endpoints that do not use mediasoup-client, whose payload types, header extension ids, MIDs and SCTP stream ids are not the ones of the Router. Nothing changes for mediasoup-client.
   - `transport.consume()`: Consumers use the payload types and the header extension ids in `rtp_capabilities`. Before, those payload types were ignored, and header extensions with other ids were dropped although the worker still sent them.
   - MIDs assigned to Consumers do not collide with the ones of the Producers of the same Transport, and SCTP stream ids assigned to DataConsumers do not collide with the ones of the DataProducers of the same Transport.
