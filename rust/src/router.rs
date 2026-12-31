@@ -412,6 +412,7 @@ impl Router {
                                     .min_outgoing_bitrate(
                                         webrtc_transport_options.min_outgoing_bitrate,
                                     )
+                                    .enable_l4s(webrtc_transport_options.enable_l4s)
                                     .enable_sctp(webrtc_transport_options.enable_sctp)
                                     .max_send_message_size(
                                         webrtc_transport_options.max_send_message_size,
@@ -535,6 +536,7 @@ impl Router {
                                     .min_outgoing_bitrate(
                                         plain_transport_options.min_outgoing_bitrate,
                                     )
+                                    .enable_l4s(plain_transport_options.enable_l4s)
                                     .enable_sctp(plain_transport_options.enable_sctp)
                                     .max_send_message_size(
                                         plain_transport_options.max_send_message_size,
@@ -653,6 +655,7 @@ impl Router {
                                     .max_incoming_bitrate_as_null()
                                     .max_outgoing_bitrate_as_null()
                                     .min_outgoing_bitrate_as_null()
+                                    .enable_l4s(false)
                                     .enable_sctp(pipe_transport_options.enable_sctp)
                                     .max_send_message_size(
                                         pipe_transport_options.max_send_message_size,
@@ -744,6 +747,7 @@ impl Router {
                                 .max_incoming_bitrate_as_null()
                                 .max_outgoing_bitrate_as_null()
                                 .min_outgoing_bitrate_as_null()
+                                .enable_l4s(false)
                                 .enable_sctp(false)
                                 .max_send_message_size(
                                     direct_transport_options.max_send_message_size,

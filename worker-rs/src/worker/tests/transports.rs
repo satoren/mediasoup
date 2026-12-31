@@ -1,4 +1,5 @@
 use super::*;
+use crate::rtc::ecn::Ecn;
 use crate::types::TransportStatsSrtpCipher as SrtpCipher;
 use base64ct::{Base64, Encoding};
 use rtc::srtp::types::{SrtpCryptoSuite, SrtpParameters};
@@ -639,7 +640,7 @@ fn packets_do_not_wait_for_many_messages() {
     let receive = || peer.recv(&mut [0; 10]).ok();
 
     // Just the first one for each address does not wait.
-    assert!(shared.net.send(id, address, b"a"));
+    assert!(shared.net.send(id, address, Ecn::NotEct, b"a"));
 
     let start = Instant::now();
 
@@ -647,7 +648,7 @@ fn packets_do_not_wait_for_many_messages() {
         assert!(start.elapsed() < TIMEOUT, "timeout");
     }
 
-    assert!(shared.net.send(id, address, b"b"));
+    assert!(shared.net.send(id, address, Ecn::NotEct, b"b"));
     // Packets were just sent.
     tester.worker.flushed_us = i64::MAX;
     tester.worker.handle_message(&[]);

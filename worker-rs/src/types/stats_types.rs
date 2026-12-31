@@ -94,6 +94,10 @@ pub struct TransportStats {
     /// W3C stats define it in 'candidate-pair'.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_incoming_bitrate: Option<u64>,
+    /// RTCP congestion control feedback packets (RFC 8888) sent.
+    pub ccfb_messages_sent: u64,
+    /// RTCP congestion control feedback packets (RFC 8888) received.
+    pub ccfb_messages_received: u64,
     /// Last round trip time measured with RTCP, in seconds. `None` until the first measurement.
     ///
     /// Not in the W3C stats. Their 'candidate-pair' has `currentRoundTripTime`, measured with

@@ -575,7 +575,7 @@ fn feedback_about_received_bitrate() {
 
             tester
                 .router
-                .receive_rtp_packet(transport, packet, tester.now_us);
+                .receive_rtp_packet(transport, packet, Ecn::NotEct, tester.now_us);
             tester.router.settle(tester.now_us);
             tester.advance(20);
         }

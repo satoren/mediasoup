@@ -9,6 +9,7 @@ use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::net::PacketSource;
 use crate::rtc::consts::{INCOMING_RTCP_PACKET_MAX_SIZE, INCOMING_RTP_PACKET_MAX_SIZE};
+use crate::rtc::ecn::Ecn;
 use crate::rtc::listen_socket::{ListenInfo, ListenSocket};
 use crate::rtc::port_manager::Protocol;
 use crate::rtc::rtcp;
@@ -388,6 +389,7 @@ impl PlainTransport {
     pub(crate) fn handle_packet(
         &mut self,
         source: &PacketSource,
+        ecn: Ecn,
         data: &[u8],
         events: &mut Vec<TransportEvent>,
     ) {
@@ -396,14 +398,20 @@ impl PlainTransport {
             self.handle_rtcp(source, data, events);
         } else if Packet::is_rtp(data) {
             events.push(TransportEvent::PacketReceived(data.len()));
-            self.handle_rtp(source, data, events);
+            self.handle_rtp(source, ecn, data, events);
         } else if is_sctp(data) {
             events.push(TransportEvent::PacketReceived(data.len()));
             self.handle_sctp(source, data, events);
         }
     }
 
-    fn handle_rtp(&mut self, source: &PacketSource, data: &[u8], events: &mut Vec<TransportEvent>) {
+    fn handle_rtp(
+        &mut self,
+        source: &PacketSource,
+        ecn: Ecn,
+        data: &[u8],
+        events: &mut Vec<TransportEvent>,
+    ) {
         const FUNC: &str = "OnRtpDataReceived";
 
         if data.len() > INCOMING_RTP_PACKET_MAX_SIZE {
@@ -443,7 +451,7 @@ impl PlainTransport {
         };
 
         self.may_set_tuple(source, events);
-        events.push(TransportEvent::Rtp(packet));
+        events.push(TransportEvent::Rtp { packet, ecn });
     }
 
     fn handle_rtcp(
@@ -564,7 +572,7 @@ impl PlainTransport {
         events.push(TransportEvent::Connected);
     }
 
-    pub(crate) fn send_rtp(&mut self, data: &mut Vec<u8>) -> SendOutcome {
+    pub(crate) fn send_rtp(&mut self, ecn: Ecn, data: &mut Vec<u8>) -> SendOutcome {
         let Some(stored) = &self.rtp.tuple else {
             return SendOutcome::NotConnected;
         };
@@ -578,7 +586,7 @@ impl PlainTransport {
             }
         }
 
-        send(&self.shared, &stored.tuple, data)
+        send(&self.shared, &stored.tuple, ecn, data)
     }
 
     pub(crate) fn send_rtcp(&mut self, mut data: Vec<u8>) -> SendOutcome {
@@ -600,12 +608,12 @@ impl PlainTransport {
             }
         }
 
-        send(&self.shared, &stored.tuple, &data)
+        send(&self.shared, &stored.tuple, Ecn::NotEct, &data)
     }
 
     pub(crate) fn send_sctp(&self, data: &[u8]) -> SendOutcome {
         match &self.rtp.tuple {
-            Some(stored) => send(&self.shared, &stored.tuple, data),
+            Some(stored) => send(&self.shared, &stored.tuple, Ecn::NotEct, data),
             None => SendOutcome::NotConnected,
         }
     }

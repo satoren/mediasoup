@@ -117,6 +117,7 @@ test('router.createWebRtcTransport() succeeds', async () => {
 		],
 		enableTcp: true,
 		preferUdp: true,
+		enableL4s: true,
 		enableSctp: true,
 		maxSendMessageSize: 1000001,
 		maxReceiveMessageSize: 1000002,
@@ -411,6 +412,8 @@ test('webRtcTransport.getStats() succeeds', async () => {
 			sendRetransmittedRtpBitrate: 0,
 			probationRtpBytesSent: 0,
 			sendProbationRtpBitrate: 0,
+			ccfbMessagesSent: 0,
+			ccfbMessagesReceived: 0,
 			iceRole: 'controlled',
 			iceLocalUsernameFragment: webRtcTransport.iceParameters.usernameFragment,
 			iceState: 'new',
@@ -683,6 +686,7 @@ test('webRtcTransport with enableBwe false removes BWE stuff from RTP parameters
 						{ type: 'nack', parameter: 'pli' },
 						{ type: 'goog-remb' },
 						{ type: 'transport-cc' },
+						{ type: 'ack', parameter: 'ccfb' },
 					],
 				},
 			],
@@ -738,6 +742,7 @@ test('webRtcTransport with enableBwe false removes BWE stuff from RTP parameters
 		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain(
 			'transport-cc'
 		);
+		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain('ack');
 	}
 
 	router.close();

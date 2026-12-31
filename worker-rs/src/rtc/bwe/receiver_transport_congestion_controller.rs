@@ -1,8 +1,10 @@
 //! Congestion control of what a transport receives.
 
+use super::ccfb_generator::CcfbGenerator;
 use super::remb_generator::RembGenerator;
 use super::remote_bitrate_estimator_abs_send_time::RemoteBitrateEstimatorAbsSendTime;
 use super::transport_wide_cc_feedback_generator::TransportWideCcFeedbackGenerator;
+use crate::rtc::ecn::Ecn;
 use crate::rtc::rtcp;
 use std::collections::VecDeque;
 
@@ -10,6 +12,10 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReceivedRtpPacket {
     pub(crate) ssrc: u32,
+    pub(crate) sequence_number: u16,
+    /// Usually set in the last packet of each frame.
+    pub(crate) marker: bool,
+    pub(crate) ecn: Ecn,
     /// Whether it belongs to a video stream. `false` if its stream is unknown.
     pub(crate) is_video: bool,
     /// Length of the whole packet.
@@ -21,27 +27,52 @@ pub(crate) struct ReceivedRtpPacket {
     pub(crate) abs_send_time: Option<u32>,
 }
 
-/// It tells the remote sender when its packets arrived (transport-cc) or how much it may send (REMB),
-/// depending on what each packet carries.
+/// It tells the remote sender when its packets arrived (transport-cc or RFC 8888) or how much it may
+/// send (REMB), depending on what is negotiated and on what each packet carries.
 #[derive(Debug)]
 pub(crate) struct ReceiverTransportCongestionController {
+    /// `None` until RFC 8888 is negotiated.
+    ccfb_generator: Option<CcfbGenerator>,
     transport_wide_cc_feedback_generator: TransportWideCcFeedbackGenerator,
     remote_bitrate_estimator: RemoteBitrateEstimatorAbsSendTime,
     remb_generator: RembGenerator,
+    max_rtcp_packet_len: usize,
+    rtcp_sender_ssrc: u32,
     packets: VecDeque<rtcp::Packet>,
 }
 
 impl ReceiverTransportCongestionController {
     pub(crate) fn new(max_rtcp_packet_len: usize, rtcp_sender_ssrc: u32) -> Self {
         Self {
+            ccfb_generator: None,
             transport_wide_cc_feedback_generator: TransportWideCcFeedbackGenerator::new(
                 max_rtcp_packet_len,
                 rtcp_sender_ssrc,
             ),
             remote_bitrate_estimator: RemoteBitrateEstimatorAbsSendTime::default(),
             remb_generator: RembGenerator::new(rtcp_sender_ssrc),
+            max_rtcp_packet_len,
+            rtcp_sender_ssrc,
             packets: VecDeque::new(),
         }
+    }
+
+    /// Whether RFC 8888 is in use, which replaces the other mechanisms. `ntp_offset_us` is the
+    /// difference between NTP time and the local clock.
+    pub(crate) fn set_ccfb(&mut self, enabled: bool, ntp_offset_us: i64) {
+        if !enabled {
+            self.ccfb_generator = None;
+
+            return;
+        }
+
+        self.ccfb_generator.get_or_insert_with(|| {
+            CcfbGenerator::new(
+                self.max_rtcp_packet_len,
+                self.rtcp_sender_ssrc,
+                ntp_offset_us,
+            )
+        });
     }
 
     pub(crate) fn receive_rtp_packet(
@@ -50,7 +81,14 @@ impl ReceiverTransportCongestionController {
         received_at_us: i64,
         now_us: i64,
     ) {
-        if let Some(wide_sequence_number) = packet.wide_sequence_number {
+        if let Some(ccfb_generator) = &mut self.ccfb_generator {
+            self.packets.extend(
+                ccfb_generator
+                    .receive_packet(packet, received_at_us, now_us)
+                    .into_iter()
+                    .map(rtcp::Packet::from),
+            );
+        } else if let Some(wide_sequence_number) = packet.wide_sequence_number {
             self.transport_wide_cc_feedback_generator.receive_packet(
                 wide_sequence_number,
                 packet.ssrc,
@@ -93,6 +131,10 @@ impl ReceiverTransportCongestionController {
 
     pub(crate) fn remove_stream(&mut self, ssrc: u32) {
         self.remote_bitrate_estimator.remove_stream(ssrc);
+
+        if let Some(ccfb_generator) = &mut self.ccfb_generator {
+            ccfb_generator.remove_stream(ssrc);
+        }
     }
 
     /// `None` to remove the limit.
@@ -104,16 +146,30 @@ impl ReceiverTransportCongestionController {
         );
     }
 
-    /// `None` with transport-cc, since it is the remote sender who estimates it.
+    /// `None` with transport-cc or RFC 8888, since it is the remote sender who estimates it.
     pub(crate) fn available_bitrate(&self) -> Option<i64> {
         self.remote_bitrate_estimator.latest_estimate()
     }
 
     pub(crate) fn next_timeout(&self) -> Option<i64> {
-        self.transport_wide_cc_feedback_generator.next_timeout()
+        self.ccfb_generator
+            .as_ref()
+            .and_then(CcfbGenerator::next_timeout)
+            .into_iter()
+            .chain(self.transport_wide_cc_feedback_generator.next_timeout())
+            .min()
     }
 
     pub(crate) fn handle_timeout(&mut self, now_us: i64) {
+        if let Some(ccfb_generator) = &mut self.ccfb_generator {
+            self.packets.extend(
+                ccfb_generator
+                    .handle_timeout(now_us)
+                    .into_iter()
+                    .map(rtcp::Packet::from),
+            );
+        }
+
         self.packets.extend(
             self.transport_wide_cc_feedback_generator
                 .handle_timeout(now_us)
@@ -143,6 +199,9 @@ mod tests {
     fn transport_cc_packet(wide_sequence_number: u16, is_video: bool) -> ReceivedRtpPacket {
         ReceivedRtpPacket {
             ssrc: 1111,
+            sequence_number: wide_sequence_number,
+            marker: false,
+            ecn: Ecn::NotEct,
             is_video,
             len: 1020,
             payload_len: 1000,
@@ -191,6 +250,48 @@ mod tests {
             assert_eq!(sent(&mut controller), [None]);
             assert_eq!(controller.available_bitrate(), None);
         }
+    }
+
+    #[test]
+    fn ccfb() {
+        let mut controller = controller();
+        let packet = ReceivedRtpPacket {
+            // It prevails even if the packet has the extensions of the others.
+            abs_send_time: Some(1),
+            ecn: Ecn::Ce,
+            ..transport_cc_packet(7, true)
+        };
+
+        controller.set_ccfb(true, 0);
+        controller.receive_rtp_packet(&packet, START_US, START_US);
+        controller.handle_timeout(controller.next_timeout().unwrap());
+
+        let Some(rtcp::Packet::Ccfb(feedback)) = controller.poll_event() else {
+            panic!();
+        };
+
+        assert_eq!(feedback.streams[0].packets().count(), 1);
+        assert_eq!(controller.available_bitrate(), None);
+        // It is not forgotten.
+        controller.set_ccfb(true, 0);
+        controller.receive_rtp_packet(
+            &ReceivedRtpPacket {
+                sequence_number: 9,
+                ..packet
+            },
+            START_US,
+            START_US,
+        );
+        controller.handle_timeout(START_US + 1_000_000);
+        assert!(matches!(
+            controller.poll_event(),
+            Some(rtcp::Packet::Ccfb(feedback)) if feedback.streams[0].packets().count() == 2
+        ));
+
+        controller.set_ccfb(false, 0);
+        controller.receive_rtp_packet(&transport_cc_packet(10, true), START_US, START_US);
+        controller.handle_timeout(START_US + 2_000_000);
+        assert_eq!(sent(&mut controller), [None]);
     }
 
     #[test]

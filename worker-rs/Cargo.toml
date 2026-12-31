@@ -40,9 +40,11 @@ uuid = { version = "1.29.3", features = ["serde", "v4"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# NOTE: Each one has a safe version of a system call that the other one lacks.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
 nix = { version = "0.32.0", default-features = false, features = ["net", "socket", "uio"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# NOTE: Each one of this and nix has a safe version of a system call that the other one lacks.
 rustix = { version = "1.1.6", default-features = false, features = ["net", "std"] }
 
 [target.'cfg(windows)'.dependencies]

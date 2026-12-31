@@ -43,6 +43,16 @@ pub struct PlainTransportOptions {
     pub max_outgoing_bitrate: Option<u64>,
     /// Minimum outgoing bitrate (in bps). Unset by default, meaning no limit.
     pub min_outgoing_bitrate: Option<u64>,
+    /// Send RTP packets marked as ECT(1), so that the routers that support L4S (RFC 9330) tell about
+    /// congestion before delay and losses appear. It is only used in UDP, with Consumers whose
+    /// endpoint supports congestion control feedback (RFC 8888), and as long as the path preserves
+    /// the marks.
+    ///
+    /// Packets of video are paced instead of being sent as they arrive, since otherwise such routers
+    /// would mark each burst. So they may be delayed for some tens of milliseconds. It has no effect in
+    /// macOS nor Windows.
+    /// Default false.
+    pub enable_l4s: bool,
     /// Create a SCTP association.
     /// Default false.
     pub enable_sctp: bool,
@@ -95,6 +105,7 @@ impl PlainTransportOptions {
             max_incoming_bitrate: None,
             max_outgoing_bitrate: None,
             min_outgoing_bitrate: None,
+            enable_l4s: false,
             enable_sctp: false,
             max_send_message_size: 262_144,
             max_receive_message_size: 262_144,

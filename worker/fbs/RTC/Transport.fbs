@@ -18,6 +18,7 @@ table TransportOptions {
     max_incoming_bitrate: uint64 = null;
     max_outgoing_bitrate: uint64 = null;
     min_outgoing_bitrate: uint64 = null;
+    enable_l4s: bool = false;
     enable_sctp: bool = false;
     max_send_message_size: uint32;
     max_receive_message_size: uint32;
