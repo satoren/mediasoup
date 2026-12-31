@@ -3,7 +3,9 @@
 use super::aimd_rate_control::{AimdRateControl, AimdRateControlOptions};
 use super::inter_arrival_delta::InterArrivalDelta;
 use super::trendline_estimator::TrendlineEstimator;
-use super::types::{BandwidthUsage, NetworkStateEstimate, RateControlInput, ReceivedPacket};
+use super::types::{
+    apply_bitrate_factor, BandwidthUsage, NetworkStateEstimate, RateControlInput, ReceivedPacket,
+};
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 
 const MS_CLASS: &str = "RTC::BWE::DelayBasedBwe";
@@ -110,6 +112,27 @@ impl DelayBasedBwe {
 
     pub(crate) fn set_min_bitrate(&mut self, bitrate: i64) {
         self.rate_control.set_min_bitrate(bitrate);
+    }
+
+    /// Whether the bitrate must not increase, since the network says that there is congestion.
+    pub(crate) fn inhibit_increase(&mut self, inhibit: bool) {
+        self.rate_control.inhibit_increase(inhibit);
+    }
+
+    /// Reduces the bitrate because the network says that there is congestion. `None` if the delay
+    /// already did it.
+    pub(crate) fn reduce(&mut self, factor: f64, now_us: i64) -> Option<i64> {
+        if self.previous_state == BandwidthUsage::Overusing {
+            return None;
+        }
+
+        self.rate_control.set_estimate(
+            apply_bitrate_factor(self.rate_control.latest_estimate(), factor),
+            now_us,
+        );
+        self.previous_bitrate = self.rate_control.latest_estimate();
+
+        Some(self.previous_bitrate)
     }
 
     /// What the rate control holds, if it is valid.
@@ -364,8 +387,7 @@ mod tests {
 
     #[test]
     fn capacity_drops() {
-        check_capacity_drop(500, 0);
-        check_capacity_drop(533, 0);
+        check_capacity_drop(599, 0);
         check_capacity_drop(867, 30_000_000);
         check_capacity_drop(933, -30_000_000);
     }

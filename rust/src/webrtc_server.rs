@@ -10,14 +10,14 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::Channel;
+use crate::channel::{expect_response, Channel};
 use crate::transport::Transport;
 use crate::webrtc_transport::WebRtcTransport;
 use crate::worker::Worker;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, RequestError, TransportId, WebRtcServerDump, WebRtcServerId,
 };
@@ -64,9 +64,9 @@ impl Inner {
 
             {
                 let pending_request = self.channel.send_request(
-                    fbs::WorkerCloseWebRtcServerRequest {
+                    RequestBody::WorkerCloseWebRtcServer(WebRtcServerIdRequest {
                         web_rtc_server_id: self.id.to_string(),
-                    },
+                    }),
                     "",
                 );
 
@@ -180,10 +180,10 @@ impl WebRtcServer {
         let response = self
             .inner
             .channel
-            .request(fbs::rtc::WebRtcServerDumpRequest {}, self.id())
+            .request(RequestBody::WebRtcServerDump, self.id())
             .await?;
 
-        Ok(*response)
+        Ok(*expect_response!(response, ResponseData::WebRtcServerDump(dump) => dump))
     }
 
     /// Callback is called when the worker this WebRTC server belongs to is closed for whatever

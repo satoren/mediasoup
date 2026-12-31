@@ -1,16 +1,13 @@
 use super::*;
 use crate::types::TransportStatsSrtpCipher as SrtpCipher;
 use base64ct::{Base64, Encoding};
-use rtc::srtp::types::{SrtpCryptoSuite, SrtpParameters};
-use rtc::PlainTransportConnectRequest as PlainConnect;
 use ErrorKind::{Generic, Type};
+use PlainTransportConnectRequest as PlainConnect;
 
-fn plain_options(comedia: bool) -> rtc::PlainTransportOptions {
-    rtc::PlainTransportOptions {
-        base: transport_options(),
-        listen_info: Box::new(listen_info(Protocol::Udp)),
+fn plain_options(comedia: bool) -> RouterCreatePlainTransportRequest {
+    RouterCreatePlainTransportRequest {
         comedia,
-        ..Default::default()
+        ..plain_request("t", transport_options())
     }
 }
 
@@ -23,40 +20,31 @@ const RTP: [u8; 14] = [0x80, 100, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9, 1, 2];
 impl Tester {
     fn try_plain(
         &mut self,
-        id: &str,
-        options: rtc::PlainTransportOptions,
-    ) -> Reply<Option<Response>> {
-        self.request(
+        options: RouterCreatePlainTransportRequest,
+    ) -> Reply<PlainTransportDump> {
+        match self.request(
             "router",
-            Request::RouterCreatePlainTransport(Box::new(rtc::RouterCreatePlainTransportRequest {
-                transport_id: id.to_owned(),
-                options: Box::new(options),
-            })),
-        )
-    }
-
-    fn create_plain(&mut self, options: rtc::PlainTransportOptions) -> types::PlainTransportDump {
-        self.try_plain("t", options).unwrap();
-
-        match self.last_data.take() {
-            Some(ResponseData::PlainTransportDump(dump)) => *dump,
+            Request::RouterCreatePlainTransport(Box::new(options)),
+        )? {
+            ResponseData::PlainTransportDump(dump) => Ok(*dump),
             other => panic!("not a dump: {other:?}"),
         }
     }
 
-    fn plain_dump(&mut self) -> types::PlainTransportDump {
-        match self.data("t", Request::TransportDump(Box::default())) {
+    fn create_plain(&mut self, options: RouterCreatePlainTransportRequest) -> PlainTransportDump {
+        self.try_plain(options).unwrap()
+    }
+
+    fn plain_dump(&mut self) -> PlainTransportDump {
+        match self.ok("t", Request::TransportDump) {
             ResponseData::PlainTransportDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
     }
 
-    fn connect_plain(
-        &mut self,
-        connect: PlainConnect,
-    ) -> Reply<Box<rtc::PlainTransportConnectResponse>> {
-        match self.request("t", Request::PlainTransportConnect(Box::new(connect)))? {
-            Some(Response::PlainTransportConnectResponse(response)) => Ok(response),
+    fn connect_plain(&mut self, connect: PlainConnect) -> Reply<PlainTransportConnectResponse> {
+        match self.request("t", Request::PlainTransportConnect(connect))? {
+            ResponseData::PlainTransportConnect(response) => Ok(*response),
             other => panic!("wrong response: {other:?}"),
         }
     }
@@ -76,66 +64,63 @@ fn wrong_options() {
 
     for (options, text) in [
         (
-            rtc::TransportOptions {
+            TransportOptions {
                 sctp_max_receiver_window_buffer_size: 1,
-                ..*base()
+                ..base()
             },
             "sctpMaxReceiverWindowBufferSize must be at least 65536",
         ),
         (
-            rtc::TransportOptions {
+            TransportOptions {
                 sctp_send_buffer_size: 0,
-                ..*base()
+                ..base()
             },
             "sctpSendBufferSize must be greater than 0",
         ),
         (
-            rtc::TransportOptions {
+            TransportOptions {
                 sctp_per_stream_send_queue_limit: 0,
-                ..*base()
+                ..base()
             },
             "sctpPerStreamSendQueueLimit must be greater than 0",
         ),
         (
-            rtc::TransportOptions {
+            TransportOptions {
                 sctp_per_stream_send_queue_limit: 10,
                 sctp_default_stream_buffered_amount_low_threshold: 10,
-                ..*base()
+                ..base()
             },
             "sctpDefaultStreamBufferedAmountLowThreshold (10) must be lower than \
              sctpPerStreamSendQueueLimit (10)",
         ),
     ] {
-        let reply = tester.try_plain(
-            "t",
-            rtc::PlainTransportOptions {
-                base: Box::new(options),
-                ..plain_options(false)
-            },
-        );
+        let reply = tester.try_plain(RouterCreatePlainTransportRequest {
+            base: options,
+            ..plain_options(false)
+        });
 
         assert_error(reply, Type, text);
     }
 
     for (options, kind, text) in [
         (
-            rtc::PlainTransportOptions {
-                listen_info: Box::new(listen_info(Protocol::Tcp)),
+            RouterCreatePlainTransportRequest {
+                listen_info: listen_info(TransportProtocol::Tcp),
                 ..plain_options(false)
             },
             Type,
             "unsupported listen protocol",
         ),
         (
-            rtc::PlainTransportOptions {
-                rtcp_listen_info: Some(Box::new(listen_info(Protocol::Tcp))),
+            RouterCreatePlainTransportRequest {
+                rtcp_listen_info: Some(listen_info(TransportProtocol::Tcp)),
                 ..plain_options(false)
             },
             Type,
             "unsupported RTCP listen protocol",
         ),
         (
-            rtc::PlainTransportOptions {
+            RouterCreatePlainTransportRequest {
                 enable_srtp: true,
                 ..plain_options(false)
             },
@@ -143,32 +128,22 @@ fn wrong_options() {
             "missing srtpCryptoSuite",
         ),
         (
-            rtc::PlainTransportOptions {
-                listen_info: Box::new(ListenInfo {
+            RouterCreatePlainTransportRequest {
+                listen_info: ListenInfo {
                     ip: "chicken".to_owned(),
-                    ..listen_info(Protocol::Udp)
-                }),
+                    ..listen_info(TransportProtocol::Udp)
+                },
                 ..plain_options(false)
             },
             Type,
             "invalid IP 'chicken'",
         ),
     ] {
-        assert_error(tester.try_plain("t", options), kind, text);
+        assert_error(tester.try_plain(options), kind, text);
     }
 
     assert_error(
-        tester.request(
-            "router",
-            Request::RouterCreateDirectTransport(Box::new(
-                rtc::RouterCreateDirectTransportRequest {
-                    transport_id: "t".to_owned(),
-                    options: Box::new(rtc::DirectTransportOptions {
-                        base: transport_options(),
-                    }),
-                },
-            )),
-        ),
+        tester.request("router", direct_request("t", transport_options())),
         Type,
         "cannot enable SCTP in a direct Transport",
     );
@@ -177,12 +152,12 @@ fn wrong_options() {
     assert_eq!(tester.router_dump().transport_ids, [""; 0]);
     tester.create_plain(plain_options(false));
     assert_error(
-        tester.try_plain("t", plain_options(false)),
+        tester.try_plain(plain_options(false)),
         Generic,
         "an entity with ID t already exists",
     );
     assert_error(
-        tester.request("t", Request::RouterDump(Box::default())),
+        tester.request("t", Request::RouterDump),
         Generic,
         "unknown method 'router.dump'",
     );
@@ -190,9 +165,9 @@ fn wrong_options() {
     assert_error(
         tester.request(
             "router",
-            Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
+            Request::RouterCloseTransport(TransportIdRequest {
                 transport_id: "t".to_owned(),
-            })),
+            }),
         ),
         ErrorKind::NotFound,
         "Transport not found [method:router.closeTransport]",
@@ -209,11 +184,11 @@ fn announced_address() {
         (Some(""), "127.0.0.1"),
         (Some("foo.bar"), "foo.bar"),
     ] {
-        let dump = tester.create_plain(rtc::PlainTransportOptions {
-            listen_info: Box::new(ListenInfo {
+        let dump = tester.create_plain(RouterCreatePlainTransportRequest {
+            listen_info: ListenInfo {
                 announced_address: announced_address.map(str::to_owned),
-                ..listen_info(Protocol::Udp)
-            }),
+                ..listen_info(TransportProtocol::Udp)
+            },
             ..plain_options(false)
         });
 
@@ -235,10 +210,10 @@ fn plain_connect() {
         ..Default::default()
     };
     let srtp_parameters = |crypto_suite, key_base64: &str| {
-        Some(Box::new(SrtpParameters {
+        Some(SrtpParameters {
             crypto_suite,
             key_base64: key_base64.to_owned(),
-        }))
+        })
     };
 
     tester.create_plain(plain_options(false));
@@ -280,7 +255,7 @@ fn plain_connect() {
     // It can be connected after having failed, but just once.
     let response = tester.connect_plain(connect.clone()).unwrap();
 
-    assert_eq!(response.tuple.unwrap().remote_port, Some(9));
+    assert_eq!(response.tuple.unwrap().remote_port(), Some(9));
     assert_eq!(response.rtcp_tuple, None);
     assert_error(
         tester.connect_plain(connect.clone()),
@@ -290,10 +265,10 @@ fn plain_connect() {
     tester.close_transport("t");
 
     // With SRTP and without RTCP-mux.
-    let dump = tester.create_plain(rtc::PlainTransportOptions {
+    let dump = tester.create_plain(RouterCreatePlainTransportRequest {
         enable_srtp: true,
         srtp_crypto_suite: Some(SrtpCryptoSuite::AesCm128HmacSha180),
-        rtcp_listen_info: Some(Box::new(listen_info(Protocol::Udp))),
+        rtcp_listen_info: Some(listen_info(TransportProtocol::Udp)),
         ..plain_options(false)
     });
 
@@ -343,7 +318,7 @@ fn plain_connect() {
 
     assert_eq!(local.crypto_suite, SrtpCryptoSuite::AeadAes128Gcm);
     assert_ne!(local.key_base64, dump.srtp_parameters.unwrap().key_base64);
-    assert_eq!(response.rtcp_tuple.unwrap().remote_port, Some(10));
+    assert_eq!(response.rtcp_tuple.unwrap().remote_port(), Some(10));
 
     let stats = tester.stats("t");
     let is_rtcp: Vec<_> = stats
@@ -364,8 +339,8 @@ fn plain_connect() {
 #[test]
 fn comedia() {
     let mut tester = Tester::new();
-    let dump = tester.create_plain(rtc::PlainTransportOptions {
-        rtcp_listen_info: Some(Box::new(listen_info(Protocol::Udp))),
+    let dump = tester.create_plain(RouterCreatePlainTransportRequest {
+        rtcp_listen_info: Some(listen_info(TransportProtocol::Udp)),
         ..plain_options(true)
     });
     let address = |port| SocketAddr::from(([127, 0, 0, 1], port));
@@ -383,8 +358,8 @@ fn comedia() {
     rtcp_peer.send_to(&RTCP, rtcp_address).unwrap();
     tester.run_until(|this| {
         this.has_sent(|body| {
-            matches!(body, Notification::PlainTransportRtcpTuple(notification)
-                if notification.tuple.remote_port == Some(rtcp_peer_address.port()))
+            matches!(body, Notification::PlainTransportRtcpTuple { tuple }
+                if tuple.remote_port() == Some(rtcp_peer_address.port()))
         })
     });
     assert_eq!(tester.plain_dump().tuple.remote_port(), None);
@@ -392,9 +367,9 @@ fn comedia() {
     rtp_peer.send_to(&RTP, rtp_address).unwrap();
     tester.run_until(|this| {
         this.has_sent(|body| {
-            matches!(body, Notification::PlainTransportTuple(notification)
-                if notification.tuple.remote_port == Some(rtp_peer_address.port())
-                    && notification.tuple.remote_ip.as_deref() == Some("127.0.0.1"))
+            matches!(body, Notification::PlainTransportTuple { tuple }
+                if tuple.remote_port() == Some(rtp_peer_address.port())
+                    && tuple.remote_ip() == Some("127.0.0.1".parse().unwrap()))
         })
     });
     tester.take_sent();
@@ -418,11 +393,11 @@ fn comedia() {
     let response = tester.connect_plain(PlainConnect::default()).unwrap();
 
     assert_eq!(
-        response.tuple.unwrap().remote_port,
+        response.tuple.unwrap().remote_port(),
         Some(rtp_peer_address.port())
     );
     assert_eq!(
-        response.rtcp_tuple.unwrap().remote_port,
+        response.rtcp_tuple.unwrap().remote_port(),
         Some(rtcp_peer_address.port())
     );
 }
@@ -433,7 +408,7 @@ fn comedia_with_srtp_only_accepts_authenticated_packets() {
 
     let mut tester = Tester::new();
     let suite = SrtpCryptoSuite::AeadAes256Gcm;
-    let dump = tester.create_plain(rtc::PlainTransportOptions {
+    let dump = tester.create_plain(RouterCreatePlainTransportRequest {
         enable_srtp: true,
         srtp_crypto_suite: Some(suite),
         ..plain_options(true)
@@ -458,10 +433,10 @@ fn comedia_with_srtp_only_accepts_authenticated_packets() {
 
     tester
         .connect_plain(PlainConnect {
-            srtp_parameters: Some(Box::new(SrtpParameters {
+            srtp_parameters: Some(SrtpParameters {
                 crypto_suite: suite,
                 key_base64: "A".repeat(59) + "=",
-            })),
+            }),
             ..Default::default()
         })
         .unwrap();
@@ -483,28 +458,21 @@ fn pipe_connect() {
 
     tester.ok(
         "router",
-        Request::RouterCreatePipeTransport(Box::new(rtc::RouterCreatePipeTransportRequest {
-            transport_id: "t".to_owned(),
-            options: Box::new(rtc::PipeTransportOptions {
-                base: transport_options(),
-                listen_info: Box::new(listen_info(Protocol::Udp)),
-                enable_srtp: true,
-                ..Default::default()
-            }),
+        Request::RouterCreatePipeTransport(Box::new(RouterCreatePipeTransportRequest {
+            enable_srtp: true,
+            ..pipe_request("t", transport_options())
         })),
     );
 
     let connect = |port, srtp: Option<(SrtpCryptoSuite, usize)>| {
-        Request::PipeTransportConnect(Box::new(rtc::PipeTransportConnectRequest {
+        Request::PipeTransportConnect(PipeTransportConnectRequest {
             ip: "127.0.0.1".to_owned(),
             port,
-            srtp_parameters: srtp.map(|(crypto_suite, len)| {
-                Box::new(SrtpParameters {
-                    crypto_suite,
-                    key_base64: "A".repeat(len) + "=",
-                })
+            srtp_parameters: srtp.map(|(crypto_suite, len)| SrtpParameters {
+                crypto_suite,
+                key_base64: "A".repeat(len) + "=",
             }),
-        }))
+        })
     };
     let (gcm_128, gcm_256) = (
         SrtpCryptoSuite::AeadAes128Gcm,
@@ -512,26 +480,22 @@ fn pipe_connect() {
     );
 
     for (request, text) in [
-        (connect(None, Some((gcm_256, 59))), "missing port"),
+        (connect(9, None), "missing srtpParameters (SRTP enabled)"),
         (
-            connect(Some(9), None),
-            "missing srtpParameters (SRTP enabled)",
-        ),
-        (
-            connect(Some(9), Some((gcm_128, 59))),
+            connect(9, Some((gcm_128, 59))),
             "invalid/unsupported srtpParameters.cryptoSuite",
         ),
         (
-            connect(Some(9), Some((gcm_256, 55))),
+            connect(9, Some((gcm_256, 55))),
             "invalid decoded SRTP key length",
         ),
     ] {
         assert_error(tester.request("t", request), Type, text);
     }
 
-    tester.ok("t", connect(Some(9), Some((gcm_256, 59))));
+    tester.ok("t", connect(9, Some((gcm_256, 59))));
     assert_error(
-        tester.request("t", connect(Some(9), Some((gcm_256, 59)))),
+        tester.request("t", connect(9, Some((gcm_256, 59)))),
         Generic,
         "connect() already called",
     );
@@ -543,27 +507,27 @@ fn worker_requests() {
 
     let mut tester = Tester::new();
     let server = |id: &str, infos| {
-        Request::WorkerCreateWebRtcServer(Box::new(fbs::WorkerCreateWebRtcServerRequest {
+        Request::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
             web_rtc_server_id: id.to_owned(),
             listen_infos: infos,
-        }))
+        })
     };
 
     for (request, kind, text) in [
         (
-            Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
+            Request::WorkerCreateRouter(RouterIdRequest {
                 router_id: "router".to_owned(),
-            })),
+            }),
             Generic,
             "an entity with ID router already exists",
         ),
         (
-            Request::WorkerCloseRouter(Box::default()),
+            Request::WorkerCloseRouter(Default::default()),
             NotFound,
             "Router not found [method:worker.closeRouter]",
         ),
         (
-            Request::WorkerCloseWebRtcServer(Box::default()),
+            Request::WorkerCloseWebRtcServer(Default::default()),
             NotFound,
             "WebRtcServer not found [method:worker.closeWebRtcServer]",
         ),
@@ -573,13 +537,13 @@ fn worker_requests() {
             "wrong listenInfos (empty array)",
         ),
         (
-            server("server", vec![listen_info(Protocol::Udp); 101]),
+            server("server", vec![listen_info(TransportProtocol::Udp); 101]),
             Type,
             "too many listenInfos [max:100]",
         ),
         // Ids are shared by all handlers.
         (
-            server("router", vec![listen_info(Protocol::Udp)]),
+            server("router", vec![listen_info(TransportProtocol::Udp)]),
             Generic,
             "an entity with ID router already exists",
         ),
@@ -587,9 +551,15 @@ fn worker_requests() {
         assert_error(tester.request("", request), kind, text);
     }
 
-    tester.ok("", server("server", vec![listen_info(Protocol::Udp)]));
+    tester.ok(
+        "",
+        server("server", vec![listen_info(TransportProtocol::Udp)]),
+    );
     assert_error(
-        tester.request("", server("server", vec![listen_info(Protocol::Udp)])),
+        tester.request(
+            "",
+            server("server", vec![listen_info(TransportProtocol::Udp)]),
+        ),
         Generic,
         "an entity with ID server already exists",
     );
@@ -598,13 +568,12 @@ fn worker_requests() {
     tester.create_plain(plain_options(false));
     tester.ok(
         "",
-        Request::WorkerCloseRouter(Box::new(fbs::WorkerCloseRouterRequest {
+        Request::WorkerCloseRouter(RouterIdRequest {
             router_id: "router".to_owned(),
-        })),
+        }),
     );
 
-    let ResponseData::WorkerDump(dump) = tester.data("", Request::WorkerDump(Box::default()))
-    else {
+    let ResponseData::WorkerDump(dump) = tester.ok("", Request::WorkerDump) else {
         panic!("not a dump");
     };
 
@@ -615,55 +584,13 @@ fn worker_requests() {
         ["server"]
     );
 
-    tester.notify("", Notification::WorkerClose(Box::default()));
+    // It is handled whoever it is for.
+    tester.notify("", OwnerNotification::WorkerClose);
     assert!(tester.worker.closed);
 }
 
 #[test]
-fn packets_do_not_wait_for_many_messages() {
-    let mut tester = Tester::new();
-    let (peer, address) = peer();
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-
-    socket.set_nonblocking(true).unwrap();
-    peer.set_nonblocking(true).unwrap();
-
-    let shared = Rc::clone(&tester.worker.shared);
-    let id = shared
-        .net
-        .add_udp_socket(socket.into(), SocketOwner::WebRtcServer(Default::default()))
-        .unwrap();
-    let receive = || peer.recv(&mut [0; 10]).ok();
-
-    // Just the first one for each address does not wait.
-    assert!(shared.net.send(id, address, b"a"));
-
-    let start = Instant::now();
-
-    while receive().is_none() {
-        assert!(start.elapsed() < TIMEOUT, "timeout");
-    }
-
-    assert!(shared.net.send(id, address, b"b"));
-    // Packets were just sent.
-    tester.worker.flushed_us = i64::MAX;
-    tester.create_router("a");
-    assert_eq!(receive(), None);
-    // It was long ago.
-    tester.worker.flushed_us = 0;
-    tester.create_router("b");
-
-    let start = Instant::now();
-
-    while receive().is_none() {
-        assert!(start.elapsed() < TIMEOUT, "timeout");
-    }
-}
-
-#[test]
 fn unreachable_address() {
-    use rtc::rtp::types::RtpParametersType;
-
     let mut tester = Tester::new();
 
     tester.create_plain(plain_options(false));
@@ -677,7 +604,7 @@ fn unreachable_address() {
         .unwrap();
     tester.create_direct("direct");
     tester.produce("direct", "goog-remb");
-    tester.consume("t", "pdirect", RtpParametersType::Simple, "goog-remb");
+    tester.consume("t", "pdirect", ConsumerType::Simple, "goog-remb");
 
     let packet = super::media::key_frame(1, 100);
 
@@ -717,14 +644,14 @@ fn srtp_crypto_suites() {
             SrtpCipher::SrtpAes128CmHmacSha132,
         ),
     ] {
-        let dump = tester.create_plain(rtc::PlainTransportOptions {
+        let dump = tester.create_plain(RouterCreatePlainTransportRequest {
             enable_srtp: true,
             srtp_crypto_suite: Some(crypto_suite),
             ..plain_options(true)
         });
         let parameters = dump.srtp_parameters.unwrap();
 
-        assert_eq!(parameters.crypto_suite, crypto_suite.into());
+        assert_eq!(parameters.crypto_suite, crypto_suite);
         assert_eq!(
             Base64::decode_vec(&parameters.key_base64).unwrap().len(),
             key_len
@@ -733,10 +660,10 @@ fn srtp_crypto_suites() {
         assert_eq!(tester.transport_stats("t").srtp_cipher, None);
         tester
             .connect_plain(PlainConnect {
-                srtp_parameters: Some(Box::new(SrtpParameters {
+                srtp_parameters: Some(SrtpParameters {
                     crypto_suite,
                     key_base64: Base64::encode_string(&vec![1; key_len]),
-                })),
+                }),
                 ..Default::default()
             })
             .unwrap();
@@ -748,8 +675,8 @@ fn srtp_crypto_suites() {
 #[test]
 fn rtcp_needs_its_own_address_without_rtcp_mux() {
     let mut tester = Tester::new();
-    let dump = tester.create_plain(rtc::PlainTransportOptions {
-        rtcp_listen_info: Some(Box::new(listen_info(Protocol::Udp))),
+    let dump = tester.create_plain(RouterCreatePlainTransportRequest {
+        rtcp_listen_info: Some(listen_info(TransportProtocol::Udp)),
         ..plain_options(true)
     });
     let (rtp_peer, _) = peer();

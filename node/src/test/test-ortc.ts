@@ -51,6 +51,7 @@ test('generateRouterRtpCapabilities() succeeds', () => {
 		rtcpFeedback: [
 			{ type: 'nack', parameter: '' },
 			{ type: 'transport-cc', parameter: '' },
+			{ type: 'ack', parameter: 'ccfb' },
 		],
 	});
 
@@ -67,6 +68,7 @@ test('generateRouterRtpCapabilities() succeeds', () => {
 			{ type: 'ccm', parameter: 'fir' },
 			{ type: 'goog-remb', parameter: '' },
 			{ type: 'transport-cc', parameter: '' },
+			{ type: 'ack', parameter: 'ccfb' },
 		],
 	});
 
@@ -102,6 +104,7 @@ test('generateRouterRtpCapabilities() succeeds', () => {
 			{ type: 'ccm', parameter: 'fir' },
 			{ type: 'goog-remb', parameter: '' },
 			{ type: 'transport-cc', parameter: '' },
+			{ type: 'ack', parameter: 'ccfb' },
 		],
 	});
 
@@ -580,6 +583,71 @@ test('getProducerRtpParametersMapping() writes the selected H264 profile-level-i
 	});
 });
 
+test('H265 codecs match if they have the same profile, tier and transmission mode', () => {
+	type Parameters = Record<string, string | number>;
+
+	const getProducerParameters = (
+		routerParameters: Parameters,
+		producerParameters: Parameters
+	): unknown => {
+		const routerRtpCapabilities = ortc.generateRouterRtpCapabilities([
+			{
+				kind: 'video',
+				mimeType: 'video/H265',
+				clockRate: 90000,
+				parameters: routerParameters,
+			},
+		]);
+		const rtpParameters: mediasoup.types.RtpParameters = {
+			codecs: [
+				{
+					mimeType: 'video/h265',
+					payloadType: 111,
+					clockRate: 90000,
+					parameters: producerParameters,
+				},
+			],
+			headerExtensions: [],
+			encodings: [{ ssrc: 11111111 }],
+			rtcp: { cname: 'qwerty1234' },
+		};
+
+		ortc.getProducerRtpParametersMapping(rtpParameters, routerRtpCapabilities);
+
+		return rtpParameters.codecs[0]!.parameters;
+	};
+
+	const main = { 'profile-id': 1, 'tier-flag': 0, 'tx-mode': 'SRST' };
+
+	for (const [routerParameters, producerParameters] of [
+		[{}, {}],
+		// Values by default.
+		[{}, main],
+		[main, {}],
+		// The level of the Producer is kept.
+		[
+			{ ...main, 'level-id': 93 },
+			{ ...main, 'level-id': 153 },
+		],
+		[{ 'profile-id': 2 }, { 'profile-id': 2 }],
+	] as [Parameters, Parameters][]) {
+		expect(getProducerParameters(routerParameters, producerParameters)).toEqual(
+			producerParameters
+		);
+	}
+
+	for (const [routerParameters, producerParameters] of [
+		[{}, { 'profile-id': 2 }],
+		[{ 'profile-id': 2 }, main],
+		[main, { 'tier-flag': 1 }],
+		[main, { 'tx-mode': 'MRST' }],
+	] as [Parameters, Parameters][]) {
+		expect(() =>
+			getProducerParameters(routerParameters, producerParameters)
+		).toThrow(UnsupportedError);
+	}
+});
+
 test('getProducerRtpParametersMapping() with a H264 profile-level-id parsed as a number succeeds', () => {
 	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
 		{
@@ -1001,6 +1069,181 @@ test('RED codecs without the codec they carry throw', () => {
 	}
 });
 
+test('getConsumerRtpParameters() does not use congestion control feedback if a codec unknown to mediasoup lacks it', () => {
+	const ccfb = { type: 'ack', parameter: 'ccfb' };
+	const consumableRtpParameters: mediasoup.types.RtpParameters = {
+		codecs: [
+			{
+				mimeType: 'video/VP8',
+				payloadType: 101,
+				clockRate: 90000,
+				parameters: {},
+				rtcpFeedback: [ccfb],
+			},
+		],
+		headerExtensions: [],
+		encodings: [{ ssrc: 11111111 }],
+		rtcp: { cname: 'foo' },
+	};
+
+	for (const rtcpFeedback of [[ccfb], []]) {
+		const { codecs } = ortc.getConsumerRtpParameters({
+			consumableRtpParameters,
+			remoteRtpCapabilities: {
+				codecs: [
+					{
+						kind: 'video',
+						mimeType: 'video/VP8',
+						preferredPayloadType: 101,
+						clockRate: 90000,
+						parameters: {},
+						rtcpFeedback: [ccfb],
+					},
+					{
+						kind: 'video',
+						mimeType: 'video/foo',
+						preferredPayloadType: 110,
+						clockRate: 90000,
+						parameters: {},
+						rtcpFeedback,
+					},
+				],
+				headerExtensions: [],
+			},
+			pipe: false,
+			enableMid: true,
+			enableRtx: true,
+			enableBwe: true,
+		});
+
+		expect(codecs[0]!.rtcpFeedback).toEqual(rtcpFeedback);
+	}
+});
+
+test('getConsumerRtpParameters() negotiates a single BWE mechanism', () => {
+	const absSendTime =
+		'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time';
+	const transportWideCc =
+		'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01';
+	const ccfb = { type: 'ack', parameter: 'ccfb' };
+	const transportCc = { type: 'transport-cc', parameter: '' };
+	const remb = { type: 'goog-remb', parameter: '' };
+	const caps = ortc.generateRouterRtpCapabilities([
+		{ kind: 'video', mimeType: 'video/VP8', clockRate: 90000 },
+	]);
+	const rtpParameters: mediasoup.types.RtpParameters = {
+		codecs: [
+			{ mimeType: 'video/VP8', payloadType: 111, clockRate: 90000 },
+			{
+				mimeType: 'video/rtx',
+				payloadType: 112,
+				clockRate: 90000,
+				parameters: { apt: 111 },
+			},
+		],
+		encodings: [{ ssrc: 11111111, rtx: { ssrc: 11111112 } }],
+	};
+
+	ortc.validateAndNormalizeRtpParameters(rtpParameters);
+
+	const consumableRtpParameters = ortc.getConsumableRtpParameters(
+		'video',
+		rtpParameters,
+		caps,
+		ortc.getProducerRtpParametersMapping(rtpParameters, caps)
+	);
+
+	for (const {
+		supported,
+		audioSupported,
+		enableBwe,
+		rtcpFeedback,
+		rtxRtcpFeedback,
+		headerExtensions,
+	} of [
+		// It must be in all the codecs, including RTX.
+		{
+			supported: [remb, transportCc, ccfb],
+			audioSupported: [transportCc, ccfb],
+			enableBwe: true,
+			rtcpFeedback: [ccfb],
+			rtxRtcpFeedback: [ccfb],
+			headerExtensions: [absSendTime],
+		},
+		{
+			supported: [remb, transportCc],
+			audioSupported: [transportCc],
+			enableBwe: true,
+			rtcpFeedback: [transportCc],
+			rtxRtcpFeedback: [],
+			headerExtensions: [absSendTime, transportWideCc],
+		},
+		// The endpoint would ignore it if some codec of the transport lacks it.
+		{
+			supported: [remb, transportCc, ccfb],
+			audioSupported: [transportCc],
+			enableBwe: true,
+			rtcpFeedback: [transportCc],
+			rtxRtcpFeedback: [],
+			headerExtensions: [absSendTime, transportWideCc],
+		},
+		{
+			supported: [remb, transportCc, ccfb],
+			audioSupported: [transportCc, ccfb],
+			enableBwe: false,
+			rtcpFeedback: [],
+			rtxRtcpFeedback: [],
+			headerExtensions: [],
+		},
+	]) {
+		const consumerRtpParameters = ortc.getConsumerRtpParameters({
+			consumableRtpParameters,
+			remoteRtpCapabilities: {
+				codecs: [
+					{
+						kind: 'video',
+						mimeType: 'video/VP8',
+						preferredPayloadType: 100,
+						clockRate: 90000,
+						rtcpFeedback: supported,
+					},
+					{
+						kind: 'video',
+						mimeType: 'video/rtx',
+						preferredPayloadType: 101,
+						clockRate: 90000,
+						parameters: { apt: 100 },
+						rtcpFeedback: [],
+					},
+					{
+						kind: 'audio',
+						mimeType: 'audio/opus',
+						preferredPayloadType: 102,
+						clockRate: 48000,
+						channels: 2,
+						rtcpFeedback: audioSupported,
+					},
+				],
+				headerExtensions: caps.headerExtensions!.filter(
+					ext => ext.uri === absSendTime || ext.uri === transportWideCc
+				),
+			},
+			pipe: false,
+			enableMid: true,
+			enableRtx: true,
+			enableBwe,
+		});
+
+		expect(consumerRtpParameters.codecs.map(c => c.rtcpFeedback)).toEqual([
+			rtcpFeedback,
+			rtxRtcpFeedback,
+		]);
+		expect(consumerRtpParameters.headerExtensions!.map(ext => ext.uri)).toEqual(
+			headerExtensions
+		);
+	}
+});
+
 describe('payload types and header extension ids of a Consumer', () => {
 	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
 		{ kind: 'audio', mimeType: 'audio/opus', clockRate: 48000, channels: 2 },
@@ -1099,7 +1342,11 @@ describe('payload types and header extension ids of a Consumer', () => {
 				consumable.codecs.map(codec => [codec.payloadType, codec.parameters])
 			);
 			expect(headerExtensions).toEqual(
-				consumable.headerExtensions!.map(({ uri, id }) => [uri, id])
+				consumable
+					// It is not used along with congestion control feedback, which the
+					// Router supports.
+					.headerExtensions!.filter(({ uri }) => uri !== twccUri)
+					.map(({ uri, id }) => [uri, id])
 			);
 			expect(mapping).toEqual(
 				consumable.codecs.map(({ payloadType }) => [payloadType, payloadType])

@@ -9,14 +9,14 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{Channel, SubscriptionHandler};
+use crate::channel::{expect_response, Channel, SubscriptionHandler};
 use crate::data_producer::{DataProducer, WeakDataProducer};
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, DataConsumerDump, DataConsumerId, DataConsumerStats, DataConsumerType, DataMessage,
     DataProducerId, RequestError, SctpStreamParameters, Stats,
@@ -90,9 +90,9 @@ impl Inner {
 
             if close_request && self.weak_data_producer.upgrade().is_some() {
                 let pending_request = self.channel.send_request(
-                    fbs::rtc::TransportCloseDataConsumerRequest {
+                    RequestBody::TransportCloseDataConsumer(DataConsumerIdRequest {
                         data_consumer_id: self.id.to_string(),
-                    },
+                    }),
                     self.transport.id(),
                 );
 
@@ -246,7 +246,7 @@ impl DataConsumer {
             let inner_weak = Arc::clone(&inner_weak);
 
             channel.subscribe_to_notifications(id.into(), move |notification| match notification {
-                fbs::channel::ChannelNotificationBody::DataConsumerDataProducerClose(_) => {
+                WorkerNotification::DataConsumerDataProducerClose => {
                     let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
 
                     if let Some(inner) = maybe_inner {
@@ -258,7 +258,7 @@ impl DataConsumer {
                         }
                     }
                 }
-                fbs::channel::ChannelNotificationBody::DataConsumerDataProducerPause(_) => {
+                WorkerNotification::DataConsumerDataProducerPause => {
                     let paused = {
                         let paused = paused.lock();
                         let mut data_producer_paused = data_producer_paused.lock();
@@ -273,7 +273,7 @@ impl DataConsumer {
                         handlers.pause.call_simple();
                     }
                 }
-                fbs::channel::ChannelNotificationBody::DataConsumerDataProducerResume(_) => {
+                WorkerNotification::DataConsumerDataProducerResume => {
                     let paused = {
                         let paused = paused.lock();
                         let mut data_producer_paused = data_producer_paused.lock();
@@ -288,22 +288,17 @@ impl DataConsumer {
                         handlers.resume.call_simple();
                     }
                 }
-                fbs::channel::ChannelNotificationBody::DataConsumerSctpSendBufferFull(_) => {
+                WorkerNotification::DataConsumerSctpSendBufferFull => {
                     handlers.sctp_send_buffer_full.call_simple();
                 }
-                fbs::channel::ChannelNotificationBody::DataConsumerMessage(body) => {
-                    let message = &body.data;
-                    let ppid = body.ppid;
-
+                WorkerNotification::DataConsumerMessage { ppid, data } => {
                     handlers.message.call(|callback| {
-                        callback(message, ppid);
+                        callback(data, *ppid);
                     });
                 }
-                fbs::channel::ChannelNotificationBody::DataConsumerBufferedAmountLow(body) => {
-                    let buffered_amount = body.buffered_amount;
-
+                WorkerNotification::DataConsumerBufferedAmountLow { buffered_amount } => {
                     handlers.buffered_amount_low.call(|callback| {
-                        callback(buffered_amount);
+                        callback(*buffered_amount);
                     });
                 }
                 _ => {
@@ -428,10 +423,10 @@ impl DataConsumer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::DataConsumerDumpRequest {}, self.id())
+            .request(RequestBody::DataConsumerDump, self.id())
             .await?;
 
-        Ok(*response)
+        Ok(*expect_response!(response, ResponseData::DataConsumerDump(dump) => dump))
     }
 
     /// Returns current statistics of the data consumer.
@@ -444,16 +439,18 @@ impl DataConsumer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::DataConsumerGetStatsRequest {}, self.id())
+            .request(RequestBody::DataConsumerGetStats, self.id())
             .await?;
 
-        Ok(Ok(response)?
-            .into_iter()
-            .map(|stats| match stats {
-                Stats::DataConsumer(stats) => stats,
-                stats => panic!("Wrong stats from worker: {stats:?}"),
-            })
-            .collect())
+        Ok(
+            expect_response!(response, ResponseData::Stats(stats) => stats)
+                .into_iter()
+                .map(|stats| match stats {
+                    Stats::DataConsumer(stats) => stats,
+                    stats => panic!("Wrong stats from worker: {stats:?}"),
+                })
+                .collect(),
+        )
     }
 
     /// Pauses the data consumer (no mossage is sent to the consuming endpoint).
@@ -462,7 +459,7 @@ impl DataConsumer {
 
         self.inner()
             .channel
-            .request(fbs::rtc::DataConsumerPauseRequest {}, self.id())
+            .request(RequestBody::DataConsumerPause, self.id())
             .await?;
 
         let was_paused = {
@@ -486,7 +483,7 @@ impl DataConsumer {
 
         self.inner()
             .channel
-            .request(fbs::rtc::DataConsumerResumeRequest {}, self.id())
+            .request(RequestBody::DataConsumerResume, self.id())
             .await?;
 
         let (was_paused, data_producer_paused) = {
@@ -510,11 +507,16 @@ impl DataConsumer {
             .inner()
             .channel
             .request(
-                fbs::rtc::DataConsumerSetSubchannelsRequest { subchannels },
+                RequestBody::DataConsumerSetSubchannels(DataConsumerSetSubchannelsRequest {
+                    subchannels,
+                }),
                 self.id(),
             )
             .await?;
-        let subchannels = response.subchannels;
+        let subchannels = expect_response!(
+            response,
+            ResponseData::DataConsumerSubchannels(subchannels) => subchannels
+        );
 
         *self.inner().subchannels.lock() = subchannels;
 
@@ -527,11 +529,14 @@ impl DataConsumer {
             .inner()
             .channel
             .request(
-                fbs::rtc::DataConsumerAddSubchannelRequest { subchannel },
+                RequestBody::DataConsumerAddSubchannel(SubchannelRequest { subchannel }),
                 self.id(),
             )
             .await?;
-        let subchannels = response.subchannels;
+        let subchannels = expect_response!(
+            response,
+            ResponseData::DataConsumerSubchannels(subchannels) => subchannels
+        );
 
         *self.inner().subchannels.lock() = subchannels;
 
@@ -544,11 +549,14 @@ impl DataConsumer {
             .inner()
             .channel
             .request(
-                fbs::rtc::DataConsumerRemoveSubchannelRequest { subchannel },
+                RequestBody::DataConsumerRemoveSubchannel(SubchannelRequest { subchannel }),
                 self.id(),
             )
             .await?;
-        let subchannels = response.subchannels;
+        let subchannels = expect_response!(
+            response,
+            ResponseData::DataConsumerSubchannels(subchannels) => subchannels
+        );
 
         *self.inner().subchannels.lock() = subchannels;
 
@@ -701,15 +709,15 @@ impl RegularDataConsumer {
             .inner
             .channel
             .request(
-                fbs::rtc::DataConsumerSendRequest {
+                RequestBody::DataConsumerSend(DataConsumerSendRequest {
                     ppid,
                     data: payload.into_owned(),
-                },
+                }),
                 self.inner.id,
             )
             .await?;
 
-        Ok(response.buffered_amount)
+        Ok(expect_response!(response, ResponseData::DataConsumerBufferedAmount(amount) => amount))
     }
 
     /// Returns the number of bytes of data currently buffered to be sent over the underlying SCTP
@@ -728,13 +736,10 @@ impl RegularDataConsumer {
         let response = self
             .inner
             .channel
-            .request(
-                fbs::rtc::DataConsumerGetBufferedAmountRequest {},
-                self.inner.id,
-            )
+            .request(RequestBody::DataConsumerGetBufferedAmount, self.inner.id)
             .await?;
 
-        Ok(response.buffered_amount)
+        Ok(expect_response!(response, ResponseData::DataConsumerBufferedAmount(amount) => amount))
     }
 
     /// Whenever the underlying SCTP association buffered bytes drop to this value,
@@ -757,7 +762,9 @@ impl RegularDataConsumer {
         self.inner
             .channel
             .request(
-                fbs::rtc::DataConsumerSetBufferedAmountLowThresholdRequest { threshold },
+                RequestBody::DataConsumerSetBufferedAmountLowThreshold(
+                    DataConsumerSetBufferedAmountLowThresholdRequest { threshold },
+                ),
                 self.inner.id,
             )
             .await?;

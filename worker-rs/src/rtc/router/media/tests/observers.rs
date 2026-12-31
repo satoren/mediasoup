@@ -1,47 +1,39 @@
 //! RtpObservers that observe the audio of several Producers.
 
 use super::*;
-use crate::fbs::rtc::{
-    ActiveSpeakerObserverOptions, AudioLevelObserverOptions, RtpObserverAddProducerRequest,
-    RtpObserverRemoveProducerRequest,
-};
 
 fn audio_level_observer(id: &str, threshold: i8) -> Body {
-    Body::RouterCreateAudioLevelObserver(Box::new(fbs::RouterCreateAudioLevelObserverRequest {
+    Body::RouterCreateAudioLevelObserver(RouterCreateAudioLevelObserverRequest {
         rtp_observer_id: id.to_owned(),
-        options: Box::new(AudioLevelObserverOptions {
-            max_entries: 2,
-            threshold,
-            interval: 500,
-        }),
-    }))
+        max_entries: 2,
+        threshold,
+        interval: 500,
+    })
 }
 
 fn active_speaker_observer(id: &str) -> Body {
-    Body::RouterCreateActiveSpeakerObserver(Box::new(
-        fbs::RouterCreateActiveSpeakerObserverRequest {
-            rtp_observer_id: id.to_owned(),
-            options: Box::new(ActiveSpeakerObserverOptions { interval: 300 }),
-        },
-    ))
+    Body::RouterCreateActiveSpeakerObserver(RouterCreateActiveSpeakerObserverRequest {
+        rtp_observer_id: id.to_owned(),
+        interval: 300,
+    })
 }
 
 fn add(producer_id: &str) -> Body {
-    Body::RtpObserverAddProducer(Box::new(RtpObserverAddProducerRequest {
+    Body::RtpObserverAddProducer(ProducerIdRequest {
         producer_id: producer_id.to_owned(),
-    }))
+    })
 }
 
 fn remove(producer_id: &str) -> Body {
-    Body::RtpObserverRemoveProducer(Box::new(RtpObserverRemoveProducerRequest {
+    Body::RtpObserverRemoveProducer(ProducerIdRequest {
         producer_id: producer_id.to_owned(),
-    }))
+    })
 }
 
 fn close(id: &str) -> Body {
-    Body::RouterCloseRtpObserver(Box::new(fbs::RouterCloseRtpObserverRequest {
+    Body::RouterCloseRtpObserver(RtpObserverIdRequest {
         rtp_observer_id: id.to_owned(),
-    }))
+    })
 }
 
 /// Two audio Producers, 'a' and 'b', observed by 'observer'.
@@ -126,24 +118,24 @@ fn audio_level() {
     );
 
     // Paused Producers are ignored.
-    conference.request("b", Body::ProducerPause(Box::default()));
+    conference.request("b", Body::ProducerPause);
     assert_eq!(
         conference.talk(500, [Some(10), Some(5)]),
         ["observer volumes a:-10"]
     );
-    conference.request("b", Body::ProducerResume(Box::default()));
+    conference.request("b", Body::ProducerResume);
     assert_eq!(
         conference.talk(500, [None, Some(5)]),
         ["observer volumes b:-5"]
     );
 
     // The interval starts again once resumed.
-    conference.request("observer", Body::RtpObserverPause(Box::default()));
+    conference.request("observer", Body::RtpObserverPause);
     assert_eq!(
         conference.talk(1000, [Some(10), Some(5)]),
         ["observer silence"]
     );
-    conference.request("observer", Body::RtpObserverResume(Box::default()));
+    conference.request("observer", Body::RtpObserverResume);
     assert_eq!(conference.talk(480, [Some(10), Some(5)]), NOTHING);
     assert_eq!(
         conference.talk(20, [Some(10), Some(5)]),
@@ -164,9 +156,9 @@ fn audio_level() {
     );
     conference.request(
         "send",
-        Body::TransportCloseProducer(Box::new(fbs::TransportCloseProducerRequest {
+        Body::TransportCloseProducer(ProducerIdRequest {
             producer_id: "b".to_owned(),
-        })),
+        }),
     );
     assert_eq!(
         conference.talk(500, [Some(10), None]),
@@ -194,13 +186,13 @@ fn active_speaker() {
         ["observer dominant b"]
     );
     // It is still the dominant one once paused.
-    conference.request("b", Body::ProducerPause(Box::default()));
+    conference.request("b", Body::ProducerPause);
     assert_eq!(conference.talk(300, [NOISE, None]), NOTHING);
-    conference.request("b", Body::ProducerResume(Box::default()));
+    conference.request("b", Body::ProducerResume);
     // Nothing is computed while the observer is paused.
-    conference.request("observer", Body::RtpObserverPause(Box::default()));
+    conference.request("observer", Body::RtpObserverPause);
     assert_eq!(conference.talk(3000, [VOICE, NOISE]), NOTHING);
-    conference.request("observer", Body::RtpObserverResume(Box::default()));
+    conference.request("observer", Body::RtpObserverResume);
     assert_eq!(
         conference.talk(3000, [VOICE, NOISE]),
         ["observer dominant a"]
@@ -208,9 +200,9 @@ fn active_speaker() {
     // Other one is needed right now.
     conference.request(
         "send",
-        Body::TransportCloseProducer(Box::new(fbs::TransportCloseProducerRequest {
+        Body::TransportCloseProducer(ProducerIdRequest {
             producer_id: "a".to_owned(),
-        })),
+        }),
     );
     assert_eq!(conference.tester.events(), ["observer dominant b"]);
     conference.request("observer", remove("b"));
@@ -254,7 +246,7 @@ fn wrong_requests_are_rejected() {
         ("observer", add("video"), "not an audio Producer"),
         (
             "observer",
-            Body::ProducerPause(Box::default()),
+            Body::ProducerPause,
             "unknown method 'producer.pause'",
         ),
     ] {

@@ -4,14 +4,13 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{Channel, SubscriptionHandler};
-use crate::fbs_conversions;
+use crate::channel::{expect_response, Channel, SubscriptionHandler};
 use crate::producer::{Producer, WeakProducer};
 use crate::transport::TransportChildren;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, ConsumerDump, ConsumerId, ConsumerLayers, ConsumerScore, ConsumerTraceEventData,
     ConsumerTraceEventType, ConsumerType, MediaKind, ProducerId, RequestError, RtpParameters,
@@ -88,9 +87,9 @@ impl Inner {
 
             if close_request && self.weak_producer.upgrade().is_some() {
                 let pending_request = self.channel.send_request(
-                    fbs::rtc::TransportCloseConsumerRequest {
+                    RequestBody::TransportCloseConsumer(ConsumerIdRequest {
                         consumer_id: self.id.to_string(),
-                    },
+                    }),
                     self.transport.id(),
                 );
 
@@ -177,92 +176,69 @@ impl Consumer {
             let current_layers = Arc::clone(&current_layers);
             let inner_weak = Arc::clone(&inner_weak);
 
-            channel.subscribe_to_notifications(id.into(), move |notification| {
-                let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification {
-                        fbs::channel::ChannelNotificationBody::ConsumerProducerClose(_) => {
-                            let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
+            channel.subscribe_to_notifications(id.into(), move |notification| match notification {
+                WorkerNotification::ConsumerProducerClose => {
+                    let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
 
-                            if let Some(inner) = maybe_inner {
-                                if !closed.swap(true, Ordering::SeqCst) {
-                                    debug!("close()");
+                    if let Some(inner) = maybe_inner {
+                        if !closed.swap(true, Ordering::SeqCst) {
+                            debug!("close()");
 
-                                    handlers.producer_close.call_simple();
-                                    inner.handlers.close.call_simple();
-                                }
-                            }
-                        }
-                        fbs::channel::ChannelNotificationBody::ConsumerProducerPause(_) => {
-                            let paused = {
-                                let paused = paused.lock();
-                                let mut producer_paused = producer_paused.lock();
-                                *producer_paused = true;
-
-                                *paused
-                            };
-
-                            handlers.producer_pause.call_simple();
-
-                            if !paused {
-                                handlers.pause.call_simple();
-                            }
-                        }
-                        fbs::channel::ChannelNotificationBody::ConsumerProducerResume(_) => {
-                            let paused = {
-                                let paused = paused.lock();
-                                let mut producer_paused = producer_paused.lock();
-                                *producer_paused = false;
-
-                                *paused
-                            };
-
-                            handlers.producer_resume.call_simple();
-
-                            if !paused {
-                                handlers.resume.call_simple();
-                            }
-                        }
-                        fbs::channel::ChannelNotificationBody::ConsumerRtp(body) => {
-                            let data = &body.data;
-
-                            handlers.rtp.call(|callback| {
-                                callback(data);
-                            });
-                        }
-                        fbs::channel::ChannelNotificationBody::ConsumerScore(body) => {
-                            let consumer_score =
-                                fbs_conversions::consumer_score_from_fbs(&body.score);
-
-                            *score.lock() = consumer_score.clone();
-
-                            handlers.score.call_simple(&consumer_score);
-                        }
-                        fbs::channel::ChannelNotificationBody::ConsumerLayersChange(body) => {
-                            let consumer_layers = body
-                                .layers
-                                .as_deref()
-                                .map(fbs_conversions::consumer_layers_from_fbs);
-
-                            *current_layers.lock() = consumer_layers;
-
-                            handlers.layers_change.call_simple(&consumer_layers);
-                        }
-                        fbs::channel::ChannelNotificationBody::ConsumerTrace(body) => {
-                            let trace_event_data =
-                                fbs_conversions::consumer_trace_event_data_from_fbs(body)?;
-
-                            handlers.trace.call_simple(&trace_event_data);
-                        }
-                        _ => {
-                            error!("ignoring unknown notification");
+                            handlers.producer_close.call_simple();
+                            inner.handlers.close.call_simple();
                         }
                     }
+                }
+                WorkerNotification::ConsumerProducerPause => {
+                    let paused = {
+                        let paused = paused.lock();
+                        let mut producer_paused = producer_paused.lock();
+                        *producer_paused = true;
 
-                    Ok(())
-                })();
+                        *paused
+                    };
 
-                if let Err(error) = result {
-                    error!("failed to parse notification: {error}");
+                    handlers.producer_pause.call_simple();
+
+                    if !paused {
+                        handlers.pause.call_simple();
+                    }
+                }
+                WorkerNotification::ConsumerProducerResume => {
+                    let paused = {
+                        let paused = paused.lock();
+                        let mut producer_paused = producer_paused.lock();
+                        *producer_paused = false;
+
+                        *paused
+                    };
+
+                    handlers.producer_resume.call_simple();
+
+                    if !paused {
+                        handlers.resume.call_simple();
+                    }
+                }
+                WorkerNotification::ConsumerRtp { data } => {
+                    handlers.rtp.call(|callback| {
+                        callback(data);
+                    });
+                }
+                WorkerNotification::ConsumerScore(consumer_score) => {
+                    score.lock().clone_from(consumer_score);
+
+                    handlers.score.call_simple(consumer_score);
+                }
+                WorkerNotification::ConsumerLayersChange { layers } => {
+                    *current_layers.lock() = *layers;
+
+                    handlers.layers_change.call_simple(layers);
+                }
+                WorkerNotification::ConsumerTrace(trace) => {
+                    handlers.trace.call_simple(trace);
+                }
+                _ => {
+                    error!("ignoring unknown notification");
                 }
             })
         };
@@ -399,10 +375,10 @@ impl Consumer {
         let response = self
             .inner
             .channel
-            .request(fbs::rtc::ConsumerDumpRequest {}, self.id())
+            .request(RequestBody::ConsumerDump, self.id())
             .await?;
 
-        Ok(*response)
+        Ok(*expect_response!(response, ResponseData::ConsumerDump(dump) => dump))
     }
 
     /// Returns current RTC statistics of the consumer.
@@ -415,10 +391,10 @@ impl Consumer {
         let response = self
             .inner
             .channel
-            .request(fbs::rtc::ConsumerGetStatsRequest {}, self.id())
+            .request(RequestBody::ConsumerGetStats, self.id())
             .await?;
 
-        Ok(response)
+        Ok(expect_response!(response, ResponseData::Stats(stats) => stats))
     }
 
     /// Pauses the consumer (no RTP is sent to the consuming endpoint).
@@ -427,7 +403,7 @@ impl Consumer {
 
         self.inner
             .channel
-            .request(fbs::rtc::ConsumerPauseRequest {}, self.id())
+            .request(RequestBody::ConsumerPause, self.id())
             .await?;
 
         let was_paused = {
@@ -451,7 +427,7 @@ impl Consumer {
 
         self.inner
             .channel
-            .request(fbs::rtc::ConsumerResumeRequest {}, self.id())
+            .request(RequestBody::ConsumerResume, self.id())
             .await?;
 
         let (was_paused, producer_paused) = {
@@ -481,18 +457,12 @@ impl Consumer {
             .inner
             .channel
             .request(
-                fbs::rtc::ConsumerSetPreferredLayersRequest {
-                    preferred_layers: Box::new(fbs_conversions::consumer_layers_to_fbs(
-                        consumer_layers,
-                    )),
-                },
+                RequestBody::ConsumerSetPreferredLayers(consumer_layers),
                 self.id(),
             )
             .await?;
-        let preferred_layers = response
-            .preferred_layers
-            .as_deref()
-            .map(fbs_conversions::consumer_layers_from_fbs);
+        let preferred_layers = expect_response!(
+response, ResponseData::ConsumerPreferredLayers(layers) => layers);
 
         *self.inner.preferred_layers.lock() = preferred_layers;
 
@@ -508,9 +478,13 @@ impl Consumer {
         let response = self
             .inner
             .channel
-            .request(fbs::rtc::ConsumerSetPriorityRequest { priority }, self.id())
+            .request(
+                RequestBody::ConsumerSetPriority(ConsumerSetPriorityRequest { priority }),
+                self.id(),
+            )
             .await?;
-        let priority = response.priority;
+        let priority =
+            expect_response!(response, ResponseData::ConsumerPriority(priority) => priority);
 
         *self.inner.priority.lock() = priority;
 
@@ -530,7 +504,7 @@ impl Consumer {
 
         self.inner
             .channel
-            .request(fbs::rtc::ConsumerRequestKeyFrameRequest {}, self.id())
+            .request(RequestBody::ConsumerRequestKeyFrame, self.id())
             .await?;
 
         Ok(())
@@ -546,12 +520,7 @@ impl Consumer {
         self.inner
             .channel
             .request(
-                fbs::rtc::ConsumerEnableTraceEventRequest {
-                    events: types
-                        .into_iter()
-                        .map(fbs_conversions::consumer_trace_event_type_to_fbs)
-                        .collect::<Vec<_>>(),
-                },
+                RequestBody::ConsumerEnableTraceEvent(EnableTraceEventRequest { events: types }),
                 self.id(),
             )
             .await?;

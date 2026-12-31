@@ -1,71 +1,41 @@
 //! RTP parameters given by the Node and Rust libraries.
 
 use crate::error::{ms_new_type_error, Error, Result};
-use crate::fbs::rtc::rtp::types as fbs;
+use crate::protocol::{self, KeyValueParameters};
 use crate::types::{
     self as types, CodecStats, MimeType, MimeTypeAudio, MimeTypeVideo, RtcpFeedbackDump,
-    RtpCodecParametersDump, RtpCodecParametersParameters, RtpCodecParametersParametersValue,
-    RtpEncodingParametersRtx, RtpExtensionMapping, RtpHeaderExtensionParametersDump,
-    RtpParametersDump,
+    RtpCodecParametersDump, RtpCodecParametersParameters,
+    RtpCodecParametersParametersValue as Value, RtpEncodingParametersRtx, RtpExtensionMapping,
+    RtpHeaderExtensionParametersDump, RtpParametersDump,
 };
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
 
-pub(crate) use fbs::{
-    KeyValueParametersValue, MediaKind, RtcpFeedback, RtpHeaderExtensionUriType, RtpParametersType,
-};
+pub(crate) use crate::protocol::RtcpFeedback;
+/// It is also the type of Producers, which are never of type pipe.
+pub(crate) use crate::types::ConsumerType as RtpParametersType;
+pub(crate) use crate::types::{MediaKind, RtpHeaderExtensionUri};
 
 const MS_CLASS: &str = "RTC::RTP::Types";
 
 const APT: &str = "apt";
 
-/// Codec specific parameters, in the order in which they were given.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct KeyValueParameters(Vec<fbs::KeyValueParametersEntry>);
-
 impl KeyValueParameters {
-    fn from_fbs(entries: Option<Vec<fbs::KeyValueParametersEntry>>) -> Self {
-        let mut parameters = Self::default();
-
-        for entry in entries.unwrap_or_default() {
-            // The first one wins.
-            if parameters.get(&entry.key).is_none() {
-                parameters.0.push(entry);
-            }
-        }
-
-        parameters
-    }
-
     fn dump(&self) -> RtpCodecParametersParameters {
-        let mut parameters = RtpCodecParametersParameters::default();
-
-        for entry in &self.0 {
-            let value: RtpCodecParametersParametersValue = match &entry.value {
-                KeyValueParametersValue::KeyValueParametersInteger(value) => value.value.into(),
-                KeyValueParametersValue::KeyValueParametersDouble(value) => value.value.into(),
-                KeyValueParametersValue::KeyValueParametersString(value) => {
-                    value.value.clone().into()
-                }
-            };
-
-            parameters.insert(entry.key.clone(), value);
-        }
-
-        parameters
+        self.0.iter().cloned().collect()
     }
 
-    fn get(&self, key: &str) -> Option<&KeyValueParametersValue> {
+    fn get(&self, key: &str) -> Option<&Value> {
         self.0
             .iter()
-            .find(|entry| entry.key == key)
-            .map(|entry| &entry.value)
+            .find(|(other, _)| other == key)
+            .map(|(_, value)| value)
     }
 
-    pub(crate) fn integer(&self, key: &str) -> Option<i32> {
+    pub(crate) fn integer(&self, key: &str) -> Option<i64> {
         match self.get(key)? {
-            KeyValueParametersValue::KeyValueParametersInteger(value) => Some(value.value),
+            Value::Number(value) => Some(*value),
             _ => None,
         }
     }
@@ -73,7 +43,7 @@ impl KeyValueParameters {
     #[cfg(test)]
     pub(crate) fn string(&self, key: &str) -> Option<&str> {
         match self.get(key)? {
-            KeyValueParametersValue::KeyValueParametersString(value) => Some(&value.value),
+            Value::String(value) => Some(value),
             _ => None,
         }
     }
@@ -82,23 +52,17 @@ impl KeyValueParameters {
 /// As in the `a=fmtp` line of a SDP.
 impl fmt::Display for KeyValueParameters {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, entry) in self.0.iter().enumerate() {
+        for (index, (key, value)) in self.0.iter().enumerate() {
             if index > 0 {
                 f.write_str(";")?;
             }
 
-            write!(f, "{}=", entry.key)?;
+            write!(f, "{key}=")?;
 
-            match &entry.value {
-                KeyValueParametersValue::KeyValueParametersInteger(value) => {
-                    write!(f, "{}", value.value)?;
-                }
-                KeyValueParametersValue::KeyValueParametersDouble(value) => {
-                    write!(f, "{}", value.value)?;
-                }
-                KeyValueParametersValue::KeyValueParametersString(value) => {
-                    f.write_str(&value.value)?;
-                }
+            match value {
+                Value::Number(value) => write!(f, "{value}")?,
+                Value::Double(value) => write!(f, "{value}")?,
+                Value::String(value) => f.write_str(value)?,
             }
         }
 
@@ -185,7 +149,7 @@ pub(crate) struct RtpCodecParameters {
 }
 
 impl RtpCodecParameters {
-    fn from_fbs(data: fbs::RtpCodecParameters) -> Result<Self> {
+    fn new(data: protocol::RtpCodecParameters) -> Result<Self> {
         const FUNC: &str = "RtpCodecParameters";
 
         let codec = Self {
@@ -193,10 +157,9 @@ impl RtpCodecParameters {
             payload_type: data.payload_type,
             clock_rate: data.clock_rate,
             channels: data.channels.unwrap_or(1),
-            parameters: KeyValueParameters::from_fbs(data.parameters),
+            parameters: data.parameters,
             rtcp_feedback: data
                 .rtcp_feedback
-                .unwrap_or_default()
                 .into_iter()
                 .map(|feedback| RtcpFeedback {
                     parameter: feedback.parameter.filter(|parameter| !parameter.is_empty()),
@@ -240,7 +203,7 @@ impl RtpCodecParameters {
                 .rtcp_feedback
                 .iter()
                 .map(|feedback| RtcpFeedbackDump {
-                    r#type: feedback.type_.clone(),
+                    r#type: feedback.r#type.clone(),
                     parameter: feedback.parameter.clone(),
                 })
                 .collect(),
@@ -272,7 +235,7 @@ impl RtpCodecParameters {
 
     pub(crate) fn has_rtcp_feedback(&self, type_: &str, parameter: Option<&str>) -> bool {
         self.rtcp_feedback.iter().any(|feedback| {
-            feedback.type_ == type_
+            feedback.r#type == type_
                 && parameter.is_none_or(|parameter| {
                     feedback.parameter.as_deref().unwrap_or("") == parameter
                 })
@@ -302,8 +265,8 @@ pub(crate) struct RtpEncodingParameters {
 
 impl RtpEncodingParameters {
     /// `default_payload_type` is the one used if there is none.
-    pub(crate) fn from_fbs(
-        data: fbs::RtpEncodingParameters,
+    pub(crate) fn new(
+        data: types::RtpEncodingParameters,
         default_payload_type: u8,
     ) -> Result<Self> {
         Ok(Self {
@@ -314,7 +277,7 @@ impl RtpEncodingParameters {
             max_bitrate: data
                 .max_bitrate
                 .map(|bitrate| i64::try_from(bitrate).unwrap_or(i64::MAX)),
-            dtx: data.dtx,
+            dtx: data.dtx.unwrap_or(false),
             scalability_mode: match data.scalability_mode {
                 Some(mode) => mode.parse()?,
                 None => ScalabilityMode::default(),
@@ -384,14 +347,14 @@ impl FromStr for ScalabilityMode {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RtpHeaderExtensionParameters {
-    pub(crate) uri: RtpHeaderExtensionUriType,
+    pub(crate) uri: RtpHeaderExtensionUri,
     pub(crate) id: u8,
     pub(crate) encrypt: bool,
-    parameters: KeyValueParameters,
+    parameters: RtpCodecParametersParameters,
 }
 
 impl RtpHeaderExtensionParameters {
-    pub(crate) fn from_fbs(data: fbs::RtpHeaderExtensionParameters) -> Result<Self> {
+    pub(crate) fn new(data: types::RtpHeaderExtensionParameters) -> Result<Self> {
         if data.id == 0 {
             return Err(ms_new_type_error!(
                 "RtpHeaderExtensionParameters",
@@ -402,17 +365,17 @@ impl RtpHeaderExtensionParameters {
         Ok(Self {
             uri: data.uri,
             id: data.id,
-            encrypt: data.encrypt,
-            parameters: KeyValueParameters::from_fbs(data.parameters),
+            encrypt: data.encrypt.unwrap_or(false),
+            parameters: data.parameters,
         })
     }
 
     fn dump(&self) -> RtpHeaderExtensionParametersDump {
         RtpHeaderExtensionParametersDump {
-            uri: self.uri.into(),
+            uri: self.uri,
             id: self.id,
             encrypt: self.encrypt,
-            parameters: self.parameters.dump(),
+            parameters: self.parameters.clone(),
         }
     }
 }
@@ -424,7 +387,7 @@ pub(crate) struct RtcpParameters {
 }
 
 impl RtcpParameters {
-    fn from_fbs(data: fbs::RtcpParameters) -> Result<Self> {
+    fn new(data: types::RtcpParameters) -> Result<Self> {
         const FUNC: &str = "RtcpParameters";
         /// Its length takes 8 bits in SDES.
         const CNAME_MAX_LEN: usize = u8::MAX as usize;
@@ -448,7 +411,7 @@ impl RtcpParameters {
 
         Ok(Self {
             cname,
-            reduced_size: data.reduced_size,
+            reduced_size: data.reduced_size.unwrap_or(true),
         })
     }
 }
@@ -467,14 +430,14 @@ pub(crate) struct RtpParameters {
 }
 
 impl RtpParameters {
-    pub(crate) fn from_fbs(data: fbs::RtpParameters) -> Result<Self> {
+    pub(crate) fn new(data: protocol::RtpParameters) -> Result<Self> {
         const FUNC: &str = "RtpParameters";
 
-        let rtcp = RtcpParameters::from_fbs(*data.rtcp)?;
+        let rtcp = RtcpParameters::new(data.rtcp)?;
         let codecs = data
             .codecs
             .into_iter()
-            .map(RtpCodecParameters::from_fbs)
+            .map(RtpCodecParameters::new)
             .collect::<Result<Vec<_>>>()?;
 
         if codecs.is_empty() {
@@ -494,9 +457,7 @@ impl RtpParameters {
         let encodings = data
             .encodings
             .into_iter()
-            .map(|encoding| {
-                RtpEncodingParameters::from_fbs(encoding, first_media_codec.payload_type)
-            })
+            .map(|encoding| RtpEncodingParameters::new(encoding, first_media_codec.payload_type))
             .collect::<Result<Vec<_>>>()?;
 
         validate_encodings(&encodings, &codecs)?;
@@ -508,7 +469,7 @@ impl RtpParameters {
             header_extensions: data
                 .header_extensions
                 .into_iter()
-                .map(RtpHeaderExtensionParameters::from_fbs)
+                .map(RtpHeaderExtensionParameters::new)
                 .collect::<Result<Vec<_>>>()?,
             rtcp,
             msid: data.msid.unwrap_or_default(),
@@ -642,10 +603,29 @@ fn non_empty(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
+/// In the order of their variants, so that they can be used as indexes.
+const HEADER_EXTENSION_URIS: [RtpHeaderExtensionUri; 11] = {
+    use RtpHeaderExtensionUri::*;
+
+    [
+        Mid,
+        RtpStreamId,
+        RepairRtpStreamId,
+        AbsSendTime,
+        TransportWideCcDraft01,
+        SsrcAudioLevel,
+        DependencyDescriptor,
+        VideoOrientation,
+        AbsCaptureTime,
+        PlayoutDelay,
+        MediasoupPacketId,
+    ]
+};
+
 /// Id of each kind of RTP header extension, being 0 if it is not used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ExtensionMapping {
-    ids: [u8; RtpHeaderExtensionUriType::ENUM_VALUES.len()],
+    ids: [u8; HEADER_EXTENSION_URIS.len()],
 }
 
 impl ExtensionMapping {
@@ -662,32 +642,31 @@ impl ExtensionMapping {
         mapping
     }
 
-    pub(crate) fn id(&self, uri: RtpHeaderExtensionUriType) -> u8 {
+    pub(crate) fn id(&self, uri: RtpHeaderExtensionUri) -> u8 {
         self.ids[uri as usize]
     }
 
-    pub(crate) fn uri(&self, id: u8) -> Option<RtpHeaderExtensionUriType> {
-        RtpHeaderExtensionUriType::ENUM_VALUES
-            .iter()
-            .copied()
+    pub(crate) fn uri(&self, id: u8) -> Option<RtpHeaderExtensionUri> {
+        HEADER_EXTENSION_URIS
+            .into_iter()
             .find(|uri| id != 0 && self.id(*uri) == id)
     }
 
-    pub(crate) fn set(&mut self, uri: RtpHeaderExtensionUriType, id: u8) {
+    pub(crate) fn set(&mut self, uri: RtpHeaderExtensionUri, id: u8) {
         self.ids[uri as usize] = id;
     }
 
     pub(crate) fn dump(self) -> RtpExtensionMapping {
-        use RtpHeaderExtensionUriType::*;
+        use RtpHeaderExtensionUri::*;
 
         let id = |uri| Some(self.id(uri)).filter(|id| *id != 0);
 
         RtpExtensionMapping {
             mid: id(Mid),
             rid: id(RtpStreamId),
-            rrid: id(RepairedRtpStreamId),
+            rrid: id(RepairRtpStreamId),
             abs_send_time: id(AbsSendTime),
-            transport_wide_cc01: id(TransportWideCc01),
+            transport_wide_cc01: id(TransportWideCcDraft01),
             ssrc_audio_level: id(SsrcAudioLevel),
             dependency_descriptor: id(DependencyDescriptor),
             video_orientation: id(VideoOrientation),
@@ -702,17 +681,12 @@ impl ExtensionMapping {
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) fn integer_parameter(key: &str, value: i32) -> fbs::KeyValueParametersEntry {
-        fbs::KeyValueParametersEntry {
-            key: key.to_owned(),
-            value: KeyValueParametersValue::KeyValueParametersInteger(Box::new(
-                fbs::KeyValueParametersInteger { value },
-            )),
-        }
+    pub(crate) fn integer_parameter(key: &str, value: i32) -> (String, Value) {
+        (key.to_owned(), value.into())
     }
 
-    pub(crate) fn codec(mime_type: &str, payload_type: u8) -> fbs::RtpCodecParameters {
-        fbs::RtpCodecParameters {
+    pub(crate) fn codec(mime_type: &str, payload_type: u8) -> protocol::RtpCodecParameters {
+        protocol::RtpCodecParameters {
             mime_type: mime_type.to_owned(),
             payload_type,
             clock_rate: 90000,
@@ -720,27 +694,27 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn rtx_codec(payload_type: u8, apt: i32) -> fbs::RtpCodecParameters {
-        fbs::RtpCodecParameters {
-            parameters: Some(vec![integer_parameter(APT, apt)]),
+    pub(crate) fn rtx_codec(payload_type: u8, apt: i32) -> protocol::RtpCodecParameters {
+        protocol::RtpCodecParameters {
+            parameters: KeyValueParameters(vec![integer_parameter(APT, apt)]),
             ..codec("video/rtx", payload_type)
         }
     }
 
     /// Valid parameters if there is a media codec.
     pub(crate) fn rtp_parameters(
-        codecs: Vec<fbs::RtpCodecParameters>,
-        encodings: Vec<fbs::RtpEncodingParameters>,
+        codecs: Vec<protocol::RtpCodecParameters>,
+        encodings: Vec<types::RtpEncodingParameters>,
     ) -> Result<RtpParameters> {
-        RtpParameters::from_fbs(fbs::RtpParameters {
+        RtpParameters::new(protocol::RtpParameters {
             mid: None,
             codecs,
             header_extensions: Vec::new(),
             encodings,
-            rtcp: Box::new(fbs::RtcpParameters {
+            rtcp: types::RtcpParameters {
                 cname: Some("cname".to_owned()),
-                reduced_size: true,
-            }),
+                reduced_size: Some(true),
+            },
             msid: None,
         })
     }
@@ -775,30 +749,16 @@ pub(crate) mod tests {
 
     #[test]
     fn key_value_parameters_are_stringified_in_order() {
-        let double = |key: &str, value| fbs::KeyValueParametersEntry {
-            key: key.to_owned(),
-            value: KeyValueParametersValue::KeyValueParametersDouble(Box::new(
-                fbs::KeyValueParametersDouble { value },
-            )),
-        };
-        let string = |key: &str, value: &str| fbs::KeyValueParametersEntry {
-            key: key.to_owned(),
-            value: KeyValueParametersValue::KeyValueParametersString(Box::new(
-                fbs::KeyValueParametersString {
-                    value: value.to_owned(),
-                },
-            )),
-        };
-        let parameters = KeyValueParameters::from_fbs(Some(vec![
+        let double = |key: &str, value: f64| (key.to_owned(), value.into());
+        let string = |key: &str, value: &str| (key.to_owned(), value.to_owned().into());
+        let parameters = KeyValueParameters(vec![
             string("profile-level-id", "42e01f"),
             integer_parameter("packetization-mode", 1),
             string("qux", ""),
             double("foo", 222.222),
             integer_parameter("bar", -5),
             double("baz", 0.123_456_7),
-            // Repeated.
-            integer_parameter("bar", 0),
-        ]));
+        ]);
 
         assert_eq!(
             parameters.to_string(),
@@ -836,12 +796,12 @@ pub(crate) mod tests {
 
     #[test]
     fn wrong_codecs_are_rejected() {
-        let encodings = || vec![fbs::RtpEncodingParameters::default()];
+        let encodings = || vec![types::RtpEncodingParameters::default()];
 
         for codecs in [
             vec![],
             vec![codec("video/VP8", 128)],
-            vec![fbs::RtpCodecParameters {
+            vec![protocol::RtpCodecParameters {
                 clock_rate: 0,
                 ..codec("video/VP8", 101)
             }],
@@ -863,7 +823,7 @@ pub(crate) mod tests {
             let mut retransmitted = codec(&format!("video/{subtype}"), 102);
 
             // Only RTX needs it.
-            retransmitted.parameters = Some(vec![integer_parameter(APT, 101)]);
+            retransmitted.parameters = KeyValueParameters(vec![integer_parameter(APT, 101)]);
 
             let codecs = vec![codec("video/VP8", 101), retransmitted, rtx_codec(103, 102)];
 
@@ -885,7 +845,7 @@ pub(crate) mod tests {
                 codec("video/VP9", 103),
             ]
         };
-        let encoding = |codec_payload_type, mode: &str| fbs::RtpEncodingParameters {
+        let encoding = |codec_payload_type, mode: &str| types::RtpEncodingParameters {
             codec_payload_type,
             scalability_mode: Some(mode.to_owned()),
             ..Default::default()

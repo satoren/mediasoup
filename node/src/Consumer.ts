@@ -1,6 +1,7 @@
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
 import { Channel } from './Channel';
+import type { ChannelNotification } from './channelTypes';
 import type {
 	ConsumerType,
 	ConsumerScore,
@@ -22,26 +23,7 @@ import type {
 } from './statsTypes';
 import type { AppData } from './types';
 import * as utils from './utils';
-import * as fbsConversions from './fbsConversions';
-import type { ChannelNotification as FbsChannelNotification } from './fbs/channel/channel-notification';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
-import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { ConsumerDumpRequest as FbsConsumerDumpRequest } from './fbs/rtc/consumer-dump-request';
-import { ConsumerEnableTraceEventRequestT as FbsConsumerEnableTraceEventRequestT } from './fbs/rtc/consumer-enable-trace-event-request';
-import { ConsumerGetStatsRequest as FbsConsumerGetStatsRequest } from './fbs/rtc/consumer-get-stats-request';
-import { ConsumerLayersChangeNotification as FbsConsumerLayersChangeNotification } from './fbs/rtc/consumer-layers-change-notification';
-import { ConsumerPauseRequest as FbsConsumerPauseRequest } from './fbs/rtc/consumer-pause-request';
-import { ConsumerRequestKeyFrameRequest as FbsConsumerRequestKeyFrameRequest } from './fbs/rtc/consumer-request-key-frame-request';
-import { ConsumerResumeRequest as FbsConsumerResumeRequest } from './fbs/rtc/consumer-resume-request';
-import { ConsumerRtpNotification as FbsConsumerRtpNotification } from './fbs/rtc/consumer-rtp-notification';
-import { ConsumerScoreNotification as FbsConsumerScoreNotification } from './fbs/rtc/consumer-score-notification';
-import { ConsumerSetPreferredLayersRequest as FbsConsumerSetPreferredLayersRequest } from './fbs/rtc/consumer-set-preferred-layers-request';
-import { ConsumerSetPreferredLayersResponse as FbsConsumerSetPreferredLayersResponse } from './fbs/rtc/consumer-set-preferred-layers-response';
-import { ConsumerSetPriorityRequest as FbsConsumerSetPriorityRequest } from './fbs/rtc/consumer-set-priority-request';
-import { ConsumerSetPriorityResponse as FbsConsumerSetPriorityResponse } from './fbs/rtc/consumer-set-priority-response';
-import { TraceEventType as FbsConsumerTraceEventType } from './fbs/rtc/consumer-types/trace-event-type';
-import { ConsumerTraceNotification as FbsConsumerTraceNotification } from './fbs/rtc/consumer-trace-notification';
-import { TransportCloseConsumerRequestT as FbsTransportCloseConsumerRequestT } from './fbs/rtc/transport-close-consumer-request';
+import * as protocolConversions from './protocolConversions';
 
 type ConsumerInternal = TransportInternal & {
 	consumerId: string;
@@ -214,17 +196,10 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 		// Remove notification subscriptions.
 		this.#channel.removeAllListeners(this.#internal.consumerId);
 
-		/* Build Request. */
-		const requestOffset = new FbsTransportCloseConsumerRequestT(
-			this.#internal.consumerId
-		).pack(this.#channel.bufferBuilder);
-
 		this.#channel
-			.request(
-				FbsChannelRequestBody.TransportCloseConsumer,
-				requestOffset,
-				this.#internal.transportId
-			)
+			.request('transport.closeConsumer', this.#internal.transportId, {
+				consumerId: this.#internal.consumerId,
+			})
 			.catch(() => {});
 
 		this.emit('@close');
@@ -254,13 +229,7 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 	async dump(): Promise<ConsumerDump> {
 		logger.debug('dump()');
 
-		return this.#channel.request<ConsumerDump>(
-			FbsChannelRequestBody.ConsumerDump,
-			FbsConsumerDumpRequest.createConsumerDumpRequest(
-				this.#channel.bufferBuilder
-			),
-			this.#internal.consumerId
-		);
+		return this.#channel.request('consumer.dump', this.#internal.consumerId);
 	}
 
 	async getStats(): Promise<
@@ -268,13 +237,8 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 	> {
 		logger.debug('getStats()');
 
-		return this.#channel.request<
-			(OutboundRtpStats | RemoteInboundRtpStats | CodecStats)[]
-		>(
-			FbsChannelRequestBody.ConsumerGetStats,
-			FbsConsumerGetStatsRequest.createConsumerGetStatsRequest(
-				this.#channel.bufferBuilder
-			),
+		return this.#channel.request(
+			'consumer.getStats',
 			this.#internal.consumerId
 		);
 	}
@@ -282,13 +246,7 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 	async pause(): Promise<void> {
 		logger.debug('pause()');
 
-		await this.#channel.request(
-			FbsChannelRequestBody.ConsumerPause,
-			FbsConsumerPauseRequest.createConsumerPauseRequest(
-				this.#channel.bufferBuilder
-			),
-			this.#internal.consumerId
-		);
+		await this.#channel.request('consumer.pause', this.#internal.consumerId);
 
 		const wasPaused = this.#paused;
 
@@ -303,13 +261,7 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 	async resume(): Promise<void> {
 		logger.debug('resume()');
 
-		await this.#channel.request(
-			FbsChannelRequestBody.ConsumerResume,
-			FbsConsumerResumeRequest.createConsumerResumeRequest(
-				this.#channel.bufferBuilder
-			),
-			this.#internal.consumerId
-		);
+		await this.#channel.request('consumer.resume', this.#internal.consumerId);
 
 		const wasPaused = this.#paused;
 
@@ -334,37 +286,13 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 			throw new TypeError('if given, temporalLayer must be a number');
 		}
 
-		const builder = this.#channel.bufferBuilder;
-
-		const preferredLayersOffset = fbsConversions.consumerLayersToFbs(builder, {
-			spatialLayer,
-			temporalLayer,
-		});
-		const requestOffset =
-			FbsConsumerSetPreferredLayersRequest.createConsumerSetPreferredLayersRequest(
-				builder,
-				preferredLayersOffset
-			);
-
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.ConsumerSetPreferredLayers,
-			requestOffset,
-			this.#internal.consumerId
+		const preferredLayers = await this.#channel.request(
+			'consumer.setPreferredLayers',
+			this.#internal.consumerId,
+			protocolConversions.consumerLayersToJson({ spatialLayer, temporalLayer })
 		);
 
-		/* Decode Response. */
-		const data = new FbsConsumerSetPreferredLayersResponse();
-
-		let preferredLayers: ConsumerLayers | undefined;
-
-		// `preferred_layers` is unset for simple and pipe Consumers.
-		if (response.body(data) && data.preferredLayers()) {
-			preferredLayers = fbsConversions.consumerLayersFromFbs(
-				data.preferredLayers()!
-			);
-		}
-
-		this.#preferredLayers = preferredLayers;
+		this.#preferredLayers = preferredLayers ?? undefined;
 	}
 
 	async setPriority(priority: number): Promise<void> {
@@ -374,23 +302,11 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 			throw new TypeError('priority must be a positive number');
 		}
 
-		const requestOffset =
-			FbsConsumerSetPriorityRequest.createConsumerSetPriorityRequest(
-				this.#channel.bufferBuilder,
-				priority
-			);
-
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.ConsumerSetPriority,
-			requestOffset,
-			this.#internal.consumerId
+		this.#priority = await this.#channel.request(
+			'consumer.setPriority',
+			this.#internal.consumerId,
+			{ priority: protocolConversions.toUint8(priority) }
 		);
-
-		const data = new FbsConsumerSetPriorityResponse();
-
-		response.body(data);
-
-		this.#priority = data.priority();
 	}
 
 	async unsetPriority(): Promise<void> {
@@ -403,10 +319,7 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 		logger.debug('requestKeyFrame()');
 
 		await this.#channel.request(
-			FbsChannelRequestBody.ConsumerRequestKeyFrame,
-			FbsConsumerRequestKeyFrameRequest.createConsumerRequestKeyFrameRequest(
-				this.#channel.bufferBuilder
-			),
+			'consumer.requestKeyFrame',
 			this.#internal.consumerId
 		);
 	}
@@ -422,36 +335,29 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 		}
 
 		// Convert event types.
-		const fbsEventTypes: FbsConsumerTraceEventType[] = [];
+		const events: ConsumerTraceEventType[] = [];
 
 		for (const eventType of types) {
 			try {
-				fbsEventTypes.push(
-					fbsConversions.consumerTraceEventTypeToFbs(eventType)
-				);
+				events.push(protocolConversions.checkConsumerTraceEventType(eventType));
 			} catch (error) {
 				logger.warn('enableTraceEvent() | [error:${error}]');
 			}
 		}
 
-		/* Build Request. */
-		const requestOffset = new FbsConsumerEnableTraceEventRequestT(
-			fbsEventTypes
-		).pack(this.#channel.bufferBuilder);
-
 		await this.#channel.request(
-			FbsChannelRequestBody.ConsumerEnableTraceEvent,
-			requestOffset,
-			this.#internal.consumerId
+			'consumer.enableTraceEvent',
+			this.#internal.consumerId,
+			{ events }
 		);
 	}
 
 	private handleWorkerNotifications(): void {
 		this.#channel.on(
 			this.#internal.consumerId,
-			(notification: FbsChannelNotification) => {
-				switch (notification.bodyType()) {
-					case FbsChannelNotificationBody.ConsumerProducerClose: {
+			(notification: ChannelNotification) => {
+				switch (notification.event) {
+					case 'consumer.producerClose': {
 						if (this.#closed) {
 							break;
 						}
@@ -470,7 +376,7 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 						break;
 					}
 
-					case FbsChannelNotificationBody.ConsumerProducerPause: {
+					case 'consumer.producerPause': {
 						if (this.#producerPaused) {
 							break;
 						}
@@ -487,7 +393,7 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 						break;
 					}
 
-					case FbsChannelNotificationBody.ConsumerProducerResume: {
+					case 'consumer.producerResume': {
 						if (!this.#producerPaused) {
 							break;
 						}
@@ -504,14 +410,8 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 						break;
 					}
 
-					case FbsChannelNotificationBody.ConsumerScore: {
-						const scoreNotification = new FbsConsumerScoreNotification();
-
-						notification.body(scoreNotification);
-
-						const score: ConsumerScore = fbsConversions.consumerScoreFromFbs(
-							scoreNotification.score()!
-						);
+					case 'consumer.score': {
+						const score = notification.data;
 
 						this.#score = score;
 
@@ -523,18 +423,8 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 						break;
 					}
 
-					case FbsChannelNotificationBody.ConsumerLayersChange: {
-						const layersChangeNotification =
-							new FbsConsumerLayersChangeNotification();
-
-						notification.body(layersChangeNotification);
-
-						const layers: ConsumerLayers | undefined =
-							layersChangeNotification.layers()
-								? fbsConversions.consumerLayersFromFbs(
-										layersChangeNotification.layers()!
-									)
-								: undefined;
+					case 'consumer.layersChange': {
+						const { layers } = notification.data;
 
 						this.#currentLayers = layers;
 
@@ -546,13 +436,8 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 						break;
 					}
 
-					case FbsChannelNotificationBody.ConsumerTrace: {
-						const traceNotification = new FbsConsumerTraceNotification();
-
-						notification.body(traceNotification);
-
-						const trace: ConsumerTraceEventData =
-							fbsConversions.consumerTraceEventDataFromFbs(traceNotification);
+					case 'consumer.trace': {
+						const trace: ConsumerTraceEventData = notification.data;
 
 						this.safeEmit('trace', trace);
 
@@ -562,24 +447,18 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 						break;
 					}
 
-					case FbsChannelNotificationBody.ConsumerRtp: {
+					case 'consumer.rtp': {
 						if (this.#closed) {
 							break;
 						}
 
-						const rtpNotification = new FbsConsumerRtpNotification();
-
-						notification.body(rtpNotification);
-
-						this.safeEmit('rtp', Buffer.from(rtpNotification.dataArray()!));
+						this.safeEmit('rtp', notification.payload!);
 
 						break;
 					}
 
 					default: {
-						logger.error(
-							`ignoring unknown event "${FbsChannelNotificationBody[notification.bodyType()]}"`
-						);
+						logger.error(`ignoring unknown event "${notification.event}"`);
 					}
 				}
 			}

@@ -35,8 +35,12 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(37);
 const MAX_QUEUE_LEN: usize = 64;
 /// From the most to the least preferred.
 ///
-/// NOTE: X25519MLKEM768 is not enabled, since its cost for the server has not been measured yet.
-const KEY_EXCHANGE_GROUPS: [NamedGroup; 3] = [
+/// NOTE: X25519MLKEM768 is post-quantum and just exists in DTLS 1.3. As server it needs a 10% more of
+/// CPU time than X25519 and sends another datagram. As client it also takes another round trip, since
+/// dimpl first sends a classical key share and waits for the server to ask for the other one. See
+/// `bench_dtls_handshake()`.
+const KEY_EXCHANGE_GROUPS: [NamedGroup; 4] = [
+    NamedGroup::X25519MLKEM768,
     NamedGroup::X25519,
     NamedGroup::Secp256r1,
     NamedGroup::Secp384r1,
@@ -86,7 +90,7 @@ impl DtlsCertificate {
             id: self.stats_id.clone(),
             timestamp: timestamp_ms,
             fingerprint: self.fingerprint.value.clone(),
-            fingerprint_algorithm: self.fingerprint.algorithm.into(),
+            fingerprint_algorithm: self.fingerprint.algorithm,
             base64_certificate: self.base64.clone(),
         }
     }
@@ -98,9 +102,9 @@ pub(crate) struct DtlsContext {
     pub(super) key_pair: dimpl::DtlsCertificate,
     certificate: DtlsCertificate,
     fingerprints: Vec<DtlsFingerprint>,
-    /// To test how we deal with peers without DTLS 1.3.
+    /// To test how we deal with peers that just support a version.
     #[cfg(test)]
-    pub(super) is_dtls12_only: bool,
+    pub(crate) only_version: Option<dimpl::ProtocolVersion>,
 }
 
 impl DtlsContext {
@@ -168,19 +172,7 @@ impl DtlsContext {
             )
         })?;
 
-        let config = Config::builder()
-            .with_crypto_provider(provider)
-            .mtu(OUTGOING_DTLS_PACKET_MAX_SIZE)
-            .max_queue_rx(MAX_QUEUE_LEN)
-            .max_queue_tx(MAX_QUEUE_LEN)
-            .flight_start_rto(RETRANSMISSION_START_TIMEOUT)
-            .flight_retries(MAX_RETRANSMISSIONS)
-            .handshake_timeout(HANDSHAKE_TIMEOUT)
-            .kx_groups(&KEY_EXCHANGE_GROUPS)
-            .require_client_certificate(true)
-            // ICE already proves that the peer owns its address.
-            .use_server_cookie(false)
-            .build()
+        let config = build_config(provider, &KEY_EXCHANGE_GROUPS)
             .map_err(|error| ms_new_error!(FUNC, "DTLS context creation failed: {error}"))?;
         let fingerprints: Vec<_> = FINGERPRINT_ALGORITHMS
             .into_iter()
@@ -203,8 +195,18 @@ impl DtlsContext {
             key_pair,
             fingerprints,
             #[cfg(test)]
-            is_dtls12_only: false,
+            only_version: None,
         })
+    }
+
+    /// As [`Self::generate()`], but with other key exchange groups.
+    #[cfg(test)]
+    pub(crate) fn generate_with_groups(groups: &[NamedGroup]) -> Self {
+        let mut context = Self::generate().unwrap();
+
+        context.config = Arc::new(build_config(rust_crypto::default_provider(), groups).unwrap());
+
+        context
     }
 
     /// Fingerprints of the local certificate, one per supported algorithm.
@@ -215,6 +217,22 @@ impl DtlsContext {
     pub(crate) fn certificate(&self) -> &DtlsCertificate {
         &self.certificate
     }
+}
+
+fn build_config(provider: CryptoProvider, groups: &[NamedGroup]) -> Result<Config, dimpl::Error> {
+    Config::builder()
+        .with_crypto_provider(provider)
+        .mtu(OUTGOING_DTLS_PACKET_MAX_SIZE)
+        .max_queue_rx(MAX_QUEUE_LEN)
+        .max_queue_tx(MAX_QUEUE_LEN)
+        .flight_start_rto(RETRANSMISSION_START_TIMEOUT)
+        .flight_retries(MAX_RETRANSMISSIONS)
+        .handshake_timeout(HANDSHAKE_TIMEOUT)
+        .kx_groups(groups)
+        .require_client_certificate(true)
+        // ICE already proves that the peer owns its address.
+        .use_server_cookie(false)
+        .build()
 }
 
 /// Fingerprint in uppercase hexadecimal with colons.

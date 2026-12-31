@@ -2,9 +2,9 @@
 //! libraries do.
 
 use super::*;
-use crate::fbs::channel::{
-    ChannelNotification, ChannelNotificationBody as Notification, ChannelRequest,
-    ChannelRequestBody as Request,
+use crate::protocol::{
+    OwnerMessage, OwnerMessageBody, OwnerNotification, RequestBody as Request, ResponseData,
+    RouterIdRequest, WorkerNotification,
 };
 use crate::types::{WorkerDtlsFiles, WorkerLogLevel, WorkerLogTag};
 use std::collections::VecDeque;
@@ -17,7 +17,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 struct Pending {
-    messages: VecDeque<InputMessage>,
+    messages: VecDeque<OwnerMessage>,
     /// It is known once the Worker reads for first time.
     waker: Option<Waker>,
 }
@@ -27,7 +27,7 @@ struct Input {
 }
 
 impl WorkerInput for Input {
-    fn next(&mut self, waker: &Waker) -> Option<InputMessage> {
+    fn next(&mut self, waker: &Waker) -> Option<OwnerMessage> {
         let mut pending = self.pending.lock().unwrap();
 
         pending.waker = Some(waker.clone());
@@ -43,7 +43,7 @@ struct Tester {
 
 impl Tester {
     /// `messages` are available before the Worker starts.
-    fn new(settings: Settings, messages: Vec<InputMessage>) -> Self {
+    fn new(settings: Settings, messages: Vec<OwnerMessage>) -> Self {
         let (sender, sent) = mpsc::channel();
         let pending = Arc::new(Mutex::new(Pending {
             messages: messages.into(),
@@ -76,7 +76,7 @@ impl Tester {
         pending.waker.as_ref().unwrap().wake()
     }
 
-    fn give(&self, message: InputMessage) {
+    fn give(&self, message: OwnerMessage) {
         self.pending.lock().unwrap().messages.push_back(message);
     }
 
@@ -112,46 +112,49 @@ fn dtls_files(certificate: &str, private_key: &str) -> WorkerDtlsFiles {
     }
 }
 
-fn request(id: u32, body: Request) -> InputMessage {
-    InputMessage::Request(ChannelRequest {
-        id,
+fn message(body: OwnerMessageBody) -> OwnerMessage {
+    OwnerMessage {
         handler_id: String::new(),
         body,
-    })
+    }
 }
 
-fn create_router(id: u32, router_id: &str) -> InputMessage {
+fn request(id: u32, body: Request) -> OwnerMessage {
+    message(OwnerMessageBody::Request { id, body })
+}
+
+fn create_router(id: u32, router_id: &str) -> OwnerMessage {
     request(
         id,
-        Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
+        Request::WorkerCreateRouter(RouterIdRequest {
             router_id: router_id.to_owned(),
-        })),
+        }),
     )
 }
 
-fn close() -> InputMessage {
-    InputMessage::Notification(ChannelNotification {
-        handler_id: String::new(),
-        body: Notification::WorkerClose(Box::default()),
-    })
+fn close() -> OwnerMessage {
+    message(OwnerMessageBody::Notification(
+        OwnerNotification::WorkerClose,
+    ))
 }
 
 fn assert_running(message: &WorkerMessage) {
-    assert!(
-        matches!(message, WorkerMessage::Notification(notification)
-            if matches!(notification.body, Notification::WorkerRunning(_))
-                && notification.handler_id == std::process::id().to_string()),
-        "{message:?}"
+    assert_eq!(
+        *message,
+        WorkerMessage::Notification {
+            handler_id: std::process::id().to_string(),
+            body: WorkerNotification::WorkerRunning,
+        }
     );
 }
 
-/// Id and content of a response that must not be an error.
-fn response(message: WorkerMessage) -> (u32, Response) {
+/// Id and data of a response that must not be an error.
+fn response(message: WorkerMessage) -> (u32, ResponseData) {
     match message {
         WorkerMessage::Response {
             id,
-            result: Ok(response),
-        } => (id, response),
+            result: Ok(data),
+        } => (id, data),
         message => panic!("unexpected message: {message:?}"),
     }
 }
@@ -165,7 +168,7 @@ fn worker_in_a_thread() {
     for (tester, id) in testers.iter().zip(["a", "b"]) {
         assert_running(&tester.receive());
         // Those given before it started are not missed.
-        assert_eq!(response(tester.receive()), (1, Response::Empty));
+        assert_eq!(response(tester.receive()), (1, ResponseData::Empty));
 
         // Several messages at once.
         for request_id in 2..=100 {
@@ -175,14 +178,16 @@ fn worker_in_a_thread() {
         assert!(tester.wake());
 
         for request_id in 2..=100 {
-            assert_eq!(response(tester.receive()), (request_id, Response::Empty));
+            assert_eq!(
+                response(tester.receive()),
+                (request_id, ResponseData::Empty)
+            );
         }
 
-        tester.give(request(101, Request::WorkerDump(Box::default())));
+        tester.give(request(101, Request::WorkerDump));
         assert!(tester.wake());
 
-        let (101, Response::Data(ResponseData::WorkerDump(dump))) = response(tester.receive())
-        else {
+        let (101, ResponseData::WorkerDump(dump)) = response(tester.receive()) else {
             panic!("not a dump");
         };
 
@@ -205,7 +210,7 @@ fn worker_in_a_thread() {
 
     running.give(create_router(200, "c"));
     assert!(running.wake());
-    assert_eq!(response(running.receive()), (200, Response::Empty));
+    assert_eq!(response(running.receive()), (200, ResponseData::Empty));
     running.give(close());
     assert!(running.wake());
     assert_eq!(running.exit_result(), Ok(()));
@@ -293,7 +298,7 @@ fn exit_results() {
             tester
                 .sent
                 .try_iter()
-                .any(|message| matches!(message, WorkerMessage::Notification(_))),
+                .any(|message| matches!(message, WorkerMessage::Notification { .. })),
             result.is_ok()
         );
     }
@@ -305,7 +310,7 @@ fn panics_abort_the_worker() {
     struct PanickingInput;
 
     impl WorkerInput for PanickingInput {
-        fn next(&mut self, _waker: &Waker) -> Option<InputMessage> {
+        fn next(&mut self, _waker: &Waker) -> Option<OwnerMessage> {
             panic!("on purpose");
         }
     }

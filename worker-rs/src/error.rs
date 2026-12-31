@@ -1,9 +1,10 @@
 //! Errors produced while handling requests and notifications, equivalent to the
 //! `MediaSoupError` class hierarchy of the C++ worker.
 
+use serde::Serialize;
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ErrorKind {
     Generic,
     Type,

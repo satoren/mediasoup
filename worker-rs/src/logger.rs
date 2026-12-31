@@ -4,6 +4,7 @@
 //! libraries.
 
 use crate::channel::ChannelSocket;
+use crate::protocol::WorkerMessage;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -21,7 +22,7 @@ pub(crate) fn send(log: String) {
     let channel = CHANNEL.with(|channel| channel.borrow().clone());
 
     if let Some(channel) = channel {
-        channel.send_log(log);
+        channel.send(WorkerMessage::Log(log));
     }
 }
 
@@ -62,7 +63,6 @@ pub(crate) use {ms_debug_tag, ms_error, ms_error_std, ms_warn_tag};
 /// Logs, of all tags, sent by the closure.
 #[cfg(test)]
 pub(crate) fn capture_logs(f: impl FnOnce()) -> Vec<String> {
-    use crate::channel::WorkerMessage;
     use crate::settings;
 
     let logs = Rc::new(RefCell::new(Vec::new()));

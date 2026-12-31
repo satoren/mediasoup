@@ -25,7 +25,6 @@ use crate::channel::{Channel, SubscriptionHandler};
 use crate::consumer::Consumer;
 use crate::data_consumer::DataConsumer;
 use crate::data_producer::DataProducer;
-use crate::fbs_conversions;
 use crate::producer::Producer;
 use crate::router::Router;
 use crate::transport::{Transport, TransportChildren, TransportGeneric, TransportImpl};
@@ -33,14 +32,13 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerOptions, DataConsumerOptions,
     DataConsumerType, DataProducerOptions, DataProducerType, DirectTransportDump,
     NotificationError, ProduceDataError, ProduceError, ProducerOptions, RequestError, Stats,
     TransportId, TransportTraceEventData, TransportTraceEventType, TransportType,
 };
-use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -112,9 +110,9 @@ impl Inner {
 
             if close_request {
                 let pending_request = self.channel.send_request(
-                    fbs::rtc::RouterCloseTransportRequest {
+                    RequestBody::RouterCloseTransport(TransportIdRequest {
                         transport_id: self.id.to_string(),
-                    },
+                    }),
                     self.router.id(),
                 );
 
@@ -326,7 +324,7 @@ impl TransportGeneric for DirectTransport {
         debug!("dump()");
 
         let ResponseData::DirectTransportDump(dump) = self.dump_impl().await? else {
-            return Err(RequestError::ResponseConversion("wrong response".into()));
+            panic!("Wrong message from worker [method:dump]");
         };
 
         Ok(*dump)
@@ -382,32 +380,17 @@ impl DirectTransport {
         let subscription_handler = {
             let handlers = Arc::clone(&handlers);
 
-            channel.subscribe_to_notifications(id.into(), move |notification| {
-                let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification {
-                        fbs::channel::ChannelNotificationBody::TransportTrace(body) => {
-                            let trace_event_data =
-                                fbs_conversions::transport_trace_event_data_from_fbs(body)?;
-
-                            handlers.trace.call_simple(&trace_event_data);
-                        }
-                        fbs::channel::ChannelNotificationBody::DirectTransportRtcp(body) => {
-                            let data = &body.data;
-
-                            handlers.rtcp.call(|callback| {
-                                callback(data);
-                            });
-                        }
-                        _ => {
-                            error!("ignoring unknown notification");
-                        }
-                    }
-
-                    Ok(())
-                })();
-
-                if let Err(error) = result {
-                    error!("failed to parse notification: {error}");
+            channel.subscribe_to_notifications(id.into(), move |notification| match notification {
+                WorkerNotification::TransportTrace(trace) => {
+                    handlers.trace.call_simple(trace);
+                }
+                WorkerNotification::DirectTransportRtcp { data } => {
+                    handlers.rtcp.call(|callback| {
+                        callback(data);
+                    });
+                }
+                _ => {
+                    error!("ignoring unknown notification");
                 }
             })
         };
@@ -496,9 +479,7 @@ impl DirectTransport {
     /// * `rtcp_packet` - Bytes containing a valid RTCP packet (can be a compound packet).
     pub fn send_rtcp(&self, rtcp_packet: Vec<u8>) -> Result<(), NotificationError> {
         self.inner.channel.notify(
-            fbs::channel::ChannelNotificationBody::TransportSendRtcp(Box::new(
-                fbs::rtc::TransportSendRtcpNotification { data: rtcp_packet },
-            )),
+            OwnerNotification::TransportSendRtcp { data: rtcp_packet },
             self.id(),
         )
     }

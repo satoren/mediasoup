@@ -10,9 +10,6 @@ import type {
 } from './WebRtcServerTypes';
 import type { WebRtcTransport } from './WebRtcTransportTypes';
 import type { AppData } from './types';
-import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { WebRtcServerDumpRequest as FbsWebRtcServerDumpRequest } from './fbs/rtc/web-rtc-server-dump-request';
-import { WorkerCloseWebRtcServerRequestT as FbsWorkerCloseWebRtcServerRequestT } from './fbs/worker-close-web-rtc-server-request';
 
 type WebRtcServerInternal = {
 	webRtcServerId: string;
@@ -99,13 +96,10 @@ export class WebRtcServerImpl<WebRtcServerAppData extends AppData = AppData>
 
 		this.#closed = true;
 
-		// Build the request.
-		const requestOffset = new FbsWorkerCloseWebRtcServerRequestT(
-			this.#internal.webRtcServerId
-		).pack(this.#channel.bufferBuilder);
-
 		this.#channel
-			.request(FbsChannelRequestBody.WorkerCloseWebRtcServer, requestOffset)
+			.request('worker.closeWebRtcServer', '', {
+				webRtcServerId: this.#internal.webRtcServerId,
+			})
 			.catch(() => {});
 
 		// Close every WebRtcTransport. Each one emits observer
@@ -143,11 +137,8 @@ export class WebRtcServerImpl<WebRtcServerAppData extends AppData = AppData>
 	async dump(): Promise<WebRtcServerDump> {
 		logger.debug('dump()');
 
-		return this.#channel.request<WebRtcServerDump>(
-			FbsChannelRequestBody.WebRtcServerDump,
-			FbsWebRtcServerDumpRequest.createWebRtcServerDumpRequest(
-				this.#channel.bufferBuilder
-			),
+		return this.#channel.request(
+			'webRtcServer.dump',
 			this.#internal.webRtcServerId
 		);
 	}

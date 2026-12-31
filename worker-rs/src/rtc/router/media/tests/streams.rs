@@ -202,7 +202,7 @@ fn rtx_packets_that_are_discarded() {
     let mut tester = Tester::new();
     let mut request = produce_request("video/VP8", encodings(1));
 
-    request.rtp_parameters.codecs[0].rtcp_feedback = None;
+    request.rtp_parameters.codecs[0].rtcp_feedback = Vec::new();
     tester.produce(request);
 
     for seq in [100, 103] {
@@ -282,20 +282,36 @@ fn packets_that_wait_for_the_key_frame() {
 /// Only its key frames can be told, since its layers are unknown without a Dependency Descriptor.
 #[test]
 fn h264() {
-    const SPS: [u8; 4] = [0x07, 0x80, 0x11, 0x00];
-    const DELTA: [u8; 4] = [0x01, 0x80, 0x11, 0x00];
+    check_key_frames(
+        "video/H264",
+        [0x07, 0x80, 0x11, 0x00],
+        [0x01, 0x80, 0x11, 0x00],
+    );
+}
 
+/// As in H264.
+#[test]
+fn h265() {
+    // VPS and a slice.
+    check_key_frames(
+        "video/H265",
+        [0x40, 0x01, 0x0C, 0x01],
+        [0x02, 0x01, 0xD0, 0x00],
+    );
+}
+
+fn check_key_frames(mime_type: &str, key: [u8; 4], delta: [u8; 4]) {
     let mut tester = Tester::new();
-    let mut request = consume_request("video/H264", 1);
+    let mut request = consume_request(mime_type, 1);
 
     request.consumable_rtp_encodings[0].scalability_mode = Some("L1T3".to_owned());
-    tester.produce(produce_request("video/H264", encodings(1)));
+    tester.produce(produce_request(mime_type, encodings(1)));
     tester.consume(request);
     // It waits for a key frame.
-    tester.receive(&packet(SSRC, 1, &DELTA));
+    tester.receive(&packet(SSRC, 1, &delta));
     assert_eq!(tester.sent_seqs(), []);
 
-    for (seq, payload) in [(2, SPS), (3, DELTA)] {
+    for (seq, payload) in [(2, key), (3, delta)] {
         tester.receive(&packet(SSRC, seq, &payload));
         tester.advance(100);
         assert_eq!(tester.take().packets[0].payload(), payload);
@@ -390,10 +406,10 @@ fn dependency_descriptors_are_rewritten() {
         .scalability_mode
         .clone_from(&mode);
     request.consumable_rtp_encodings[0].scalability_mode = mode;
-    request.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+    request.preferred_layers = Some(ConsumerLayers {
         spatial_layer: 0,
         temporal_layer: Some(0),
-    }));
+    });
     tester.produce(produce_request("video/AV1", encodings(1)));
     tester.consume(request);
 
@@ -480,22 +496,20 @@ fn temporal_layers_that_change_in_dropped_packets() {
         .scalability_mode
         .clone_from(&mode);
     request.consumable_rtp_encodings[0].scalability_mode = mode;
-    request.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+    request.preferred_layers = Some(ConsumerLayers {
         spatial_layer: 2,
         temporal_layer: Some(0),
-    }));
+    });
     tester.consume(request);
     send(&mut tester, None);
     assert!(tester.events().contains(&"consumer layers 2:0".to_owned()));
     tester
         .request(
             "consumer",
-            Body::ConsumerSetPreferredLayers(Box::new(fbs::ConsumerSetPreferredLayersRequest {
-                preferred_layers: Box::new(fbs::ConsumerLayers {
-                    spatial_layer: 2,
-                    temporal_layer: None,
-                }),
-            })),
+            Body::ConsumerSetPreferredLayers(ConsumerLayers {
+                spatial_layer: 2,
+                temporal_layer: None,
+            }),
         )
         .unwrap();
     tester.take();
@@ -523,24 +537,22 @@ fn feedback_about_received_bitrate() {
             .unwrap();
         tester.create_plain_transport(
             ("127.0.0.1", socket.local_addr().unwrap().port()),
-            fbs::TransportOptions {
+            TransportOptions {
                 max_incoming_bitrate,
                 ..Default::default()
             },
         );
         request.rtp_parameters.codecs[0]
             .rtcp_feedback
-            .as_mut()
-            .unwrap()
             .push(RtcpFeedback {
-                type_: type_.to_owned(),
+                r#type: type_.to_owned(),
                 parameter: None,
             });
         // Only one of them can be used.
         request
             .rtp_parameters
             .header_extensions
-            .retain(|it| it.uri != Uri::TransportWideCc01 || type_ == "transport-cc");
+            .retain(|it| it.uri != Uri::TransportWideCcDraft01 || type_ == "transport-cc");
         tester
             .request("plain", Body::TransportProduce(Box::new(request)))
             .unwrap();
@@ -552,19 +564,17 @@ fn feedback_about_received_bitrate() {
                 packet(SSRC, seq, &vp8(seq == 1)),
                 &[
                     (Uri::AbsSendTime, &[0, 0, 0]),
-                    (Uri::TransportWideCc01, &(seq + 500).to_be_bytes()),
+                    (Uri::TransportWideCcDraft01, &(seq + 500).to_be_bytes()),
                 ],
             );
             let packet = Packet::parse(packet.data().to_vec()).unwrap();
 
             tester
                 .router
-                .receive_rtp_packet(transport, packet, tester.now_us);
+                .receive_rtp_packet(transport, packet, Ecn::NotEct, tester.now_us);
             tester.router.settle(tester.now_us);
             tester.advance(20);
         }
-
-        tester.router.shared.net.flush();
 
         let mut buffer = [0; 1500];
         let found = std::iter::from_fn(|| {
@@ -591,9 +601,9 @@ fn feedback_about_received_bitrate() {
         tester
             .request(
                 "plain",
-                Body::TransportCloseProducer(Box::new(fbs::TransportCloseProducerRequest {
+                Body::TransportCloseProducer(ProducerIdRequest {
                     producer_id: "producer".to_owned(),
-                })),
+                }),
             )
             .unwrap();
         assert_eq!(tester.entity("producer"), None);

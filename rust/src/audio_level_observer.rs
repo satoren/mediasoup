@@ -11,7 +11,7 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
@@ -77,9 +77,9 @@ impl Inner {
 
             if close_request {
                 let pending_request = self.channel.send_request(
-                    fbs::rtc::RouterCloseRtpObserverRequest {
+                    RequestBody::RouterCloseRtpObserver(RtpObserverIdRequest {
                         rtp_observer_id: self.id.to_string(),
-                    },
+                    }),
                     self.router.id(),
                 );
 
@@ -152,7 +152,7 @@ impl RtpObserver for AudioLevelObserver {
 
         self.inner
             .channel
-            .request(fbs::rtc::RtpObserverPauseRequest {}, self.id())
+            .request(RequestBody::RtpObserverPause, self.id())
             .await?;
 
         let was_paused = self.inner.paused.swap(true, Ordering::SeqCst);
@@ -169,7 +169,7 @@ impl RtpObserver for AudioLevelObserver {
 
         self.inner
             .channel
-            .request(fbs::rtc::RtpObserverResumeRequest {}, self.id())
+            .request(RequestBody::RtpObserverResume, self.id())
             .await?;
 
         let was_paused = self.inner.paused.swap(false, Ordering::SeqCst);
@@ -196,9 +196,9 @@ impl RtpObserver for AudioLevelObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverAddProducerRequest {
+                RequestBody::RtpObserverAddProducer(ProducerIdRequest {
                     producer_id: producer_id.to_string(),
-                },
+                }),
                 self.id(),
             )
             .await?;
@@ -220,9 +220,9 @@ impl RtpObserver for AudioLevelObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverRemoveProducerRequest {
+                RequestBody::RtpObserverRemoveProducer(ProducerIdRequest {
                     producer_id: producer_id.to_string(),
-                },
+                }),
                 self.id(),
             )
             .await?;
@@ -287,16 +287,20 @@ impl AudioLevelObserver {
             channel.subscribe_to_notifications(id.into(), move |notification| {
                 let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     match notification {
-                        fbs::channel::ChannelNotificationBody::AudioLevelObserverVolumes(body) => {
+                        WorkerNotification::AudioLevelObserverVolumes { volumes: levels } => {
                             let mut volumes = Vec::new();
 
-                            for volume in body.volumes.iter() {
-                                let producer_id: ProducerId = volume.producer_id.parse()?;
+                            for AudioLevelVolume {
+                                producer_id,
+                                volume,
+                            } in levels
+                            {
+                                let producer_id: ProducerId = producer_id.parse()?;
 
                                 if let Some(producer) = router.get_producer(&producer_id) {
                                     volumes.push(AudioLevelObserverVolume {
                                         producer,
-                                        volume: volume.volume,
+                                        volume: *volume,
                                     });
                                 }
                             }
@@ -307,7 +311,7 @@ impl AudioLevelObserver {
                                 });
                             }
                         }
-                        fbs::channel::ChannelNotificationBody::AudioLevelObserverSilence(_) => {
+                        WorkerNotification::AudioLevelObserverSilence => {
                             handlers.silence.call_simple();
                         }
                         _ => {

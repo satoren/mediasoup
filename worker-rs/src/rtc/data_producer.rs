@@ -1,13 +1,11 @@
 use crate::channel::Registration;
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs::rtc as fbs;
-use crate::fbs::rtc::data_producer_types::Type;
-use crate::fbs::rtc::sctp::types::SctpState;
+use crate::protocol::{DataProducerSendNotification, TransportProduceDataRequest};
 use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataConsumerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
-use crate::types::{DataProducerDump, DataProducerStats, DataProducerType};
+use crate::types::{DataProducerDump, DataProducerStats, DataProducerType, SctpState};
 
 const MS_CLASS: &str = "RTC::DataProducer";
 
@@ -29,18 +27,18 @@ impl DataProducer {
     pub(crate) fn new(
         registration: Registration,
         transport: TransportKey,
-        data: &fbs::TransportProduceDataRequest,
+        data: TransportProduceDataRequest,
         max_message_size: usize,
     ) -> Result<Self> {
-        let stream_parameters = match data.type_ {
-            Type::Sctp => {
-                let parameters = data.sctp_stream_parameters.as_ref().ok_or_else(|| {
+        let stream_parameters = match data.r#type {
+            DataProducerType::Sctp => {
+                let parameters = data.sctp_stream_parameters.ok_or_else(|| {
                     ms_new_type_error!("DataProducer", "missing sctpStreamParameters")
                 })?;
 
-                Some(SctpStreamParameters::from_fbs(parameters)?)
+                Some(SctpStreamParameters::new(parameters)?)
             }
-            Type::Direct => None,
+            DataProducerType::Direct => None,
         };
 
         Ok(Self {
@@ -49,8 +47,8 @@ impl DataProducer {
             stream_parameters,
             paused: data.paused,
             registration,
-            label: data.label.clone().unwrap_or_default(),
-            protocol: data.protocol.clone().unwrap_or_default(),
+            label: data.label,
+            protocol: data.protocol,
             max_message_size,
             messages_received: 0,
             bytes_received: 0,
@@ -84,7 +82,7 @@ impl DataProducer {
             sctp_stream_id: self
                 .stream_parameters
                 .map(|parameters| parameters.stream_id),
-            sctp_state: self.stream_parameters.and(sctp_state).map(Into::into),
+            sctp_state: self.stream_parameters.and(sctp_state),
             messages_received: self.messages_received,
             bytes_received: self.bytes_received,
         })
@@ -93,39 +91,35 @@ impl DataProducer {
     /// Takes the message that the other side of the channel wants to send.
     pub(crate) fn message_to_send(
         &self,
-        data: fbs::DataProducerSendNotification,
+        data: DataProducerSendNotification,
     ) -> Result<(DataMessage, MessageFilter)> {
         const FUNC: &str = "HandleNotification";
         const MAX_SUBCHANNELS: usize = 0xFFFF;
 
-        let payload = data.data;
-
-        if payload.len() > self.max_message_size {
+        if data.data.len() > self.max_message_size {
             return Err(ms_new_type_error!(
                 FUNC,
                 "given message exceeds maxMessageSize value [maxMessageSize:{}, len:{}]",
                 self.max_message_size,
-                payload.len()
+                data.data.len()
             ));
         }
 
-        let subchannels = data.subchannels.unwrap_or_default();
-
-        if subchannels.len() > MAX_SUBCHANNELS {
+        if data.subchannels.len() > MAX_SUBCHANNELS {
             return Err(ms_new_type_error!(
                 FUNC,
                 "too many subchannels [count:{}]",
-                subchannels.len()
+                data.subchannels.len()
             ));
         }
 
         Ok((
             DataMessage {
                 ppid: data.ppid,
-                payload,
+                payload: data.data,
             },
             MessageFilter {
-                subchannels,
+                subchannels: data.subchannels,
                 required_subchannel: data.required_subchannel,
                 ignored_subchannel: data.ignored_subchannel,
             },

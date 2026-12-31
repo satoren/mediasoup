@@ -699,7 +699,7 @@ impl RtpStreamSend {
             transport_id: transport_stats_id.to_owned(),
             codec_id: codec_stats_id.to_owned(),
             ssrc,
-            kind: kind.into(),
+            kind,
             local_id: outbound_id.clone(),
             packets_received: self.remote_packets_received,
             packets_lost: self.packets_lost.into(),
@@ -716,7 +716,7 @@ impl RtpStreamSend {
             transport_id: transport_stats_id.to_owned(),
             codec_id: codec_stats_id.to_owned(),
             ssrc,
-            kind: kind.into(),
+            kind,
             remote_id: remote_inbound.is_some().then_some(remote_inbound_id),
             mid: Some(self.mid.clone()).filter(|mid| !mid.is_empty()),
             rid: self.rid_to_expose(),
@@ -756,7 +756,7 @@ mod tests {
         CodecKind, EncodingContext, EncodingContextParams, ParsingContext,
     };
     use crate::rtc::rtp::packet::Extension;
-    use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
+    use crate::rtc::rtp::parameters::RtpHeaderExtensionUri;
 
     const NOW_US: i64 = 1_000_000;
     const SSRC: u32 = 1111;
@@ -1054,12 +1054,12 @@ mod tests {
     fn extensions<'a>(mid: &'a [u8], dependency_descriptor: &'a [u8]) -> [Extension<'a>; 2] {
         [
             Extension {
-                uri: RtpHeaderExtensionUriType::Mid,
+                uri: RtpHeaderExtensionUri::Mid,
                 id: 1,
                 value: mid,
             },
             Extension {
-                uri: RtpHeaderExtensionUriType::DependencyDescriptor,
+                uri: RtpHeaderExtensionUri::DependencyDescriptor,
                 id: 2,
                 value: dependency_descriptor,
             },

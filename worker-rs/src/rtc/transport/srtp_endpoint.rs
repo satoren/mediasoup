@@ -2,7 +2,6 @@
 
 use super::TransportEvent;
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs::rtc::srtp::types as fbs;
 use crate::logger::ms_warn_tag;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
@@ -39,7 +38,7 @@ impl SrtpEndpoint {
     }
 
     /// Uses the crypto suite of the remote side. It leaves things as they are if it fails.
-    pub(crate) fn connect(&mut self, remote: &fbs::SrtpParameters) -> Result<()> {
+    pub(crate) fn connect(&mut self, remote: &SrtpParameters) -> Result<()> {
         const FUNC: &str = "Connect";
 
         let crypto_suite = remote.crypto_suite;
@@ -68,15 +67,8 @@ impl SrtpEndpoint {
         self.sessions.is_some()
     }
 
-    pub(crate) fn dump_parameters(&self) -> SrtpParameters {
+    pub(crate) fn parameters(&self) -> SrtpParameters {
         SrtpParameters {
-            crypto_suite: self.crypto_suite.into(),
-            key_base64: Base64::encode_string(self.local_key.as_bytes()),
-        }
-    }
-
-    pub(crate) fn to_fbs(&self) -> fbs::SrtpParameters {
-        fbs::SrtpParameters {
             crypto_suite: self.crypto_suite,
             key_base64: Base64::encode_string(self.local_key.as_bytes()),
         }

@@ -717,6 +717,27 @@ test('pipeTransport.connect() with valid SRTP parameters succeeds', async () => 
 	).resolves.toBeUndefined();
 }, 2000);
 
+test('pipeTransport.connect() without a valid port rejects and can be retried', async () => {
+	const pipeTransport = await ctx.router1!.createPipeTransport({
+		listenInfo: {
+			protocol: 'udp',
+			ip: '127.0.0.1',
+			portRange: { min: 2000, max: 3000 },
+		},
+	});
+
+	for (const port of [undefined, '9999']) {
+		await expect(
+			// @ts-expect-error --- Testing purposes.
+			pipeTransport.connect({ ip: '127.0.0.2', port })
+		).rejects.toThrow(TypeError);
+	}
+
+	await pipeTransport.connect({ ip: '127.0.0.2', port: 9999 });
+
+	expect(pipeTransport.tuple.remotePort).toBe(9999);
+}, 2000);
+
 test('pipeTransport.connect() with srtpParameters fails if enableSrtp is unset', async () => {
 	const pipeTransport = await ctx.router1!.createPipeTransport({
 		listenInfo: {
@@ -887,6 +908,8 @@ test('pipeTransport.getStats() succeeds', async () => {
 			sendRetransmittedRtpBitrate: 0,
 			probationRtpBytesSent: 0,
 			sendProbationRtpBitrate: 0,
+			ccfbMessagesSent: 0,
+			ccfbMessagesReceived: 0,
 			srtpCipher: 'SRTP_AEAD_AES_256_GCM',
 		},
 		{
@@ -1530,6 +1553,7 @@ test('pipeTransport removes BWE stuff from RTP parameters', async () => {
 						{ type: 'nack', parameter: 'pli' },
 						{ type: 'goog-remb' },
 						{ type: 'transport-cc' },
+						{ type: 'ack', parameter: 'ccfb' },
 					],
 				},
 			],
@@ -1584,6 +1608,7 @@ test('pipeTransport removes BWE stuff from RTP parameters', async () => {
 		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain(
 			'transport-cc'
 		);
+		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain('ack');
 	}
 
 	pipeTransport.close();

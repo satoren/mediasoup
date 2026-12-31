@@ -1,4 +1,4 @@
-use crate::fbs;
+use crate::protocol::WorkerResourceUsage;
 use socket2::Socket;
 use std::os::windows::io::AsRawSocket;
 use std::{io, mem};
@@ -60,7 +60,7 @@ pub(crate) fn set_udp_reuse(socket: &Socket) -> io::Result<()> {
 /// not exist here are 0, same as in libuv.
 // The standard library has no safe way to call these functions.
 #[expect(unsafe_code)]
-pub(crate) fn resource_usage() -> io::Result<fbs::WorkerGetResourceUsageResponse> {
+pub(crate) fn resource_usage() -> io::Result<WorkerResourceUsage> {
     let check = |result| {
         if result == 0 {
             Err(io::Error::last_os_error())
@@ -100,7 +100,7 @@ pub(crate) fn resource_usage() -> io::Result<fbs::WorkerGetResourceUsageResponse
         (u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)) / 10_000
     };
 
-    Ok(fbs::WorkerGetResourceUsageResponse {
+    Ok(WorkerResourceUsage {
         ru_utime: to_ms(user),
         ru_stime: to_ms(kernel),
         // In KiB, as in Linux.

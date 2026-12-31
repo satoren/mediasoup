@@ -1,11 +1,11 @@
-use super::InputMessage;
+use crate::protocol::OwnerMessage;
 use std::sync::{Arc, Weak};
 
 /// Messages for a Worker, given by its owner.
 pub trait WorkerInput {
     /// Takes the next message, if any. It is called when the Worker starts and every time that
     /// `waker` is woken, until there are no more messages.
-    fn next(&mut self, waker: &Waker) -> Option<InputMessage>;
+    fn next(&mut self, waker: &Waker) -> Option<OwnerMessage>;
 }
 
 /// Lets the owner of a Worker tell it, from any thread, that there are messages for it.

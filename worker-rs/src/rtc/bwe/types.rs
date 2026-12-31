@@ -1,5 +1,7 @@
 //! Types and arithmetic shared by the estimators.
 
+use crate::rtc::ecn::Ecn;
+
 /// There is no limit at all. It is a value, rather than `None`, since bitrates are mostly compared
 /// and clamped.
 pub(crate) const BITRATE_INFINITE: i64 = i64::MAX;
@@ -79,14 +81,20 @@ pub(crate) struct SentPacket {
     /// Size of the packets sent before this one that are not part of any feedback.
     pub(crate) prior_unacked_data: usize,
     pub(crate) probe_cluster: Option<ProbeCluster>,
+    /// Mark with which it was sent.
+    pub(crate) ecn: Ecn,
 }
 
 /// What a feedback says about a sent packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PacketResult {
     pub(crate) sent_packet: SentPacket,
-    /// `None` if it was lost.
+    /// Whether it reached the receiver.
+    pub(crate) received: bool,
+    /// `None` if it was lost or if its arrival time is unknown.
     pub(crate) receive_time_us: Option<i64>,
+    /// Mark with which it was received, if reported.
+    pub(crate) ecn: Ecn,
 }
 
 /// Sent packet that reached the receiver.
@@ -105,7 +113,7 @@ pub(crate) struct TransportPacketsFeedback {
 }
 
 impl TransportPacketsFeedback {
-    /// Packets that reached the receiver, sorted by arrival time. Send time and sequence number
+    /// Packets that reached the receiver at a known time, sorted by arrival time. Send time and sequence number
     /// break the ties, which are common since arrival times have a coarse resolution.
     pub(crate) fn received_packets(&self) -> Vec<ReceivedPacket> {
         let mut packets: Vec<_> = self

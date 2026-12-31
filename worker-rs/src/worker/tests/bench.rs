@@ -1,8 +1,10 @@
 //! Benchmarks, which are ignored unless asked for. See the README.
 
 use super::media::{key_frame, RemoteKind};
+use super::web_rtc::{individual, Client};
 use super::*;
-use rtc::rtp::types::RtpParametersType;
+use crate::rtc::dtls::DtlsRole;
+use dimpl::{NamedGroup, ProtocolVersion};
 
 const PACKETS: usize = 20_000;
 /// Packets waiting in the socket each time that the Worker reads it.
@@ -30,7 +32,7 @@ fn bench_forward_rtp() {
 }
 
 fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Duration {
-    let options = || rtc::TransportOptions {
+    let options = || TransportOptions {
         enable_bwe,
         ..Default::default()
     };
@@ -40,7 +42,7 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
         "goog-remb"
     };
     let (mut tester, mut sender) =
-        Tester::with_remote(RemoteKind::WebRtc(Protocol::Udp), options());
+        Tester::with_remote(RemoteKind::WebRtc(TransportProtocol::Udp), options());
 
     tester.produce("t", feedback);
 
@@ -48,9 +50,9 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
     let receivers: Vec<_> = (0..consumers)
         .map(|index| {
             let id = format!("r{index}");
-            let remote = tester.connect_web_rtc(&id, Protocol::Udp, Box::new(options()));
+            let remote = tester.connect_web_rtc(&id, TransportProtocol::Udp, options());
 
-            tester.consume(&id, "pt", RtpParametersType::Simple, feedback);
+            tester.consume(&id, "pt", ConsumerType::Simple, feedback);
 
             (id, remote)
         })
@@ -84,7 +86,6 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
             tester.worker.handle_net_event(event);
         }
 
-        tester.worker.shared.net.flush();
         time += start.elapsed();
         tester.received.borrow_mut().clear();
     }
@@ -97,6 +98,97 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
     }
 
     time
+}
+
+/// Time that the Worker is unable to do anything else, such as forwarding packets, when many
+/// clients start or finish the DTLS handshake at the same time.
+#[test]
+#[ignore = "benchmark"]
+fn bench_simultaneous_dtls_handshakes() {
+    const ROUNDS: usize = 15;
+
+    for clients in [1, 10, 50, 100] {
+        for (name, groups) in [
+            ("x25519", &[NamedGroup::X25519][..]),
+            ("mlkem", &[NamedGroup::X25519MLKEM768, NamedGroup::X25519]),
+        ] {
+            let mut times: Vec<_> = (0..ROUNDS)
+                .map(|_| connect_at_once(clients, groups))
+                .collect();
+            let [start, finish] = [0, 1].map(|index| {
+                times.sort_unstable_by_key(|times| times[index]);
+                times[ROUNDS / 2][index].as_micros()
+            });
+
+            println!("clients:{clients}, {name} => start: {start} us, finish: {finish} us");
+        }
+    }
+}
+
+/// Duration of the iterations of the event loop in which the ClientHello and the last flight of all
+/// clients are processed.
+fn connect_at_once(count: usize, groups: &[NamedGroup]) -> [Duration; 2] {
+    let mut tester = Tester::with_dtls_context(DtlsContext::generate_with_groups(groups));
+    let mut client_context = DtlsContext::generate_with_groups(groups);
+
+    // As browsers do, send the key share of the first group.
+    client_context.only_version = Some(ProtocolVersion::DTLS1_3);
+
+    let client_context = Rc::new(client_context);
+    let mut clients: Vec<_> = (0..count)
+        .map(|index| {
+            let id = format!("t{index}");
+            let dump =
+                tester.create_web_rtc(&id, individual(vec![listen_info(TransportProtocol::Udp)]));
+            let mut client = Client::with_dtls_context(
+                &dump,
+                TransportProtocol::Udp,
+                Rc::clone(&client_context),
+            );
+            let fingerprint = client.dtls.local_certificate().fingerprint.clone();
+
+            tester
+                .connect(&id, DtlsRole::Client, vec![fingerprint])
+                .unwrap();
+            client.bind();
+            client
+        })
+        .collect();
+
+    tester.run_for_a_while();
+    // Logs would be measured otherwise.
+    settings::apply(settings::Settings::default()).unwrap();
+
+    for client in &mut clients {
+        client.dtls.run(DtlsRole::Client, client.now_us);
+    }
+
+    let mut events = Events::with_capacity(EVENTS_CAPACITY);
+    let times = [(); 2].map(|()| {
+        clients.iter_mut().for_each(Client::process);
+
+        let start = Instant::now();
+
+        tester.poll.poll(&mut events, Some(Duration::ZERO)).unwrap();
+        tester.worker.handle_timeout();
+
+        for event in &events {
+            tester.worker.handle_net_event(event);
+        }
+
+        start.elapsed()
+    });
+
+    // Otherwise the result would be meaningless.
+    tester.read_channel();
+
+    for index in 0..count {
+        let dump = tester.web_rtc_dump(&format!("t{index}"));
+
+        assert_eq!(dump.dtls_state, types::DtlsState::Connected);
+    }
+
+    times
 }
 
 /// Time taken to encrypt a RTP packet.

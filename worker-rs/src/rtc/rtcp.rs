@@ -4,6 +4,7 @@
 //! are serialized by means of the [`RtcpPacket`] trait.
 
 pub(crate) mod bye;
+pub(crate) mod ccfb;
 pub(crate) mod compound_report_builder;
 pub(crate) mod fir;
 pub(crate) mod nack;
@@ -19,6 +20,7 @@ pub(crate) use packets::*;
 
 mod packets {
     pub(crate) use super::bye::Bye;
+    pub(crate) use super::ccfb::{Ccfb, CcfbArrival, CcfbStream};
     pub(crate) use super::compound_report_builder::CompoundReportBuilder;
     pub(crate) use super::fir::{Fir, FirItem};
     pub(crate) use super::nack::Nack;
@@ -59,6 +61,7 @@ pub(crate) const XR: u8 = 207;
 
 /// Message types of RTPFB.
 pub(crate) const FMT_NACK: u8 = 1;
+pub(crate) const FMT_CCFB: u8 = 11;
 pub(crate) const FMT_TCC: u8 = 15;
 /// Message types of PSFB.
 pub(crate) const FMT_PLI: u8 = 1;
@@ -188,6 +191,7 @@ define_packet! {
     Bye(Bye),
     Nack(Nack),
     TransportWideCc(TransportWideCc),
+    Ccfb(Ccfb),
     Pli(Pli),
     Fir(Fir),
     Remb(Remb),
@@ -214,6 +218,7 @@ impl_from!(
     Bye,
     Nack,
     TransportWideCc,
+    Ccfb,
     Pli,
     Fir,
     Remb,
@@ -306,6 +311,7 @@ impl Packet {
 
                 match (packet_type, count) {
                     (RTPFB, FMT_NACK) => Nack::parse(content)?.into(),
+                    (RTPFB, FMT_CCFB) => Ccfb::parse(content)?.into(),
                     (RTPFB, FMT_TCC) => TransportWideCc::parse(content)?.into(),
                     (PSFB, FMT_PLI) => Pli::parse(content)?.into(),
                     (PSFB, FMT_FIR) => Fir::parse(content)?.into(),
@@ -378,6 +384,7 @@ impl CompoundPacket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rtc::ecn::Ecn;
 
     /// Checks that the packet is serialized into the given data and the other way around.
     pub(super) fn check_round_trip(packet: impl Into<Packet>, data: &[u8]) {
@@ -482,6 +489,21 @@ mod tests {
         });
         compound.push(tcc.build());
 
+        let mut stream = CcfbStream::new(1013, 65535);
+
+        for offset_us in [Some(1000), None, Some(500_000)] {
+            stream.push(offset_us.map(|offset_us| CcfbArrival {
+                ecn: Ecn::Ect1,
+                offset_us: Some(offset_us),
+            }));
+        }
+
+        compound.push(Ccfb {
+            sender_ssrc: 1014,
+            streams: vec![stream, CcfbStream::new(1015, 1)],
+            report_timestamp: 1016,
+        });
+
         compound
     }
 
@@ -491,7 +513,7 @@ mod tests {
         let data = compound.to_vec();
         let lens: Vec<_> = compound.packets.iter().map(RtcpPacket::len).collect();
 
-        assert_eq!(lens, [12, 16, 32, 28, 16, 12, 20, 24, 44, 32]);
+        assert_eq!(lens, [12, 16, 32, 28, 16, 12, 20, 24, 44, 32, 36]);
         assert_eq!(compound.len(), data.len());
         assert_eq!(CompoundPacket::parse(&data), Some(compound));
     }

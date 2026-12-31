@@ -2,13 +2,16 @@
 
 use super::srtp_endpoint::{encrypt_rtcp, encrypt_rtp, receive_rtcp, receive_rtp, SrtpEndpoint};
 use super::{send, SendOutcome, TransportEvent};
-use crate::channel::ResponseData;
 use crate::error::{ms_new_error, ms_new_type_error, Result};
-use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestResponseBody};
-use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::net::PacketSource;
+use crate::protocol::{
+    self, PipeTransportConnectRequest, PlainTransportConnectRequest, PlainTransportConnectResponse,
+    ResponseData, RouterCreatePipeTransportRequest, RouterCreatePlainTransportRequest,
+    WorkerNotification,
+};
 use crate::rtc::consts::{INCOMING_RTCP_PACKET_MAX_SIZE, INCOMING_RTP_PACKET_MAX_SIZE};
+use crate::rtc::ecn::Ecn;
 use crate::rtc::listen_socket::{ListenInfo, ListenSocket};
 use crate::rtc::port_manager::Protocol;
 use crate::rtc::rtcp;
@@ -18,7 +21,8 @@ use crate::rtc::srtp::SrtpCryptoSuite;
 use crate::rtc::transport_tuple::{StoredTuple, TransportTuple};
 use crate::shared::{Shared, SocketOwner};
 use crate::types::{
-    self as types, PipeTransportDump, PlainTransportDump, TransportBaseDump, TupleStats,
+    self as types, PipeTransportDump, PlainTransportDump, SrtpParameters, TransportBaseDump,
+    TupleStats,
 };
 use crate::utils::ip::parse_ip;
 use std::net::SocketAddr;
@@ -96,9 +100,8 @@ pub(crate) struct PlainTransport {
 impl PlainTransport {
     pub(crate) fn new_plain(
         shared: &Rc<Shared>,
-        id: &str,
         owner: SocketOwner,
-        options: &fbs::PlainTransportOptions,
+        options: &RouterCreatePlainTransportRequest,
     ) -> Result<Self> {
         const FUNC: &str = "PlainTransport";
 
@@ -119,7 +122,7 @@ impl PlainTransport {
         };
 
         Ok(Self {
-            id: id.to_owned(),
+            id: options.transport_id.clone(),
             shared: Rc::clone(shared),
             mode: Mode::Plain {
                 comedia: options.comedia,
@@ -136,14 +139,13 @@ impl PlainTransport {
 
     pub(crate) fn new_pipe(
         shared: &Rc<Shared>,
-        id: &str,
         owner: SocketOwner,
-        options: &fbs::PipeTransportOptions,
+        options: &RouterCreatePipeTransportRequest,
     ) -> Result<Self> {
         let listen_info = udp_listen_info(&options.listen_info, "listen")?;
 
         Ok(Self {
-            id: id.to_owned(),
+            id: options.transport_id.clone(),
             shared: Rc::clone(shared),
             mode: Mode::Pipe {
                 rtx: options.enable_rtx,
@@ -196,7 +198,7 @@ impl PlainTransport {
 
     pub(crate) fn dump(&self, base: TransportBaseDump) -> ResponseData {
         let tuple = self.rtp.dump_tuple();
-        let srtp_parameters = self.srtp.as_ref().map(SrtpEndpoint::dump_parameters);
+        let srtp_parameters = self.srtp.as_ref().map(SrtpEndpoint::parameters);
 
         match self.mode {
             Mode::Plain { comedia, .. } => {
@@ -237,8 +239,8 @@ impl PlainTransport {
 
     pub(crate) fn connect_plain(
         &mut self,
-        body: &fbs::PlainTransportConnectRequest,
-    ) -> Result<ChannelRequestResponseBody> {
+        body: PlainTransportConnectRequest,
+    ) -> Result<ResponseData> {
         const FUNC: &str = "HandleRequest";
 
         let Mode::Plain {
@@ -259,9 +261,8 @@ impl PlainTransport {
         } else {
             let ip = body
                 .ip
-                .as_ref()
                 .ok_or_else(|| ms_new_type_error!(FUNC, "missing ip"))?;
-            let ip = parse_ip(ip)?;
+            let ip = parse_ip(&ip)?;
             let port = body
                 .port
                 .ok_or_else(|| ms_new_type_error!(FUNC, "missing port"))?;
@@ -286,7 +287,7 @@ impl PlainTransport {
             Some((ip.with_port(port), rtcp_port.map(|port| ip.with_port(port))))
         };
 
-        self.connect_srtp(body.srtp_parameters.as_deref())?;
+        self.connect_srtp(body.srtp_parameters.as_ref())?;
 
         // In comedia mode a received packet may have connected it already.
         let was_connected = self.is_connected();
@@ -310,26 +311,21 @@ impl PlainTransport {
             self.events.push(TransportEvent::PacketOverheadChanged);
         }
 
-        let to_fbs = |endpoint: &Endpoint| {
-            endpoint
-                .tuple
-                .as_ref()
-                .map(|stored| Box::new(stored.tuple.to_fbs()))
-        };
+        let tuple = |endpoint: &Endpoint| endpoint.tuple.as_ref().map(|stored| stored.tuple.dump());
 
-        Ok(ChannelRequestResponseBody::PlainTransportConnectResponse(
-            Box::new(fbs::PlainTransportConnectResponse {
-                tuple: to_fbs(&self.rtp),
-                rtcp_tuple: self.rtcp.as_ref().and_then(to_fbs),
-                srtp_parameters: self.srtp.as_ref().map(|srtp| Box::new(srtp.to_fbs())),
-            }),
-        ))
+        Ok(ResponseData::PlainTransportConnect(Box::new(
+            PlainTransportConnectResponse {
+                tuple: tuple(&self.rtp),
+                rtcp_tuple: self.rtcp.as_ref().and_then(tuple),
+                srtp_parameters: self.srtp.as_ref().map(SrtpEndpoint::parameters),
+            },
+        )))
     }
 
     pub(crate) fn connect_pipe(
         &mut self,
-        body: &fbs::PipeTransportConnectRequest,
-    ) -> Result<ChannelRequestResponseBody> {
+        body: PipeTransportConnectRequest,
+    ) -> Result<ResponseData> {
         const FUNC: &str = "HandleRequest";
 
         if !self.is_pipe() {
@@ -341,12 +337,8 @@ impl PlainTransport {
         }
 
         let ip = parse_ip(&body.ip)?;
-        let port = body
-            .port
-            .ok_or_else(|| ms_new_type_error!(FUNC, "missing port"))?;
-        let srtp_parameters = body.srtp_parameters.as_deref();
 
-        if let (Some(_), Some(parameters)) = (&self.srtp, &srtp_parameters) {
+        if let (Some(_), Some(parameters)) = (&self.srtp, &body.srtp_parameters) {
             if parameters.crypto_suite != PIPE_CRYPTO_SUITE {
                 return Err(ms_new_type_error!(
                     FUNC,
@@ -355,23 +347,16 @@ impl PlainTransport {
             }
         }
 
-        self.connect_srtp(srtp_parameters)?;
+        self.connect_srtp(body.srtp_parameters.as_ref())?;
 
-        let tuple = set_tuple(&mut self.rtp, ip.with_port(port), "tuple-rtp");
+        let tuple = set_tuple(&mut self.rtp, ip.with_port(body.port), "tuple-rtp");
 
         self.events.push(TransportEvent::Connected);
 
-        Ok(ChannelRequestResponseBody::PipeTransportConnectResponse(
-            Box::new(fbs::PipeTransportConnectResponse {
-                tuple: Box::new(tuple),
-            }),
-        ))
+        Ok(ResponseData::PipeTransportConnect { tuple })
     }
 
-    fn connect_srtp(
-        &mut self,
-        parameters: Option<&fbs::srtp::types::SrtpParameters>,
-    ) -> Result<()> {
+    fn connect_srtp(&mut self, parameters: Option<&SrtpParameters>) -> Result<()> {
         const FUNC: &str = "HandleRequest";
 
         match (&mut self.srtp, parameters) {
@@ -388,13 +373,13 @@ impl PlainTransport {
         }
     }
 
-    pub(crate) fn handle_packet(&mut self, source: &PacketSource, data: &[u8]) {
+    pub(crate) fn handle_packet(&mut self, source: &PacketSource, ecn: Ecn, data: &[u8]) {
         if rtcp::is_rtcp(data) {
             self.events.push(TransportEvent::PacketReceived(data.len()));
             self.handle_rtcp(source, data);
         } else if Packet::is_rtp(data) {
             self.events.push(TransportEvent::PacketReceived(data.len()));
-            self.handle_rtp(source, data);
+            self.handle_rtp(source, ecn, data);
         } else if is_sctp(data) {
             self.events.push(TransportEvent::PacketReceived(data.len()));
             self.handle_sctp(source, data);
@@ -406,7 +391,7 @@ impl PlainTransport {
         std::mem::take(&mut self.events)
     }
 
-    fn handle_rtp(&mut self, source: &PacketSource, data: &[u8]) {
+    fn handle_rtp(&mut self, source: &PacketSource, ecn: Ecn, data: &[u8]) {
         const FUNC: &str = "OnRtpDataReceived";
 
         if data.len() > INCOMING_RTP_PACKET_MAX_SIZE {
@@ -446,7 +431,7 @@ impl PlainTransport {
         };
 
         self.may_set_tuple(source);
-        self.events.push(TransportEvent::Rtp(packet));
+        self.events.push(TransportEvent::Rtp { packet, ecn });
     }
 
     fn handle_rtcp(&mut self, source: &PacketSource, data: &[u8]) {
@@ -494,11 +479,7 @@ impl PlainTransport {
 
                 self.shared.channel.notify(
                     self.id.clone(),
-                    ChannelNotificationBody::PlainTransportRtcpTuple(Box::new(
-                        fbs::PlainTransportRtcpTupleNotification {
-                            tuple: Box::new(tuple),
-                        },
-                    )),
+                    WorkerNotification::PlainTransportRtcpTuple { tuple },
                 );
             }
             Some(_) => {}
@@ -548,16 +529,12 @@ impl PlainTransport {
 
         self.shared.channel.notify(
             self.id.clone(),
-            ChannelNotificationBody::PlainTransportTuple(Box::new(
-                fbs::PlainTransportTupleNotification {
-                    tuple: Box::new(tuple),
-                },
-            )),
+            WorkerNotification::PlainTransportTuple { tuple },
         );
         self.events.push(TransportEvent::Connected);
     }
 
-    pub(crate) fn send_rtp(&mut self, data: &mut Vec<u8>) -> SendOutcome {
+    pub(crate) fn send_rtp(&mut self, ecn: Ecn, data: &mut Vec<u8>) -> SendOutcome {
         let Some(stored) = &self.rtp.tuple else {
             return SendOutcome::NotConnected;
         };
@@ -571,7 +548,7 @@ impl PlainTransport {
             }
         }
 
-        send(&self.shared, &stored.tuple, data)
+        send(&self.shared, &stored.tuple, ecn, data)
     }
 
     pub(crate) fn send_rtcp(&mut self, mut data: Vec<u8>) -> SendOutcome {
@@ -593,12 +570,12 @@ impl PlainTransport {
             }
         }
 
-        send(&self.shared, &stored.tuple, &data)
+        send(&self.shared, &stored.tuple, Ecn::NotEct, &data)
     }
 
     pub(crate) fn send_sctp(&self, data: &[u8]) -> SendOutcome {
         match &self.rtp.tuple {
-            Some(stored) => send(&self.shared, &stored.tuple, data),
+            Some(stored) => send(&self.shared, &stored.tuple, Ecn::NotEct, data),
             None => SendOutcome::NotConnected,
         }
     }
@@ -620,17 +597,17 @@ fn set_tuple(
     endpoint: &mut Endpoint,
     remote_address: SocketAddr,
     stats_id_prefix: &str,
-) -> fbs::TransportTuple {
+) -> types::TransportTuple {
     let stored = StoredTuple::new(endpoint.tuple_to(remote_address), stats_id_prefix);
-    let tuple = stored.tuple.to_fbs();
+    let tuple = stored.tuple.dump();
 
     endpoint.tuple = Some(stored);
 
     tuple
 }
 
-fn udp_listen_info(info: &fbs::transport_types::ListenInfo, name: &str) -> Result<ListenInfo> {
-    let info = ListenInfo::from_fbs(info)?;
+fn udp_listen_info(info: &protocol::ListenInfo, name: &str) -> Result<ListenInfo> {
+    let info = ListenInfo::new(info)?;
 
     if info.protocol() != Protocol::Udp {
         return Err(ms_new_type_error!(

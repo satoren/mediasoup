@@ -2,8 +2,8 @@
 
 use crate::channel::ChannelRequest;
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs;
 use crate::logger::ms_debug_tag;
+use crate::protocol::WorkerUpdateSettingsRequest;
 use crate::types::{WorkerDtlsFiles, WorkerLogLevel, WorkerLogTag};
 use crate::utils;
 use std::cell::{Cell, RefCell};
@@ -168,7 +168,7 @@ pub(crate) fn print() {
 
 pub(crate) fn handle_update_request(
     request: &ChannelRequest<'_>,
-    body: &fbs::WorkerUpdateSettingsRequest,
+    body: WorkerUpdateSettingsRequest,
 ) -> Result<()> {
     if let Some(level) = &body.log_level {
         LOG_LEVEL.set(

@@ -12,11 +12,10 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{Channel, SubscriptionHandler};
+use crate::channel::{expect_response, Channel, SubscriptionHandler};
 use crate::consumer::Consumer;
 use crate::data_consumer::DataConsumer;
 use crate::data_producer::DataProducer;
-use crate::fbs_conversions;
 use crate::producer::Producer;
 use crate::router::Router;
 use crate::transport::{Transport, TransportChildren, TransportGeneric, TransportImpl};
@@ -25,7 +24,7 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerOptions, DataConsumerOptions,
     DataConsumerType, DataProducerOptions, DataProducerType, DtlsParameters, DtlsState,
@@ -34,7 +33,6 @@ use mediasoup_worker::types::{
     TransportId, TransportTraceEventData, TransportTraceEventType, TransportTuple, TransportType,
     WebRtcTransportDump, WebRtcTransportRemoteParameters,
 };
-use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -134,9 +132,9 @@ impl Inner {
 
             if close_request {
                 let pending_request = self.channel.send_request(
-                    fbs::rtc::RouterCloseTransportRequest {
+                    RequestBody::RouterCloseTransport(TransportIdRequest {
                         transport_id: self.id.to_string(),
-                    },
+                    }),
                     self.router.id(),
                 );
 
@@ -343,7 +341,7 @@ impl TransportGeneric for WebRtcTransport {
         debug!("dump()");
 
         let ResponseData::WebRtcTransportDump(dump) = self.dump_impl().await? else {
-            return Err(RequestError::ResponseConversion("wrong response".into()));
+            panic!("Wrong message from worker [method:dump]");
         };
 
         Ok(*dump)
@@ -421,89 +419,54 @@ impl WebRtcTransport {
             let handlers = Arc::clone(&handlers);
             let data = Arc::clone(&data);
 
-            channel.subscribe_to_notifications(id.into(), move |notification| {
-                let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification {
-                        fbs::channel::ChannelNotificationBody::WebRtcTransportIceStateChange(
-                            body,
-                        ) => {
-                            let ice_state = fbs_conversions::ice_state_from_fbs(body.ice_state);
+            channel.subscribe_to_notifications(id.into(), move |notification| match notification {
+                WorkerNotification::WebRtcTransportIceStateChange { ice_state } => {
+                    *data.ice_state.lock() = *ice_state;
 
-                            *data.ice_state.lock() = ice_state;
+                    handlers.ice_state_change.call(|callback| {
+                        callback(*ice_state);
+                    });
+                }
+                WorkerNotification::WebRtcTransportIceSelectedTupleChange { tuple } => {
+                    data.ice_selected_tuple.lock().replace(tuple.clone());
 
-                            handlers.ice_state_change.call(|callback| {
-                                callback(ice_state);
-                            });
-                        }
-                        fbs::channel::ChannelNotificationBody::WebRtcTransportIceSelectedTupleChange(
-                            body,
-                        ) => {
-                            let ice_selected_tuple =
-                                fbs_conversions::transport_tuple_from_fbs(&body.tuple)?;
+                    handlers.ice_selected_tuple_change.call_simple(tuple);
+                }
+                WorkerNotification::WebRtcTransportDtlsStateChange {
+                    dtls_state,
+                    remote_cert,
+                } => {
+                    *data.dtls_state.lock() = *dtls_state;
 
-                            data.ice_selected_tuple
-                                .lock()
-                                .replace(ice_selected_tuple.clone());
-
-                            handlers
-                                .ice_selected_tuple_change
-                                .call_simple(&ice_selected_tuple);
-                        }
-                        fbs::channel::ChannelNotificationBody::WebRtcTransportDtlsStateChange(
-                            body,
-                        ) => {
-                            let dtls_state =
-                                fbs_conversions::dtls_state_from_fbs(body.dtls_state);
-
-                            *data.dtls_state.lock() = dtls_state;
-
-                            if dtls_state == DtlsState::Connected {
-                                *data.dtls_remote_cert.lock() =
-                                    body.remote_cert.clone();
-                            }
-
-                            handlers.dtls_state_change.call(|callback| {
-                                callback(dtls_state);
-                            });
-                        }
-                        fbs::channel::ChannelNotificationBody::TransportSctpStateChange(body) => {
-                            let sctp_state =
-                                fbs_conversions::sctp_state_from_fbs(body.sctp_state);
-
-                            data.sctp_state.lock().replace(sctp_state);
-
-                            handlers.sctp_state_change.call(|callback| {
-                                callback(sctp_state);
-                            });
-                        }
-                        fbs::channel::ChannelNotificationBody::TransportSctpNegotiatedCapabilities(
-                            body,
-                        ) => {
-                            let negotiated_capabilities =
-                                fbs_conversions::sctp_negotiated_capabilities_from_fbs(
-                                    &body.negotiated_capabilities,
-                                );
-
-                            data.sctp_negotiated_capabilities
-                                .lock()
-                                .replace(negotiated_capabilities);
-                        }
-                        fbs::channel::ChannelNotificationBody::TransportTrace(body) => {
-                            let trace_event_data =
-                                fbs_conversions::transport_trace_event_data_from_fbs(body)?;
-
-                            handlers.trace.call_simple(&trace_event_data);
-                        }
-                        _ => {
-                            error!("ignoring unknown notification");
-                        }
+                    if *dtls_state == DtlsState::Connected {
+                        data.dtls_remote_cert.lock().clone_from(remote_cert);
                     }
 
-                    Ok(())
-                })();
+                    handlers.dtls_state_change.call(|callback| {
+                        callback(*dtls_state);
+                    });
+                }
+                WorkerNotification::TransportSctpStateChange { sctp_state } => {
+                    let sctp_state = *sctp_state;
 
-                if let Err(error) = result {
-                    error!("failed to parse notification: {error}");
+                    data.sctp_state.lock().replace(sctp_state);
+
+                    handlers.sctp_state_change.call(|callback| {
+                        callback(sctp_state);
+                    });
+                }
+                WorkerNotification::TransportSctpNegotiatedCapabilities {
+                    negotiated_capabilities,
+                } => {
+                    data.sctp_negotiated_capabilities
+                        .lock()
+                        .replace(*negotiated_capabilities);
+                }
+                WorkerNotification::TransportTrace(trace) => {
+                    handlers.trace.call_simple(trace);
+                }
+                _ => {
+                    error!("ignoring unknown notification");
                 }
             })
         };
@@ -644,18 +607,18 @@ impl WebRtcTransport {
             .inner
             .channel
             .request(
-                fbs::rtc::WebRtcTransportConnectRequest {
-                    dtls_parameters: Box::new(fbs_conversions::dtls_parameters_to_fbs(
-                        &remote_parameters.dtls_parameters,
-                    )),
-                },
+                RequestBody::WebRtcTransportConnect(WebRtcTransportConnectRequest {
+                    dtls_parameters: remote_parameters.dtls_parameters,
+                }),
                 self.id(),
             )
             .await?;
-        let dtls_local_role = response.dtls_local_role;
+        let dtls_local_role = expect_response!(
+            response,
+            ResponseData::WebRtcTransportConnect { dtls_local_role } => dtls_local_role
+        );
 
-        self.inner.data.dtls_parameters.lock().role =
-            Some(fbs_conversions::dtls_role_from_fbs(dtls_local_role));
+        self.inner.data.dtls_parameters.lock().role = Some(dtls_local_role);
 
         Ok(())
     }
@@ -768,9 +731,12 @@ impl WebRtcTransport {
         let response = self
             .inner
             .channel
-            .request(fbs::rtc::WebRtcTransportRestartIceRequest {}, self.id())
+            .request(RequestBody::WebRtcTransportRestartIce, self.id())
             .await?;
-        let ice_parameters = fbs_conversions::ice_parameters_from_fbs(&response.ice_parameters);
+        let ice_parameters = expect_response!(
+            response,
+            ResponseData::WebRtcTransportRestartIce(parameters) => parameters
+        );
 
         *self.inner.data.ice_parameters.lock() = ice_parameters.clone();
 

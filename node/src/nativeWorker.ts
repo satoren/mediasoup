@@ -8,9 +8,11 @@ import { Logger } from './Logger';
  */
 export interface NativeWorker {
 	/**
-	 * Sends a message, without size prefix, to the worker. The message is copied.
+	 * Sends a request to the worker, or a notification if `id` is 0. `body` is
+	 * JSON, and `payload` the binary data of those that have it. Everything is
+	 * copied.
 	 */
-	send(message: Uint8Array): void;
+	send(id: number, handlerId: string, body: string, payload?: Uint8Array): void;
 }
 
 /**
@@ -80,16 +82,15 @@ type NativeAddon = NativeOrtc & {
 		settings: NativeWorkerSettings,
 		version: string,
 		/**
-		 * Called with all the messages sent by the worker since the previous call,
-		 * each one with its size prefix, with the responses that the empty ones
-		 * stand for (as a JSON array of `[id, data]`), and with how the worker
-		 * terminated once it does.
+		 * Called with all the messages sent by the worker since the previous call, if
+		 * any, as a JSON array, with the payloads of those that have it, if any, one
+		 * after the other, and with how the worker terminated once it does.
 		 *
 		 * NOTE: It's never called synchronously.
 		 */
 		onOutput: (
-			data: Buffer | null,
-			responses: string | null,
+			messages: string | null,
+			payloads: Buffer | null,
 			exit: NativeWorkerExit | null
 		) => void
 	) => NativeWorker;

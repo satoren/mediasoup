@@ -1,5 +1,4 @@
-use super::{Response, WorkerMessage};
-use crate::fbs::channel as fbs;
+use crate::protocol::{WorkerMessage, WorkerNotification};
 use std::cell::{Cell, RefCell};
 
 type OnMessage = Box<dyn FnMut(WorkerMessage)>;
@@ -19,22 +18,11 @@ impl ChannelSocket {
         }
     }
 
-    pub(crate) fn notify(&self, handler_id: String, body: fbs::ChannelNotificationBody) {
-        self.send(WorkerMessage::Notification(fbs::ChannelNotification {
-            handler_id,
-            body,
-        }));
+    pub(crate) fn notify(&self, handler_id: String, body: WorkerNotification) {
+        self.send(WorkerMessage::Notification { handler_id, body });
     }
 
-    pub(crate) fn send_log(&self, log: String) {
-        self.send(WorkerMessage::Log(log));
-    }
-
-    pub(crate) fn respond(&self, id: u32, result: Result<Response, fbs::ChannelRequestError>) {
-        self.send(WorkerMessage::Response { id, result });
-    }
-
-    fn send(&self, message: WorkerMessage) {
+    pub(crate) fn send(&self, message: WorkerMessage) {
         if !self.closed.get() {
             (self.on_message.borrow_mut())(message);
         }
@@ -59,11 +47,12 @@ mod tests {
 
             move |message| messages.borrow_mut().push(message)
         });
+        let log = |text: &str| WorkerMessage::Log(text.to_owned());
 
-        channel.send_log("log".to_owned());
+        channel.send(log("sent"));
         channel.close();
-        channel.send_log("late".to_owned());
+        channel.send(log("late"));
 
-        assert_eq!(*messages.borrow(), [WorkerMessage::Log("log".to_owned())]);
+        assert_eq!(*messages.borrow(), [log("sent")]);
     }
 }

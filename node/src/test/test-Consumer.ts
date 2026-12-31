@@ -1,4 +1,3 @@
-import * as flatbuffers from 'flatbuffers';
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { ConsumerImpl } from '../Consumer';
@@ -12,10 +11,6 @@ import type {
 } from '../types';
 import * as utils from '../utils';
 import { createRtpPacket, createRtcpReceiverReportPacket } from './testUtils';
-import { ChannelNotification as FbsChannelNotification } from '../fbs/channel/channel-notification';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from '../fbs/channel/channel-notification-body';
-import { ConsumerScoreT as FbsConsumerScoreT } from '../fbs/rtc/consumer-score';
-import { ConsumerScoreNotificationT as FbsConsumerScoreNotificationT } from '../fbs/rtc/consumer-score-notification';
 
 type TestContext = {
 	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
@@ -1687,23 +1682,10 @@ test('Consumer emits "score"', async () => {
 	audioConsumer.on('score', onScore);
 
 	// Simulate a 'score' notification coming through the channel.
-	const builder = new flatbuffers.Builder();
-	const consumerScore = new FbsConsumerScoreT(9, 10, [8]);
-	const consumerScoreNotification = new FbsConsumerScoreNotificationT(
-		consumerScore
-	);
-	const notificationOffset = FbsChannelNotification.createChannelNotification(
-		builder,
-		builder.createString(audioConsumer.id),
-		FbsChannelNotificationBody.ConsumerScore,
-		consumerScoreNotification.pack(builder)
-	);
-
-	builder.finish(notificationOffset);
-
-	const notification = FbsChannelNotification.getRootAsChannelNotification(
-		new flatbuffers.ByteBuffer(builder.asUint8Array())
-	);
+	const notification = {
+		event: 'consumer.score',
+		data: { score: 9, producerScore: 10, producerScores: [8] },
+	};
 
 	channel.emit(audioConsumer.id, notification);
 	channel.emit(audioConsumer.id, notification);

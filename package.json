@@ -50,13 +50,11 @@
 		"README.md",
 		"node/lib",
 		"npm-scripts.mjs",
-		"worker/fbs",
 		"worker-node/Cargo.toml",
 		"worker-node/build.rs",
 		"worker-node/src",
 		"worker-rs/Cargo.toml",
 		"worker-rs/README.md",
-		"worker-rs/build.rs",
 		"worker-rs/src"
 	],
 	"engines": {
@@ -75,8 +73,6 @@
 		"lint:node": "node npm-scripts.mjs lint:node",
 		"format": "node npm-scripts.mjs format:node",
 		"format:node": "node npm-scripts.mjs format:node",
-		"flatc": "node npm-scripts.mjs flatc:node",
-		"flatc:node": "node npm-scripts.mjs flatc:node",
 		"test": "node npm-scripts.mjs test:node",
 		"test:node": "node npm-scripts.mjs test:node",
 		"test:browser": "node npm-scripts.mjs test:browser",
@@ -90,7 +86,6 @@
 	},
 	"dependencies": {
 		"debug": "^4.4.3",
-		"flatbuffers": "^25.9.23",
 		"node-fetch": "^3.3.2",
 		"supports-color": "^11.0.0",
 		"tar": "^8.2.0"
@@ -98,7 +93,6 @@
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
 		"@types/debug": "^4.1.13",
-		"@types/ini": "^4.1.1",
 		"@types/jest": "^30.0.0",
 		"@types/node": "^26.6.12",
 		"eslint": "^10.17.0",
@@ -106,7 +100,6 @@
 		"eslint-plugin-jest": "^29.18.3",
 		"eslint-plugin-prettier": "^5.5.7",
 		"globals": "^17.15.1",
-		"ini": "^7.0.0",
 		"jest": "^30.5.2",
 		"knip": "^6.58.0",
 		"marked": "^18.4.4",

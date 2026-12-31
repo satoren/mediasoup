@@ -14,7 +14,12 @@
   - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), just the CPU times of it in Windows, and the one of the whole process in other platforms.
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- Add support for `video/H265` (RFC 7798). Its temporal layers can be selected if the sender uses the Dependency Descriptor RTP extension.
+- Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS and Windows). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
+  - `TransportStats`: Add `ccfbMessagesSent` and `ccfbMessagesReceived`.
+- `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enableL4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). Video is paced in that case. It requires congestion control feedback (RFC 8888), and it has no effect in macOS nor Windows.
 - Add support for DTLS 1.3 in `WebRtcTransport`. DTLS 1.2 is still used with endpoints that do not support it. The negotiated version is in the `tlsVersion` stat.
+- Use the post-quantum key exchange X25519MLKEM768 in DTLS 1.3 with endpoints that support it. If the Worker is the DTLS client, the handshake may take another round trip. The negotiated group is in the `tlsGroup` stat.
 - Fix problems with endpoints that do not use mediasoup-client, whose payload types, header extension ids, MIDs and SCTP stream ids are not the ones of the Router. Nothing changes for mediasoup-client.
   - `transport.consume()`: Consumers use the payload types and the header extension ids in `rtpCapabilities`. Before, those payload types were ignored, and header extensions with other ids were dropped although the worker still sent them.
   - MIDs assigned to Consumers do not collide with the ones of the Producers of the same Transport, and SCTP stream ids assigned to DataConsumers do not collide with the ones of the DataProducers of the same Transport.
@@ -23,8 +28,9 @@
 - Worker: Build the native addon with link time optimization, which reduces the CPU usage of the forwarding of RTP packets.
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.
-- Worker: Reduce system calls by sending and receiving many UDP datagrams at once (`sendmmsg()` and `recvmmsg()`, just in Linux), writing TCP packets together, and not waking up the event loop every time that something is sent.
-- Worker: Reply with an error to the requests that cannot be parsed. Before, some of them were just logged, so they never finished.
+- Do not use FlatBuffers to communicate with the worker, so Python and a C++ compiler are no longer needed to build the package from the repository, and the `flatbuffers` dependency is removed.
+- Worker: Reduce system calls by receiving many UDP datagrams at once (`recvmmsg()`, just in Linux) and not waking up the event loop every time that something is sent through UDP.
+- Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
   - **Breaking change:** `mediasoup.getSupportedRtpCapabilities()` and `mediasoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.

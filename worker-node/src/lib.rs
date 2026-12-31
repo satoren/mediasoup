@@ -1,25 +1,30 @@
 //! Native addon of the Node library. It runs each Worker in its own thread of the Node process and
-//! exchanges the messages of the channel with it, which are serialized as FlatBuffers just between
-//! JavaScript and here.
+//! exchanges the messages of the channel with it as a [`WorkerInput`].
 
 pub mod ortc;
 
-use mediasoup_worker::fbs::channel::{ChannelNotification, ChannelNotificationBody};
-use mediasoup_worker::flatbuffers::{self, Serialized, Serializer};
+use mediasoup_worker::protocol::{
+    ErrorKind, OwnerMessage, OwnerMessageBody, OwnerNotification, RequestBody, WorkerMessage,
+};
 use mediasoup_worker::types::{ExitError, WorkerDtlsFiles};
-use mediasoup_worker::{InputMessage, ResponseData, Settings, Waker, WorkerInput, WorkerMessage};
+use mediasoup_worker::{Settings, Waker, WorkerInput};
 use napi::bindgen_prelude::{Buffer, FnArgs, Function, Uint8ArraySlice};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use std::cell::RefCell;
+use serde::Serialize;
 use std::mem;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 /// Capacity kept by the buffer of the messages for the Worker once they are processed.
 const MAX_IDLE_CAPACITY: usize = 1024 * 1024;
+
+/// In place of the id of the request in notifications. The Node library does not use it as an id.
+const NOTIFICATION_ID: u32 = 0;
+
+/// Id and lengths of the handler id, the body and the payload, in native endian.
+type Header = [u8; 4 * size_of::<u32>()];
 
 /// Messages for the Worker.
 ///
@@ -28,33 +33,20 @@ const MAX_IDLE_CAPACITY: usize = 1024 * 1024;
 /// slows down everything that JavaScript does.
 #[derive(Default)]
 struct Requests {
-    /// Each one with its size prefix, in native endian.
+    /// Each one is a [`Header`], the handler id, the body in JSON and the payload.
     data: Vec<u8>,
     /// To tell the Worker that there are messages. It is only set while the Worker needs it, this is,
     /// once it read everything and until it is told.
     waker: Option<Waker>,
-    /// Whether the Worker must be closed once it handles all the messages.
-    must_close: bool,
-}
-
-impl Requests {
-    /// Tells the Worker unless it is busy, since then it reads until there is nothing left.
-    fn wake(&mut self) {
-        if let Some(waker) = self.waker.take() {
-            // It just fails if the Worker already terminated.
-            waker.wake();
-        }
-    }
 }
 
 /// What the Worker sent and JavaScript did not take yet.
 #[derive(Default)]
 struct Output {
-    /// Whole messages, each one with its size prefix. An empty one stands for the next response in
-    /// `responses`, so that JavaScript processes everything in the order in which it was sent.
-    data: Vec<u8>,
-    /// Items of a JSON array of `[id, data]`, each one followed by a comma.
-    responses: Vec<u8>,
+    /// Items of a JSON array, each one followed by a comma. See [`write_message()`].
+    messages: Vec<u8>,
+    /// Payloads of those messages, one after the other.
+    payloads: Vec<u8>,
     exit: Option<WorkerExit>,
 }
 
@@ -65,22 +57,28 @@ struct Shared {
 }
 
 impl Shared {
-    fn send(&self, message: &[u8]) {
+    fn send(&self, id: u32, handler_id: &str, body: &str, payload: &[u8]) {
         let mut requests = lock(&self.requests);
 
-        // NOTE: The Node library does not send messages longer than 8 MiB.
-        requests
-            .data
-            .extend_from_slice(&(message.len() as u32).to_ne_bytes());
-        requests.data.extend_from_slice(message);
-        requests.wake();
-    }
+        // NOTE: The Node library does not send anything longer than 8 MiB.
+        for value in [
+            id,
+            handler_id.len() as u32,
+            body.len() as u32,
+            payload.len() as u32,
+        ] {
+            requests.data.extend_from_slice(&value.to_ne_bytes());
+        }
 
-    fn close(&self) {
-        let mut requests = lock(&self.requests);
+        requests.data.extend_from_slice(handler_id.as_bytes());
+        requests.data.extend_from_slice(body.as_bytes());
+        requests.data.extend_from_slice(payload);
 
-        requests.must_close = true;
-        requests.wake();
+        // Otherwise the Worker is busy, and it reads until there is nothing left.
+        if let Some(waker) = requests.waker.take() {
+            // It just fails if the Worker already terminated.
+            waker.wake();
+        }
     }
 }
 
@@ -88,13 +86,62 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type OnOutputArgs = FnArgs<(Option<Buffer>, Option<String>, Option<WorkerExit>)>;
+type OnOutputArgs = FnArgs<(Option<String>, Option<Buffer>, Option<WorkerExit>)>;
 type OnOutput = ThreadsafeFunction<(), (), OnOutputArgs, Status, false>;
+
+/// Gives the output of the Worker to JavaScript.
+struct OutputSender {
+    shared: Arc<Shared>,
+    on_output: OnOutput,
+}
+
+impl OutputSender {
+    /// `json` is that of the message, followed by a comma.
+    fn send(&self, json: &[u8], payload: &[u8]) {
+        let mut output = lock(&self.shared.output);
+        // Otherwise JavaScript was already told, and it takes everything at once.
+        let must_notify = output.messages.is_empty();
+
+        output.messages.extend_from_slice(json);
+        output.payloads.extend_from_slice(payload);
+        drop(output);
+
+        if must_notify {
+            self.notify();
+        }
+    }
+
+    /// Tells that a request cannot be understood. The Node library validates what it sends, so this
+    /// is just for those values that it does not check.
+    fn reject_request(&self, id: u32, reason: &str) {
+        let mut json = Vec::new();
+
+        write_json(&mut json, &(id, (), ErrorKind::Type, reason));
+        self.send(&json, &[]);
+    }
+
+    fn log_error(&self, text: &str) {
+        let mut json = Vec::new();
+
+        write_json(&mut json, &[format!("E{text}")]);
+        self.send(&json, &[]);
+    }
+
+    fn exit(&self, exit: WorkerExit) {
+        lock(&self.shared.output).exit = Some(exit);
+        self.notify();
+    }
+
+    /// Makes JavaScript take the output. It does nothing if Node is terminating.
+    fn notify(&self) {
+        self.on_output
+            .call((), ThreadsafeFunctionCallMode::NonBlocking);
+    }
+}
 
 /// Gives the messages to the Worker.
 struct Input {
-    shared: Arc<Shared>,
-    output: Rc<OutputWriter>,
+    output: Arc<OutputSender>,
     /// Messages already taken from [`Requests`].
     data: Vec<u8>,
     /// Where the next one starts.
@@ -102,126 +149,152 @@ struct Input {
 }
 
 impl Input {
-    /// Takes the next serialized message, if any.
-    fn next_message(&mut self, waker: &Waker) -> Option<&[u8]> {
-        if self.position == self.data.len() {
-            let mut requests = lock(&self.shared.requests);
-
-            // All of them were already processed, so replace them with the pending ones.
-            self.position = 0;
-            self.data.clear();
-            self.data.shrink_to(MAX_IDLE_CAPACITY);
-            mem::swap(&mut self.data, &mut requests.data);
-
-            if self.data.is_empty() {
-                requests.waker = Some(waker.clone());
-            }
+    /// Takes the pending messages if all the previous ones were already processed.
+    fn refill(&mut self, waker: &Waker) {
+        if self.position < self.data.len() {
+            return;
         }
 
-        let (prefix, rest) = self.data[self.position..].split_first_chunk()?;
-        let len = u32::from_ne_bytes(*prefix) as usize;
+        let mut requests = lock(&self.output.shared.requests);
 
-        self.position += prefix.len() + len;
+        self.position = 0;
+        self.data.clear();
+        self.data.shrink_to(MAX_IDLE_CAPACITY);
+        mem::swap(&mut self.data, &mut requests.data);
 
-        Some(&rest[..len])
+        if self.data.is_empty() {
+            requests.waker = Some(waker.clone());
+        }
+    }
+
+    fn take(&mut self, len: usize) -> &[u8] {
+        let start = self.position;
+
+        self.position += len;
+
+        &self.data[start..self.position]
+    }
+
+    /// `None` if the message is wrong, which has been told to JavaScript.
+    fn parse(&mut self, header: Header) -> Option<OwnerMessage> {
+        let field = |index: usize| {
+            let start = index * size_of::<u32>();
+
+            u32::from_ne_bytes(header[start..start + size_of::<u32>()].try_into().unwrap())
+        };
+        let (id, handler_id_len, body_len, payload_len) = (
+            field(0),
+            field(1) as usize,
+            field(2) as usize,
+            field(3) as usize,
+        );
+        // NOTE: Both come from a `&str`.
+        let handler_id = String::from_utf8_lossy(self.take(handler_id_len)).into_owned();
+        let body = self.take(body_len);
+        let body = if id == NOTIFICATION_ID {
+            serde_json::from_slice::<OwnerNotification>(body).map(OwnerMessageBody::Notification)
+        } else {
+            serde_json::from_slice::<RequestBody>(body)
+                .map(|body| OwnerMessageBody::Request { id, body })
+        };
+        let payload = self.take(payload_len);
+
+        match body {
+            Ok(mut body) => {
+                if !payload.is_empty() {
+                    body.set_payload(payload.to_vec());
+                }
+
+                Some(OwnerMessage { handler_id, body })
+            }
+            Err(error) if id == NOTIFICATION_ID => {
+                self.output
+                    .log_error(&format!("discarding invalid notification: {error}"));
+
+                None
+            }
+            Err(error) => {
+                self.output
+                    .reject_request(id, &format!("invalid request: {error}"));
+
+                None
+            }
+        }
     }
 }
 
 impl WorkerInput for Input {
-    fn next(&mut self, waker: &Waker) -> Option<InputMessage> {
-        while let Some(message) = self.next_message(waker) {
-            match flatbuffers::parse(message) {
-                Ok(message) => return Some(message),
-                // It is wrong, so just tell JavaScript.
-                Err(message) => self.output.write(message),
+    fn next(&mut self, waker: &Waker) -> Option<OwnerMessage> {
+        loop {
+            self.refill(waker);
+
+            let header = *self.data[self.position..].first_chunk::<{ size_of::<Header>() }>()?;
+
+            self.position += header.len();
+
+            if let Some(message) = self.parse(header) {
+                return Some(message);
             }
-        }
-
-        let requests = lock(&self.shared.requests);
-
-        // More messages may have arrived since the last one was read. If so, the Worker was woken up
-        // and it reads them first.
-        (requests.must_close && requests.data.is_empty()).then(|| {
-            InputMessage::Notification(ChannelNotification {
-                handler_id: String::new(),
-                body: ChannelNotificationBody::WorkerClose(Box::default()),
-            })
-        })
-    }
-}
-
-/// Gives JavaScript what the Worker sends.
-struct OutputWriter {
-    shared: Arc<Shared>,
-    on_output: OnOutput,
-    /// Both are reused.
-    buffers: RefCell<(Serializer, Vec<u8>)>,
-}
-
-impl OutputWriter {
-    fn write(&self, message: WorkerMessage) {
-        let (serializer, json) = &mut *self.buffers.borrow_mut();
-
-        json.clear();
-
-        // NOTE: Everything is serialized here, rather than when JavaScript takes it, since it has a
-        // lot of small allocations that this thread must release, see [`Requests`].
-        let bytes = match serializer.serialize(message) {
-            Serialized::Message(bytes) => bytes,
-            Serialized::Data { id, data } => {
-                write_response(json, id, &data);
-                &[]
-            }
-        };
-        let mut output = lock(&self.shared.output);
-        // Otherwise JavaScript was already told, and it takes everything at once.
-        let must_notify = output.data.is_empty();
-
-        output.responses.extend_from_slice(json);
-        output
-            .data
-            .extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        output.data.extend_from_slice(bytes);
-        drop(output);
-
-        if must_notify {
-            notify_output(&self.on_output);
         }
     }
 }
 
-/// Makes JavaScript take the output. It does nothing if Node is terminating.
-fn notify_output(on_output: &OnOutput) {
-    on_output.call((), ThreadsafeFunctionCallMode::NonBlocking);
-}
-
-fn run(settings: WorkerSettings, version: &str, shared: &Arc<Shared>, on_output: OnOutput) {
-    let output = Rc::new(OutputWriter {
-        shared: Arc::clone(shared),
-        on_output,
-        buffers: RefCell::default(),
-    });
+fn run(settings: WorkerSettings, version: &str, output: &Arc<OutputSender>) {
     let input = Input {
-        shared: Arc::clone(shared),
-        output: Rc::clone(&output),
+        output: Arc::clone(output),
         data: Vec::new(),
         position: 0,
     };
     let result = settings.try_into().and_then(|settings| {
         mediasoup_worker::run(settings, version, input, {
-            let output = Rc::clone(&output);
+            let output = Arc::clone(output);
+            // It is reused.
+            let mut json = Vec::new();
 
-            move |message| output.write(message)
+            move |message| {
+                json.clear();
+
+                // NOTE: Messages are turned into JSON here, rather than when JavaScript takes them,
+                // since they have a lot of small allocations that this thread must release, see
+                // [`Requests`].
+                write_message(&mut json, &message);
+
+                let payload = match &message {
+                    WorkerMessage::Notification { body, .. } => body.payload(),
+                    WorkerMessage::Response { .. } | WorkerMessage::Log(_) => None,
+                };
+
+                output.send(&json, payload.unwrap_or_default());
+            }
         })
     });
 
-    lock(&shared.output).exit = Some(result.into());
-    notify_output(&output.on_output);
+    output.exit(result.into());
 }
 
-fn write_response(json: &mut Vec<u8>, id: u32, data: &ResponseData) {
-    // Writing into memory does not fail, and all the keys of the responses are strings.
-    serde_json::to_writer(&mut *json, &(id, data)).expect("response not serializable");
+/// Writes a message as one of these arrays:
+///
+/// - Response: `[id, data]`, or `[id, null, error kind, reason]` if the request failed.
+/// - Notification: `[handler id, notification]`, followed by the size of its payload if it has one.
+/// - Log: `[text]`.
+fn write_message(json: &mut Vec<u8>, message: &WorkerMessage) {
+    match message {
+        WorkerMessage::Response { id, result } => match result {
+            Ok(data) => write_json(json, &(id, data)),
+            Err(error) => write_json(json, &(id, (), error.kind(), error.to_string())),
+        },
+        WorkerMessage::Notification { handler_id, body } => match body.payload() {
+            Some(payload) => write_json(json, &(handler_id, body, payload.len())),
+            None => write_json(json, &(handler_id, body)),
+        },
+        WorkerMessage::Log(text) => write_json(json, &[text]),
+    }
+}
+
+/// Writes an item of the array of messages, followed by a comma.
+fn write_json(json: &mut Vec<u8>, item: &impl Serialize) {
+    // Writing into memory does not fail, and all the keys are strings.
+    serde_json::to_writer(&mut *json, item).expect("message not serializable");
     json.push(b',');
 }
 
@@ -324,9 +397,9 @@ pub struct NativeWorker {
 
 #[napi]
 impl NativeWorker {
-    /// `on_output` is called with the messages sent by the Worker since the previous call, if any,
-    /// each one with its size prefix, with the responses that the empty ones stand for as a JSON
-    /// array of `[id, data]`, if any, and with the reason of the exit if it terminated.
+    /// `on_output` is called with the messages sent by the Worker since the previous call, if any, as
+    /// a JSON array (see [`write_message()`]), with the payloads of those that have it, if any, one
+    /// after the other, and with the reason of the exit if the Worker terminated.
     #[napi(constructor)]
     pub fn new(
         settings: WorkerSettings,
@@ -341,15 +414,15 @@ impl NativeWorker {
                 .build_threadsafe_function::<()>()
                 .build_callback(move |_| {
                     let Output {
-                        data,
-                        responses,
+                        messages,
+                        payloads,
                         exit,
                     } = mem::take(&mut *lock(&shared.output));
-                    let responses = into_json_array(responses)?;
+                    let messages = into_json_array(messages)?;
 
                     Ok(FnArgs::from((
-                        (!data.is_empty()).then(|| Buffer::from(data)),
-                        responses,
+                        messages,
+                        (!payloads.is_empty()).then(|| Buffer::from(payloads)),
                         exit,
                     )))
                 })?
@@ -357,9 +430,12 @@ impl NativeWorker {
         let thread = thread::Builder::new()
             .name("mediasoup-worker".to_owned())
             .spawn({
-                let shared = Arc::clone(&shared);
+                let output = Arc::new(OutputSender {
+                    shared: Arc::clone(&shared),
+                    on_output,
+                });
 
-                move || run(settings, &version, &shared, on_output)
+                move || run(settings, &version, &output)
             })
             .map_err(|error| Error::from_reason(format!("cannot create thread: {error}")))?;
 
@@ -369,10 +445,22 @@ impl NativeWorker {
         })
     }
 
-    /// Sends a message, without size prefix, to the Worker. It is copied.
+    /// Sends a request to the Worker, or a notification if `id` is 0. `body` is JSON, and `payload`
+    /// the binary data of those that have it. Everything is copied.
     #[napi]
-    pub fn send(&self, message: Uint8ArraySlice<'_>) {
-        self.shared.send(&message);
+    pub fn send(
+        &self,
+        id: u32,
+        handler_id: String,
+        body: String,
+        payload: Option<Uint8ArraySlice<'_>>,
+    ) {
+        self.shared.send(
+            id,
+            &handler_id,
+            &body,
+            payload.as_deref().unwrap_or_default(),
+        );
     }
 }
 
@@ -380,7 +468,9 @@ impl NativeWorker {
 /// that created it terminates), so the thread must not outlive it.
 impl Drop for NativeWorker {
     fn drop(&mut self) {
-        self.shared.close();
+        // It is ignored if the Worker already terminated.
+        self.shared
+            .send(NOTIFICATION_ID, "", r#"{"event":"worker.close"}"#, &[]);
 
         if let Some(thread) = self.thread.take() {
             // Panics of the Worker are already caught.

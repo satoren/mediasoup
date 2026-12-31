@@ -1,12 +1,11 @@
 use crate::error::{ms_new_error, ms_new_type_error, Result};
-use crate::fbs::rtc as fbs;
+use crate::protocol::TransportOptions;
 use crate::rtc::consts::{OUTGOING_SCTP_PACKET_MAX_SIZE, SCTP_RECEIVER_WINDOW_BUFFER_MIN_SIZE};
 use crate::rtc::data_consumer::SctpStreamInfo;
 use crate::rtc::data_message::DataMessage;
 use crate::rtc::keys::{DataConsumerKey, DataProducerKey};
 use crate::rtc::sctp::{
     Association, AssociationState, Message, SctpOptions, SctpStreamParameters, SendMessageOptions,
-    ZeroChecksumMethod,
 };
 use crate::types::{
     DumpEntry, SctpListenerDump, SctpNegotiatedCapabilities, SctpTransportStats, TransportBaseDump,
@@ -40,7 +39,7 @@ pub(crate) struct Sctp {
 }
 
 impl Sctp {
-    pub(super) fn new(options: &fbs::TransportOptions, security: SctpSecurity) -> Result<Self> {
+    pub(super) fn new(options: &TransportOptions, security: SctpSecurity) -> Result<Self> {
         const FUNC: &str = "Transport";
 
         let receiver_window = options.sctp_max_receiver_window_buffer_size as usize;
@@ -91,7 +90,7 @@ impl Sctp {
             max_receiver_window_buffer_size: receiver_window,
             default_stream_buffered_amount_low_threshold: low_threshold as usize,
             total_buffered_amount_low_threshold: (u64::from(send_buffer_size) * 9 / 10) as usize,
-            zero_checksum_method: ZeroChecksumMethod::from_fbs(options.sctp_zero_checksum),
+            zero_checksum_method: options.sctp_zero_checksum.into(),
             require_authenticated_cookie: security.require_authenticated_cookie,
             ..SctpOptions::default()
         };
@@ -151,7 +150,7 @@ impl Sctp {
         let association = &self.association;
 
         SctpStreamInfo {
-            state: Some(association.association_state().to_fbs()),
+            state: Some(association.association_state().dump()),
             buffered_amount: stream_id
                 .map_or(0, |id| to_u32(association.stream_buffered_amount(id))),
             buffered_amount_low_threshold: stream_id.map_or(0, |id| {
@@ -213,7 +212,7 @@ impl Sctp {
         producer_id: impl Fn(DataProducerKey) -> String,
     ) {
         dump.sctp_parameters = Some(self.association.dump_parameters());
-        dump.sctp_state = Some(self.association.association_state().to_fbs().into());
+        dump.sctp_state = Some(self.association.association_state().dump());
         dump.sctp_negotiated_capabilities = Some(SctpNegotiatedCapabilities {
             negotiated_max_outbound_streams: self.association.negotiated_max_outbound_streams(),
             negotiated_max_inbound_streams: self.association.negotiated_max_inbound_streams(),
@@ -247,7 +246,7 @@ impl Sctp {
             id: format!("sctp-transport-{transport_id}"),
             timestamp,
             transport_id: transport_stats_id.to_owned(),
-            state: state.to_fbs().into(),
+            state: state.dump(),
             smoothed_round_trip_time: metrics.srtt_ms.map(|srtt_ms| srtt_ms as f64 / 1000.0),
             congestion_window: metrics.cwnd_bytes as u64,
             receiver_window: metrics.peer_rwnd_bytes,

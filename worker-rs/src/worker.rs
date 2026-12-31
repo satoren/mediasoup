@@ -1,15 +1,13 @@
 //! Worker and its event loop.
 
-use crate::channel::{
-    ChannelRequest, ChannelSocket, HandlerId, InputMessage, ResponseData, Waker, WorkerInput,
-};
+use crate::channel::{ChannelRequest, ChannelSocket, HandlerId, Waker, WorkerInput};
 use crate::error::{ms_new_error, ms_new_not_found_error, Result};
-use crate::fbs;
-use crate::fbs::channel::{
-    ChannelNotification, ChannelNotificationBody, ChannelRequestBody, ChannelRequestResponseBody,
-};
 use crate::logger::ms_error;
 use crate::net::NetEvent;
+use crate::protocol::{
+    OwnerMessage, OwnerMessageBody, OwnerNotification, RequestBody, ResponseData,
+    WorkerNotification,
+};
 use crate::rtc::dtls::DtlsContext;
 use crate::rtc::keys::{RouterKey, WebRtcServerKey};
 use crate::rtc::router::Router;
@@ -35,9 +33,6 @@ const CHANNEL_TOKEN: Token = Token(0);
 
 const EVENTS_CAPACITY: usize = 1024;
 
-/// Packets do not wait longer than this for the events and messages that remain to be handled.
-const MAX_SEND_DELAY_US: i64 = 500;
-
 /// Runs a Worker until it is closed.
 pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> io::Result<()> {
     let mut poll = Poll::new()?;
@@ -60,10 +55,7 @@ pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> i
     )));
 
     // Tell the other side that we are running.
-    channel.notify(
-        process::id().to_string(),
-        ChannelNotificationBody::WorkerRunning(Box::new(fbs::WorkerRunningNotification {})),
-    );
+    channel.notify(process::id().to_string(), WorkerNotification::WorkerRunning);
 
     while !worker.closed {
         match poll.poll(&mut events, worker.poll_timeout()) {
@@ -92,8 +84,6 @@ pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> i
                 break;
             }
         }
-
-        worker.shared.net.flush();
     }
 
     Ok(())
@@ -103,8 +93,6 @@ struct Worker {
     shared: Rc<Shared>,
     routers: SlotMap<RouterKey, Router>,
     web_rtc_servers: SlotMap<WebRtcServerKey, WebRtcServer>,
-    /// Last time in which packets were sent because of [`MAX_SEND_DELAY_US`].
-    flushed_us: i64,
     closed: bool,
 }
 
@@ -114,7 +102,6 @@ impl Worker {
             shared,
             routers: SlotMap::default(),
             web_rtc_servers: SlotMap::default(),
-            flushed_us: 0,
             closed: false,
         }
     }
@@ -147,7 +134,7 @@ impl Worker {
         .into_iter()
         .flatten()
         .min()?;
-        let timeout_us = deadline_us - self.shared.clock.now_us();
+        let timeout_us = deadline_us.saturating_sub(self.shared.clock.now_us());
 
         Some(Duration::from_micros(timeout_us.max(0) as u64))
     }
@@ -176,20 +163,7 @@ impl Worker {
         }
     }
 
-    /// Sends the packets that wait if it has been long since the last time. The more they wait the
-    /// more of them are sent at once, but they were already told to the bandwidth estimation as sent.
-    fn flush_if_due(&mut self) {
-        let now_us = self.shared.clock.now_us();
-
-        if now_us - self.flushed_us >= MAX_SEND_DELAY_US {
-            self.shared.net.flush();
-            self.flushed_us = now_us;
-        }
-    }
-
     fn handle_net_event(&mut self, event: &Event) {
-        self.flush_if_due();
-
         let shared = Rc::clone(&self.shared);
         let now_us = shared.clock.now_us();
 
@@ -229,60 +203,50 @@ impl Worker {
         }
     }
 
-    fn handle_message(&mut self, message: InputMessage) {
-        self.flush_if_due();
+    fn handle_message(&mut self, message: OwnerMessage) {
+        let OwnerMessage { handler_id, body } = message;
 
-        match message {
-            InputMessage::Request(fbs::channel::ChannelRequest {
-                id,
-                handler_id,
-                body,
-            }) => {
+        match body {
+            OwnerMessageBody::Request { id, body } => {
                 let shared = Rc::clone(&self.shared);
-                let request = ChannelRequest::new(&shared.channel, id, &body);
+                let request = ChannelRequest::new(&shared.channel, id, body.method(), &handler_id);
 
-                if let Err(error) = self.handle_request(&request, &handler_id, body) {
-                    request.reject(&error);
+                if let Err(error) = self.handle_request(&request, body) {
+                    request.reject(error);
                 }
             }
-            InputMessage::Notification(notification) => {
-                if let Err(error) = self.handle_notification(notification) {
+            OwnerMessageBody::Notification(notification) => {
+                if let Err(error) = self.handle_notification(&handler_id, notification) {
                     ms_error!("HandleMessage", "notification failed: {error}");
                 }
             }
         }
     }
 
-    fn handle_request(
-        &mut self,
-        request: &ChannelRequest<'_>,
-        handler_id: &str,
-        body: ChannelRequestBody,
-    ) -> Result<()> {
+    fn handle_request(&mut self, request: &ChannelRequest<'_>, body: RequestBody) -> Result<()> {
         const FUNC: &str = "HandleRequest";
 
         let method = request.method;
 
         match body {
-            ChannelRequestBody::WorkerDump(_) => {
-                request.accept_with_data(ResponseData::WorkerDump(Box::new(self.dump())));
+            RequestBody::WorkerDump => {
+                request.accept_with(ResponseData::WorkerDump(Box::new(self.dump())));
             }
-            ChannelRequestBody::WorkerGetResourceUsage(_) => {
-                request.accept_with(ChannelRequestResponseBody::WorkerGetResourceUsageResponse(
-                    Box::new(sys::resource_usage().map_err(|error| {
-                        ms_new_error!("HandleRequest", "cannot get resource usage: {error}")
-                    })?),
-                ));
+            RequestBody::WorkerGetResourceUsage => {
+                let usage = sys::resource_usage()
+                    .map_err(|error| ms_new_error!(FUNC, "cannot get resource usage: {error}"))?;
+
+                request.accept_with(ResponseData::WorkerResourceUsage(Box::new(usage)));
             }
-            ChannelRequestBody::WorkerUpdateSettings(body) => {
-                settings::handle_update_request(request, &body)?;
+            RequestBody::WorkerUpdateSettings(body) => {
+                settings::handle_update_request(request, body)?;
             }
-            ChannelRequestBody::WorkerCreateRouter(body) => {
+            RequestBody::WorkerCreateRouter(body) => {
                 self.routers
                     .try_insert_with_key(|key| Router::new(&self.shared, key, &body.router_id))?;
                 request.accept();
             }
-            ChannelRequestBody::WorkerCloseRouter(body) => {
+            RequestBody::WorkerCloseRouter(body) => {
                 let key = self
                     .routers
                     .iter()
@@ -301,7 +265,7 @@ impl Worker {
 
                 request.accept();
             }
-            ChannelRequestBody::WorkerCreateWebRtcServer(body) => {
+            RequestBody::WorkerCreateWebRtcServer(body) => {
                 self.web_rtc_servers.try_insert_with_key(|key| {
                     WebRtcServer::new(
                         &self.shared,
@@ -312,7 +276,7 @@ impl Worker {
                 })?;
                 request.accept();
             }
-            ChannelRequestBody::WorkerCloseWebRtcServer(body) => {
+            RequestBody::WorkerCloseWebRtcServer(body) => {
                 let key = self
                     .web_rtc_servers
                     .iter()
@@ -338,6 +302,7 @@ impl Worker {
             }
             // Any other request must be delivered to the corresponding handler.
             body => {
+                let handler_id = request.handler_id;
                 let not_found = || {
                     ms_new_not_found_error!(
                         FUNC,
@@ -366,16 +331,18 @@ impl Worker {
         Ok(())
     }
 
-    fn handle_notification(&mut self, notification: ChannelNotification) -> Result<()> {
-        let ChannelNotification { handler_id, body } = notification;
-
-        match body {
-            ChannelNotificationBody::WorkerClose(_) => {
+    fn handle_notification(
+        &mut self,
+        handler_id: &str,
+        notification: OwnerNotification,
+    ) -> Result<()> {
+        match notification {
+            OwnerNotification::WorkerClose => {
                 self.close();
 
                 Ok(())
             }
-            body => match self.shared.registrator.handler(&handler_id) {
+            body => match self.shared.registrator.handler(handler_id) {
                 Some(HandlerId::RouterEntity(key, entity)) => {
                     self.routers[key].handle_entity_notification(entity, body)
                 }

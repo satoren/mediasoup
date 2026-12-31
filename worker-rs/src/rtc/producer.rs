@@ -1,9 +1,7 @@
 use crate::channel::Registration;
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs::channel::ChannelNotificationBody;
-use crate::fbs::rtc as fbs;
-use crate::fbs::rtc::producer_types::{TraceDirection, TraceEventType};
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::protocol::{TransportProduceRequest, WorkerNotification};
 use crate::rtc::consts::{
     MAX_AUDIO_RTCP_INTERVAL_US, MAX_VIDEO_RTCP_INTERVAL_US, MID_RTP_EXTENSION_MAX_LENGTH,
     OUTGOING_RTP_PACKET_MAX_SIZE, RTX_OVERHEAD, SRTP_MAX_OVERHEAD,
@@ -14,19 +12,22 @@ use crate::rtc::producer_stream_manager::{ProducerStream, ProducerStreams};
 use crate::rtc::remote_capture_time_estimator::{CaptureTimeSource, RemoteCaptureTimeEstimator};
 use crate::rtc::rtcp;
 use crate::rtc::rtp::codecs::{CodecKind, PayloadDescriptorHandlers};
-use crate::rtc::rtp::packet::{Extension, Packet, VideoOrientation};
+use crate::rtc::rtp::packet::{Extension, Packet};
 use crate::rtc::rtp::parameters::{
-    ExtensionMapping, MediaKind, RtpCodecParameters, RtpHeaderExtensionUriType, RtpParameters,
+    ExtensionMapping, MediaKind, RtpCodecParameters, RtpHeaderExtensionUri, RtpParameters,
     RtpParametersType,
 };
 use crate::rtc::rtp::red;
 use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_recv::{RtpStreamRecv, RtpStreamRecvEvent};
 use crate::rtc::stats::Stats;
+use crate::rtc::transport::BweSupport;
 use crate::shared::Shared;
 use crate::types::{
-    ProducerDump, ProducerType, RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec,
-    RtpCodecsEncodingsMappingEncoding,
+    ProducerDump, ProducerFirTraceInfo, ProducerKeyFrameTraceInfo, ProducerPliTraceInfo,
+    ProducerRtpTraceInfo, ProducerScore, ProducerSrTraceInfo, ProducerTraceEventData,
+    ProducerTraceEventDirection, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
+    RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec, RtpCodecsEncodingsMappingEncoding,
 };
 use crate::utils::bytes::get_u64;
 use crate::utils::time::us_to_q32x32;
@@ -90,7 +91,7 @@ pub(crate) struct Producer {
     pub(crate) consumers: Vec<ConsumerKey>,
     pub(crate) observers: Vec<RtpObserverKey>,
     pub(crate) kind: MediaKind,
-    pub(crate) type_: RtpParametersType,
+    type_: RtpParametersType,
     pub(crate) rtp_parameters: RtpParameters,
     /// Ids given by the remote side, not the mapped ones.
     pub(crate) extension_mapping: ExtensionMapping,
@@ -113,8 +114,8 @@ pub(crate) struct Producer {
     /// Sender SSRC of the RTCP packets of its Transport.
     rtcp_ssrc: u32,
     last_rtcp_sent_at_us: i64,
-    trace_events: Vec<TraceEventType>,
-    video_orientation: Option<VideoOrientation>,
+    trace_events: Vec<ProducerTraceEventType>,
+    video_orientation: Option<ProducerVideoOrientation>,
     /// SSRC of the key frame that is about to be delivered to the Consumers, if any.
     current_key_frame_ssrc: Option<u32>,
     events: VecDeque<ProducerEvent>,
@@ -127,12 +128,12 @@ impl Producer {
         transport: TransportKey,
         transport_stats_id: String,
         rtcp_ssrc: u32,
-        data: fbs::TransportProduceRequest,
+        data: TransportProduceRequest,
     ) -> Result<Self> {
         const FUNC: &str = "Producer";
 
         let kind = data.kind;
-        let rtp_parameters = RtpParameters::from_fbs(*data.rtp_parameters)?;
+        let rtp_parameters = RtpParameters::new(data.rtp_parameters)?;
         let type_ = rtp_parameters
             .type_()
             .ok_or_else(|| ms_new_type_error!(FUNC, "invalid RTP parameters"))?;
@@ -148,8 +149,7 @@ impl Producer {
             ));
         }
 
-        let mapping = data.rtp_mapping;
-        let encodings = mapping.encodings;
+        let encodings = data.rtp_mapping.encodings;
         let num_encodings = encodings.len();
         let encodings = encodings
             .into_iter()
@@ -193,7 +193,8 @@ impl Producer {
             ));
         }
 
-        let codecs_mapping = mapping
+        let codecs_mapping = data
+            .rtp_mapping
             .codecs
             .iter()
             .map(|codec| (codec.payload_type, codec.mapped_payload_type))
@@ -295,34 +296,24 @@ impl Producer {
         self.ssrcs.keys().chain(self.rtx_ssrcs.keys()).copied()
     }
 
-    pub(crate) fn supports_transport_cc(&self) -> bool {
-        supports_bwe(
-            &self.rtp_parameters,
-            &self.extension_mapping,
-            RtpHeaderExtensionUriType::TransportWideCc01,
-            "transport-cc",
-        )
+    pub(crate) fn bwe_support(&self) -> BweSupport {
+        bwe_support(&self.rtp_parameters, &self.extension_mapping)
     }
 
-    pub(crate) fn supports_remb(&self) -> bool {
-        supports_bwe(
-            &self.rtp_parameters,
-            &self.extension_mapping,
-            RtpHeaderExtensionUriType::AbsSendTime,
-            "goog-remb",
-        )
+    pub(crate) fn r#type(&self) -> ProducerType {
+        match self.type_ {
+            // NOTE: There are no Producers of type pipe.
+            RtpParametersType::Simple | RtpParametersType::Pipe => ProducerType::Simple,
+            RtpParametersType::Simulcast => ProducerType::Simulcast,
+            RtpParametersType::Svc => ProducerType::Svc,
+        }
     }
 
     pub(crate) fn dump(&self) -> ProducerDump {
         ProducerDump {
             id: self.id().to_owned(),
-            kind: self.kind.into(),
-            r#type: match self.type_ {
-                // NOTE: There are no Producers of type pipe.
-                RtpParametersType::Simple | RtpParametersType::Pipe => ProducerType::Simple,
-                RtpParametersType::Simulcast => ProducerType::Simulcast,
-                RtpParametersType::Svc => ProducerType::Svc,
-            },
+            kind: self.kind,
+            r#type: self.r#type(),
             rtp_parameters: self.rtp_parameters.dump(),
             rtp_mapping: RtpCodecsEncodingsMapping {
                 codecs: self
@@ -347,7 +338,7 @@ impl Producer {
                     .collect(),
             },
             rtp_streams: self.active_streams().map(|stream| stream.dump()).collect(),
-            trace_event_types: self.trace_events.iter().copied().map(Into::into).collect(),
+            trace_event_types: self.trace_events.clone(),
             paused: self.paused,
         }
     }
@@ -392,7 +383,7 @@ impl Producer {
         stats
     }
 
-    pub(crate) fn set_trace_events(&mut self, events: Vec<TraceEventType>) {
+    pub(crate) fn set_trace_events(&mut self, events: Vec<ProducerTraceEventType>) {
         self.trace_events = events;
     }
 
@@ -632,11 +623,11 @@ impl Producer {
         }
 
         self.process_events(now_us);
-        self.trace(
-            TraceEventType::Sr,
-            TraceDirection::DirectionIn,
-            Some(fbs::ProducerTraceInfo::ProducerSrTraceInfo(Box::new(
-                fbs::ProducerSrTraceInfo {
+        self.trace(ProducerTraceEventType::SR, |timestamp| {
+            ProducerTraceEventData::Sr {
+                timestamp,
+                direction: ProducerTraceEventDirection::In,
+                info: ProducerSrTraceInfo {
                     ssrc: report.ssrc,
                     ntp_sec: report.ntp.seconds,
                     ntp_frac: report.ntp.fractions,
@@ -644,8 +635,8 @@ impl Producer {
                     packet_count: report.packet_count,
                     octet_count: report.octet_count,
                 },
-            ))),
-        );
+            }
+        });
 
         Some(first)
     }
@@ -790,26 +781,35 @@ impl Producer {
         match event {
             RtpStreamRecvEvent::SendRtcpPacket(packet) => {
                 match &packet {
-                    rtcp::Packet::Pli(pli) => self.trace(
-                        TraceEventType::Pli,
-                        TraceDirection::DirectionOut,
-                        Some(fbs::ProducerTraceInfo::ProducerPliTraceInfo(Box::new(
-                            fbs::ProducerPliTraceInfo {
-                                ssrc: pli.media_ssrc,
-                            },
-                        ))),
-                    ),
-                    rtcp::Packet::Fir(fir) => self.trace(
-                        TraceEventType::Fir,
-                        TraceDirection::DirectionOut,
-                        Some(fbs::ProducerTraceInfo::ProducerFirTraceInfo(Box::new(
-                            fbs::ProducerFirTraceInfo {
-                                ssrc: fir.media_ssrc,
-                            },
-                        ))),
-                    ),
+                    rtcp::Packet::Pli(pli) => {
+                        self.trace(ProducerTraceEventType::Pli, |timestamp| {
+                            ProducerTraceEventData::Pli {
+                                timestamp,
+                                direction: ProducerTraceEventDirection::Out,
+                                info: ProducerPliTraceInfo {
+                                    ssrc: pli.media_ssrc,
+                                },
+                            }
+                        })
+                    }
+                    rtcp::Packet::Fir(fir) => {
+                        self.trace(ProducerTraceEventType::Fir, |timestamp| {
+                            ProducerTraceEventData::Fir {
+                                timestamp,
+                                direction: ProducerTraceEventDirection::Out,
+                                info: ProducerFirTraceInfo {
+                                    ssrc: fir.media_ssrc,
+                                },
+                            }
+                        })
+                    }
                     rtcp::Packet::Nack(_) => {
-                        self.trace(TraceEventType::Nack, TraceDirection::DirectionOut, None);
+                        self.trace(ProducerTraceEventType::Nack, |timestamp| {
+                            ProducerTraceEventData::Nack {
+                                timestamp,
+                                direction: ProducerTraceEventDirection::Out,
+                            }
+                        });
                     }
                     _ => {}
                 }
@@ -1021,7 +1021,7 @@ impl Producer {
         const FUNC: &str = "MangleRtpPacket";
 
         use mapped_extension_id::*;
-        use RtpHeaderExtensionUriType as Uri;
+        use RtpHeaderExtensionUri as Uri;
 
         let Some(payload_type) = self.codecs_mapping.get(&packet.payload_type()) else {
             ms_warn_tag!(
@@ -1074,7 +1074,11 @@ impl Producer {
         });
         let mut extensions = vec![
             (Uri::Mid, MID, vec![0; MID_RTP_EXTENSION_MAX_LENGTH]),
-            (Uri::TransportWideCc01, TRANSPORT_WIDE_CC_01, vec![0; 2]),
+            (
+                Uri::TransportWideCcDraft01,
+                TRANSPORT_WIDE_CC_01,
+                vec![0; 2],
+            ),
         ];
         let mut add = |uri, id, value: Option<Vec<u8>>| {
             if let Some(value) = value {
@@ -1194,80 +1198,70 @@ impl Producer {
         };
 
         if self.video_orientation.replace(orientation) != Some(orientation) {
-            self.notify(ChannelNotificationBody::ProducerVideoOrientationChange(
-                Box::new(fbs::ProducerVideoOrientationChangeNotification {
-                    camera: orientation.camera,
-                    flip: orientation.flip,
-                    rotation: orientation.rotation,
-                }),
+            self.notify(WorkerNotification::ProducerVideoOrientationChange(
+                orientation,
             ));
         }
     }
 
     fn notify_score(&self) {
-        self.notify(ChannelNotificationBody::ProducerScore(Box::new(
-            fbs::ProducerScoreNotification {
-                scores: self
-                    .active_streams()
-                    .map(|stream| fbs::ProducerScore {
-                        encoding_idx: stream.encoding_idx() as u32,
-                        ssrc: stream.ssrc(),
-                        rid: Some(stream.rid().to_owned()).filter(|rid| !rid.is_empty()),
-                        score: stream.score(),
-                    })
-                    .collect(),
-            },
-        )));
+        self.notify(WorkerNotification::ProducerScore {
+            scores: self
+                .active_streams()
+                .map(|stream| ProducerScore {
+                    encoding_idx: stream.encoding_idx() as u32,
+                    ssrc: stream.ssrc(),
+                    rid: Some(stream.rid().to_owned()).filter(|rid| !rid.is_empty()),
+                    score: stream.score(),
+                })
+                .collect(),
+        });
     }
 
     fn trace_packet(&self, packet: &Packet, is_rtx: bool) {
-        if self.trace_events.contains(&TraceEventType::Keyframe) && packet.is_key_frame() {
-            self.trace(
-                TraceEventType::Keyframe,
-                TraceDirection::DirectionIn,
-                Some(fbs::ProducerTraceInfo::ProducerKeyFrameTraceInfo(Box::new(
-                    fbs::ProducerKeyFrameTraceInfo {
-                        rtp_packet: Box::new(packet.dump()),
+        if self
+            .trace_events
+            .contains(&ProducerTraceEventType::KeyFrame)
+            && packet.is_key_frame()
+        {
+            self.trace(ProducerTraceEventType::KeyFrame, |timestamp| {
+                ProducerTraceEventData::KeyFrame {
+                    timestamp,
+                    direction: ProducerTraceEventDirection::In,
+                    info: ProducerKeyFrameTraceInfo {
+                        rtp_packet: packet.dump(),
                         is_rtx,
                     },
-                ))),
-            );
-        } else if self.trace_events.contains(&TraceEventType::Rtp) {
-            self.trace(
-                TraceEventType::Rtp,
-                TraceDirection::DirectionIn,
-                Some(fbs::ProducerTraceInfo::ProducerRtpTraceInfo(Box::new(
-                    fbs::ProducerRtpTraceInfo {
-                        rtp_packet: Box::new(packet.dump()),
+                }
+            });
+        } else if self.trace_events.contains(&ProducerTraceEventType::Rtp) {
+            self.trace(ProducerTraceEventType::Rtp, |timestamp| {
+                ProducerTraceEventData::Rtp {
+                    timestamp,
+                    direction: ProducerTraceEventDirection::In,
+                    info: ProducerRtpTraceInfo {
+                        rtp_packet: packet.dump(),
                         is_rtx,
                     },
-                ))),
-            );
+                }
+            });
         }
     }
 
-    /// It does nothing if that type is not enabled.
+    /// It does nothing if that type is not enabled. `data` receives the timestamp.
     fn trace(
         &self,
-        type_: TraceEventType,
-        direction: TraceDirection,
-        info: Option<fbs::ProducerTraceInfo>,
+        r#type: ProducerTraceEventType,
+        data: impl FnOnce(u64) -> ProducerTraceEventData,
     ) {
-        if !self.trace_events.contains(&type_) {
-            return;
-        }
+        if self.trace_events.contains(&r#type) {
+            let timestamp = self.shared.clock.epoch_ms().unsigned_abs();
 
-        self.notify(ChannelNotificationBody::ProducerTrace(Box::new(
-            fbs::ProducerTraceNotification {
-                type_,
-                timestamp: self.shared.clock.epoch_ms().unsigned_abs(),
-                direction,
-                info,
-            },
-        )));
+            self.notify(WorkerNotification::ProducerTrace(Box::new(data(timestamp))));
+        }
     }
 
-    fn notify(&self, body: ChannelNotificationBody) {
+    fn notify(&self, body: WorkerNotification) {
         self.shared.channel.notify(self.id().to_owned(), body);
     }
 }
@@ -1297,7 +1291,7 @@ fn local_capture_us(
 ///
 /// They match the ones that Node and Rust libraries give to Consumers.
 pub(crate) mod mapped_extension_id {
-    use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType as Uri;
+    use crate::rtc::rtp::parameters::RtpHeaderExtensionUri as Uri;
 
     /// Same as the C++ worker, in which they are the values of the enum.
     pub(crate) const fn id(uri: Uri) -> u8 {
@@ -1306,7 +1300,7 @@ pub(crate) mod mapped_extension_id {
 
     pub(crate) const MID: u8 = id(Uri::Mid);
     pub(crate) const ABS_SEND_TIME: u8 = id(Uri::AbsSendTime);
-    pub(crate) const TRANSPORT_WIDE_CC_01: u8 = id(Uri::TransportWideCc01);
+    pub(crate) const TRANSPORT_WIDE_CC_01: u8 = id(Uri::TransportWideCcDraft01);
     pub(crate) const SSRC_AUDIO_LEVEL: u8 = id(Uri::SsrcAudioLevel);
     pub(crate) const DEPENDENCY_DESCRIPTOR: u8 = id(Uri::DependencyDescriptor);
     pub(crate) const VIDEO_ORIENTATION: u8 = id(Uri::VideoOrientation);
@@ -1338,17 +1332,29 @@ pub(crate) fn stream_params(codec: &RtpCodecParameters, ssrc: u32, dtx: bool) ->
     params
 }
 
-pub(crate) fn supports_bwe(
-    parameters: &RtpParameters,
-    mapping: &ExtensionMapping,
-    uri: RtpHeaderExtensionUriType,
-    feedback: &str,
-) -> bool {
-    mapping.id(uri) != 0
-        && parameters
+/// Mechanisms for the bandwidth estimation that were negotiated.
+pub(crate) fn bwe_support(parameters: &RtpParameters, mapping: &ExtensionMapping) -> BweSupport {
+    use RtpHeaderExtensionUri as Uri;
+
+    let has_feedback = |type_, parameter| {
+        parameters
             .codecs
             .iter()
-            .any(|codec| codec.has_rtcp_feedback(feedback, None))
+            .any(|codec| codec.has_rtcp_feedback(type_, parameter))
+    };
+
+    BweSupport {
+        transport_cc: mapping.id(Uri::TransportWideCcDraft01) != 0
+            && has_feedback("transport-cc", None),
+        remb: mapping.id(Uri::AbsSendTime) != 0 && has_feedback("goog-remb", None),
+        // NOTE: It does not need any header extension, but browsers ignore it unless all the codecs have
+        // it, including RTX.
+        ccfb: !parameters.codecs.is_empty()
+            && parameters
+                .codecs
+                .iter()
+                .all(|codec| codec.has_rtcp_feedback("ack", Some("ccfb"))),
+    }
 }
 
 /// Whether it is time to report about the streams of a Producer or Consumer.

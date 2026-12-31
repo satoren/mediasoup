@@ -436,9 +436,16 @@ export function disableBweInRtpParameters(rtpParameters: RtpParameters): void {
 
 	for (const codec of rtpParameters.codecs) {
 		codec.rtcpFeedback = codec.rtcpFeedback?.filter(
-			fb => fb.type !== 'transport-cc' && fb.type !== 'goog-remb'
+			fb => fb.type !== 'transport-cc' && fb.type !== 'goog-remb' && !isCcfb(fb)
 		);
 	}
+}
+
+/**
+ * Congestion control feedback (RFC 8888).
+ */
+function isCcfb(fb: RtcpFeedback): boolean {
+	return fb.type === 'ack' && fb.parameter === 'ccfb';
 }
 
 /**

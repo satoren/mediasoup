@@ -9,8 +9,6 @@ import { enhancedOnce } from '../enhancedEvents';
 import { WorkerClosedError } from '../errors';
 import type { WorkerEvents } from '../types';
 import type { WorkerImpl } from '../Worker';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from '../fbs/channel/channel-notification-body';
-import { WorkerCloseNotification as FbsWorkerCloseNotification } from '../fbs/worker-close-notification';
 
 const execFileAsync = promisify(execFile);
 
@@ -305,12 +303,7 @@ test('Worker emits "died" if the worker thread terminated unexpectedly', async (
 	// Make the thread terminate without the Worker knowing it.
 	const channel = (worker1 as WorkerImpl).channelForTesting;
 
-	channel.notify(
-		FbsChannelNotificationBody.WorkerClose,
-		FbsWorkerCloseNotification.createWorkerCloseNotification(
-			channel.bufferBuilder
-		)
-	);
+	channel.notify('worker.close');
 
 	const pendingRequest = worker1.dump();
 

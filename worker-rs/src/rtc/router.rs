@@ -3,14 +3,11 @@ mod media;
 mod observers;
 mod tracked;
 
-use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
+use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, Result};
-use crate::fbs::channel::{
-    ChannelNotificationBody, ChannelRequestBody, ChannelRequestResponseBody,
-};
-use crate::fbs::rtc as fbs;
 use crate::logger::ms_warn_tag;
 use crate::net::NetEvent;
+use crate::protocol::{OwnerNotification, RequestBody, ResponseData, TransportOptions};
 use crate::rtc::consts::INCOMING_RTCP_PACKET_MAX_SIZE;
 use crate::rtc::consumer::Consumer;
 use crate::rtc::data_consumer::DataConsumer;
@@ -78,75 +75,76 @@ impl Router {
     pub(crate) fn handle_request(
         &mut self,
         request: &ChannelRequest<'_>,
-        body: ChannelRequestBody,
+        body: RequestBody,
     ) -> Result<()> {
         let method = request.method;
         let now_us = self.shared.clock.now_us();
 
         match body {
-            ChannelRequestBody::RouterDump(_) => {
-                request.accept_with_data(ResponseData::RouterDump(Box::new(self.dump())));
+            RequestBody::RouterDump => {
+                request.accept_with(ResponseData::RouterDump(Box::new(self.dump())));
             }
-            ChannelRequestBody::RouterCreateDirectTransport(body) => {
-                let base = &body.options.base;
-                let key =
-                    self.create_transport(&body.transport_id, base, |_| Ok(TransportKind::Direct))?;
+            RequestBody::RouterCreateDirectTransport(body) => {
+                let key = self.create_transport(&body.transport_id, &body.base, |_| {
+                    Ok(TransportKind::Direct)
+                })?;
 
-                request.accept_with_data(self.dump_transport(key));
+                request.accept_with(self.dump_transport(key));
             }
-            ChannelRequestBody::RouterCreatePlainTransport(body) => {
-                let (id, options) = (&body.transport_id, &body.options);
+            RequestBody::RouterCreatePlainTransport(body) => {
                 let shared = Rc::clone(&self.shared);
-                let key = self.create_transport(id, &options.base, |owner| {
-                    PlainTransport::new_plain(&shared, id, owner, options)
+                let key = self.create_transport(&body.transport_id, &body.base, |owner| {
+                    PlainTransport::new_plain(&shared, owner, &body)
                         .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
 
-                request.accept_with_data(self.dump_transport(key));
+                request.accept_with(self.dump_transport(key));
             }
-            ChannelRequestBody::RouterCreatePipeTransport(body) => {
-                let (id, options) = (&body.transport_id, &body.options);
+            RequestBody::RouterCreatePipeTransport(body) => {
                 let shared = Rc::clone(&self.shared);
-                let key = self.create_transport(id, &options.base, |owner| {
-                    PlainTransport::new_pipe(&shared, id, owner, options)
+                let key = self.create_transport(&body.transport_id, &body.base, |owner| {
+                    PlainTransport::new_pipe(&shared, owner, &body)
                         .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
 
-                request.accept_with_data(self.dump_transport(key));
+                request.accept_with(self.dump_transport(key));
             }
-            ChannelRequestBody::RouterCreateActiveSpeakerObserver(body) => {
+            RequestBody::RouterCreateActiveSpeakerObserver(body) => {
                 self.create_rtp_observer(&body.rtp_observer_id, || {
-                    Ok(RtpObserver::new_active_speaker(&body.options, now_us))
+                    Ok(RtpObserver::new_active_speaker(body.interval, now_us))
                 })?;
                 request.accept();
             }
-            ChannelRequestBody::RouterCreateAudioLevelObserver(body) => {
+            RequestBody::RouterCreateAudioLevelObserver(body) => {
                 self.create_rtp_observer(&body.rtp_observer_id, || {
-                    RtpObserver::new_audio_level(&body.options, now_us)
+                    RtpObserver::new_audio_level(
+                        body.max_entries,
+                        body.threshold,
+                        body.interval,
+                        now_us,
+                    )
                 })?;
                 request.accept();
             }
-            ChannelRequestBody::RouterCreateWebRtcTransport(body) => {
-                let (id, options) = (&body.transport_id, &body.options);
+            RequestBody::RouterCreateWebRtcTransport(body) => {
                 let shared = Rc::clone(&self.shared);
                 let router_key = self.key;
-                let key = self.create_transport(id, &options.base, |owner| {
+                let key = self.create_transport(&body.transport_id, &body.base, |owner| {
                     let SocketOwner::Transport(_, key) = owner else {
                         unreachable!("Transports own their sockets");
                     };
 
-                    WebRtcTransport::new(&shared, id, (router_key, key), options, now_us)
+                    WebRtcTransport::new(&shared, (router_key, key), &body, now_us)
                         .map(|web_rtc| TransportKind::WebRtc(Box::new(web_rtc)))
                 })?;
 
-                request.accept_with_data(self.dump_transport(key));
+                request.accept_with(self.dump_transport(key));
             }
-            ChannelRequestBody::RouterCloseTransport(body) => {
-                let id = body.transport_id;
+            RequestBody::RouterCloseTransport(body) => {
                 let key = self
                     .transports
                     .iter()
-                    .find(|(_, transport)| transport.id() == id)
+                    .find(|(_, transport)| transport.id() == body.transport_id)
                     .map(|(key, _)| key)
                     .ok_or_else(|| {
                         ms_new_not_found_error!(
@@ -158,7 +156,7 @@ impl Router {
                 self.close_transport(key, now_us);
                 request.accept();
             }
-            ChannelRequestBody::RouterCloseRtpObserver(body) => {
+            RequestBody::RouterCloseRtpObserver(body) => {
                 self.close_rtp_observer(method, &body.rtp_observer_id)?;
                 request.accept();
             }
@@ -175,7 +173,7 @@ impl Router {
         &mut self,
         entity: RouterEntity,
         request: &ChannelRequest<'_>,
-        body: ChannelRequestBody,
+        body: RequestBody,
     ) -> Result<()> {
         let now_us = self.shared.clock.now_us();
         let result = match entity {
@@ -185,13 +183,13 @@ impl Router {
             RouterEntity::Producer(key) => self.handle_producer_request(key, request, body, now_us),
             RouterEntity::Consumer(key) => self.handle_consumer_request(key, request, body, now_us),
             RouterEntity::DataProducer(key) => {
-                self.handle_data_producer_request(key, request, body)
+                self.handle_data_producer_request(key, request, &body)
             }
             RouterEntity::DataConsumer(key) => {
                 self.handle_data_consumer_request(key, request, body, now_us)
             }
             RouterEntity::RtpObserver(key) => {
-                self.handle_rtp_observer_request(key, request, body, now_us)
+                self.handle_rtp_observer_request(key, request, &body, now_us)
             }
         };
 
@@ -203,27 +201,27 @@ impl Router {
     pub(crate) fn handle_entity_notification(
         &mut self,
         entity: RouterEntity,
-        body: ChannelNotificationBody,
+        body: OwnerNotification,
     ) -> Result<()> {
         let now_us = self.shared.clock.now_us();
 
         match (entity, body) {
-            (RouterEntity::DataProducer(key), ChannelNotificationBody::DataProducerSend(body)) => {
+            (RouterEntity::DataProducer(key), OwnerNotification::DataProducerSend(body)) => {
                 let producer = &self.data_producers[key];
                 let transport = producer.transport;
-                let (message, filter) = producer.message_to_send(*body)?;
+                let (message, filter) = producer.message_to_send(body)?;
                 let len = message.payload.len();
 
                 self.receive_message(key, message, &filter, now_us);
                 self.transports[transport].data_received(len, now_us);
             }
-            (RouterEntity::Producer(key), ChannelNotificationBody::ProducerSend(body)) => {
-                self.send_through_producer(key, &body.data, now_us);
+            (RouterEntity::Producer(key), OwnerNotification::ProducerSend { data }) => {
+                self.send_through_producer(key, &data, now_us);
             }
-            (RouterEntity::Transport(key), ChannelNotificationBody::TransportSendRtcp(body))
+            (RouterEntity::Transport(key), OwnerNotification::TransportSendRtcp { data })
                 if self.transports[key].is_direct() =>
             {
-                self.send_rtcp_through_transport(key, &body.data, now_us);
+                self.send_rtcp_through_transport(key, &data, now_us);
             }
             _ => return Err(ms_new_error!("HandleNotification", "unknown event")),
         }
@@ -345,7 +343,7 @@ impl Router {
     fn create_transport(
         &mut self,
         id: &str,
-        options: &fbs::TransportOptions,
+        options: &TransportOptions,
         create_kind: impl FnOnce(SocketOwner) -> Result<TransportKind>,
     ) -> Result<TransportKey> {
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
@@ -483,8 +481,10 @@ impl Router {
         };
 
         match event {
-            NetEvent::Packet { source, data, .. } => {
-                transport.handle_packet(&source, data, now_us);
+            NetEvent::Packet {
+                source, ecn, data, ..
+            } => {
+                transport.handle_packet(&source, ecn, data, now_us);
             }
             NetEvent::TcpConnectionClosed { socket_id, .. } => {
                 transport.handle_connection_closed(socket_id, now_us);
@@ -519,6 +519,7 @@ impl Router {
         self.flush_sctp(key, now_us);
         self.handle_transport_events(key, now_us);
         self.flush_bwe(key, now_us);
+        self.flush_pacer(key, now_us);
 
         if mem::take(
             &mut self
@@ -529,6 +530,10 @@ impl Router {
             self.distribute_bitrate(key, now_us);
         }
 
+        self.schedule_transport(key);
+    }
+
+    fn schedule_transport(&self, key: TransportKey) {
         self.schedule(
             RouterEntity::Transport(key),
             self.transports[key].next_timeout(),
@@ -589,7 +594,15 @@ impl Router {
                 TransportEvent::PacketOverheadChanged => {
                     self.transports[key].packet_overhead_changed();
                 }
-                TransportEvent::Rtp(packet) => self.receive_rtp_packet(key, packet, now_us),
+                TransportEvent::PathChanged => {
+                    let transport = &mut self.transports[key];
+
+                    transport.packet_overhead_changed();
+                    transport.bwe.path_changed(now_us);
+                }
+                TransportEvent::Rtp { packet, ecn } => {
+                    self.receive_rtp_packet(key, packet, ecn, now_us);
+                }
                 TransportEvent::RtpDecryptionFailed { ssrc } => {
                     self.receive_rtp_packet_failed_decryption(key, ssrc);
                 }
@@ -605,98 +618,94 @@ impl Router {
         &mut self,
         key: TransportKey,
         request: &ChannelRequest<'_>,
-        body: ChannelRequestBody,
+        body: RequestBody,
         now_us: i64,
     ) -> Result<()> {
         let method = request.method;
 
         match body {
-            ChannelRequestBody::TransportDump(_) => {
-                request.accept_with_data(self.dump_transport(key));
+            RequestBody::TransportDump => {
+                request.accept_with(self.dump_transport(key));
             }
-            ChannelRequestBody::TransportGetStats(_) => {
-                request.accept_with_data(stats_response(self.transports[key].stats(now_us)));
+            RequestBody::TransportGetStats => {
+                request.accept_with(stats_response(self.transports[key].stats(now_us)));
             }
-            ChannelRequestBody::PlainTransportConnect(body) => {
+            RequestBody::PlainTransportConnect(body) => {
                 self.connect_transport(key, request, ConnectRequest::Plain(body))?;
             }
-            ChannelRequestBody::PipeTransportConnect(body) => {
+            RequestBody::PipeTransportConnect(body) => {
                 self.connect_transport(key, request, ConnectRequest::Pipe(body))?;
             }
-            ChannelRequestBody::WebRtcTransportConnect(body) => {
+            RequestBody::WebRtcTransportConnect(body) => {
                 self.connect_transport(key, request, ConnectRequest::WebRtc(body))?;
             }
-            ChannelRequestBody::WebRtcTransportRestartIce(_) => {
+            RequestBody::WebRtcTransportRestartIce => {
                 self.connect_transport(key, request, ConnectRequest::RestartIce)?;
             }
-            ChannelRequestBody::TransportSetMaxIncomingBitrate(body) => {
+            RequestBody::TransportSetMaxIncomingBitrate(body) => {
                 self.transports[key]
                     .bwe
-                    .set_max_incoming_bitrate(body.max_incoming_bitrate, now_us);
+                    .set_max_incoming_bitrate(body.bitrate, now_us);
                 request.accept();
             }
-            ChannelRequestBody::TransportSetMaxOutgoingBitrate(body) => {
+            RequestBody::TransportSetMaxOutgoingBitrate(body) => {
                 self.transports[key]
                     .bwe
-                    .set_max_outgoing_bitrate(body.max_outgoing_bitrate, now_us);
+                    .set_max_outgoing_bitrate(body.bitrate, now_us);
                 request.accept();
             }
-            ChannelRequestBody::TransportSetMinOutgoingBitrate(body) => {
+            RequestBody::TransportSetMinOutgoingBitrate(body) => {
                 self.transports[key]
                     .bwe
-                    .set_min_outgoing_bitrate(body.min_outgoing_bitrate, now_us);
+                    .set_min_outgoing_bitrate(body.bitrate, now_us);
                 request.accept();
             }
-            ChannelRequestBody::TransportEnableTraceEvent(body) => {
-                self.transports[key].set_trace_events(trace_events(&body.events));
+            RequestBody::TransportEnableTraceEvent(body) => {
+                self.transports[key].set_trace_events(trace_events(body.events));
                 request.accept();
             }
-            ChannelRequestBody::TransportProduce(body) => {
+            RequestBody::TransportProduce(body) => {
                 let producer = self.create_producer(key, *body)?;
 
-                request.accept_with(ChannelRequestResponseBody::TransportProduceResponse(
-                    Box::new(fbs::TransportProduceResponse {
-                        type_: self.producers[producer].type_,
-                    }),
-                ));
+                request.accept_with(ResponseData::TransportProduce {
+                    r#type: self.producers[producer].r#type(),
+                });
             }
-            ChannelRequestBody::TransportConsume(body) => {
+            RequestBody::TransportConsume(body) => {
                 let consumer_key = self.create_consumer(key, *body)?;
                 let consumer = &self.consumers[consumer_key];
                 let response = consumer.consume_response(&self.producers[consumer.producer]);
 
-                request.accept_with(ChannelRequestResponseBody::TransportConsumeResponse(
-                    Box::new(response),
-                ));
+                request.accept_with(ResponseData::TransportConsume(response));
                 self.may_connect_consumer(consumer_key, now_us);
             }
-            ChannelRequestBody::TransportCloseProducer(body) => {
+            RequestBody::TransportCloseProducer(body) => {
                 let producer = self.find_producer(key, &body.producer_id, method)?;
 
                 self.close_producer(producer, now_us);
                 request.accept();
             }
-            ChannelRequestBody::TransportCloseConsumer(body) => {
+            RequestBody::TransportCloseConsumer(body) => {
                 let consumer = self.find_consumer(key, &body.consumer_id, method)?;
 
                 self.close_consumer(consumer);
                 request.accept();
             }
-            ChannelRequestBody::TransportProduceData(body) => {
-                let producer = self.create_data_producer(key, &body)?;
+            RequestBody::TransportProduceData(body) => {
+                let producer = self.create_data_producer(key, *body)?;
 
-                request.accept_with_data(ResponseData::DataProducerDump(Box::new(
+                request.accept_with(ResponseData::DataProducerDump(Box::new(
                     self.data_producers[producer].dump(),
                 )));
                 self.may_connect_sctp(key, now_us);
             }
-            ChannelRequestBody::TransportConsumeData(body) => {
-                let consumer = self.create_data_consumer(key, method, &body)?;
+            RequestBody::TransportConsumeData(body) => {
+                let consumer = self.create_data_consumer(key, method, *body)?;
 
-                request.accept_with_data(self.dump_data_consumer(consumer));
+                request.accept_with(self.dump_data_consumer(consumer));
                 self.may_connect_sctp(key, now_us);
             }
-            ChannelRequestBody::TransportCloseDataProducer(body) => {
+            RequestBody::TransportCloseDataProducer(body) => {
                 self.transports[key].assert_supports_data("cannot close DataProducer, ")?;
 
                 let producer = self.find_data_producer(key, &body.data_producer_id, method)?;
@@ -704,7 +713,7 @@ impl Router {
                 self.close_data_producer(producer, now_us);
                 request.accept();
             }
-            ChannelRequestBody::TransportCloseDataConsumer(body) => {
+            RequestBody::TransportCloseDataConsumer(body) => {
                 self.transports[key].assert_supports_data("cannot close DataConsumer, ")?;
 
                 let consumer = self.find_data_consumer(key, &body.data_consumer_id, method)?;

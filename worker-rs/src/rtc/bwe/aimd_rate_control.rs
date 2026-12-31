@@ -80,6 +80,8 @@ pub(crate) struct AimdRateControl {
     first_throughput_estimate_us: Option<i64>,
     bitrate_is_initialized: bool,
     in_alr: bool,
+    /// Whether the bitrate must not increase no matter what is measured.
+    is_increase_inhibited: bool,
     rtt_us: i64,
 }
 
@@ -103,6 +105,7 @@ impl AimdRateControl {
             first_throughput_estimate_us: None,
             bitrate_is_initialized: false,
             in_alr: false,
+            is_increase_inhibited: false,
             rtt_us: DEFAULT_RTT_US,
         }
     }
@@ -157,6 +160,10 @@ impl AimdRateControl {
 
     pub(crate) fn set_in_application_limited_region(&mut self, in_alr: bool) {
         self.in_alr = in_alr;
+    }
+
+    pub(crate) fn inhibit_increase(&mut self, inhibit: bool) {
+        self.is_increase_inhibited = inhibit;
     }
 
     pub(crate) fn set_network_state_estimate(&mut self, estimate: Option<NetworkStateEstimate>) {
@@ -251,7 +258,7 @@ impl AimdRateControl {
             };
         let last_change_us = self.last_bitrate_change_us.replace(now_us);
 
-        (self.current_bitrate < limit).then(|| {
+        (self.current_bitrate < limit && !self.is_increase_inhibited).then(|| {
             let elapsed_seconds =
                 last_change_us.map(|last_us| (now_us - last_us) as f64 / 1_000_000.0);
             let increase = if self.link_capacity.estimate().is_some() {

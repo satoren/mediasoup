@@ -1,16 +1,13 @@
 use crate::channel::Registration;
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs::channel::ChannelNotificationBody;
-use crate::fbs::rtc as fbs;
-use crate::fbs::rtc::data_consumer_types::Type;
-use crate::fbs::rtc::sctp::types::SctpState;
 use crate::logger::ms_warn_tag;
+use crate::protocol::{TransportConsumeDataRequest, WorkerNotification};
 use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataProducerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
 use crate::shared::Shared;
-use crate::types::{DataConsumerDump, DataConsumerStats, DataConsumerType};
+use crate::types::{DataConsumerDump, DataConsumerStats, DataConsumerType, SctpState};
 use std::collections::BTreeSet;
 use std::mem;
 use std::rc::Rc;
@@ -55,19 +52,19 @@ impl DataConsumer {
         transport: TransportKey,
         producer: DataProducerKey,
         producer_paused: bool,
-        data: &fbs::TransportConsumeDataRequest,
+        data: TransportConsumeDataRequest,
         max_message_size: usize,
         pipe: bool,
     ) -> Result<Self> {
-        let stream_parameters = match data.type_ {
-            Type::Sctp => {
-                let parameters = data.sctp_stream_parameters.as_ref().ok_or_else(|| {
+        let stream_parameters = match data.r#type {
+            DataConsumerType::Sctp => {
+                let parameters = data.sctp_stream_parameters.ok_or_else(|| {
                     ms_new_type_error!("DataConsumer", "missing sctpStreamParameters")
                 })?;
 
-                Some(SctpStreamParameters::from_fbs(parameters)?)
+                Some(SctpStreamParameters::new(parameters)?)
             }
-            Type::Direct => None,
+            DataConsumerType::Direct => None,
         };
 
         Ok(Self {
@@ -75,12 +72,12 @@ impl DataConsumer {
             producer,
             stream_parameters,
             paused: data.paused,
-            subchannels: data.subchannels.iter().flatten().copied().collect(),
+            subchannels: data.subchannels.into_iter().collect(),
             registration,
             shared: Rc::clone(shared),
-            producer_id: data.data_producer_id.clone(),
-            label: data.label.clone().unwrap_or_default(),
-            protocol: data.protocol.clone().unwrap_or_default(),
+            producer_id: data.data_producer_id,
+            label: data.label,
+            protocol: data.protocol,
             pipe,
             max_message_size,
             producer_paused,
@@ -154,7 +151,7 @@ impl DataConsumer {
             label: self.label.clone(),
             protocol: self.protocol.clone(),
             sctp_stream_id: self.stream_id(),
-            sctp_state: self.stream_parameters.and(stream.state).map(Into::into),
+            sctp_state: self.stream_parameters.and(stream.state),
             messages_sent: self.messages_sent,
             bytes_sent: self.bytes_sent,
             buffered_amount: stream.buffered_amount,
@@ -255,21 +252,15 @@ impl DataConsumer {
         }
 
         self.notify(if paused {
-            ChannelNotificationBody::DataConsumerDataProducerPause(Box::new(
-                fbs::DataConsumerDataProducerPauseNotification {},
-            ))
+            WorkerNotification::DataConsumerDataProducerPause
         } else {
-            ChannelNotificationBody::DataConsumerDataProducerResume(Box::new(
-                fbs::DataConsumerDataProducerResumeNotification {},
-            ))
+            WorkerNotification::DataConsumerDataProducerResume
         });
     }
 
     /// It must be closed after calling this.
     pub(crate) fn producer_closed(&self) {
-        self.notify(ChannelNotificationBody::DataConsumerDataProducerClose(
-            Box::new(fbs::DataConsumerDataProducerCloseNotification {}),
-        ));
+        self.notify(WorkerNotification::DataConsumerDataProducerClose);
     }
 
     pub(crate) fn sctp_association_closed(&mut self) {
@@ -282,19 +273,15 @@ impl DataConsumer {
 
     pub(crate) fn buffered_amount_low(&mut self, buffered_amount: u32) {
         self.waiting_for_buffered_amount_low = false;
-        self.notify(ChannelNotificationBody::DataConsumerBufferedAmountLow(
-            Box::new(fbs::DataConsumerBufferedAmountLowNotification { buffered_amount }),
-        ));
+        self.notify(WorkerNotification::DataConsumerBufferedAmountLow { buffered_amount });
     }
 
     pub(crate) fn sctp_send_buffer_full(&mut self) {
         self.waiting_for_buffered_amount_low = true;
-        self.notify(ChannelNotificationBody::DataConsumerSctpSendBufferFull(
-            Box::new(fbs::DataConsumerSctpSendBufferFullNotification {}),
-        ));
+        self.notify(WorkerNotification::DataConsumerSctpSendBufferFull);
     }
 
-    fn notify(&self, body: ChannelNotificationBody) {
+    fn notify(&self, body: WorkerNotification) {
         self.shared.channel.notify(self.id().to_owned(), body);
     }
 }

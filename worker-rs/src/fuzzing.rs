@@ -1,12 +1,10 @@
 //! Entry points of the fuzzer in `fuzz/`. They must not panic no matter which data is given.
 
 use crate::channel::{ChannelRequest, HandlerId, RouterEntity};
-use crate::fbs;
-use crate::fbs::channel::ChannelRequestBody as Body;
-use crate::fbs::rtc::rtp::types as rtp;
-use crate::fbs::rtc::transport_types::ListenInfo;
 use crate::net::{NetEvent, PacketSource, SocketId};
+use crate::protocol::{self, RequestBody as Body, RtcpFeedback, RtpCodecParameters};
 use crate::rtc::dtls::{is_dtls, DtlsContext, DtlsRole, DtlsTransport};
+use crate::rtc::ecn::Ecn;
 use crate::rtc::ice::{IceServer, StunPacket};
 use crate::rtc::keys::{RouterKey, TransportKey};
 use crate::rtc::port_manager::Protocol;
@@ -14,10 +12,11 @@ use crate::rtc::router::Router;
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::sctp::{Association, Message, SctpOptions, SendMessageOptions};
-use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
+use crate::rtc::srtp::SrtpSession;
 use crate::rtc::subchannels_codec::Subchannels;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::{Shared, SocketOwner};
+use crate::types::*;
 use std::net::SocketAddr;
 use std::rc::Rc;
 
@@ -282,25 +281,26 @@ pub fn sctp(data: &[u8]) {
     }
 }
 
-const CODECS: [(&str, u8, u32); 5] = [
+const CODECS: [(&str, u8, u32); 6] = [
     ("video/VP8", 101, 90000),
     ("video/VP9", 103, 90000),
     ("video/H264", 105, 90000),
     ("video/AV1", 107, 90000),
+    ("video/H265", 109, 90000),
     ("audio/opus", 111, 48000),
 ];
 /// Encodings of the video Producers.
 const NUM_LAYERS: usize = 3;
 
-const EXTENSIONS: [(rtp::RtpHeaderExtensionUriType, u8); 11] = {
-    use rtp::RtpHeaderExtensionUriType::*;
+const EXTENSIONS: [(RtpHeaderExtensionUri, u8); 11] = {
+    use RtpHeaderExtensionUri::*;
 
     [
         (Mid, 1),
         (RtpStreamId, 2),
-        (RepairedRtpStreamId, 3),
+        (RepairRtpStreamId, 3),
         (AbsSendTime, 4),
-        (TransportWideCc01, 5),
+        (TransportWideCcDraft01, 5),
         (SsrcAudioLevel, 6),
         (DependencyDescriptor, 7),
         (VideoOrientation, 8),
@@ -327,69 +327,78 @@ fn producer_ssrc(codec: usize, layer: usize) -> u32 {
     (1000 * (codec + 1) + layer) as u32
 }
 
-fn rtp_parameters(codec: usize, ssrc_base: u32, encodings: usize) -> rtp::RtpParameters {
+fn rtp_parameters(
+    codec: usize,
+    ssrc_base: u32,
+    encodings: usize,
+    supports_ccfb: bool,
+) -> protocol::RtpParameters {
     let (mime_type, payload_type, clock_rate) = CODECS[codec];
-    let is_video = codec < 4;
-    let feedback = |type_: &str, parameter: &str| rtp::RtcpFeedback {
-        type_: type_.to_owned(),
+    let is_video = codec < 5;
+    let feedback = |type_: &str, parameter: &str| RtcpFeedback {
+        r#type: type_.to_owned(),
         parameter: Some(parameter.to_owned()),
     };
-    let mut codecs = vec![rtp::RtpCodecParameters {
+    let mut codecs = vec![RtpCodecParameters {
         mime_type: mime_type.to_owned(),
         payload_type,
         clock_rate,
-        rtcp_feedback: Some(vec![
+        rtcp_feedback: vec![
             feedback("nack", ""),
             feedback("nack", "pli"),
             feedback("ccm", "fir"),
-            feedback("transport-cc", ""),
-        ]),
+            if supports_ccfb {
+                feedback("ack", "ccfb")
+            } else {
+                feedback("transport-cc", "")
+            },
+        ],
         ..Default::default()
     }];
 
     if is_video {
-        codecs.push(rtp::RtpCodecParameters {
+        codecs.push(RtpCodecParameters {
             mime_type: "video/rtx".to_owned(),
             payload_type: payload_type + 1,
             clock_rate,
-            parameters: Some(vec![rtp::KeyValueParametersEntry {
-                key: "apt".to_owned(),
-                value: rtp::KeyValueParametersValue::KeyValueParametersInteger(Box::new(
-                    rtp::KeyValueParametersInteger {
-                        value: i32::from(payload_type),
-                    },
-                )),
-            }]),
+            parameters: protocol::KeyValueParameters(vec![(
+                "apt".to_owned(),
+                RtpCodecParametersParametersValue::Number(payload_type.into()),
+            )]),
+            rtcp_feedback: if supports_ccfb {
+                vec![feedback("ack", "ccfb")]
+            } else {
+                Vec::new()
+            },
             ..Default::default()
         });
     }
 
-    rtp::RtpParameters {
+    protocol::RtpParameters {
         codecs,
         header_extensions: EXTENSIONS
             .iter()
-            .map(|(uri, id)| rtp::RtpHeaderExtensionParameters {
+            .map(|(uri, id)| RtpHeaderExtensionParameters {
                 uri: *uri,
                 id: *id,
-                ..Default::default()
+                encrypt: None,
+                parameters: Default::default(),
             })
             .collect(),
         encodings: (0..encodings as u32)
-            .map(|layer| rtp::RtpEncodingParameters {
+            .map(|layer| RtpEncodingParameters {
                 ssrc: Some(ssrc_base + layer),
-                rtx: is_video.then(|| {
-                    Box::new(rtp::RtpRtxParameters {
-                        ssrc: ssrc_base + layer + 100,
-                    })
+                rtx: is_video.then(|| RtpEncodingParametersRtx {
+                    ssrc: ssrc_base + layer + 100,
                 }),
                 scalability_mode: scalability_mode(codec),
                 ..Default::default()
             })
             .collect(),
-        rtcp: Box::new(rtp::RtcpParameters {
+        rtcp: RtcpParameters {
             cname: Some("cname".to_owned()),
-            reduced_size: true,
-        }),
+            reduced_size: Some(true),
+        },
         ..Default::default()
     }
 }
@@ -397,14 +406,14 @@ fn rtp_parameters(codec: usize, ssrc_base: u32, encodings: usize) -> rtp::RtpPar
 /// VP9 and AV1 have a single SVC stream.
 fn scalability_mode(codec: usize) -> Option<String> {
     match codec {
-        0 | 2 => Some("L1T3".to_owned()),
+        0 | 2 | 4 => Some("L1T3".to_owned()),
         1 | 3 => Some("L3T3".to_owned()),
         _ => None,
     }
 }
 
 fn num_encodings(codec: usize) -> usize {
-    if matches!(codec, 0 | 2) {
+    if matches!(codec, 0 | 2 | 4) {
         NUM_LAYERS
     } else {
         1
@@ -412,7 +421,8 @@ fn num_encodings(codec: usize) -> usize {
 }
 
 impl Session {
-    fn new() -> Self {
+    /// Producers and Consumers support RFC 8888 or transport-cc.
+    fn new(supports_ccfb: bool) -> Self {
         thread_local! {
             static SHARED: Rc<Shared> = Rc::new(Shared::new_for_tests());
         }
@@ -436,26 +446,31 @@ impl Session {
         }
 
         for codec in 0..CODECS.len() {
-            session.produce_and_consume(codec);
+            session.produce_and_consume(codec, supports_ccfb);
         }
 
         session.request(
             "send",
-            Body::TransportProduceData(Box::new(fbs::rtc::TransportProduceDataRequest {
+            Body::TransportProduceData(Box::new(protocol::TransportProduceDataRequest {
                 data_producer_id: "dp".to_owned(),
-                type_: fbs::rtc::data_producer_types::Type::Sctp,
-                sctp_stream_parameters: Some(Box::default()),
-                ..Default::default()
+                r#type: DataProducerType::Sctp,
+                sctp_stream_parameters: Some(protocol::SctpStreamParameters::default()),
+                label: String::new(),
+                protocol: String::new(),
+                paused: false,
             })),
         );
         session.request(
             "recv",
-            Body::TransportConsumeData(Box::new(fbs::rtc::TransportConsumeDataRequest {
+            Body::TransportConsumeData(Box::new(protocol::TransportConsumeDataRequest {
                 data_consumer_id: "dc".to_owned(),
                 data_producer_id: "dp".to_owned(),
-                type_: fbs::rtc::data_consumer_types::Type::Sctp,
-                sctp_stream_parameters: Some(Box::default()),
-                ..Default::default()
+                r#type: DataConsumerType::Sctp,
+                sctp_stream_parameters: Some(protocol::SctpStreamParameters::default()),
+                label: String::new(),
+                protocol: String::new(),
+                paused: false,
+                subchannels: Vec::new(),
             })),
         );
         session.is_setup = false;
@@ -464,7 +479,7 @@ impl Session {
 
     /// Once set up it is ignored if it fails.
     fn request(&mut self, handler_id: &str, body: Body) {
-        let request = ChannelRequest::new(&self.shared.channel, 1, &body);
+        let request = ChannelRequest::new(&self.shared.channel, 1, body.method(), handler_id);
         let result = match self.shared.registrator.handler(handler_id) {
             Some(HandlerId::RouterEntity(_, entity)) => {
                 self.router.handle_entity_request(entity, &request, body)
@@ -474,14 +489,15 @@ impl Session {
 
         if let Err(error) = result {
             assert!(!self.is_setup, "{} failed: {error}", request.method);
-            request.reject(&error);
+            request.reject(error);
         }
     }
 
     fn create_transport(&mut self, id: &str, port: u16) {
-        let base = fbs::rtc::TransportOptions {
+        let base = protocol::TransportOptions {
             enable_bwe: true,
             enable_sctp: true,
+            enable_l4s: true,
             max_send_message_size: 262_144,
             max_receive_message_size: 262_144,
             sctp_send_buffer_size: 262_144,
@@ -493,26 +509,36 @@ impl Session {
         self.request(
             "router",
             Body::RouterCreatePlainTransport(Box::new(
-                fbs::rtc::RouterCreatePlainTransportRequest {
+                protocol::RouterCreatePlainTransportRequest {
                     transport_id: id.to_owned(),
-                    options: Box::new(fbs::rtc::PlainTransportOptions {
-                        base: Box::new(base),
-                        listen_info: Box::new(ListenInfo {
-                            ip: "127.0.0.1".to_owned(),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    }),
+                    base,
+                    listen_info: protocol::ListenInfo {
+                        protocol: TransportProtocol::Udp,
+                        ip: "127.0.0.1".to_owned(),
+                        announced_address: None,
+                        expose_internal_ip: false,
+                        port: 0,
+                        port_range: protocol::PortRange::default(),
+                        flags: protocol::SocketFlags::default(),
+                        send_buffer_size: 0,
+                        recv_buffer_size: 0,
+                        tcp_validation_timeout_ms:
+                            protocol::ListenInfo::default_tcp_validation_timeout_ms(),
+                    },
+                    rtcp_listen_info: None,
+                    comedia: false,
+                    enable_srtp: false,
+                    srtp_crypto_suite: None,
                 },
             )),
         );
         self.request(
             id,
-            Body::PlainTransportConnect(Box::new(fbs::rtc::PlainTransportConnectRequest {
+            Body::PlainTransportConnect(protocol::PlainTransportConnectRequest {
                 ip: Some("127.0.0.1".to_owned()),
                 port: Some(port),
                 ..Default::default()
-            })),
+            }),
         );
 
         let Some(HandlerId::RouterEntity(_, RouterEntity::Transport(key))) =
@@ -524,46 +550,52 @@ impl Session {
         self.transports.push(key);
     }
 
-    fn produce_and_consume(&mut self, codec: usize) {
+    fn produce_and_consume(&mut self, codec: usize, supports_ccfb: bool) {
         let encodings = num_encodings(codec);
         let payload_type = CODECS[codec].1;
-        let kind = if codec < 4 {
-            rtp::MediaKind::Video
+        let kind = if codec < 5 {
+            MediaKind::Video
         } else {
-            rtp::MediaKind::Audio
+            MediaKind::Audio
         };
         let mapped_ssrc = |layer: usize| producer_ssrc(codec, layer) + 50_000;
 
         self.request(
             "send",
-            Body::TransportProduce(Box::new(fbs::rtc::TransportProduceRequest {
+            Body::TransportProduce(Box::new(protocol::TransportProduceRequest {
                 producer_id: format!("p{codec}"),
                 kind,
-                rtp_parameters: Box::new(rtp_parameters(codec, producer_ssrc(codec, 0), encodings)),
-                rtp_mapping: Box::new(fbs::rtc::ProducerRtpMapping {
-                    codecs: vec![fbs::rtc::ProducerRtpCodecMapping {
+                rtp_parameters: rtp_parameters(
+                    codec,
+                    producer_ssrc(codec, 0),
+                    encodings,
+                    supports_ccfb,
+                ),
+                rtp_mapping: RtpCodecsEncodingsMapping {
+                    codecs: vec![RtpCodecsEncodingsMappingCodec {
                         payload_type,
                         mapped_payload_type: payload_type,
                     }],
                     encodings: (0..encodings)
-                        .map(|layer| fbs::rtc::ProducerRtpEncodingMapping {
+                        .map(|layer| RtpCodecsEncodingsMappingEncoding {
                             rid: None,
                             ssrc: Some(producer_ssrc(codec, layer)),
                             mapped_ssrc: mapped_ssrc(layer),
                         })
                         .collect(),
-                }),
+                },
+                paused: false,
+                key_frame_request_delay: 0,
                 enable_mediasoup_packet_id_header_extension: true,
-                ..Default::default()
             })),
         );
 
-        for (id, type_, num) in [
-            ("c", rtp::RtpParametersType::Simulcast, 1),
-            ("pc", rtp::RtpParametersType::Pipe, encodings),
+        for (id, r#type, num) in [
+            ("c", ConsumerType::Simulcast, 1),
+            ("pc", ConsumerType::Pipe, encodings),
         ] {
             let ssrc = producer_ssrc(codec, 0) + if num == 1 { 100_000 } else { 200_000 };
-            let mut parameters = rtp_parameters(codec, ssrc, num);
+            let mut parameters = rtp_parameters(codec, ssrc, num, supports_ccfb);
 
             if encodings > 1 && id == "c" {
                 parameters.encodings[0].scalability_mode = Some("L3T3".to_owned());
@@ -571,20 +603,23 @@ impl Session {
 
             self.request(
                 "recv",
-                Body::TransportConsume(Box::new(fbs::rtc::TransportConsumeRequest {
+                Body::TransportConsume(Box::new(protocol::TransportConsumeRequest {
                     consumer_id: format!("{id}{codec}"),
                     producer_id: format!("p{codec}"),
                     kind,
-                    rtp_parameters: Box::new(parameters),
-                    type_,
+                    rtp_parameters: parameters,
+                    r#type,
                     consumable_rtp_encodings: (0..encodings)
-                        .map(|layer| rtp::RtpEncodingParameters {
+                        .map(|layer| RtpEncodingParameters {
                             ssrc: Some(mapped_ssrc(layer)),
                             scalability_mode: scalability_mode(codec),
                             ..Default::default()
                         })
                         .collect(),
-                    ..Default::default()
+                    paused: false,
+                    preferred_layers: None,
+                    ignore_dtx: false,
+                    codecs_mapping: Vec::new(),
                 })),
             );
         }
@@ -606,6 +641,8 @@ impl Session {
             NetEvent::Packet {
                 owner: SocketOwner::Transport(RouterKey::default(), key),
                 source,
+                // NOTE: Some packets are marked, always the same ones.
+                ecn: Ecn::from_bits(data.last().copied().unwrap_or(0)),
                 data,
             },
             self.now_us,
@@ -619,7 +656,7 @@ impl Session {
         let index = codec * NUM_LAYERS + layer;
         let flags = input.u8();
         let seq_delta = input.u8() as i8;
-        let is_rtx = flags & 1 != 0 && codec < 4;
+        let is_rtx = flags & 1 != 0 && codec < 5;
 
         self.seqs[index] = self.seqs[index].wrapping_add_signed(if flags & 2 != 0 {
             i16::from(seq_delta)
@@ -636,7 +673,7 @@ impl Session {
 
         let mut packet = vec![
             0x80 | (flags & 0x30),
-            CODECS[codec].1 + u8::from(is_rtx) | (flags & 0x80),
+            (CODECS[codec].1 + u8::from(is_rtx)) | (flags & 0x80),
         ];
 
         packet.extend_from_slice(&self.seqs[index].to_be_bytes());
@@ -668,10 +705,11 @@ impl Session {
 
     /// Feedback about what Consumers send.
     fn receive_feedback(&mut self, input: &mut Input<'_>) {
-        const TYPES: [(u8, u8); 7] = [
+        const TYPES: [(u8, u8); 8] = [
             (200, 0),
             (201, 1),
             (205, 1),
+            (205, 11),
             (205, 15),
             (206, 1),
             (206, 4),
@@ -714,24 +752,20 @@ impl Session {
         let (consumer, producer) = (format!("c{codec}"), format!("p{codec}"));
 
         match input.u8() % 8 {
-            0 => self.request(&consumer, Body::ConsumerPause(Box::default())),
-            1 => self.request(&consumer, Body::ConsumerResume(Box::default())),
-            2 => self.request(&producer, Body::ProducerPause(Box::default())),
-            3 => self.request(&producer, Body::ProducerResume(Box::default())),
+            0 => self.request(&consumer, Body::ConsumerPause),
+            1 => self.request(&consumer, Body::ConsumerResume),
+            2 => self.request(&producer, Body::ProducerPause),
+            3 => self.request(&producer, Body::ProducerResume),
             4 => self.request(
                 &consumer,
-                Body::ConsumerSetPreferredLayers(Box::new(
-                    fbs::rtc::ConsumerSetPreferredLayersRequest {
-                        preferred_layers: Box::new(fbs::rtc::ConsumerLayers {
-                            spatial_layer: input.u8(),
-                            temporal_layer: Some(input.u8()),
-                        }),
-                    },
-                )),
+                Body::ConsumerSetPreferredLayers(ConsumerLayers {
+                    spatial_layer: input.u8(),
+                    temporal_layer: Some(input.u8()),
+                }),
             ),
-            5 => self.request(&consumer, Body::ConsumerRequestKeyFrame(Box::default())),
-            6 => self.request(&consumer, Body::ConsumerGetStats(Box::default())),
-            _ => self.request("recv", Body::TransportGetStats(Box::default())),
+            5 => self.request(&consumer, Body::ConsumerRequestKeyFrame),
+            6 => self.request(&consumer, Body::ConsumerGetStats),
+            _ => self.request("recv", Body::TransportGetStats),
         }
     }
 }
@@ -739,7 +773,7 @@ impl Session {
 /// Whole path of RTP, RTCP and SCTP packets through a Router.
 pub fn router(data: &[u8]) {
     let mut input = Input(data);
-    let mut session = Session::new();
+    let mut session = Session::new(input.u8() & 1 != 0);
 
     while !input.is_empty() {
         match input.u8() % 16 {

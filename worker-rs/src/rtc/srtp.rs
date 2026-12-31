@@ -4,7 +4,7 @@ mod cipher;
 mod replay_window;
 mod session;
 
-pub(crate) use crate::fbs::rtc::srtp::types::SrtpCryptoSuite;
+pub(crate) use crate::types::SrtpCryptoSuite;
 use crate::types::TransportStatsSrtpCipher;
 pub(crate) use session::SrtpSession;
 

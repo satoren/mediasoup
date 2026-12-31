@@ -9,8 +9,6 @@ import pkg from './package.json' with { type: 'json' };
 
 const IS_WINDOWS = os.platform() === 'win32';
 const MAIN_BRANCH = 'main';
-const PYTHON = getPython();
-const PIP_INVOKE_DIR = path.resolve('worker/pip_invoke');
 const WORKER_RELEASE_DIR = 'worker/out/Release';
 // It's a native addon rather than an executable.
 const WORKER_RELEASE_BIN = 'mediasoup-worker.node';
@@ -31,11 +29,7 @@ const ESLINT_PATHS = [
 	'npm-scripts.mjs',
 	'rust-scripts.mjs',
 ];
-// Paths for ESLint to ignore.
-const ESLINT_IGNORE_PATHS = ['node/src/fbs'];
 // Paths for Prettier to check/write.
-// NOTE: Prettier ignores paths in .gitignore so we don't need to care about
-// node/src/fbs.
 const PRETTIER_PATHS = [
 	'.github',
 	'CHANGELOG.md',
@@ -56,18 +50,6 @@ const PRETTIER_PATHS = [
 const task = process.argv[2];
 const taskArgs = process.argv.slice(3).join(' ');
 
-// PYTHONPATH env must be updated now so all invoke calls below will find the
-// pip invoke module.
-if (process.env.PYTHONPATH) {
-	if (IS_WINDOWS) {
-		process.env.PYTHONPATH = `${PIP_INVOKE_DIR};${process.env.PYTHONPATH}`;
-	} else {
-		process.env.PYTHONPATH = `${PIP_INVOKE_DIR}:${process.env.PYTHONPATH}`;
-	}
-} else {
-	process.env.PYTHONPATH = PIP_INVOKE_DIR;
-}
-
 void run();
 
 async function run() {
@@ -85,10 +67,8 @@ async function run() {
 		//   the `prepare` script will be run, before the package is packaged and
 		//   installed.
 		//
-		// So here we generate flatbuffers definitions for TypeScript and compile
-		// TypeScript to JavaScript.
+		// So here we compile TypeScript to JavaScript.
 		case 'prepare': {
-			await flatcNode({ force: false });
 			buildTypescript({ force: false });
 
 			break;
@@ -187,12 +167,6 @@ async function run() {
 			break;
 		}
 
-		case 'flatc:node': {
-			await flatcNode({ force: true });
-
-			break;
-		}
-
 		case 'test:node': {
 			testNode({ args: taskArgs });
 
@@ -253,22 +227,6 @@ function getWorkerCargoLib() {
 	}
 }
 
-function getPython() {
-	let python = process.env.PYTHON;
-
-	if (!python) {
-		try {
-			execSync('python3 --version', { stdio: ['ignore', 'ignore', 'ignore'] });
-
-			python = 'python3';
-		} catch (error) {
-			python = 'python';
-		}
-	}
-
-	return python;
-}
-
 function getWorkerPrebuildTarName() {
 	let workerPrebuildTarName = `mediasoup-worker-node-${pkg.version}-${os.platform()}-${os.arch()}`;
 
@@ -286,20 +244,6 @@ function getWorkerPrebuildTarName() {
 	);
 
 	return workerPrebuildTarName;
-}
-
-function installInvoke() {
-	if (fs.existsSync(PIP_INVOKE_DIR)) {
-		return;
-	}
-
-	logInfo('installInvoke()');
-
-	// Install pip invoke into custom location, so we don't depend on system-wide
-	// installation.
-	executeCmd(
-		`"${PYTHON}" -m pip install --upgrade --no-user --target "${PIP_INVOKE_DIR}" invoke`
-	);
 }
 
 function deleteNodeLib() {
@@ -409,14 +353,9 @@ function lintNode() {
 	// rules.
 	executeCmd('eslint-config-prettier eslint.config.mjs');
 
-	const eslintIgnorePatternArgs = ESLINT_IGNORE_PATHS.map(
-		entry => `--ignore-pattern ${entry}`
-	).join(' ');
 	const eslintFiles = ESLINT_PATHS.join(' ');
 
-	executeCmd(
-		`eslint -c eslint.config.mjs --max-warnings 0 ${eslintIgnorePatternArgs} ${eslintFiles}`
-	);
+	executeCmd(`eslint -c eslint.config.mjs --max-warnings 0 ${eslintFiles}`);
 
 	const prettierFiles = PRETTIER_PATHS.join(' ');
 
@@ -431,74 +370,6 @@ function formatNode() {
 	const prettierFiles = PRETTIER_PATHS.join(' ');
 
 	executeCmd(`prettier --write ${prettierFiles}`);
-}
-
-async function flatcNode({ force }) {
-	// Skip flatbuffers generation if the output already exists, unless forced.
-	if (!force && fs.existsSync(path.join('node', 'src', 'fbs'))) {
-		return;
-	}
-
-	logInfo(`flatcNode() [force:${force}]`);
-
-	// NOTE: Load dep on demand since it's a devDependency.
-	const ini = await import('ini');
-
-	installInvoke();
-
-	// Build flatc if needed.
-	executeCmd(`"${PYTHON}" -m invoke -r worker flatc`);
-
-	const buildType = process.env.MEDIASOUP_BUILDTYPE || 'Release';
-	const extension = IS_WINDOWS ? '.exe' : '';
-	const flatbuffersWrapFilePath = path.join(
-		'worker',
-		'subprojects',
-		'flatbuffers.wrap'
-	);
-	const flatbuffersWrap = ini.parse(
-		fs.readFileSync(flatbuffersWrapFilePath, {
-			encoding: 'utf-8',
-		})
-	);
-	const flatbuffersDir = flatbuffersWrap['wrap-file']['directory'];
-	const flatc = path.resolve(
-		path.join(
-			'worker',
-			'out',
-			buildType,
-			'build',
-			'subprojects',
-			flatbuffersDir,
-			`flatc${extension}`
-		)
-	);
-
-	const out = path.resolve(path.join('node', 'src'));
-
-	for (const dirent of fs.readdirSync(path.join('worker', 'fbs'), {
-		withFileTypes: true,
-		recursive: true,
-	})) {
-		if (!dirent.isFile() || path.parse(dirent.name).ext !== '.fbs') {
-			continue;
-		}
-
-		const filePath = path.resolve(path.join(dirent.parentPath, dirent.name));
-
-		// NOTE: `--ts-omit-entrypoint` prevents flatc from writing the index file
-		// of each namespace (e.g. `fbs/rtc.ts`), so every type is imported from
-		// its own file. Those index files are wrong:
-		// - Each schema rewrites the index file of its namespace with only its
-		//   own types, so a namespace spread over several schemas loses most of
-		//   them: https://github.com/google/flatbuffers/issues/9599
-		// - Namespaces with three or more levels get wrong paths and re-exports
-		//   of namespaces that are not their children:
-		//   https://github.com/google/flatbuffers/issues/9597
-		executeCmd(
-			`"${flatc}" --ts --ts-no-import-ext --ts-omit-entrypoint --gen-object-api -o "${out}" "${filePath}"`
-		);
-	}
 }
 
 function testNode({ args = '' } = {}) {
@@ -563,9 +434,8 @@ function publishDryRun() {
 	// package.json is already published (which is the usual state between
 	// releases), making it useless in CI.
 	//
-	// `npm pack --dry-run` still runs the `prepare` script (flatbuffers
-	// generation and TypeScript build) and assembles the tarball exactly as a
-	// real publish would, reporting its contents without writing any file or
+	// `npm pack --dry-run` still runs the `prepare` script (TypeScript build) and
+	// assembles the tarball exactly as a real publish would, reporting its contents without writing any file or
 	// contacting the registry. Useful to validate the `files` list in
 	// package.json and that the package builds before tagging a release.
 	executeCmd('npm pack --dry-run --loglevel warn');
@@ -575,7 +445,6 @@ async function checkRelease() {
 	logInfo('checkRelease()');
 
 	installNodeDeps();
-	await flatcNode({ force: true });
 	buildTypescript({ force: true });
 	buildWorker();
 	lintNode();

@@ -118,8 +118,36 @@ struct EndpointRtpHeaderExtension {
     preferred_id: u8,
 }
 
+/// Whether the codec has congestion control feedback (RFC 8888), or it is a RTX one, which may lack
+/// it.
+fn supports_ccfb(codec: &Value) -> bool {
+    let is_rtx = codec["mimeType"]
+        .as_str()
+        .is_some_and(|mime_type| mime_type.to_ascii_lowercase().ends_with("/rtx"));
+
+    is_rtx
+        || codec["rtcpFeedback"]
+            .as_array()
+            .is_some_and(|feedbacks| feedbacks.iter().any(is_ccfb))
+}
+
+fn is_ccfb(feedback: &Value) -> bool {
+    feedback["type"] == "ack" && feedback["parameter"] == "ccfb"
+}
+
 fn parse_endpoint_rtp_capabilities(json: &str) -> Result<RtpCapabilities> {
-    let caps = parse::<EndpointRtpCapabilities>(json)?;
+    let mut caps = parse::<EndpointRtpCapabilities>(json)?;
+
+    // It is just used if all the codecs of the endpoint have it, including those that are ignored
+    // below.
+    if !caps.codecs.iter().all(supports_ccfb) {
+        for codec in &mut caps.codecs {
+            if let Some(feedbacks) = codec["rtcpFeedback"].as_array_mut() {
+                feedbacks.retain(|feedback| !is_ccfb(feedback));
+            }
+        }
+    }
+
     let codecs = caps
         .codecs
         .into_iter()

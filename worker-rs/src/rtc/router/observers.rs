@@ -1,7 +1,7 @@
 use super::{unknown_method, Router};
 use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
 use crate::error::{ms_new_not_found_error, Error, Result};
-use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestBody};
+use crate::protocol::{RequestBody, WorkerNotification};
 use crate::rtc::keys::{ProducerKey, RtpObserverKey};
 use crate::rtc::rtp_observer::RtpObserver;
 use std::rc::Rc;
@@ -63,19 +63,19 @@ impl Router {
         &mut self,
         key: RtpObserverKey,
         request: &ChannelRequest<'_>,
-        body: ChannelRequestBody,
+        body: &RequestBody,
         now_us: i64,
     ) -> Result<()> {
         match body {
-            ChannelRequestBody::RtpObserverPause(_) => {
+            RequestBody::RtpObserverPause => {
                 let notification = self.rtp_observers[key].inner.pause();
 
                 self.notify_from_rtp_observer(key, notification);
             }
-            ChannelRequestBody::RtpObserverResume(_) => {
+            RequestBody::RtpObserverResume => {
                 self.rtp_observers[key].inner.resume(now_us);
             }
-            ChannelRequestBody::RtpObserverAddProducer(body) => {
+            RequestBody::RtpObserverAddProducer(body) => {
                 let producer_key = self.producer_for_rtp_observer(&body.producer_id)?;
                 let producer = &mut self.producers[producer_key];
 
@@ -91,7 +91,7 @@ impl Router {
                     producer.observers.push(key);
                 }
             }
-            ChannelRequestBody::RtpObserverRemoveProducer(body) => {
+            RequestBody::RtpObserverRemoveProducer(body) => {
                 let producer_key = self.producer_for_rtp_observer(&body.producer_id)?;
                 let notification = self.rtp_observers[key]
                     .inner
@@ -139,7 +139,7 @@ impl Router {
     fn notify_from_rtp_observer(
         &self,
         key: RtpObserverKey,
-        notification: Option<ChannelNotificationBody>,
+        notification: Option<WorkerNotification>,
     ) {
         if let Some(body) = notification {
             self.shared

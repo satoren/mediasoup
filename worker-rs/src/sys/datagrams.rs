@@ -1,66 +1,19 @@
-//! Datagrams sent and received by an UDP socket, many of them per system call in Linux.
+//! Datagrams received by an UDP socket, many of them per system call in Linux.
 
+use crate::rtc::ecn::Ecn;
 use mio::net::UdpSocket;
-use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
 
 /// Datagrams taken from a socket before giving a chance to others.
 pub(crate) const MAX_RECEIVED_AT_ONCE: usize = 32;
-#[cfg(target_os = "linux")]
-const MAX_SENT_AT_ONCE: usize = 64;
 /// Enough for any datagram.
 const MAX_LEN: usize = 65536;
 
-/// Sends the first ones of a non-empty queue. Returns how many, or the error of the very first one.
-#[cfg(target_os = "linux")]
-pub(crate) fn send(
-    socket: &UdpSocket,
-    queue: &VecDeque<(SocketAddr, Vec<u8>)>,
-) -> io::Result<usize> {
-    use rustix::net::addr::SocketAddrArg;
-    use rustix::net::{sendmmsg, MMsgHdr, SendAncillaryBuffer, SendFlags, SocketAddrAny};
-    use std::io::IoSlice;
-
-    // It is a bit cheaper.
-    if let [(remote_address, data)] = queue.as_slices().0 {
-        return socket.send_to(data, *remote_address).map(|_| 1);
-    }
-
-    let mut datagrams: Vec<(
-        SocketAddrAny,
-        [IoSlice<'_>; 1],
-        SendAncillaryBuffer<'_, '_, '_>,
-    )> = queue
-        .iter()
-        .take(MAX_SENT_AT_ONCE)
-        .map(|(remote_address, data)| {
-            (
-                remote_address.as_any(),
-                [IoSlice::new(data)],
-                SendAncillaryBuffer::default(),
-            )
-        })
-        .collect();
-    let mut messages: Vec<_> = datagrams
-        .iter_mut()
-        .map(|(remote_address, data, control)| {
-            MMsgHdr::new_with_addr(remote_address, data, control)
-        })
-        .collect();
-
-    Ok(sendmmsg(socket, &mut messages, SendFlags::empty())?)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn send(
-    socket: &UdpSocket,
-    queue: &VecDeque<(SocketAddr, Vec<u8>)>,
-) -> io::Result<usize> {
-    match queue.front() {
-        Some((remote_address, data)) => socket.send_to(data, *remote_address).map(|_| 1),
-        None => Ok(0),
-    }
+struct Received {
+    remote_address: SocketAddr,
+    ecn: Ecn,
+    len: usize,
 }
 
 /// Takes datagrams from sockets.
@@ -68,8 +21,8 @@ pub(crate) struct Receiver {
     /// Room for [`MAX_RECEIVED_AT_ONCE`] datagrams of [`MAX_LEN`] bytes. The operating system just
     /// gives memory to the parts of it that are ever written.
     buffer: Vec<u8>,
-    /// Address and length of each datagram in the buffer.
-    received: Vec<(SocketAddr, usize)>,
+    /// Those in the buffer.
+    received: Vec<Received>,
     #[cfg(target_os = "linux")]
     headers: linux::Headers,
 }
@@ -85,11 +38,11 @@ impl Receiver {
     }
 
     /// What was taken by the last call to [`Self::receive()`].
-    pub(crate) fn datagrams(&self) -> impl Iterator<Item = (SocketAddr, &[u8])> {
+    pub(crate) fn datagrams(&self) -> impl Iterator<Item = (SocketAddr, Ecn, &[u8])> {
         self.received
             .iter()
             .zip(self.buffer.as_chunks::<MAX_LEN>().0)
-            .map(|((remote_address, len), data)| (*remote_address, &data[..*len]))
+            .map(|(received, data)| (received.remote_address, received.ecn, &data[..received.len]))
     }
 
     /// Replaces the datagrams with others. Returns whether there is nothing else to read, in which
@@ -121,8 +74,12 @@ impl Receiver {
         for _ in 0..MAX_RECEIVED_AT_ONCE {
             let offset = self.received.len() * MAX_LEN;
 
-            match socket.recv_from(&mut self.buffer[offset..offset + MAX_LEN]) {
-                Ok((len, remote_address)) => self.received.push((remote_address, len)),
+            match super::udp_ecn::recv_from(socket, &mut self.buffer[offset..offset + MAX_LEN]) {
+                Ok((len, remote_address, ecn)) => self.received.push(Received {
+                    remote_address,
+                    ecn,
+                    len,
+                }),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return true,
                 // For instance, an ICMP error due to a previous datagram.
                 Err(_) => {}
@@ -135,8 +92,10 @@ impl Receiver {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{MAX_LEN, MAX_RECEIVED_AT_ONCE};
+    use super::{Received, MAX_LEN, MAX_RECEIVED_AT_ONCE};
+    use crate::sys::udp_ecn;
     use mio::net::UdpSocket;
+    use nix::cmsg_space;
     use nix::sys::socket::{
         recvmmsg, MsgFlags, MultiHeaders, SockaddrIn, SockaddrIn6, SockaddrLike,
     };
@@ -154,8 +113,8 @@ mod linux {
     impl Headers {
         pub(super) fn new() -> Self {
             Self {
-                ipv4: MultiHeaders::preallocate(MAX_RECEIVED_AT_ONCE, None),
-                ipv6: MultiHeaders::preallocate(MAX_RECEIVED_AT_ONCE, None),
+                ipv4: headers(),
+                ipv6: headers(),
             }
         }
 
@@ -164,7 +123,7 @@ mod linux {
             socket: &UdpSocket,
             is_ipv4: bool,
             buffer: &mut [u8],
-            received: &mut Vec<(SocketAddr, usize)>,
+            received: &mut Vec<Received>,
         ) -> io::Result<()> {
             if is_ipv4 {
                 receive(&mut self.ipv4, socket, buffer, received)
@@ -174,11 +133,16 @@ mod linux {
         }
     }
 
+    fn headers<S: SockaddrLike + Copy>() -> MultiHeaders<S> {
+        // Each datagram just has the mark of its IP version. The one of IPv4 is shorter.
+        MultiHeaders::preallocate(MAX_RECEIVED_AT_ONCE, Some(cmsg_space!(i32)))
+    }
+
     fn receive<S>(
         headers: &mut MultiHeaders<S>,
         socket: &UdpSocket,
         buffer: &mut [u8],
-        received: &mut Vec<(SocketAddr, usize)>,
+        received: &mut Vec<Received>,
     ) -> io::Result<()>
     where
         S: SockaddrLike + Copy + Into<SocketAddr>,
@@ -197,8 +161,27 @@ mod linux {
             None,
         )?;
 
-        received
-            .extend(messages.filter_map(|message| Some((message.address?.into(), message.bytes))));
+        let mut all_have_ecn = true;
+
+        for message in messages {
+            let ecn = udp_ecn::from_control_messages(&message);
+
+            all_have_ecn &= ecn.is_some();
+
+            if let Some(remote_address) = message.address {
+                received.push(Received {
+                    remote_address: remote_address.into(),
+                    ecn: ecn.unwrap_or_default(),
+                    len: message.bytes,
+                });
+            }
+        }
+
+        // NOTE: Same as with the addresses, the room for the control messages is replaced with what
+        // was used, so there would be none in the next calls, even for other sockets.
+        if !all_have_ecn {
+            *headers = self::headers();
+        }
 
         Ok(())
     }
@@ -207,6 +190,8 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::udp_ecn;
+    use socket2::SockRef;
     use std::time::{Duration, Instant};
 
     /// Socket of the event loop, along with that of its peer. `None` if there is no support for
@@ -215,6 +200,7 @@ mod tests {
         let socket = std::net::UdpSocket::bind((ip, 0)).ok()?;
         let peer = std::net::UdpSocket::bind((ip, 0)).unwrap();
 
+        udp_ecn::enable_receiving(&SockRef::from(&socket)).unwrap();
         socket.set_nonblocking(true).unwrap();
 
         Some((UdpSocket::from_std(socket), peer))
@@ -264,7 +250,7 @@ mod tests {
                     );
                     receiver.receive(&socket, is_ipv4);
 
-                    for (remote_address, data) in receiver.datagrams() {
+                    for (remote_address, _, data) in receiver.datagrams() {
                         assert_eq!(remote_address, peer.local_addr().unwrap());
                         received.push(data.to_vec());
                     }
@@ -282,56 +268,47 @@ mod tests {
         }
     }
 
+    /// Including those that arrive after others without mark.
     #[test]
-    fn sent_datagrams() {
+    fn received_marks() {
+        if !udp_ecn::IS_SUPPORTED {
+            return;
+        }
+
+        let mut receiver = Receiver::new();
+
         for ip in ["127.0.0.1", "::1"] {
             let Some((socket, peer)) = sockets(ip) else {
                 continue;
             };
-            let (_, other_peer) = sockets(ip).unwrap();
-            let peers = [peer, other_peer];
-            let mut queue: VecDeque<_> = (0..100)
-                .map(|index| {
-                    let peer = &peers[usize::from(index) % 2];
+            // It does not ask for them.
+            let other = std::net::UdpSocket::bind((ip, 0)).unwrap();
 
-                    (peer.local_addr().unwrap(), vec![index; 10])
-                })
-                .collect();
+            other.set_nonblocking(true).unwrap();
 
-            while !queue.is_empty() {
-                let sent = send(&socket, &queue).unwrap();
+            let other = UdpSocket::from_std(other);
+            let peer = UdpSocket::from_std(peer);
+            let mut receive = |socket: &UdpSocket, ecn| {
+                let address = socket.local_addr().unwrap();
+                let start = Instant::now();
 
-                assert!(sent > 0);
-                queue.drain(..sent);
-            }
+                udp_ecn::send_to(&peer, b"a", address, ecn).unwrap();
 
-            for index in 0..100 {
-                let mut buffer = [0; 20];
-                let (len, from) = peers[usize::from(index) % 2]
-                    .recv_from(&mut buffer)
-                    .unwrap();
+                loop {
+                    assert!(start.elapsed() < Duration::from_secs(10), "timeout");
+                    receiver.receive(socket, address.is_ipv4());
 
-                assert_eq!(from, socket.local_addr().unwrap());
-                assert_eq!(buffer[..len], [index; 10]);
+                    if let Some((_, ecn, _)) = receiver.datagrams().next() {
+                        return ecn;
+                    }
+                }
+            };
+
+            for ecn in [Ecn::Ect1, Ecn::NotEct, Ecn::Ce, Ecn::Ect0] {
+                assert_eq!(receive(&socket, ecn), ecn);
+                assert_eq!(receive(&other, ecn), Ecn::NotEct);
+                assert_eq!(receive(&socket, ecn), ecn);
             }
         }
-    }
-
-    #[test]
-    fn only_the_first_one_fails() {
-        let (socket, peer) = sockets("127.0.0.1").unwrap();
-        let good = (peer.local_addr().unwrap(), vec![1]);
-        // It does not fit in a datagram.
-        let bad = (peer.local_addr().unwrap(), vec![2; 65536]);
-
-        // Something must be sent before failing.
-        let sent = send(
-            &socket,
-            &VecDeque::from([good.clone(), bad.clone(), good.clone()]),
-        );
-
-        assert_eq!(sent.unwrap(), 1);
-        assert!(send(&socket, &VecDeque::from([bad.clone(), good])).is_err());
-        assert!(send(&socket, &VecDeque::from([bad])).is_err());
     }
 }
