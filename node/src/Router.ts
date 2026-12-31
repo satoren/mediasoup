@@ -870,8 +870,21 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 				// Pipe events from the pipe Consumer to the pipe Producer.
 				pipeConsumer.observer.on('close', () => pipeProducer!.close());
-				pipeConsumer.observer.on('pause', () => void pipeProducer!.pause());
-				pipeConsumer.observer.on('resume', () => void pipeProducer!.resume());
+				// NOTE: They fail if the pipe Producer is closed in the meanwhile.
+				pipeConsumer.observer.on('pause', () => {
+					pipeProducer!.pause().catch((error: unknown) => {
+						logger.warn(
+							`pipeToRouter() | cannot pause pipe Producer: ${error}`
+						);
+					});
+				});
+				pipeConsumer.observer.on('resume', () => {
+					pipeProducer!.resume().catch((error: unknown) => {
+						logger.warn(
+							`pipeToRouter() | cannot resume pipe Producer: ${error}`
+						);
+					});
+				});
 
 				// Pipe events from the pipe Producer to the pipe Consumer.
 				pipeProducer.observer.on('close', () => pipeConsumer!.close());

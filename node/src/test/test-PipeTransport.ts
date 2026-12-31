@@ -1076,6 +1076,45 @@ test('producer.pause() and producer.resume() are transmitted to pipe Consumer', 
 	expect(pipeVideoProducer!.paused).toBe(true);
 }, 2000);
 
+test('closing the Worker of the pipe Producer while it is being paused or resumed does not produce unhandled rejections', async () => {
+	const unhandledRejections: unknown[] = [];
+	const onUnhandledRejection = (reason: unknown): void => {
+		unhandledRejections.push(reason);
+	};
+
+	process.on('unhandledRejection', onUnhandledRejection);
+
+	try {
+		for (const event of ['pause', 'resume'] as const) {
+			const worker = await mediasoup.createWorker();
+			const router = await worker.createRouter({
+				mediaCodecs: ctx.mediaCodecs,
+			});
+			const { pipeConsumer } = await ctx.router1!.pipeToRouter({
+				producerId: ctx.videoProducer!.id,
+				router,
+			});
+
+			// This is called once the pipe Producer is asked to do the same.
+			const workerClosed: Promise<void> = new Promise(resolve => {
+				pipeConsumer!.observer.once(event, () => {
+					worker.close();
+					resolve();
+				});
+			});
+
+			await ctx.videoProducer![event]();
+			await workerClosed;
+			// Unhandled rejections are told once there are no more microtasks.
+			await new Promise(resolve => setTimeout(resolve, 50));
+		}
+
+		expect(unhandledRejections).toEqual([]);
+	} finally {
+		process.off('unhandledRejection', onUnhandledRejection);
+	}
+}, 5000);
+
 test('producer.close() is transmitted to pipe Consumer', async () => {
 	const { pipeProducer } = await ctx.router1!.pipeToRouter({
 		producerId: ctx.videoProducer!.id,

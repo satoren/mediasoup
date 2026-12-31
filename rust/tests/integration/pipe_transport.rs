@@ -8,6 +8,7 @@ use std::num::{NonZeroU32, NonZeroU8};
 use std::time::Duration;
 
 struct Context {
+    worker_manager: WorkerManager,
     worker1: Worker,
     worker2: Worker,
     router1: Router,
@@ -301,6 +302,7 @@ async fn create_context() -> Context {
         .expect("Failed to produce data");
 
     Context {
+        worker_manager,
         worker1,
         worker2,
         router1,
@@ -1424,6 +1426,58 @@ fn producer_pause_and_resume_are_transmitted_to_pipe_consumer() {
         assert!(video_consumer.producer_paused());
         assert!(!video_consumer.paused());
         assert!(pipe_video_producer.paused());
+    });
+}
+
+#[test]
+fn closing_the_worker_of_the_pipe_producer_while_it_is_being_paused_or_resumed_does_not_panic() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+
+        for pause in [true, false] {
+            let worker = ctx
+                .worker_manager
+                .create_worker(WorkerSettings::default())
+                .await
+                .expect("Failed to create worker");
+            let router = worker
+                .create_router(RouterOptions::new(media_codecs()))
+                .await
+                .expect("Failed to create router");
+            let PipeProducerToRouterPair {
+                pipe_consumer,
+                pipe_producer,
+            } = ctx
+                .router1
+                .pipe_producer_to_router(
+                    ctx.video_producer.id(),
+                    PipeToRouterOptions::new(router.id()),
+                )
+                .await
+                .expect("Failed to pipe video producer to router");
+            let (closed_tx, closed_rx) = async_oneshot::oneshot::<()>();
+            // Dropping them closes the Worker once the pipe Producer is asked to do the same.
+            let entities = Mutex::new(Some((worker, router, pipe_producer, closed_tx)));
+            let callback = move || {
+                if let Some((worker, router, pipe_producer, mut closed_tx)) = entities.lock().take()
+                {
+                    drop((worker, router, pipe_producer));
+                    let _ = closed_tx.send(());
+                }
+            };
+
+            if pause {
+                pipe_consumer.on_pause(callback).detach();
+                ctx.video_producer.pause().await.unwrap();
+            } else {
+                pipe_consumer.on_resume(callback).detach();
+                ctx.video_producer.resume().await.unwrap();
+            }
+
+            closed_rx.await.expect("Worker not closed");
+        }
     });
 }
 
