@@ -430,7 +430,8 @@ impl ProbeController {
 
         let scale = if self.is_time_for_next_repeated_initial_probe(now_us) {
             self.options.first_exponential_probe_scale
-        } else if self.is_time_for_alr_probe(now_us) || self.is_time_for_network_state_probe(now_us)
+        } else if self.is_time_for_alr_probe(self.alr_start_us, now_us)
+            || self.is_time_for_network_state_probe(now_us)
         {
             self.options.alr_probe_scale
         } else {
@@ -579,9 +580,9 @@ impl ProbeController {
         clusters
     }
 
-    fn is_time_for_alr_probe(&self, now_us: i64) -> bool {
+    pub(crate) fn is_time_for_alr_probe(&self, alr_start_us: Option<i64>, now_us: i64) -> bool {
         self.options.enable_periodic_alr_probing
-            && self.alr_start_us.is_some_and(|alr_start_us| {
+            && alr_start_us.is_some_and(|alr_start_us| {
                 let since_us =
                     alr_start_us.max(self.last_probing_initiated_us.unwrap_or(alr_start_us));
 
