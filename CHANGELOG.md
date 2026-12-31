@@ -15,6 +15,7 @@
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
 - Add support for DTLS 1.3 in `WebRtcTransport`. DTLS 1.2 is still used with endpoints that do not support it. The negotiated version is in the `tlsVersion` stat.
+- Use the post-quantum key exchange X25519MLKEM768 in DTLS 1.3 with endpoints that support it. If the Worker is the DTLS client, the handshake may take another round trip. The negotiated group is in the `tlsGroup` stat.
 - Worker: Build the native addon with link time optimization, which reduces the CPU usage of the forwarding of RTP packets.
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.

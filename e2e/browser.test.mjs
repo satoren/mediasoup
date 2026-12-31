@@ -382,7 +382,7 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 				assert.equal(stats.dtlsRole, index === 0 ? workerDtlsRole : 'server');
 				assert.equal(stats.tlsVersion, 'FEFC');
 				assert.equal(stats.dtlsCipher, 'TLS_AES_128_GCM_SHA256');
-				assert.equal(stats.tlsGroup, 'x25519');
+				assert.equal(stats.tlsGroup, 'X25519MLKEM768');
 			}
 		});
 	}

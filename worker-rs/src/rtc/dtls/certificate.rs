@@ -34,10 +34,12 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(37);
 const MAX_QUEUE_LEN: usize = 64;
 /// From the most to the least preferred.
 ///
-/// NOTE: X25519MLKEM768 is not enabled. As server it needs a 10% more of CPU time and sends another
-/// datagram. As client it also takes another round trip, since dimpl first sends a classical key
-/// share. See `bench_dtls_handshake()`.
-const KEY_EXCHANGE_GROUPS: [NamedGroup; 3] = [
+/// NOTE: X25519MLKEM768 is post-quantum and just exists in DTLS 1.3. As server it needs a 10% more of
+/// CPU time than X25519 and sends another datagram. As client it also takes another round trip, since
+/// dimpl first sends a classical key share and waits for the server to ask for the other one. See
+/// `bench_dtls_handshake()`.
+const KEY_EXCHANGE_GROUPS: [NamedGroup; 4] = [
+    NamedGroup::X25519MLKEM768,
     NamedGroup::X25519,
     NamedGroup::Secp256r1,
     NamedGroup::Secp384r1,

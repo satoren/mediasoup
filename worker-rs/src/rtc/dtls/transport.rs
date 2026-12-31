@@ -812,11 +812,16 @@ mod tests {
     #[test]
     fn handshake() {
         for versions in VERSIONS {
-            let (version, cipher) = match versions {
-                Versions::All => (TransportStatsTlsVersion::Fefc, "TLS_AES_128_GCM_SHA256"),
+            let (version, cipher, group) = match versions {
+                Versions::All => (
+                    TransportStatsTlsVersion::Fefc,
+                    "TLS_AES_128_GCM_SHA256",
+                    "X25519MLKEM768",
+                ),
                 _ => (
                     TransportStatsTlsVersion::Fefd,
                     "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+                    "x25519",
                 ),
             };
             let (mut client, mut server) = Peer::pair(versions);
@@ -853,7 +858,7 @@ mod tests {
                 );
                 assert_eq!(local.transport.negotiated_version(), Some(version));
                 assert_eq!(local.transport.negotiated_cipher(), Some(cipher));
-                assert_eq!(local.transport.negotiated_group(), Some("x25519"));
+                assert_eq!(local.transport.negotiated_group(), Some(group));
             }
         }
     }
@@ -861,7 +866,6 @@ mod tests {
     /// Groups of a peer with the post-quantum key exchange.
     const POST_QUANTUM_GROUPS: [NamedGroup; 2] = [NamedGroup::X25519MLKEM768, NamedGroup::X25519];
 
-    /// It is not enabled by default.
     #[test]
     fn post_quantum_key_exchange() {
         const GROUP: &str = "X25519MLKEM768";
@@ -1149,8 +1153,11 @@ mod tests {
                 while !client.to_send.is_empty() {
                     let datagram = client.to_send.pop_front().unwrap();
 
-                    // It may be sent twice, the second one with a cookie.
-                    if (datagram[0], datagram[13]) == (22, 1) {
+                    // It may be sent twice. The one with the post-quantum key share is already
+                    // fragmented.
+                    let is_whole = datagram[0] == 22 && datagram[14..17] == datagram[22..25];
+
+                    if is_whole && datagram[13] == 1 {
                         let mut fragments = fragment_client_hello(&datagram, &[], 60);
 
                         assert!(fragments.len() >= 2);
@@ -1454,6 +1461,14 @@ mod tests {
             };
             start(&mut client, &mut server);
             client.deliver_to(&mut server);
+
+            // It asks for the post-quantum key share first.
+            if versions == Versions::All {
+                assert_eq!(server.to_send.len(), 1);
+                server.deliver_to(&mut client);
+                client.deliver_to(&mut server);
+            }
+
             assert!(server.to_send.len() >= 2);
             server.to_send.make_contiguous().reverse();
             simulate(&mut client, &mut server, 2_000_000, |_| false);
