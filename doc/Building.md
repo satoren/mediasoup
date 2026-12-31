@@ -103,6 +103,16 @@ Jest command arguments can be given using `--` as follows:
 npm run test:node -- --testPathPatterns "node/src/test/test-Worker.ts" --testNamePattern "createWorker"
 ```
 
+### `npm run test:browser`
+
+Runs calls between Chromium and mediasoup (`e2e` folder). It requires the worker and `npm run typescript:build`, as well as the browser:
+
+```bash
+cd e2e
+npm ci
+npx playwright install --with-deps chromium
+```
+
 ### `npm run test:worker`
 
 Runs [Catch2](https://github.com/catchorg/Catch2) test units located at `worker/test` folder. It invokes `invoke test` below.

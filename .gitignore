@@ -6,6 +6,7 @@
 
 ## Node.
 /node_modules
+/e2e/node_modules
 /node/lib
 # flatc generated files.
 /node/src/fbs

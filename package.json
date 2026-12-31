@@ -89,6 +89,7 @@
 		"flatc:worker": "node npm-scripts.mjs flatc:worker",
 		"test": "node npm-scripts.mjs test:node && node npm-scripts.mjs test:worker",
 		"test:node": "node npm-scripts.mjs test:node",
+		"test:browser": "node npm-scripts.mjs test:browser",
 		"test:worker": "node npm-scripts.mjs test:worker",
 		"coverage": "node npm-scripts.mjs coverage:node",
 		"coverage:node": "node npm-scripts.mjs coverage:node",
