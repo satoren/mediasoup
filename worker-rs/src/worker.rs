@@ -34,6 +34,9 @@ const CHANNEL_TOKEN: Token = Token(0);
 
 const EVENTS_CAPACITY: usize = 1024;
 
+/// Packets do not wait longer than this for the events and messages that remain to be handled.
+const MAX_SEND_DELAY_US: i64 = 500;
+
 /// Runs a Worker until it is closed.
 pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> io::Result<()> {
     let mut poll = Poll::new()?;
@@ -99,6 +102,8 @@ struct Worker {
     shared: Rc<Shared>,
     routers: SlotMap<RouterKey, Router>,
     web_rtc_servers: SlotMap<WebRtcServerKey, WebRtcServer>,
+    /// Last time in which packets were sent because of [`MAX_SEND_DELAY_US`].
+    flushed_us: i64,
     closed: bool,
 }
 
@@ -108,6 +113,7 @@ impl Worker {
             shared,
             routers: SlotMap::default(),
             web_rtc_servers: SlotMap::default(),
+            flushed_us: 0,
             closed: false,
         }
     }
@@ -169,7 +175,20 @@ impl Worker {
         }
     }
 
+    /// Sends the packets that wait if it has been long since the last time. The more they wait the
+    /// more of them are sent at once, but they were already told to the bandwidth estimation as sent.
+    fn flush_if_due(&mut self) {
+        let now_us = self.shared.clock.now_us();
+
+        if now_us - self.flushed_us >= MAX_SEND_DELAY_US {
+            self.shared.net.flush();
+            self.flushed_us = now_us;
+        }
+    }
+
     fn handle_net_event(&mut self, event: &Event) {
+        self.flush_if_due();
+
         let shared = Rc::clone(&self.shared);
         let now_us = shared.clock.now_us();
 
@@ -211,6 +230,8 @@ impl Worker {
 
     fn handle_message(&mut self, message: &[u8]) {
         const FUNC: &str = "HandleMessage";
+
+        self.flush_if_due();
 
         match ChannelSocketMessageRef::read_as_root(message).and_then(|message| message.data()) {
             Ok(ChannelSocketMessageBodyRef::ChannelRequest(request)) => {
