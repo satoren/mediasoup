@@ -76,3 +76,84 @@ impl RetransmissionLimiter {
 fn bits(bitrate: i64, duration_us: i64) -> i64 {
     (bitrate as f64 * duration_us as f64 / 1e6) as i64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START_US: i64 = 123_456_000;
+    const AVAILABLE_BITRATE: i64 = 1_000_000;
+    const LEN: usize = 1250;
+
+    /// Bitrate of the retransmissions if there is always something to retransmit, once the initial
+    /// budgets are over.
+    fn retransmission_bitrate(media_bitrate: i64) -> i64 {
+        const DURATION_MS: i64 = 10_000;
+
+        let mut limiter = RetransmissionLimiter::default();
+        let mut media_bits = 0;
+        let mut retransmitted_bits = 0;
+
+        for ms in 0..2 * DURATION_MS {
+            limiter.refill(AVAILABLE_BITRATE, START_US + ms * 1000);
+            media_bits += media_bitrate / 1000;
+
+            while media_bits > 0 {
+                limiter.media_sent(LEN);
+                media_bits -= LEN as i64 * 8;
+            }
+
+            while limiter.try_retransmit(LEN) {
+                if ms >= DURATION_MS {
+                    retransmitted_bits += LEN as i64 * 8;
+                }
+            }
+        }
+
+        retransmitted_bits * 1000 / DURATION_MS
+    }
+
+    #[test]
+    fn retransmissions_take_what_the_media_leaves() {
+        for (media_bitrate, expected) in [
+            (0, 1_000_000),
+            (600_000, 400_000),
+            // Just what is guaranteed.
+            (1_000_000, 100_000),
+            (3_000_000, 100_000),
+        ] {
+            let bitrate = retransmission_bitrate(media_bitrate);
+
+            assert!(
+                (bitrate - expected).abs() <= 20_000,
+                "{media_bitrate}: {bitrate}"
+            );
+        }
+    }
+
+    #[test]
+    fn budgets_are_limited() {
+        let num_retransmissions = |limiter: &mut RetransmissionLimiter| {
+            (0..1000)
+                .take_while(|_| limiter.try_retransmit(LEN))
+                .count()
+        };
+        let mut limiter = RetransmissionLimiter::default();
+
+        // 250 ms at 1 Mbps, plus the 10% that is guaranteed.
+        limiter.refill(AVAILABLE_BITRATE, START_US);
+        assert_eq!(num_retransmissions(&mut limiter), 28);
+        // No matter for how long nothing is sent.
+        limiter.refill(AVAILABLE_BITRATE, START_US + 3_600_000_000);
+        assert_eq!(num_retransmissions(&mut limiter), 28);
+
+        // Neither is the debt of the media.
+        let now_us = START_US + 7_200_000_000;
+
+        limiter.refill(AVAILABLE_BITRATE, now_us);
+        limiter.media_sent(10_000_000);
+        limiter.refill(AVAILABLE_BITRATE, now_us);
+        limiter.refill(AVAILABLE_BITRATE, now_us + 750_000);
+        assert_eq!(num_retransmissions(&mut limiter), 28);
+    }
+}

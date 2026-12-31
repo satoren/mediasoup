@@ -24,6 +24,7 @@ The last column tells whether the Rust worker has the same problem.
 | 11 | Layers are chosen without taking into account the overhead of the packets ([#2122](https://github.com/versatica/mediasoup/issues/2122)) | `RTC/Transport.cpp` | By reading | Fixed |
 | 12 | AudioLevelObserver ignores Producers that send long packets ([#1022](https://github.com/versatica/mediasoup/issues/1022)) | `RTC/AudioLevelObserver.cpp` | By reading | Fixed |
 | 13 | A SVC Consumer never sends anything if there is no BWE and a single spatial layer | `RTC/SvcProducerStreamManager.cpp` | Reproduced | Fixed |
+| 14 | Retransmissions may keep a full link full | `RTC/RTP/RtpStreamSend.cpp` | By reading, reproduced in Rust | Fixed |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -109,6 +110,12 @@ The last column tells whether the Rust worker has the same problem.
 - **Trigger**: a stream with a single spatial layer and several temporal ones (`L1T3`), a Transport without BWE (a DirectTransport or `enableBwe: false`), and a Consumer created before the first packet.
 - **Consequence**: the Consumer sends nothing until something else makes it choose layers, such as being paused and resumed.
 - **Possible fix**: do not require bitrate when there is a single spatial layer.
+
+### 14. Retransmissions may keep a full link full
+
+- **What**: the only limit of the retransmissions is 2 packets every 10 ms per stream, almost 2 Mbps, no matter the available bitrate. In a full link they are lost as well, so they are requested again. The available bitrate does not go down because it is never lower than the bitrate that is received, which is the capacity of the link.
+- **Trigger**: the capacity of the link drops below what is being sent. Measured with Chromium and an emulated link whose queue holds 300 ms: usually it lasts 1 or 2 seconds, but with 3 videos it took up to half a minute, with up to 14000 packets dropped.
+- **Fix in Rust**: video retransmissions take what the media leaves of the available bitrate, or 10% of it if that is more. The ones that do not fit are skipped, since they are requested again if they are still needed. With a 10% of random losses in a link that is not full, videos freeze as much as before. With 25% rather than 10%, they were not better.
 
 ## Suspected or minor
 

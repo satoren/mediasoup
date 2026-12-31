@@ -311,6 +311,61 @@ fn losses_lower_the_available_bitrate() {
     }
 }
 
+/// Otherwise they may keep a link full by themselves, since what is lost is requested again.
+#[test]
+fn retransmissions_fit_in_the_available_bitrate() {
+    const DURATION_MS: i64 = 6000;
+
+    let mut simulcast = Simulcast::new(700_000);
+
+    simulcast.consume("consumer", CONSUMER_SSRC);
+    simulcast.layers();
+    simulcast
+        .tester
+        .request(
+            "consumer",
+            Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                events: vec![ConsumerTraceEventType::Rtp],
+            }),
+        )
+        .unwrap();
+    // So that the last packets are known.
+    simulcast.send(1000, false);
+
+    let mut last_seq = simulcast.tester.take().traced_seqs.last().unwrap().1;
+    let mut num_retransmitted = 0;
+
+    for _ in 0..DURATION_MS / 200 {
+        simulcast.tester.receive_rtcp(
+            "plain",
+            rtcp::Nack {
+                sender_ssrc: 0,
+                media_ssrc: CONSUMER_SSRC,
+                items: (0..3)
+                    .map(|index| rtcp::NackItem {
+                        packet_id: last_seq - 16 - index * 17,
+                        lost_packet_bitmask: u16::MAX,
+                    })
+                    .collect(),
+            },
+        );
+        simulcast.send(200, false);
+
+        for (ssrc, seq) in simulcast.tester.take().traced_seqs {
+            if ssrc == CONSUMER_RTX_SSRC {
+                num_retransmitted += 1;
+            } else {
+                last_seq = seq;
+            }
+        }
+    }
+
+    // Packets of the layer that is sent, which takes 500 kbps.
+    let bitrate = num_retransmitted * 1250 * 8 * 1000 / DURATION_MS;
+
+    assert!((50_000..=400_000).contains(&bitrate), "{bitrate}");
+}
+
 /// Whoever measures it, it is the one of the Transport.
 #[test]
 fn round_trip_time() {
