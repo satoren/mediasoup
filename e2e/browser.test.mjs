@@ -1,0 +1,419 @@
+// Tests of the whole path of the media with a real browser, whose ICE, DTLS, SRTP
+// and SCTP implementations are not the ones of the worker.
+//
+// NOTE: The worker is the one that the Node library uses by default, unless the
+// MEDIASOUP_WORKER_BIN environment variable is given.
+/* global window */
+import * as assert from 'node:assert/strict';
+import * as dgram from 'node:dgram';
+import * as path from 'node:path';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { after, before, describe, test } from 'node:test';
+import * as esbuild from 'esbuild';
+import { chromium } from 'playwright';
+
+const mediasoup = createRequire(import.meta.url)('../node/lib/index.js');
+
+const IP = '127.0.0.1';
+const TIMEOUT_MS = 30000;
+const MEDIA_CODECS = [
+	{ kind: 'audio', mimeType: 'audio/opus', clockRate: 48000, channels: 2 },
+	{ kind: 'video', mimeType: 'video/VP8', clockRate: 90000 },
+	{
+		kind: 'video',
+		mimeType: 'video/VP9',
+		clockRate: 90000,
+		parameters: { 'profile-id': 0 },
+	},
+	{ kind: 'video', mimeType: 'video/AV1', clockRate: 90000 },
+	{
+		kind: 'video',
+		mimeType: 'video/H264',
+		clockRate: 90000,
+		parameters: {
+			'packetization-mode': 1,
+			'profile-level-id': '42e01f',
+			'level-asymmetry-allowed': 1,
+		},
+	},
+];
+const SIMULCAST = [
+	{ rid: 'r0', scaleResolutionDownBy: 2, maxBitrate: 200000 },
+	{ rid: 'r1', scaleResolutionDownBy: 1, maxBitrate: 800000 },
+].map(encoding => ({ ...encoding, scalabilityMode: 'L1T3' }));
+const svc = scalabilityMode => [{ scalabilityMode, maxBitrate: 2000000 }];
+
+let browser;
+let clientCode;
+
+/**
+ * Forwards UDP datagrams to the given port dropping some of them in both
+ * directions.
+ */
+async function createLossyRelay(port, loss) {
+	const front = dgram.createSocket('udp4');
+	const backs = new Map();
+
+	front.on('message', (data, { address, port: clientPort }) => {
+		let back = backs.get(clientPort);
+
+		if (!back) {
+			back = dgram.createSocket('udp4');
+			back.on('message', reply => {
+				if (Math.random() >= loss) {
+					front.send(reply, clientPort, address);
+				}
+			});
+			backs.set(clientPort, back);
+		}
+
+		if (Math.random() >= loss) {
+			back.send(data, port, IP);
+		}
+	});
+	front.bind(0, IP);
+
+	await once(front, 'listening');
+
+	return {
+		port: front.address().port,
+		close: () => {
+			front.close();
+
+			for (const back of backs.values()) {
+				back.close();
+			}
+		},
+	};
+}
+
+/**
+ * Starts a call and returns what is needed to check it. Everything is closed once
+ * the test ends.
+ */
+async function startCall(t, { mimeType, encodings, protocol = 'udp', loss }) {
+	const worker = await mediasoup.createWorker({ logLevel: 'warn' });
+	const transports = new Map();
+	const producers = {};
+	const consumers = {};
+	const relays = [];
+	let diedError;
+
+	worker.on('died', error => {
+		diedError = error;
+	});
+
+	const context = await browser.newContext();
+
+	t.after(async () => {
+		await context.close();
+		worker.close();
+		relays.forEach(relay => relay.close());
+
+		assert.equal(diedError, undefined, 'worker died');
+	});
+
+	const router = await worker.createRouter({ mediaCodecs: MEDIA_CODECS });
+	// In TCP, use a WebRtcServer in order to cover it as well.
+	const webRtcServer =
+		protocol === 'tcp'
+			? await worker.createWebRtcServer({ listenInfos: [{ protocol, ip: IP }] })
+			: undefined;
+
+	const handlers = {
+		getCapabilities: () => router.rtpCapabilities,
+		createTransport: async () => {
+			const transport = await router.createWebRtcTransport({
+				...(webRtcServer
+					? { webRtcServer, enableUdp: false, enableTcp: true }
+					: { listenInfos: [{ protocol, ip: IP }] }),
+				enableSctp: true,
+				initialAvailableOutgoingBitrate: 1500000,
+			});
+			const iceCandidates = transport.iceCandidates.map(candidate => ({
+				...candidate,
+			}));
+
+			transports.set(transport.id, transport);
+
+			if (loss) {
+				const relay = await createLossyRelay(iceCandidates[0].port, loss);
+
+				relays.push(relay);
+				iceCandidates[0].port = relay.port;
+			}
+
+			return {
+				id: transport.id,
+				iceParameters: transport.iceParameters,
+				iceCandidates,
+				dtlsParameters: transport.dtlsParameters,
+				sctpParameters: transport.sctpParameters,
+			};
+		},
+		connect: async ({ transportId, dtlsParameters }) => {
+			await transports.get(transportId).connect({ dtlsParameters });
+		},
+		restartIce: ({ transportId }) => transports.get(transportId).restartIce(),
+		produce: async ({ transportId, kind, rtpParameters }) => {
+			producers[kind] = await transports
+				.get(transportId)
+				.produce({ kind, rtpParameters });
+
+			return { id: producers[kind].id };
+		},
+		consume: async ({ transportId, producerId, rtpCapabilities }) => {
+			const consumer = await transports
+				.get(transportId)
+				.consume({ producerId, rtpCapabilities, paused: true });
+
+			consumers[consumer.kind] = consumer;
+
+			return {
+				id: consumer.id,
+				producerId,
+				kind: consumer.kind,
+				rtpParameters: consumer.rtpParameters,
+			};
+		},
+		resumeConsumer: async ({ kind }) => {
+			await consumers[kind].resume();
+		},
+		produceData: async ({ transportId, sctpStreamParameters }) => {
+			const { id } = await transports
+				.get(transportId)
+				.produceData({ sctpStreamParameters });
+
+			return { id };
+		},
+		consumeData: async ({ transportId, dataProducerId }) => {
+			const { id, sctpStreamParameters } = await transports
+				.get(transportId)
+				.consumeData({ dataProducerId });
+
+			return { id, dataProducerId, sctpStreamParameters };
+		},
+	};
+
+	const page = await context.newPage();
+
+	page.on('pageerror', error => t.diagnostic(`page error: ${error.message}`));
+	await page.exposeFunction('rpc', async (method, data) => {
+		try {
+			return { result: await handlers[method](data) };
+		} catch (error) {
+			return { error: error.message };
+		}
+	});
+	await page.goto('about:blank');
+	await page.addScriptTag({ content: clientCode });
+	await page.evaluate(options => window.start(options), {
+		mimeType,
+		encodings,
+	});
+
+	const getState = () => page.evaluate(() => window.getState());
+
+	return { page, transports, producers, consumers, getState };
+}
+
+/**
+ * Waits for the condition to be met by the state of the page.
+ */
+async function waitFor(getState, what, condition) {
+	const deadline = Date.now() + TIMEOUT_MS;
+	let state;
+
+	do {
+		state = await getState();
+
+		if (condition(state)) {
+			return state;
+		}
+
+		await sleep(200);
+	} while (Date.now() < deadline);
+
+	const { messages, ...rest } = state;
+
+	assert.fail(
+		`timeout waiting for ${what}: ${JSON.stringify({ ...rest, messages: messages.length })}`
+	);
+}
+
+function sleep(ms) {
+	return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * Checks that audio and video are being received from now on.
+ */
+async function checkMediaFlows(getState) {
+	const { framesDecoded, audioPackets, audioEnergy } = await getState();
+
+	await waitFor(
+		getState,
+		'media to flow',
+		state =>
+			state.framesDecoded >= framesDecoded + 30 &&
+			state.audioPackets >= audioPackets + 50 &&
+			state.audioEnergy > audioEnergy
+	);
+}
+
+/**
+ * Checks that video stops being received while audio goes on.
+ */
+async function checkVideoStops(getState) {
+	let previous = await getState();
+
+	await waitFor(getState, 'video to stop', state => {
+		// The state is taken every 200 ms, so consider a whole second.
+		if (state.framesDecoded !== previous.framesDecoded) {
+			previous = state;
+		}
+
+		return state.audioPackets >= previous.audioPackets + 50;
+	});
+}
+
+async function checkMessages({ page, getState }) {
+	const count = 100;
+	const binarySize = 200000;
+
+	await page.evaluate(
+		([a, b]) => window.sendMessages(a, b),
+		[count, binarySize]
+	);
+
+	const { messages } = await waitFor(
+		getState,
+		'messages',
+		state => state.messages.length === count + 1
+	);
+
+	assert.deepEqual(messages, [
+		...Array.from({ length: count }, (_, i) => `message ${i}`),
+		binarySize,
+	]);
+}
+
+describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
+	before(async () => {
+		const { outputFiles } = await esbuild.build({
+			entryPoints: [path.join(import.meta.dirname, 'client.mjs')],
+			bundle: true,
+			format: 'iife',
+			write: false,
+		});
+
+		clientCode = outputFiles[0].text;
+		browser = await chromium.launch({
+			args: ['--autoplay-policy=no-user-gesture-required'],
+		});
+	});
+
+	after(async () => {
+		await browser?.close();
+	});
+
+	for (const protocol of ['udp', 'tcp']) {
+		test(`a call over ${protocol} works, including pauses and ICE restart`, async t => {
+			const call = await startCall(t, {
+				mimeType: 'video/VP8',
+				encodings: SIMULCAST,
+				protocol,
+			});
+			const { page, transports, producers, consumers, getState } = call;
+
+			await checkMediaFlows(getState);
+			await checkMessages(call);
+
+			await consumers.video.pause();
+			await checkVideoStops(getState);
+			await consumers.video.resume();
+			await checkMediaFlows(getState);
+
+			await producers.video.pause();
+			await checkVideoStops(getState);
+			await producers.video.resume();
+			await checkMediaFlows(getState);
+
+			await page.evaluate(() => window.restartIce());
+			await checkMediaFlows(getState);
+
+			const { connectionStates } = await getState();
+
+			assert.deepEqual(connectionStates, ['connected', 'connected']);
+
+			for (const transport of transports.values()) {
+				assert.equal(transport.dtlsState, 'connected');
+				assert.equal(transport.iceSelectedTuple.protocol, protocol);
+			}
+		});
+	}
+
+	for (const [mimeType, encodings] of [
+		['video/H264', SIMULCAST],
+		['video/VP9', svc('L2T3_KEY')],
+		['video/AV1', svc('L2T3')],
+	]) {
+		test(`spatial layers of ${mimeType} can be switched`, async t => {
+			const { consumers, getState } = await startCall(t, {
+				mimeType,
+				encodings,
+			});
+			// NOTE: Do not check the size of the video, since the browser reduces it if
+			// it lacks CPU or bitrate.
+			const waitForLayer = spatialLayer =>
+				waitFor(
+					async () => ({
+						...(await getState()),
+						layers: consumers.video.currentLayers,
+					}),
+					`spatial layer ${spatialLayer}`,
+					({ layers }) => layers?.spatialLayer === spatialLayer
+				);
+
+			await waitForLayer(1);
+			await checkMediaFlows(getState);
+			await consumers.video.setPreferredLayers({ spatialLayer: 0 });
+			await waitForLayer(0);
+			await checkMediaFlows(getState);
+			await consumers.video.setPreferredLayers({ spatialLayer: 1 });
+			await waitForLayer(1);
+			await checkMediaFlows(getState);
+		});
+	}
+
+	test('lost packets are retransmitted in both directions', async t => {
+		const call = await startCall(t, {
+			mimeType: 'video/VP8',
+			encodings: SIMULCAST,
+			loss: 0.05,
+		});
+		const { producers, consumers, getState } = call;
+		const getRetransmissions = async () => {
+			const sum = (stats, key) =>
+				stats.reduce((total, entry) => total + (entry[key] ?? 0), 0);
+
+			return {
+				received: sum(
+					await producers.video.getStats(),
+					'retransmittedPacketsReceived'
+				),
+				sent: sum(await consumers.video.getStats(), 'retransmittedPacketsSent'),
+			};
+		};
+
+		await checkMediaFlows(getState);
+		await checkMessages(call);
+		await waitFor(
+			async () => ({ ...(await getState()), ...(await getRetransmissions()) }),
+			'retransmissions',
+			({ received, sent }) => received > 0 && sent > 0
+		);
+		await checkMediaFlows(getState);
+	});
+});

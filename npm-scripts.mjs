@@ -20,6 +20,7 @@ const WORKER_PREBUILD_DIR = 'worker/prebuild';
 const WORKER_CARGO_TARGET_DIR = 'worker/out/cargo';
 // Paths for ESLint to check.
 const ESLINT_PATHS = [
+	'e2e',
 	'eslint.config.mjs',
 	'jest.config.mjs',
 	'knip.config.mjs',
@@ -38,6 +39,7 @@ const PRETTIER_PATHS = [
 	'CONTRIBUTING.md',
 	'README.md',
 	'doc',
+	'e2e',
 	'eslint.config.mjs',
 	'jest.config.mjs',
 	'knip.config.mjs',
@@ -192,6 +194,12 @@ async function run() {
 
 		case 'test:node': {
 			testNode({ args: taskArgs });
+
+			break;
+		}
+
+		case 'test:browser': {
+			testBrowser();
 
 			break;
 		}
@@ -464,6 +472,13 @@ function testNode({ args = '' } = {}) {
 	logInfo('testNode()');
 
 	executeCmd(`jest --silent false --detectOpenHandles ${args}`);
+}
+
+function testBrowser() {
+	logInfo('testBrowser()');
+
+	executeCmd('npm ci --prefix e2e');
+	executeCmd('npm test --prefix e2e');
 }
 
 function coverageNode({ args = '' } = {}) {

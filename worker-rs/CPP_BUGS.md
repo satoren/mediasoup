@@ -23,6 +23,7 @@ The last column tells whether the Rust worker has the same problem.
 | 10 | 'connected' is notified although the sending SRTP session could not be created | `RTC/WebRtcTransport.cpp` | By reading | Fixed |
 | 11 | Layers are chosen without taking into account the overhead of the packets ([#2122](https://github.com/versatica/mediasoup/issues/2122)) | `RTC/Transport.cpp` | By reading | Fixed |
 | 12 | AudioLevelObserver ignores Producers that send long packets ([#1022](https://github.com/versatica/mediasoup/issues/1022)) | `RTC/AudioLevelObserver.cpp` | By reading | Fixed |
+| 13 | A SVC Consumer never sends anything if there is no BWE and a single spatial layer | `RTC/SvcProducerStreamManager.cpp` | Reproduced | Fixed |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -98,6 +99,13 @@ The last column tells whether the Rust worker has the same problem.
 - **What**: reported as [versatica/mediasoup#1022](https://github.com/versatica/mediasoup/issues/1022). It needs 10 packets per interval, which with 30 ms packets do not fit in the minimum interval of 250 ms.
 - **Fix in Rust**: it needs 200 ms of audio, or 10 packets if they are shorter than 20 ms.
 
+### 13. A SVC Consumer never sends anything if there is no BWE and a single spatial layer
+
+- **What**: `RecalculateTargetLayers()` ignores the spatial layers whose measured bitrate is 0, which is the case of all of them when the first packet arrives. With several spatial layers, they are chosen again once their activity changes, but with a single one nothing does it.
+- **Trigger**: a stream with a single spatial layer and several temporal ones (`L1T3`), a Transport without BWE (a DirectTransport or `enableBwe: false`), and a Consumer created before the first packet.
+- **Consequence**: the Consumer sends nothing until something else makes it choose layers, such as being paused and resumed.
+- **Possible fix**: do not require bitrate when there is a single spatial layer.
+
 ## Suspected or minor
 
 By reading unless told otherwise.
@@ -110,6 +118,8 @@ By reading unless told otherwise.
 - `RTC/SCTP/association/Association.cpp`: an INIT-ACK chunk with Initiate Tag 0 is accepted, against RFC 9260 section 3.3.3. Fixed in Rust.
 - `Utils/IP.cpp`, `NormalizeIp()`: it drops the zone of a link-local IPv6 address, so listening on it probably fails. Fixed in Rust.
 - `Utils/String.cpp`: Base64 decoding accepts some malformed inputs. Harmless, same in Rust.
+- `RTC/NackGenerator.cpp`: a packet is forgotten right after its 10th NACK, so it is ignored if it then arrives by RTX. Same in Rust.
+- `RTC/SCTP/association/Association.cpp`: an ABORT chunk that answers our INIT is discarded, since its verification tag is compared with 0 while there is no TCB. The rejection is not noticed and INIT is sent again until the retries run out. Same in Rust, where it was reproduced.
 
 ## Other issues reported in the original repository
 

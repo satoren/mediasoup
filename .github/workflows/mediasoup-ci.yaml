@@ -9,6 +9,7 @@ on:
       - 'rust/**'
       - 'worker/**'
       - 'worker-rs/**'
+      - 'e2e/**'
       - '!**/*.md'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -111,3 +112,43 @@ jobs:
         env:
           MEDIASOUP_LOCAL_DEV: ''
           MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD: 'true'
+
+  # The worker with a real browser, whose ICE, DTLS, SRTP and SCTP
+  # implementations are not the ones of the worker.
+  browser:
+    if: ${{ !contains(github.event.head_commit.message, '[no-ci]') }}
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Configure cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.npm
+          key: ubuntu-24.04-ci-${{ hashFiles('**/Cargo.lock', '**/package-lock.json') }}
+          restore-keys: |
+            ubuntu-24.04-ci-
+
+      - name: npm ci --foreground-scripts
+        run: npm ci --foreground-scripts
+
+      - name: Install Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+        working-directory: e2e
+
+      - name: npm run test:browser
+        run: npm run test:browser

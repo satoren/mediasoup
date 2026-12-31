@@ -483,4 +483,45 @@ mod tests {
             last_bitrate = transport.latest_bitrate;
         }
     }
+
+    #[test]
+    fn bitrate_is_halved_if_the_throughput_is_unknown() {
+        let mut bwe = DelayBasedBwe::default();
+        let mut now_us = START_US;
+        let mut num_reductions = 0;
+
+        bwe.set_start_bitrate(400_000);
+
+        // Each packet is more delayed than the previous one.
+        for sequence_number in 0..100 {
+            let sent_packet = SentPacket {
+                sequence_number,
+                send_time_us: START_US + sequence_number * 10_000,
+                size: 1000,
+                ..Default::default()
+            };
+
+            now_us += 15_000;
+
+            let packets = [ReceivedPacket {
+                sent_packet,
+                receive_time_us: now_us,
+            }];
+            let previous = bwe.latest_estimate();
+            let result = bwe.handle_feedback(&packets, now_us, None, None, None, false);
+
+            if result.delay_detector_state == BandwidthUsage::Overusing {
+                if let Some(bitrate) = result.target_bitrate {
+                    assert_eq!(
+                        bitrate,
+                        (previous.unwrap() / 2).max(crate::rtc::consts::BWE_MIN_BITRATE)
+                    );
+                    num_reductions += 1;
+                }
+            }
+        }
+
+        assert!(num_reductions > 1);
+        assert_eq!(bwe.last_state(), BandwidthUsage::Overusing);
+    }
 }
