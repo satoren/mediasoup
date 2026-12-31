@@ -43,6 +43,8 @@
 - `router.pipeToRouter()`: Close the PipeTransport that was created if the other one cannot be created. Before, it was leaked in the worker.
 - `router.pipeToRouter()`: If a PipeTransport is closed while the pair is being connected, later calls create another pair. Before, all of them failed.
 - `router.pipeToRouter()`: Fix the unhandled rejection, which terminates the process, if the pipe Producer is closed while it is being paused or resumed along with the original one.
+- `router.pipeToRouter()`: Fix the pipe Producer remaining paused (or not) if the original one is paused or resumed in the meanwhile.
+- Reduce the memory taken by each transport with DataConsumers in up to 64 KB, used to track its SCTP stream ids.
 - Creating something in a Worker, Router or Transport rejects if it (or the given `webRtcServer`) is closed in the meanwhile. Before, it resolved with something that was never closed.
 - `Worker`: Add `id`, which is also in the logs in place of `pid`, since all Workers have the same `pid` now that they run in threads.
 - `producer.enableTraceEvent()` and `consumer.enableTraceEvent()`: Tell which event is ignored in the warning logged about it.

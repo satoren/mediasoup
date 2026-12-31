@@ -191,11 +191,7 @@ fn sctp_stream_ids_are_released() {
             })
             .await
             .expect("Failed to create plain transport");
-        let used = || {
-            let used = transport.inner.used_sctp_stream_ids.lock();
-
-            used.iter().filter(|is_used| **is_used).count()
-        };
+        let used = || transport.inner.used_sctp_stream_ids.lock().len();
         let options = || DataConsumerOptions::new_sctp(data_producer.id());
 
         // Once the DataConsumer is closed.
