@@ -14,6 +14,11 @@
   - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), just the CPU times of it in Windows, and the one of the whole process in other platforms.
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- Fix problems with endpoints that do not use mediasoup-client, whose payload types, header extension ids, MIDs and SCTP stream ids are not the ones of the Router. Nothing changes for mediasoup-client.
+  - `transport.consume()`: Consumers use the payload types and the header extension ids in `rtpCapabilities`. Before, those payload types were ignored, and header extensions with other ids were dropped although the worker still sent them.
+  - MIDs assigned to Consumers do not collide with the ones of the Producers of the same Transport, and SCTP stream ids assigned to DataConsumers do not collide with the ones of the DataProducers of the same Transport.
+  - Acknowledge data channels opened in-band (`negotiated: false`), and do not forward the messages of their establishment to DataConsumers.
+  - Accept RTX packets if the Producer has a single encoding and its `rtx.ssrc` is not given. Before, they were silently discarded.
 - Worker: Build the native addon with link time optimization, which reduces the CPU usage of the forwarding of RTP packets.
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.

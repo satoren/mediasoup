@@ -37,6 +37,11 @@ const MAPPED_PAYLOAD_TYPE: u8 = 110;
 const MAPPED_RTX_PAYLOAD_TYPE: u8 = 111;
 const RED_PAYLOAD_TYPE: u8 = 63;
 const MAPPED_RED_PAYLOAD_TYPE: u8 = 112;
+/// Those of a Consumer whose remote side does not use the ones of the Router. The first one is another
+/// one in the Router.
+const OWN_PAYLOAD_TYPE: u8 = MAPPED_RTX_PAYLOAD_TYPE;
+const OWN_RTX_PAYLOAD_TYPE: u8 = 97;
+const OWN_RED_PAYLOAD_TYPE: u8 = 35;
 const SSRC: u32 = 1000;
 const RTX_SSRC: u32 = 1001;
 const MAPPED_SSRC: u32 = 5000;
@@ -1082,6 +1087,28 @@ fn single_encoding_without_ssrc_nor_rid() {
 }
 
 #[test]
+fn rtx_ssrc_may_not_be_given() {
+    let received = |seq, is_key_frame| {
+        with_extensions(packet(SSRC, seq, &vp8(is_key_frame)), &[(Uri::Mid, b"mid")])
+    };
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request(
+        "video/VP8",
+        vec![RtpEncodingParameters {
+            rtx: None,
+            ..encoding(SSRC)
+        }],
+    ));
+    tester.consume(consume_request("video/VP8", 1));
+    tester.take();
+    tester.receive(&received(10, true));
+    tester.receive(&received(12, false));
+    tester.receive(&rtx(&received(11, false), 1));
+    assert_eq!(tester.take().packets.len(), 3);
+}
+
+#[test]
 fn key_frames_are_requested_when_needed() {
     let mut tester = Tester::new();
 
@@ -1204,6 +1231,132 @@ fn video_packets_are_mangled() {
             &extensions[..num],
         ));
         assert_eq!(tester.events(), Vec::from_iter(expected));
+    }
+}
+
+/// Payload types and header extension ids that are not the ones of the Router.
+fn with_own_ids(mut request: fbs::TransportConsumeRequest) -> fbs::TransportConsumeRequest {
+    let mime_type = request.rtp_parameters.codecs[0].mime_type.clone();
+
+    request.codecs_mapping = Some(
+        [
+            (MAPPED_PAYLOAD_TYPE, OWN_PAYLOAD_TYPE),
+            (MAPPED_RTX_PAYLOAD_TYPE, OWN_RTX_PAYLOAD_TYPE),
+            (MAPPED_RED_PAYLOAD_TYPE, OWN_RED_PAYLOAD_TYPE),
+        ]
+        .into_iter()
+        .map(
+            |(payload_type, mapped_payload_type)| fbs::ConsumerRtpCodecMapping {
+                payload_type,
+                mapped_payload_type,
+            },
+        )
+        .collect(),
+    );
+    request.rtp_parameters.codecs = codecs(&mime_type, OWN_PAYLOAD_TYPE, OWN_RTX_PAYLOAD_TYPE);
+    request.rtp_parameters.header_extensions = header_extensions([
+        (Uri::Mid, mapped_extension_id::ABS_SEND_TIME),
+        (Uri::TransportWideCc01, mapped_extension_id::MID),
+        (Uri::VideoOrientation, 14),
+    ]);
+    request
+}
+
+#[test]
+fn packets_have_the_ids_of_the_remote_side() {
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request("video/VP8", vec![encoding(SSRC)]));
+    tester.consume(with_own_ids(consume_request("video/VP8", 1)));
+    tester.take();
+
+    for (seq, is_key_frame) in [(1, true), (2, false)] {
+        tester.receive(&with_extensions(
+            packet(SSRC, seq, &vp8(is_key_frame)),
+            &[
+                (Uri::Mid, b"mid"),
+                (Uri::TransportWideCc01, &[4, 5]),
+                (Uri::VideoOrientation, &[0b1101]),
+                // The remote side did not negotiate it.
+                (Uri::PlayoutDelay, &[7, 8, 9]),
+            ],
+        ));
+    }
+
+    let sent = tester.take().packets;
+
+    assert_eq!(sent.len(), 2);
+
+    for packet in &sent {
+        assert_eq!(packet.payload_type(), OWN_PAYLOAD_TYPE);
+
+        for id in 1..=14 {
+            let expected: Option<&[u8]> = match id {
+                mapped_extension_id::ABS_SEND_TIME => Some(b"7"),
+                mapped_extension_id::MID => Some(&[0; 2]),
+                14 => Some(&[0b1101]),
+                _ => None,
+            };
+
+            assert_eq!(packet.extension(id), expected, "{id}");
+        }
+    }
+
+    // So do the retransmitted ones.
+    tester.receive_rtcp(
+        "recv",
+        rtcp::Nack {
+            sender_ssrc: 0,
+            media_ssrc: CONSUMER_SSRC,
+            items: vec![rtcp::NackItem {
+                packet_id: sent[0].sequence_number(),
+                lost_packet_bitmask: 1,
+            }],
+        },
+    );
+
+    let retransmitted = tester.take().packets;
+
+    assert_eq!(retransmitted.len(), 2);
+
+    for (mut packet, original) in retransmitted.into_iter().zip(&sent) {
+        assert_eq!(packet.payload_type(), OWN_RTX_PAYLOAD_TYPE);
+        assert!(packet.rtx_decode(OWN_PAYLOAD_TYPE, CONSUMER_SSRC));
+        assert_eq!(packet.data(), original.data());
+    }
+}
+
+#[test]
+fn red_packets_have_the_payload_types_of_the_remote_side() {
+    for supports_red in [true, false] {
+        let mut tester = Tester::new();
+        let mut request = with_own_ids(consume_request("audio/opus", 1));
+
+        if supports_red {
+            request
+                .rtp_parameters
+                .codecs
+                .insert(0, codec("audio/red", OWN_RED_PAYLOAD_TYPE));
+        }
+
+        tester.produce(red_produce_request());
+        tester.consume(request);
+        tester.take();
+        tester.receive(&red_packet(
+            1,
+            &[(PAYLOAD_TYPE, &[1; 300]), (PAYLOAD_TYPE, &[2; 4])],
+        ));
+
+        let expected = if supports_red {
+            (
+                OWN_RED_PAYLOAD_TYPE,
+                red(&[(OWN_PAYLOAD_TYPE, &[1; 300]), (OWN_PAYLOAD_TYPE, &[2; 4])]),
+            )
+        } else {
+            (OWN_PAYLOAD_TYPE, vec![2; 4])
+        };
+
+        assert_eq!(sent_payloads(&mut tester), [expected]);
     }
 }
 

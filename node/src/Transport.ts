@@ -666,20 +666,34 @@ export abstract class TransportImpl<
 			enableBwe: this.enableBwe,
 		});
 
+		const rtpCodecsMapping = ortc.getConsumerRtpCodecsMapping(
+			producer.consumableRtpParameters,
+			clonedRtpCapabilities
+		);
+
 		// Set MID. A pipe Consumer only gets one if given.
 		if (mid) {
 			rtpParameters.mid = mid;
 		} else if (enableMid) {
-			rtpParameters.mid = `${this.#nextMidForConsumers++}`;
+			// The remote side may use the same connection for its Producers.
+			const usedMids = new Set(
+				[...this.#producers.values()].map(
+					transportProducer => transportProducer.rtpParameters.mid
+				)
+			);
 
-			// We use up to 8 bytes for MID (string).
-			if (this.#nextMidForConsumers === 100000000) {
-				logger.error(
-					`consume() | reaching max MID value "${this.#nextMidForConsumers}"`
-				);
+			do {
+				rtpParameters.mid = `${this.#nextMidForConsumers++}`;
 
-				this.#nextMidForConsumers = 0;
-			}
+				// We use up to 8 bytes for MID (string).
+				if (this.#nextMidForConsumers === 100000000) {
+					logger.error(
+						`consume() | reaching max MID value "${this.#nextMidForConsumers}"`
+					);
+
+					this.#nextMidForConsumers = 0;
+				}
+			} while (usedMids.has(rtpParameters.mid));
 		}
 
 		const consumerId = utils.generateUUIDv4();
@@ -697,6 +711,10 @@ export abstract class TransportImpl<
 				builder,
 				producer.consumableRtpParameters.encodings
 			);
+		const codecsMappingOffset = fbsConversions.consumerRtpCodecsMappingToFbs(
+			builder,
+			rtpCodecsMapping
+		);
 		const preferredLayersOffset = preferredLayers
 			? fbsConversions.consumerLayersToFbs(builder, preferredLayers)
 			: undefined;
@@ -730,6 +748,7 @@ export abstract class TransportImpl<
 		}
 
 		FbsTransportConsumeRequest.addIgnoreDtx(builder, Boolean(ignoreDtx));
+		FbsTransportConsumeRequest.addCodecsMapping(builder, codecsMappingOffset);
 
 		const requestOffset =
 			FbsTransportConsumeRequest.endTransportConsumeRequest(builder);
@@ -1180,13 +1199,24 @@ export abstract class TransportImpl<
 			this.#nextSctpStreamId = 0;
 		}
 
+		// The remote side may use the same connection for its DataProducers, and a
+		// WebRTC data channel takes the stream in both directions.
+		const producerStreamIds = new Set(
+			[...this.dataProducers.values()].map(
+				({ sctpStreamParameters }) => sctpStreamParameters?.streamId
+			)
+		);
+
 		let sctpStreamId;
 
 		for (let idx = 0; idx < this.#sctpStreamIds.length; ++idx) {
 			sctpStreamId =
 				(this.#nextSctpStreamId + idx) % this.#sctpStreamIds.length;
 
-			if (this.#sctpStreamIds[sctpStreamId] === 0) {
+			if (
+				this.#sctpStreamIds[sctpStreamId] === 0 &&
+				!producerStreamIds.has(sctpStreamId)
+			) {
 				this.#sctpStreamIds[sctpStreamId] = 1;
 				this.#nextSctpStreamId = sctpStreamId + 1;
 

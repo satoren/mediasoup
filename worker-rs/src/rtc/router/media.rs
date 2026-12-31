@@ -230,6 +230,11 @@ impl Router {
         transport
             .bwe
             .consumer_added(consumer.supports_transport_cc(), consumer.supports_remb());
+
+        if let Some(mapping) = consumer.replaced_extension_mapping() {
+            transport.probe_extension_mapping = Some(mapping);
+        }
+
         self.producers[producer_key].consumers.push(key);
 
         Ok(key)

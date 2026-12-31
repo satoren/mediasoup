@@ -924,3 +924,310 @@ fn red_codecs_without_the_codec_they_carry_fail() {
         );
     }
 }
+
+/// Payload types of the codecs along with their parameters, ids of the header extensions, and the
+/// mapping of payload types.
+type ConsumerIds = (
+    Vec<(u8, RtpCodecParametersParameters)>,
+    Vec<(RtpHeaderExtensionUri, u8)>,
+    Vec<(u8, u8)>,
+);
+
+fn get_consumer_ids(
+    consumable_rtp_parameters: &RtpParameters,
+    remote_rtp_capabilities: &RtpCapabilities,
+) -> ConsumerIds {
+    let rtp_parameters = get_consumer_rtp_parameters(
+        consumable_rtp_parameters,
+        remote_rtp_capabilities,
+        false,
+        true,
+        true,
+        true,
+    )
+    .expect("Failed to get consumer RTP parameters");
+
+    (
+        rtp_parameters
+            .codecs
+            .iter()
+            .map(|codec| (codec.payload_type(), codec.parameters().clone()))
+            .collect(),
+        rtp_parameters
+            .header_extensions
+            .iter()
+            .map(|ext| (ext.uri, ext.id))
+            .collect(),
+        get_consumer_rtp_codecs_mapping(consumable_rtp_parameters, remote_rtp_capabilities)
+            .iter()
+            .map(|codec| (codec.payload_type, codec.mapped_payload_type))
+            .collect(),
+    )
+}
+
+fn consumer_ids_router_capabilities() -> RtpCapabilities {
+    generate_router_rtp_capabilities(vec![
+        red_capability(MimeTypeAudio::Opus, RtpCodecParametersParameters::default()),
+        red_capability(MimeTypeAudio::Red, RtpCodecParametersParameters::default()),
+        RouterRtpCodecCapability::Video {
+            mime_type: MimeTypeVideo::Vp8,
+            preferred_payload_type: None,
+            clock_rate: NonZeroU32::new(90000).unwrap(),
+            parameters: RtpCodecParametersParameters::default(),
+            rtcp_feedback: vec![],
+        },
+    ])
+    .expect("Failed to generate router RTP capabilities")
+}
+
+fn consumer_ids_consumable_rtp_parameters(
+    kind: MediaKind,
+    caps: &RtpCapabilities,
+) -> RtpParameters {
+    let none = RtpCodecParametersParameters::default();
+    let mut rtp_parameters = match kind {
+        MediaKind::Audio => red_parameters(&[
+            (MimeTypeAudio::Opus, 111, &none),
+            (MimeTypeAudio::Red, 63, &none),
+        ]),
+        MediaKind::Video => RtpParameters {
+            codecs: vec![
+                video_parameters(MimeTypeVideo::Vp8, 96, none),
+                video_parameters(
+                    MimeTypeVideo::Rtx,
+                    97,
+                    RtpCodecParametersParameters::from([("apt", 96_u32.into())]),
+                ),
+            ],
+            encodings: vec![RtpEncodingParameters {
+                ssrc: Some(11111111),
+                ..RtpEncodingParameters::default()
+            }],
+            ..RtpParameters::default()
+        },
+    };
+    let rtp_mapping = get_producer_rtp_parameters_mapping(&mut rtp_parameters, caps)
+        .expect("Failed to get producer RTP parameters mapping");
+
+    get_consumable_rtp_parameters(kind, &rtp_parameters, caps, &rtp_mapping)
+}
+
+fn video_parameters(
+    mime_type: MimeTypeVideo,
+    payload_type: u8,
+    parameters: RtpCodecParametersParameters,
+) -> RtpCodecParameters {
+    RtpCodecParameters::Video {
+        mime_type,
+        payload_type,
+        clock_rate: NonZeroU32::new(90000).unwrap(),
+        parameters,
+        rtcp_feedback: vec![],
+    }
+}
+
+fn video_capability(
+    mime_type: MimeTypeVideo,
+    preferred_payload_type: u8,
+    parameters: RtpCodecParametersParameters,
+) -> RtpCodecCapability {
+    RtpCodecCapability::Video {
+        mime_type,
+        preferred_payload_type,
+        clock_rate: NonZeroU32::new(90000).unwrap(),
+        parameters,
+        rtcp_feedback: vec![],
+    }
+}
+
+fn audio_capability(
+    mime_type: MimeTypeAudio,
+    preferred_payload_type: u8,
+    parameters: RtpCodecParametersParameters,
+) -> RtpCodecCapability {
+    RtpCodecCapability::Audio {
+        mime_type,
+        preferred_payload_type,
+        clock_rate: NonZeroU32::new(48000).unwrap(),
+        channels: NonZeroU8::new(2).unwrap(),
+        parameters,
+        rtcp_feedback: vec![],
+    }
+}
+
+fn header_extension(
+    kind: MediaKind,
+    uri: RtpHeaderExtensionUri,
+    preferred_id: u8,
+) -> RtpHeaderExtension {
+    RtpHeaderExtension {
+        kind,
+        uri,
+        preferred_id,
+        preferred_encrypt: false,
+        direction: RtpHeaderExtensionDirection::default(),
+    }
+}
+
+#[test]
+fn ids_of_a_consumer_are_the_ones_of_the_router_if_they_are_given() {
+    let caps = consumer_ids_router_capabilities();
+
+    for kind in [MediaKind::Audio, MediaKind::Video] {
+        let consumable = consumer_ids_consumable_rtp_parameters(kind, &caps);
+
+        assert_eq!(
+            get_consumer_ids(&consumable, &caps),
+            (
+                consumable
+                    .codecs
+                    .iter()
+                    .map(|codec| (codec.payload_type(), codec.parameters().clone()))
+                    .collect(),
+                consumable
+                    .header_extensions
+                    .iter()
+                    .map(|ext| (ext.uri, ext.id))
+                    .collect(),
+                consumable
+                    .codecs
+                    .iter()
+                    .map(|codec| (codec.payload_type(), codec.payload_type()))
+                    .collect(),
+            )
+        );
+    }
+}
+
+#[test]
+fn ids_of_a_consumer_are_the_ones_of_the_router_even_if_other_codec_of_the_capabilities_matches() {
+    let parameters = |profile_level_id: &'static str| {
+        RtpCodecParametersParameters::from([
+            ("packetization-mode", 1_u32.into()),
+            ("profile-level-id", profile_level_id.into()),
+        ])
+    };
+    // Same profile.
+    let caps = generate_router_rtp_capabilities(
+        ["42e01f", "42e034"]
+            .into_iter()
+            .map(|profile_level_id| RouterRtpCodecCapability::Video {
+                mime_type: MimeTypeVideo::H264,
+                preferred_payload_type: None,
+                clock_rate: NonZeroU32::new(90000).unwrap(),
+                parameters: parameters(profile_level_id),
+                rtcp_feedback: vec![],
+            })
+            .collect(),
+    )
+    .expect("Failed to generate router RTP capabilities");
+    let consumable = RtpParameters {
+        codecs: vec![video_parameters(
+            MimeTypeVideo::H264,
+            102,
+            parameters("42e034"),
+        )],
+        encodings: vec![RtpEncodingParameters {
+            ssrc: Some(11111111),
+            ..RtpEncodingParameters::default()
+        }],
+        ..RtpParameters::default()
+    };
+
+    assert_eq!(get_consumer_ids(&consumable, &caps).2, [(102, 102)]);
+}
+
+#[test]
+fn ids_of_a_consumer_are_the_ones_of_the_remote_side() {
+    let none = RtpCodecParametersParameters::default();
+    let apt = |apt: u32| RtpCodecParametersParameters::from([("apt", apt.into())]);
+    let red = || RtpCodecParametersParameters::from([("111/111", "".into())]);
+    let caps = consumer_ids_router_capabilities();
+
+    assert_eq!(
+        get_consumer_ids(
+            &consumer_ids_consumable_rtp_parameters(MediaKind::Video, &caps),
+            &RtpCapabilities {
+                codecs: vec![
+                    video_capability(MimeTypeVideo::Rtx, 121, apt(120)),
+                    video_capability(MimeTypeVideo::Vp8, 96, none.clone()),
+                    video_capability(MimeTypeVideo::Rtx, 97, apt(96)),
+                ],
+                header_extensions: vec![
+                    // Those of the other kind are ignored.
+                    header_extension(MediaKind::Audio, RtpHeaderExtensionUri::Mid, 9),
+                    header_extension(MediaKind::Video, RtpHeaderExtensionUri::Mid, 4),
+                    header_extension(
+                        MediaKind::Video,
+                        RtpHeaderExtensionUri::TransportWideCcDraft01,
+                        1
+                    ),
+                    // It does not fit in one-byte headers.
+                    header_extension(
+                        MediaKind::Video,
+                        RtpHeaderExtensionUri::VideoOrientation,
+                        15
+                    ),
+                ],
+            }
+        ),
+        (
+            vec![(96, none.clone()), (97, apt(96))],
+            vec![
+                (RtpHeaderExtensionUri::Mid, 4),
+                (RtpHeaderExtensionUri::TransportWideCcDraft01, 1),
+            ],
+            vec![(102, 96), (103, 97)],
+        )
+    );
+
+    assert_eq!(
+        get_consumer_ids(
+            &consumer_ids_consumable_rtp_parameters(MediaKind::Audio, &caps),
+            &RtpCapabilities {
+                codecs: vec![
+                    audio_capability(MimeTypeAudio::Red, 63, red()),
+                    audio_capability(MimeTypeAudio::Opus, 111, none.clone()),
+                ],
+                header_extensions: vec![],
+            }
+        ),
+        (
+            vec![(111, none), (63, red())],
+            vec![],
+            vec![(100, 111), (101, 63)],
+        )
+    );
+}
+
+#[test]
+fn ids_of_a_consumer_are_the_ones_of_the_router_if_those_of_the_remote_side_are_repeated() {
+    let none = RtpCodecParametersParameters::default();
+    let apt = |apt: u32| RtpCodecParametersParameters::from([("apt", apt.into())]);
+    let caps = consumer_ids_router_capabilities();
+
+    assert_eq!(
+        get_consumer_ids(
+            &consumer_ids_consumable_rtp_parameters(MediaKind::Video, &caps),
+            &RtpCapabilities {
+                codecs: vec![
+                    video_capability(MimeTypeVideo::Vp8, 96, none.clone()),
+                    video_capability(MimeTypeVideo::Rtx, 96, apt(96)),
+                ],
+                header_extensions: vec![
+                    header_extension(MediaKind::Video, RtpHeaderExtensionUri::Mid, 1),
+                    header_extension(
+                        MediaKind::Video,
+                        RtpHeaderExtensionUri::TransportWideCcDraft01,
+                        1
+                    ),
+                ],
+            }
+        ),
+        (
+            vec![(102, none), (103, apt(102))],
+            vec![(RtpHeaderExtensionUri::Mid, 1)],
+            vec![(102, 102), (103, 103)],
+        )
+    );
+}
