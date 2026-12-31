@@ -1,6 +1,6 @@
 //! Pure Rust implementation of the mediasoup worker.
 //!
-//! It is the default worker of the Node and Rust libraries, see `README.md`.
+//! It is the worker of the Node and Rust libraries, see `README.md`.
 
 #[cfg(not(unix))]
 compile_error!("only Unix platforms are supported for now");

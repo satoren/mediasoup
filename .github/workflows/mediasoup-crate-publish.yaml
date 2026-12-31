@@ -5,7 +5,7 @@ name: mediasoup-crate-publish
 #
 # - `mediasoup` crate: a pushed `rust-X.Y.Z` Git tag. A GitHub release is created
 #   from the matching rust/CHANGELOG.md entry and the crate is published.
-# - `mediasoup-sys` / `mediasoup-worker` / `mediasoup-types` crates: a pushed commit on the main
+# - `mediasoup-worker` / `mediasoup-types` crates: a pushed commit on the main
 #   branch whose message is `<crate> X.Y.Z [crate-publish] [no-ci]` (no tag, no
 #   GitHub release). The "[crate-publish]" marker opts the commit in and the
 #   crate name and version are read from the start of the message.
@@ -25,7 +25,7 @@ on:
 
 # Every crate publish goes through a single serialized queue, so a run never
 # starts while another one is still publishing. This is what makes it safe to
-# release several crates back to back (e.g. `mediasoup-sys` and right after
+# release several crates back to back (e.g. `mediasoup-worker` and right after
 # `mediasoup`): the `mediasoup` crate depends on its siblings by `path` +
 # `version`, but `cargo publish` drops the `path` and resolves them from
 # crates.io, so their new versions must already be published by the time the
@@ -35,7 +35,7 @@ on:
 concurrency:
   group: ${{ github.workflow }}
   # Queue every run instead of keeping just one pending (the default, which would
-  # cancel the pending `mediasoup-sys` run when the `mediasoup` one arrives while
+  # cancel the pending `mediasoup-worker` run when the `mediasoup` one arrives while
   # `mediasoup-types` is still publishing). FIFO, up to 100 pending runs.
   queue: max
   # Don't cancel an in-progress publish if a new run lands in the same group.
@@ -61,8 +61,7 @@ jobs:
   setup:
     if: >-
       ${{ github.ref_type == 'tag' ||
-      ((startsWith(github.event.head_commit.message, 'mediasoup-sys ') ||
-      startsWith(github.event.head_commit.message, 'mediasoup-worker ') ||
+      ((startsWith(github.event.head_commit.message, 'mediasoup-worker ') ||
       startsWith(github.event.head_commit.message, 'mediasoup-types ')) &&
       contains(github.event.head_commit.message, '[crate-publish]')) }}
     runs-on: ubuntu-26.04
@@ -93,7 +92,7 @@ jobs:
             version=$(printf '%s' "${line}" | awk '{ print $2 }')
             release=false
             case "${crate}" in
-              mediasoup-sys | mediasoup-worker | mediasoup-types) ;;
+              mediasoup-worker | mediasoup-types) ;;
               *)
                 echo "unexpected crate '${crate}' in crate-publish commit: ${line}"
                 exit 1
@@ -127,7 +126,6 @@ jobs:
           set -euo pipefail
           case "${CRATE}" in
             mediasoup) manifest=rust/Cargo.toml ;;
-            mediasoup-sys) manifest=worker/Cargo.toml ;;
             mediasoup-worker) manifest=worker-rs/Cargo.toml ;;
             mediasoup-types) manifest=rust/types/Cargo.toml ;;
             *) echo "unknown crate '${CRATE}'"; exit 1 ;;
@@ -244,11 +242,6 @@ jobs:
 
       # Publish only the selected crate. `--locked` makes cargo abort if
       # Cargo.lock is out of date instead of silently regenerating it.
-      #
-      # NOTE: No need to set/unset MEDIASOUP_LOCAL_DEV: `mediasoup-sys`'s build.rs
-      # detects the `cargo publish` verification build and always cleans the
-      # Meson subprojects it extracts into the source tree, avoiding the "Source
-      # directory was modified by build.rs" error.
       - name: cargo publish --locked -p ${{ needs.setup.outputs.crate }}
         env:
           CRATE: ${{ needs.setup.outputs.crate }}

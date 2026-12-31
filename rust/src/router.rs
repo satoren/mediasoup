@@ -30,7 +30,6 @@ use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use futures_lite::future;
 use hash_hasher::HashedMap;
 use log::{debug, error};
-use mediasoup_sys::fbs;
 use mediasoup_types::{
     ActiveSpeakerObserverOptions, AppData, AudioLevelObserverOptions, DataConsumerOptions,
     DataProducerId, DataProducerOptions, DirectTransportOptions, PipeConsumerOptions,
@@ -40,6 +39,7 @@ use mediasoup_types::{
     RtpCapabilities, RtpObserverId, TransportId, UpdateMediaCodecsError, WebRtcTransportListen,
     WebRtcTransportOptions,
 };
+use mediasoup_worker::fbs;
 use parking_lot::{Mutex, RwLock};
 use std::fmt;
 use std::net::IpAddr;

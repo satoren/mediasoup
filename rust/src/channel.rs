@@ -9,9 +9,9 @@ pub(crate) use ffi::{PreparedChannelRead, PreparedChannelWrite};
 use hash_hasher::HashedMap;
 use log::{debug, error, warn};
 use lru::LruCache;
-use mediasoup_sys::fbs;
-use mediasoup_sys::UvAsyncT;
 use mediasoup_types::{NotificationError, RequestError, WorkerId};
+use mediasoup_worker::fbs;
+use mediasoup_worker::UvAsyncT;
 use nohash_hasher::IntMap;
 use parking_lot::Mutex;
 use planus::{Builder, ReadAsRoot, UnionOffset, WriteAsOffset};
@@ -544,7 +544,7 @@ impl Channel {
             }
 
             // Tell the worker that there is something to read.
-            let ret = unsafe { mediasoup_sys::uv_async_send(handle) };
+            let ret = unsafe { mediasoup_worker::uv_async_send(handle) };
 
             if ret != 0 {
                 error!(
@@ -639,7 +639,7 @@ impl Channel {
                 }
 
                 // Tell the worker that there is something to read.
-                let ret = unsafe { mediasoup_sys::uv_async_send(handle) };
+                let ret = unsafe { mediasoup_worker::uv_async_send(handle) };
 
                 if ret != 0 {
                     error!(

@@ -2,7 +2,6 @@
 /worker/out
 /worker/subprojects/*
 !/worker/subprojects/*.wrap
-!/worker/subprojects/.clang-tidy
 
 ## Node.
 /node_modules
@@ -16,16 +15,12 @@
 /target
 
 ## Worker.
-/worker/scripts/node_modules
 /worker/prebuild
 # Python invoke.
 /worker/pip_invoke
 # Build artifacts.
 /worker/**/Debug
 /worker/**/Release
-# Ignore all fuzzer generated test inputs.
-/worker/fuzzer/new-corpus/*
-!/worker/fuzzer/new-corpus/.placeholder
 
 ## Others.
 /coverage
