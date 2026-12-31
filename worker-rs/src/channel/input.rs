@@ -4,7 +4,8 @@ use std::sync::{Arc, Weak};
 /// Messages for a Worker, given by its owner.
 pub trait WorkerInput {
     /// Takes the next message, if any. It is called when the Worker starts and every time that
-    /// `waker` is woken, until there are no more messages.
+    /// `waker` is woken, until there are no more messages. The Worker may do other things between
+    /// two calls.
     fn next(&mut self, waker: &Waker) -> Option<OwnerMessage>;
 }
 

@@ -33,6 +33,10 @@ const CHANNEL_TOKEN: Token = Token(0);
 
 const EVENTS_CAPACITY: usize = 1024;
 
+/// Messages of the owner handled before giving a chance to sockets and timers. Otherwise an
+/// application that sends a lot of data through direct transports would delay everything else.
+const MAX_MESSAGES_AT_ONCE: usize = 32;
+
 /// Runs a Worker until it is closed.
 pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> io::Result<()> {
     let mut poll = Poll::new()?;
@@ -57,8 +61,17 @@ pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> i
     // Tell the other side that we are running.
     channel.notify(process::id().to_string(), WorkerNotification::WorkerRunning);
 
+    // Whether there may be messages, about which the waker will not tell again.
+    let mut has_messages = false;
+
     while !worker.closed {
-        match poll.poll(&mut events, worker.poll_timeout()) {
+        let timeout = if has_messages {
+            Some(Duration::ZERO)
+        } else {
+            worker.poll_timeout()
+        };
+
+        match poll.poll(&mut events, timeout) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
@@ -68,21 +81,13 @@ pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> i
 
         for event in &events {
             match event.token() {
-                CHANNEL_TOKEN => {
-                    while !worker.closed {
-                        let Some(message) = input.next(&waker) else {
-                            break;
-                        };
-
-                        worker.handle_message(message);
-                    }
-                }
+                CHANNEL_TOKEN => has_messages = true,
                 _ => worker.handle_net_event(event),
             }
+        }
 
-            if worker.closed {
-                break;
-            }
+        if has_messages {
+            has_messages = worker.handle_messages(&mut input, &waker);
         }
     }
 
@@ -201,6 +206,23 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Handles some of the messages of the owner. Returns `false` once there are no more.
+    fn handle_messages(&mut self, input: &mut impl WorkerInput, waker: &Waker) -> bool {
+        for _ in 0..MAX_MESSAGES_AT_ONCE {
+            let Some(message) = input.next(waker) else {
+                return false;
+            };
+
+            self.handle_message(message);
+
+            if self.closed {
+                return false;
+            }
+        }
+
+        true
     }
 
     fn handle_message(&mut self, message: OwnerMessage) {

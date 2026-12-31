@@ -23,6 +23,7 @@
 - Do not use FlatBuffers to communicate with the worker, and remove the `planus` dependency.
 - Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
 - Worker: Reach the available bitrate of a link sooner once its limit is gone, in some cases in which it took almost a minute.
+- Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.
 - **Breaking change:** `ExitError` just has `Settings` and `Failure`, both with a `reason`, and `Unexpected` (which is also the one of a panic). Workers do not terminate with a status code.
 - **Breaking change:** `RtcpFeedback` is not `Copy`, since it keeps the feedback that mediasoup does not know. Before, it was announced to the endpoints as `unknown`.
 - `transport.consume()`: If the payload type of a codec in `rtp_capabilities` is not valid, just that codec uses the one of the Router. Before, all of them did.
@@ -30,6 +31,7 @@
 - Ignore unknown fields when deserializing `RtcpFeedback`.
 - Match a H264 `profile-level-id` that was parsed as a number. Before, it was taken as if it was missing.
 - If the future that creates something is dropped before it completes, close what the worker created. Before, it was leaked.
+- Fix `paused()`, `priority()`, `subchannels()`, etc. being different from what the worker has after requests from many threads, or after cancelling a request.
 
 ### 1.0.0
 
