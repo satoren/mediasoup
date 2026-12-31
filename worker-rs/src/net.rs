@@ -33,6 +33,9 @@ const MAX_READS_AT_ONCE: usize = 32;
 const READ_BUFFER_LEN: usize = 65536;
 /// Packets that wait for [`Net::flush()`] at most, since the first ones must not be delayed much.
 const MAX_UNSENT_PACKETS: usize = 256;
+/// Same for their total length. Otherwise big ones could fill the queue of a socket, and hence be
+/// dropped, without having tried to send them. It is enough for [`MAX_UNSENT_PACKETS`] usual ones.
+const MAX_UNSENT_LEN: usize = 512 * 1024;
 /// Addresses remembered by each UDP socket. Anybody can make us reply to many of them.
 const MAX_REACHABLE_ADDRESSES: usize = 4096;
 /// Data waiting to be sent is dropped beyond it.
@@ -141,6 +144,7 @@ pub(crate) struct Net<O> {
     /// Sockets with packets that wait for [`Net::flush()`].
     unsent: RefCell<Vec<SocketId>>,
     num_unsent_packets: Cell<usize>,
+    unsent_len: Cell<usize>,
 }
 
 impl<O: Copy> Net<O> {
@@ -157,6 +161,7 @@ impl<O: Copy> Net<O> {
             buffer_pool: RefCell::new(BufferPool::new(MAX_UNSENT_PACKETS)),
             unsent: RefCell::default(),
             num_unsent_packets: Cell::new(0),
+            unsent_len: Cell::new(0),
         }
     }
 
@@ -316,8 +321,11 @@ impl<O: Copy> Net<O> {
 
             self.num_unsent_packets
                 .set(self.num_unsent_packets.get() + 1);
+            self.unsent_len.set(self.unsent_len.get() + data.len());
 
-            if self.num_unsent_packets.get() >= MAX_UNSENT_PACKETS {
+            if self.num_unsent_packets.get() >= MAX_UNSENT_PACKETS
+                || self.unsent_len.get() >= MAX_UNSENT_LEN
+            {
                 self.flush();
             }
         }
@@ -331,6 +339,7 @@ impl<O: Copy> Net<O> {
         let mut unsent = self.unsent.take();
 
         self.num_unsent_packets.set(0);
+        self.unsent_len.set(0);
 
         for id in unsent.drain(..) {
             if let Some(entry) = self.entry(id) {
@@ -1312,6 +1321,24 @@ mod tests {
             assert_eq!(peer.recv(&mut buffer).unwrap(), 1);
             assert_eq!(&buffer[..1], expected);
         }
+    }
+
+    #[test]
+    fn big_packets_do_not_wait_until_the_queue_is_full() {
+        const LEN: usize = 60000;
+
+        let mut event_loop = Loop::new();
+        let (_peer, source) = connect(&mut event_loop);
+        let net = &event_loop.net;
+        let send = || net.send(source.socket_id, source.remote_address, &[1; LEN]);
+
+        for _ in 0..MAX_UNSENT_LEN / LEN {
+            assert!(send());
+        }
+
+        assert_eq!(*net.unsent.borrow(), [source.socket_id]);
+        assert!(send());
+        assert!(net.unsent.borrow().is_empty());
     }
 
     #[test]
