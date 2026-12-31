@@ -44,6 +44,7 @@
 - `router.pipeToRouter()`: If a PipeTransport is closed while the pair is being connected, later calls create another pair. Before, all of them failed.
 - `router.pipeToRouter()`: Fix the unhandled rejection, which terminates the process, if the pipe Producer is closed while it is being paused or resumed along with the original one.
 - Creating something in a Worker, Router or Transport rejects if it (or the given `webRtcServer`) is closed in the meanwhile. Before, it resolved with something that was never closed.
+- `producer.enableTraceEvent()` and `consumer.enableTraceEvent()`: Tell which event is ignored in the warning logged about it.
 
 ### 3.40.0
 
