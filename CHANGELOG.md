@@ -15,6 +15,7 @@
   - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), and the one of the whole process in other platforms.
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- Worker: Build the native addon with link time optimization, which reduces the CPU usage of the forwarding of RTP packets.
 
 ### 3.40.0
 

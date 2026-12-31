@@ -364,6 +364,12 @@ function buildWorker() {
 			`${process.env.RUSTFLAGS ?? ''} -C target-feature=-crt-static`.trim();
 	}
 
+	// NOTE: This is not in a `[profile.release]` section because the workspace
+	// `Cargo.toml` is not in the NPM package, and Cargo ignores the profiles of
+	// the members of a workspace.
+	process.env.CARGO_PROFILE_RELEASE_LTO ??= 'fat';
+	process.env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ??= '1';
+
 	const isDebug = process.env.MEDIASOUP_BUILDTYPE === 'Debug';
 	const outDir = `worker/out/${isDebug ? 'Debug' : 'Release'}`;
 
