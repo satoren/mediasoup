@@ -52,7 +52,7 @@ impl Router {
 
         self.rtp_observers.remove(key);
 
-        for producer in self.producers.values_mut() {
+        for producer in self.producers.values_mut_unmarked() {
             producer.observers.retain(|other| *other != key);
         }
 

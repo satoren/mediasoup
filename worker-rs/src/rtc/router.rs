@@ -1,6 +1,7 @@
 mod data;
 mod media;
 mod observers;
+mod tracked;
 
 use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, Result};
@@ -33,22 +34,11 @@ use media::trace_events;
 use observers::RegisteredRtpObserver;
 use slotmap::SlotMap;
 use std::collections::VecDeque;
+use std::mem;
 use std::rc::Rc;
+use tracked::Tracked;
 
 const MS_CLASS: &str = "RTC::Router";
-
-/// Something that an entity asked for and must be done once it is finished with what it is doing.
-#[derive(Debug, Clone, Copy)]
-enum Work {
-    /// Handle its events.
-    FlushProducer(ProducerKey),
-    /// Send the packets of its association and handle its events.
-    FlushSctp(TransportKey),
-    /// Distribute the available bitrate among its Consumers.
-    DistributeBitrate(TransportKey),
-    /// Handle the events of its bandwidth estimation.
-    FlushBwe(TransportKey),
-}
 
 /// Owns all its entities, since it moves media and data from the Transport of a Producer to those
 /// of its Consumers.
@@ -56,13 +46,12 @@ pub(crate) struct Router {
     key: RouterKey,
     registration: Registration,
     shared: Rc<Shared>,
-    transports: SlotMap<TransportKey, Transport>,
-    producers: SlotMap<ProducerKey, Producer>,
-    consumers: SlotMap<ConsumerKey, Consumer>,
+    transports: Tracked<TransportKey, Transport>,
+    producers: Tracked<ProducerKey, Producer>,
+    consumers: Tracked<ConsumerKey, Consumer>,
     data_producers: SlotMap<DataProducerKey, DataProducer>,
     data_consumers: SlotMap<DataConsumerKey, DataConsumer>,
     rtp_observers: SlotMap<RtpObserverKey, RegisteredRtpObserver>,
-    pending_work: VecDeque<Work>,
     packet_pool: PacketPool,
 }
 
@@ -72,13 +61,12 @@ impl Router {
             key,
             registration: Registration::new(shared, id, HandlerId::Router(key))?,
             shared: Rc::clone(shared),
-            transports: SlotMap::default(),
-            producers: SlotMap::default(),
-            consumers: SlotMap::default(),
+            transports: Tracked::default(),
+            producers: Tracked::default(),
+            consumers: Tracked::default(),
             data_producers: SlotMap::default(),
             data_consumers: SlotMap::default(),
             rtp_observers: SlotMap::default(),
-            pending_work: VecDeque::new(),
             packet_pool: PacketPool::default(),
         })
     }
@@ -166,7 +154,6 @@ impl Router {
                     })?;
 
                 self.close_transport(key, now_us);
-                self.settle(now_us);
                 request.accept();
             }
             ChannelRequestBodyRef::RouterCloseRtpObserver(body) => {
@@ -175,6 +162,8 @@ impl Router {
             }
             _ => return Err(unknown_method(method)),
         }
+
+        self.settle(now_us);
 
         Ok(())
     }
@@ -261,34 +250,19 @@ impl Router {
             .schedule((self.key, entity), deadline_us);
     }
 
-    /// Does all pending work. It must be called at the end of whatever the Router is told.
+    /// Flushes the entities that were modified. It must be called at the end of whatever the Router is
+    /// told.
     fn settle(&mut self, now_us: i64) {
-        // NOTE: Entities may have been closed in the meantime.
-        while let Some(work) = self.pending_work.pop_front() {
-            match work {
-                Work::FlushProducer(key) => {
-                    if self.producers.contains_key(key) {
-                        self.flush_producer(key, now_us);
-                    }
-                }
-                Work::FlushSctp(key) => {
-                    self.flush_sctp(key, now_us);
-
-                    if self.transports.contains_key(key) {
-                        self.handle_transport_events(key, now_us);
-                    }
-                }
-                Work::DistributeBitrate(key) => {
-                    if self.transports.contains_key(key) {
-                        self.distribute_bitrate(key, now_us);
-                        self.flush_transport(key, now_us);
-                    }
-                }
-                Work::FlushBwe(key) => {
-                    if self.transports.contains_key(key) {
-                        self.flush_transport(key, now_us);
-                    }
-                }
+        // NOTE: Flushing one of them may modify others.
+        loop {
+            if let Some(key) = self.producers.pop_pending() {
+                self.flush_producer(key, now_us);
+            } else if let Some(key) = self.consumers.pop_pending() {
+                self.flush_consumer(key, now_us);
+            } else if let Some(key) = self.transports.pop_pending() {
+                self.flush_transport(key, now_us);
+            } else {
+                break;
             }
         }
     }
@@ -388,8 +362,6 @@ impl Router {
             self.transport_connected_changed(key, true, self.shared.clock.now_us());
         }
 
-        self.schedule_transport(key);
-
         Ok(key)
     }
 
@@ -407,7 +379,7 @@ impl Router {
     pub(crate) fn close(&mut self) {
         let now_us = self.shared.clock.now_us();
 
-        for transport in self.transports.values_mut() {
+        for transport in self.transports.values_mut_unmarked() {
             transport.close(now_us);
         }
     }
@@ -490,7 +462,6 @@ impl Router {
         let response = self.transports[key].connect(body, now_us)?;
 
         request.accept_with(response);
-        self.handle_transport_events(key, now_us);
 
         Ok(())
     }
@@ -516,7 +487,6 @@ impl Router {
             }
         }
 
-        self.handle_transport_events(key, now_us);
         self.settle(now_us);
     }
 
@@ -529,26 +499,36 @@ impl Router {
 
         if let Some(sctp) = &mut transport.sctp {
             sctp.association.handle_timeout(now_us);
-            self.flush_sctp(key, now_us);
         }
 
-        self.handle_transport_events(key, now_us);
+        // NOTE: Before the periodic RTCP, since it may have been disconnected.
+        self.flush_transport(key, now_us);
 
         self.handle_media_timeout(key, now_us);
         self.may_update_desired_bitrate(key, now_us);
         self.transports[key].bwe.handle_timeout(now_us);
-        self.flush_transport(key, now_us);
     }
 
+    /// Sends the packets of a Transport and handles its events.
     fn flush_transport(&mut self, key: TransportKey, now_us: i64) {
+        self.transports.unmark(key);
+        self.flush_sctp(key, now_us);
+        self.handle_transport_events(key, now_us);
         self.flush_bwe(key, now_us);
-        self.schedule_transport(key);
-    }
 
-    fn schedule_transport(&self, key: TransportKey) {
-        if let Some(transport) = self.transports.get(key) {
-            self.schedule(RouterEntity::Transport(key), transport.next_timeout());
+        if mem::take(
+            &mut self
+                .transports
+                .get_mut_unmarked(key)
+                .bitrate_distribution_needed,
+        ) {
+            self.distribute_bitrate(key, now_us);
         }
+
+        self.schedule(
+            RouterEntity::Transport(key),
+            self.transports[key].next_timeout(),
+        );
     }
 
     /// Takes RTCP that the other side of the channel sends through a DirectTransport.
@@ -579,17 +559,18 @@ impl Router {
 
         self.transports[key].data_received(data.len(), now_us);
         self.receive_rtcp_packets(key, packet, now_us);
-        self.flush_transport(key, now_us);
     }
 
     fn handle_transport_events(&mut self, key: TransportKey, now_us: i64) {
         // NOTE: Handling them may generate others.
-        let mut events = VecDeque::from(self.transports[key].take_events());
+        let mut events = VecDeque::from(self.transports.get_mut_unmarked(key).take_events());
 
         while let Some(event) = events.pop_front() {
             match event {
                 TransportEvent::PacketReceived(len) => {
-                    self.transports[key].data_received(len, now_us);
+                    self.transports
+                        .get_mut_unmarked(key)
+                        .data_received(len, now_us);
                 }
                 TransportEvent::Connected => {
                     self.transport_connected_changed(key, true, now_us);
@@ -598,7 +579,9 @@ impl Router {
                 TransportEvent::Disconnected => {
                     self.transport_connected_changed(key, false, now_us);
                 }
-                TransportEvent::PacketSent(len) => self.transports[key].data_sent(len, now_us),
+                TransportEvent::PacketSent(len) => {
+                    self.transports.get_mut_unmarked(key).data_sent(len, now_us);
+                }
                 TransportEvent::PacketOverheadChanged => {
                     self.transports[key].packet_overhead_changed();
                 }
@@ -610,10 +593,8 @@ impl Router {
                 TransportEvent::Sctp(data) => self.receive_sctp(key, &data, now_us),
             }
 
-            events.extend(self.transports[key].take_events());
+            events.extend(self.transports.get_mut_unmarked(key).take_events());
         }
-
-        self.flush_transport(key, now_us);
     }
 
     fn handle_transport_request(
@@ -647,21 +628,18 @@ impl Router {
                 self.transports[key]
                     .bwe
                     .set_max_incoming_bitrate(body.max_incoming_bitrate()?, now_us);
-                self.flush_transport(key, now_us);
                 request.accept();
             }
             ChannelRequestBodyRef::TransportSetMaxOutgoingBitrate(body) => {
                 self.transports[key]
                     .bwe
                     .set_max_outgoing_bitrate(body.max_outgoing_bitrate()?, now_us);
-                self.flush_transport(key, now_us);
                 request.accept();
             }
             ChannelRequestBodyRef::TransportSetMinOutgoingBitrate(body) => {
                 self.transports[key]
                     .bwe
                     .set_min_outgoing_bitrate(body.min_outgoing_bitrate()?, now_us);
-                self.flush_transport(key, now_us);
                 request.accept();
             }
             ChannelRequestBodyRef::TransportEnableTraceEvent(body) => {

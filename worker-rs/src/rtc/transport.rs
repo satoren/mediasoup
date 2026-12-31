@@ -117,6 +117,8 @@ pub(crate) struct Transport {
     pub(crate) media: Media,
     pub(crate) sctp: Option<Sctp>,
     pub(crate) bwe: Bwe,
+    /// Whether the available bitrate must be distributed among its Consumers once it is flushed.
+    pub(crate) bitrate_distribution_needed: bool,
     registration: Registration,
     shared: Rc<Shared>,
     trace_events: Vec<TraceEventType>,
@@ -187,6 +189,7 @@ impl Transport {
             media: Media::new(),
             sctp,
             bwe,
+            bitrate_distribution_needed: false,
             registration,
             shared: Rc::clone(shared),
             trace_events: Vec::new(),

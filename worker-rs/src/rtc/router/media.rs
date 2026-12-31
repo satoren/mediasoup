@@ -1,6 +1,6 @@
 //! RTP and RTCP: what goes through Producers, Consumers and RtpObservers.
 
-use super::{unknown_method, Router, Work};
+use super::{unknown_method, Router};
 use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
 use crate::error::{ms_new_not_found_error, ms_new_type_error, Error, Result};
 use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
@@ -111,7 +111,6 @@ impl Router {
             state,
             self.shared.clock.now_us(),
         );
-        self.pending_work.push_back(Work::FlushBwe(transport_key));
 
         Ok(key)
     }
@@ -229,8 +228,7 @@ impl Router {
         let transport_key = self.consumers[key].transport;
 
         self.may_create_bwe_sender(transport_key, now_us);
-        self.pending_work
-            .push_back(Work::DistributeBitrate(transport_key));
+        self.transports[transport_key].bitrate_distribution_needed = true;
 
         if self.transports[self.consumers[key].transport].is_connected() {
             self.with_consumer(key, now_us, |consumer, producer| {
@@ -274,8 +272,7 @@ impl Router {
         }
 
         // What it was sending can be used by others.
-        self.pending_work
-            .push_back(Work::DistributeBitrate(consumer.transport));
+        transport.bitrate_distribution_needed = true;
     }
 
     pub(super) fn find_producer(
@@ -335,7 +332,6 @@ impl Router {
                 if producer.resume(now_us) {
                     self.producer_paused_changed(key, false, now_us);
                     self.producers[key].request_key_frames_after_resumed(now_us);
-                    self.flush_producer(key, now_us);
                 }
 
                 request.accept();
@@ -366,8 +362,6 @@ impl Router {
                 observer.producer_resumed(key, producer.id());
             }
         }
-
-        self.flush_producer(key, now_us);
     }
 
     pub(super) fn handle_consumer_request(
@@ -425,14 +419,14 @@ impl Router {
             _ => return Err(unknown_method(request.method)),
         }
 
-        self.flush_consumer(key, now_us);
-
         Ok(())
     }
 }
 
 /// Events.
 impl Router {
+    /// NOTE: It is flushed right away, so that the ones of a Producer do not have to keep the packets
+    /// that they are going to send at the same time.
     fn with_consumer(
         &mut self,
         key: ConsumerKey,
@@ -459,9 +453,11 @@ impl Router {
         }
     }
 
-    /// Handles the events of a Producer. It must be called after anything that may generate them.
+    /// Handles the events of a Producer.
     pub(super) fn flush_producer(&mut self, key: ProducerKey, now_us: i64) {
-        while let Some(event) = self.producers[key].poll_event() {
+        self.producers.unmark(key);
+
+        while let Some(event) = self.producers.get_mut_unmarked(key).poll_event() {
             match event {
                 ProducerEvent::NewRtpStream { mapped_ssrc } => {
                     self.with_consumers_of(key, now_us, |consumer, producer| {
@@ -504,10 +500,14 @@ impl Router {
         );
     }
 
-    /// Same with a Consumer. What it asks for to others is left as pending work.
+    /// Sends the packets of a Consumer and handles its events.
     pub(super) fn flush_consumer(&mut self, key: ConsumerKey, now_us: i64) {
-        let consumer = &mut self.consumers[key];
-        let transport = &mut self.transports[consumer.transport];
+        self.consumers.unmark(key);
+
+        let consumer = self.consumers.get_mut_unmarked(key);
+        // NOTE: Sending RTP packets does not require to flush it.
+        let transport = self.transports.get_mut_unmarked(consumer.transport);
+        let mut bitrate_distribution_needed = false;
 
         while let Some(event) = consumer.poll_event() {
             match event {
@@ -533,8 +533,6 @@ impl Router {
                 ConsumerEvent::KeyFrameRequested { mapped_ssrc } => {
                     if transport.is_connected() {
                         self.producers[consumer.producer].request_key_frame(mapped_ssrc, now_us);
-                        self.pending_work
-                            .push_back(Work::FlushProducer(consumer.producer));
                     } else {
                         ms_warn_tag!(
                             Rtcp,
@@ -543,11 +541,12 @@ impl Router {
                         );
                     }
                 }
-                ConsumerEvent::NeedBitrateChange => {
-                    self.pending_work
-                        .push_back(Work::DistributeBitrate(consumer.transport));
-                }
+                ConsumerEvent::NeedBitrateChange => bitrate_distribution_needed = true,
             }
+        }
+
+        if bitrate_distribution_needed {
+            self.transports[consumer.transport].bitrate_distribution_needed = true;
         }
 
         self.schedule(
@@ -582,7 +581,7 @@ impl Router {
 
         if connected {
             transport.media.schedule_first_rtcp(now_us);
-            self.pending_work.push_back(Work::DistributeBitrate(key));
+            transport.bitrate_distribution_needed = true;
         } else {
             transport.media.next_rtcp_at_us = None;
             transport.bwe.disconnected(now_us);
@@ -592,14 +591,12 @@ impl Router {
     pub(super) fn handle_producer_timeout(&mut self, key: ProducerKey, now_us: i64) {
         if let Some(producer) = self.producers.get_mut(key) {
             producer.handle_timeout(now_us);
-            self.flush_producer(key, now_us);
         }
     }
 
     pub(super) fn handle_consumer_timeout(&mut self, key: ConsumerKey, now_us: i64) {
         if let Some(consumer) = self.consumers.get_mut(key) {
             consumer.handle_timeout(now_us);
-            self.flush_consumer(key, now_us);
         }
     }
 }
@@ -639,7 +636,8 @@ impl Router {
         mut packet: Packet,
         now_us: i64,
     ) {
-        let transport = &mut self.transports[transport_key];
+        // NOTE: It is already being flushed or, if it is a DirectTransport, has nothing to be flushed.
+        let transport = self.transports.get_mut_unmarked(transport_key);
         let ssrc = packet.ssrc();
 
         packet.set_extension_mapping(transport.recv_extension_mapping);
@@ -690,8 +688,10 @@ impl Router {
             }
         }
 
+        // The Consumers must know about it before they are given the packet, and the events about key
+        // frames refer to the current one.
         self.flush_producer(key, now_us);
-        self.producers[key].clear_current_packet();
+        self.producers.get_mut_unmarked(key).clear_current_packet();
 
         if let Some(packet) = packet {
             self.forward_rtp_packet(key, packet, now_us);
@@ -788,7 +788,6 @@ impl Router {
 
                     if let Some(producer) = transport.rtp_listener.producer_for_ssrc(ssrc) {
                         self.producers[producer].receive_bye(ssrc, now_us);
-                        self.flush_producer(producer, now_us);
                     }
                 }
             }
@@ -859,8 +858,6 @@ impl Router {
                 consumer.producer_sender_report(producer, first, now_us);
             });
         }
-
-        self.flush_producer(producer_key, now_us);
     }
 
     fn receive_report_blocks(
@@ -1096,7 +1093,7 @@ impl Router {
     /// Sends the packets of the controllers and applies the bitrate they come up with.
     pub(super) fn flush_bwe(&mut self, key: TransportKey, now_us: i64) {
         loop {
-            let transport = &mut self.transports[key];
+            let transport = self.transports.get_mut_unmarked(key);
 
             if let Some(packet) = transport
                 .bwe
@@ -1143,7 +1140,7 @@ impl Router {
 
     /// Distributes the available bitrate among the Consumers of a Transport.
     pub(super) fn distribute_bitrate(&mut self, key: TransportKey, now_us: i64) {
-        let transport = &mut self.transports[key];
+        let transport = self.transports.get_mut_unmarked(key);
         let Some(sender) = &transport.bwe.sender else {
             return;
         };

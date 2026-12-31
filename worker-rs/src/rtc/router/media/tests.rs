@@ -2112,7 +2112,7 @@ fn remote_losses_are_reported_per_stream() {
         }
 
         let router = &mut tester.router;
-        let (_, producer) = router.producers.iter_mut().next().unwrap();
+        let producer = router.producers.values_mut_unmarked().next().unwrap();
         let blocks = producer.report_blocks(tester.now_us, |key, mapped_ssrc| {
             router.consumers[key].remote_fraction_lost(mapped_ssrc)
         });

@@ -1,6 +1,6 @@
 //! Data messages: what goes through DataProducers and DataConsumers.
 
-use super::{unknown_method, Router, Work};
+use super::{unknown_method, Router};
 use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, ErrorKind, Result};
 use crate::fbs::channel::{
@@ -74,8 +74,6 @@ impl Router {
             // streams" (RFC 8831 section 6.7).
             if sctp.association.is_data_channel() {
                 sctp.association.reset_streams(&[stream.stream_id], now_us);
-                self.pending_work
-                    .push_back(Work::FlushSctp(producer.transport));
             }
         }
 
@@ -212,8 +210,6 @@ impl Router {
         if let (Some(sctp), Some(stream_id)) = (&mut transport.sctp, consumer.stream_id()) {
             sctp.stream_consumers.remove(&stream_id);
             sctp.association.reset_streams(&[stream_id], now_us);
-            self.pending_work
-                .push_back(Work::FlushSctp(consumer.transport));
         }
     }
 
@@ -330,8 +326,6 @@ impl Router {
 
                 if let (Some(sctp), Some(stream_id)) = (&mut transport.sctp, consumer.stream_id()) {
                     sctp.set_buffered_amount_low_threshold(stream_id, body.threshold()?)?;
-                    self.pending_work
-                        .push_back(Work::FlushSctp(consumer.transport));
                 }
 
                 request.accept();
@@ -346,9 +340,6 @@ impl Router {
                     ppid: body.ppid()?,
                     payload: payload.to_vec(),
                 };
-
-                self.pending_work
-                    .push_back(Work::FlushSctp(consumer.transport));
 
                 let filter = MessageFilter::default();
 
@@ -435,8 +426,6 @@ impl Router {
                 let transport = &mut self.transports[consumer.transport];
 
                 deliver_message(consumer, transport, message.clone(), filter, now_us);
-                self.pending_work
-                    .push_back(Work::FlushSctp(consumer.transport));
             }
         }
 
@@ -445,8 +434,6 @@ impl Router {
             let transport = &mut self.transports[consumer.transport];
 
             deliver_message(consumer, transport, message, filter, now_us);
-            self.pending_work
-                .push_back(Work::FlushSctp(consumer.transport));
         }
     }
 }
@@ -466,7 +453,6 @@ impl Router {
 
         if let Some(sctp) = &mut transport.sctp {
             sctp.association.connect(now_us);
-            self.pending_work.push_back(Work::FlushSctp(key));
         }
     }
 
@@ -474,7 +460,6 @@ impl Router {
         match &mut self.transports[key].sctp {
             Some(sctp) => {
                 sctp.association.receive(data, now_us);
-                self.flush_sctp(key, now_us);
             }
             None => ms_debug_tag!(
                 Sctp,
@@ -486,7 +471,8 @@ impl Router {
 
     /// Sends the packets of the association and handles its events.
     pub(super) fn flush_sctp(&mut self, key: TransportKey, now_us: i64) {
-        while let Some(transport) = self.transports.get_mut(key) {
+        loop {
+            let transport = self.transports.get_mut_unmarked(key);
             let Some(sctp) = &mut transport.sctp else {
                 return;
             };
