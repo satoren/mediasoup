@@ -1,20 +1,27 @@
 //! Congestion control of what a transport sends.
 
 use super::alr_detector::AlrDetector;
+use super::ccfb_adapter::CcfbAdapter;
 use super::delay_based_bwe::DelayBasedBwe;
+use super::ect1_policy::Ect1Policy;
 use super::feedback_adapter::FeedbackAdapter;
+use super::l4s_controller::{L4sController, L4sResponse};
 use super::loss_based_controller::LossBasedState;
 use super::probe_bitrate_estimator::ProbeBitrateEstimator;
 use super::probe_controller::{BandwidthLimitedCause, ProbeController, ProbeControllerOptions};
 use super::probe_packet_generator::ProbePacket;
 use super::probing_scheduler::ProbingScheduler;
 use super::robust_throughput_estimator::RobustThroughputEstimator;
-use super::send_packet_history::SendPacketHistory;
+use super::send_packet_history::{RtpPacketId, SendPacketHistory};
 use super::target_rate_controller::TargetRateController;
-use super::types::{apply_bitrate_factor, BandwidthUsage, ProbeClusterConfig};
+use super::types::{
+    apply_bitrate_factor, BandwidthUsage, ProbeCluster, ProbeClusterConfig,
+    TransportPacketsFeedback,
+};
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::BWE_MIN_BITRATE;
-use crate::rtc::rtcp::TransportWideCc;
+use crate::rtc::ecn::Ecn;
+use crate::rtc::rtcp::{Ccfb, TransportWideCc};
 use crate::utils::time;
 use std::collections::VecDeque;
 
@@ -34,9 +41,34 @@ pub(crate) struct SenderTransportCongestionControllerOptions {
     pub(crate) min_bitrate: i64,
     /// [`super::types::BITRATE_INFINITE`] if there is no limit.
     pub(crate) max_bitrate: i64,
+    /// Whether packets can be marked as ECT(1), which also needs RFC 8888.
+    pub(crate) enable_l4s: bool,
 }
 
-/// Values of the header extensions of a packet about to be sent.
+/// What matters of a RTP packet about to be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OutgoingRtpPacket {
+    pub(crate) ssrc: u32,
+    pub(crate) sequence_number: u16,
+    /// Length of the whole packet.
+    pub(crate) len: usize,
+    pub(crate) is_audio: bool,
+    /// Whether it was already sent, maybe with another SSRC and sequence number (RTX).
+    pub(crate) is_retransmission: bool,
+    pub(crate) has_transport_wide_cc: bool,
+}
+
+/// Mechanism by which the remote endpoint tells when packets arrive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TransportFeedback {
+    #[default]
+    None,
+    TransportCc,
+    /// RFC 8888.
+    Ccfb,
+}
+
+/// How a packet must be sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PacketToBeSent {
     /// Value of abs-send-time, if the packet has it. `None` in audio packets since REMB estimators
@@ -45,13 +77,15 @@ pub(crate) struct PacketToBeSent {
     /// Its lowest 16 bits are the transport wide sequence number. It must be given back once the
     /// packet is sent. `None` if the remote endpoint cannot report about the packet.
     pub(crate) sequence_number: Option<i64>,
+    /// Mark for the IP header.
+    pub(crate) ecn: Ecn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SenderTransportCongestionControllerEvent {
     /// New available bitrate. It is also notified if something else that matters has changed.
     TargetBitrate(i64),
-    /// A probe packet must be sent. `extensions` are its values for the header extensions besides
+    /// A probe packet must be sent. `extensions` has its values for the header extensions besides
     /// MID, and [`SenderTransportCongestionController::on_packet_sent()`] must be called.
     SendProbePacket {
         packet: ProbePacket,
@@ -80,6 +114,10 @@ struct Notified {
 pub(crate) struct SenderTransportCongestionController {
     send_packet_history: SendPacketHistory,
     feedback_adapter: FeedbackAdapter,
+    ccfb_adapter: CcfbAdapter,
+    /// `None` if packets must not be marked.
+    ect1_policy: Option<Ect1Policy>,
+    l4s_controller: L4sController,
     delay_based_bwe: DelayBasedBwe,
     acknowledged_bitrate_estimator: RobustThroughputEstimator,
     target_rate_controller: TargetRateController,
@@ -90,7 +128,7 @@ pub(crate) struct SenderTransportCongestionController {
     /// Bytes that every packet takes in the network besides its length.
     packet_overhead: usize,
     enable_probing: bool,
-    transport_cc_feedback_supported: bool,
+    transport_feedback: TransportFeedback,
     first_packet_sent: bool,
     last_sent_us: Option<i64>,
     first_transport_feedback_received: bool,
@@ -105,6 +143,9 @@ impl SenderTransportCongestionController {
         let mut controller = Self {
             send_packet_history: SendPacketHistory::default(),
             feedback_adapter: FeedbackAdapter::default(),
+            ccfb_adapter: CcfbAdapter::default(),
+            ect1_policy: options.enable_l4s.then(Ect1Policy::default),
+            l4s_controller: L4sController::default(),
             delay_based_bwe: DelayBasedBwe::default(),
             acknowledged_bitrate_estimator: RobustThroughputEstimator::default(),
             target_rate_controller: TargetRateController::default(),
@@ -118,7 +159,7 @@ impl SenderTransportCongestionController {
             probing_scheduler: ProbingScheduler::default(),
             packet_overhead: 0,
             enable_probing: false,
-            transport_cc_feedback_supported: false,
+            transport_feedback: TransportFeedback::None,
             first_packet_sent: false,
             last_sent_us: None,
             first_transport_feedback_received: false,
@@ -156,28 +197,78 @@ impl SenderTransportCongestionController {
         }
     }
 
-    /// Whether the remote endpoint negotiated transport-cc.
-    pub(crate) fn set_transport_cc_feedback_supported(&mut self, supported: bool) {
-        self.transport_cc_feedback_supported = supported;
+    /// What the remote endpoint negotiated.
+    pub(crate) fn set_transport_feedback(&mut self, transport_feedback: TransportFeedback) {
+        self.transport_feedback = transport_feedback;
     }
 
-    /// `len` is the length of the RTP packet, and `has_transport_wide_cc` tells whether it has that
-    /// header extension.
+    /// Packets go through another path from now on.
+    pub(crate) fn path_changed(&mut self, now_us: i64) {
+        if let Some(ect1_policy) = &mut self.ect1_policy {
+            ect1_policy.path_changed(now_us);
+        }
+
+        self.l4s_controller = L4sController::default();
+        self.delay_based_bwe.inhibit_increase(false);
+    }
+
     pub(crate) fn on_packet_to_be_sent(
         &mut self,
-        len: usize,
-        is_audio: bool,
-        has_transport_wide_cc: bool,
+        packet: &OutgoingRtpPacket,
         now_us: i64,
     ) -> PacketToBeSent {
+        let (sequence_number, ecn) = self.add_to_history(packet, None, now_us);
+
         PacketToBeSent {
-            abs_send_time: (!is_audio).then(|| time::us_to_abs_send_time(now_us)),
-            sequence_number: (self.transport_cc_feedback_supported && has_transport_wide_cc).then(
-                || {
+            abs_send_time: (!packet.is_audio).then(|| time::us_to_abs_send_time(now_us)),
+            sequence_number,
+            ecn,
+        }
+    }
+
+    fn must_mark(&self) -> bool {
+        self.ect1_policy.as_ref().is_some_and(Ect1Policy::must_mark)
+    }
+
+    fn add_to_history(
+        &mut self,
+        packet: &OutgoingRtpPacket,
+        probe_cluster: Option<ProbeCluster>,
+        now_us: i64,
+    ) -> (Option<i64>, Ecn) {
+        let size = packet.len + self.packet_overhead;
+
+        match self.transport_feedback {
+            TransportFeedback::Ccfb => {
+                // NOTE: The other mechanism does not report the marks, so nothing could be done about
+                // them.
+                let ecn = if self.must_mark() {
+                    Ecn::Ect1
+                } else {
+                    Ecn::NotEct
+                };
+                let sequence_number = self.send_packet_history.add_rtp_packet(
+                    RtpPacketId {
+                        ssrc: packet.ssrc,
+                        sequence_number: packet.sequence_number,
+                    },
+                    packet.is_retransmission,
+                    ecn,
+                    size,
+                    probe_cluster,
+                    now_us,
+                );
+
+                (Some(sequence_number), ecn)
+            }
+            TransportFeedback::TransportCc if packet.has_transport_wide_cc => (
+                Some(
                     self.send_packet_history
-                        .add_packet(len + self.packet_overhead, None, now_us)
-                },
+                        .add_packet(size, probe_cluster, now_us),
+                ),
+                Ecn::NotEct,
             ),
+            _ => (None, Ecn::NotEct),
         }
     }
 
@@ -202,6 +293,10 @@ impl SenderTransportCongestionController {
             return;
         };
 
+        if let Some(ect1_policy) = &mut self.ect1_policy {
+            ect1_policy.packet_sent(packet.ecn, sent_at_us);
+        }
+
         self.alr_detector
             .on_bytes_sent(packet.size as i64, sent_at_us);
 
@@ -220,12 +315,74 @@ impl SenderTransportCongestionController {
         feedback: &TransportWideCc,
         received_at_us: i64,
     ) {
-        let Some(feedback) =
+        if self.transport_feedback != TransportFeedback::TransportCc {
+            return;
+        }
+
+        if let Some(feedback) =
             self.feedback_adapter
+                .process(feedback, &mut self.send_packet_history, received_at_us)
+        {
+            self.handle_feedback(&feedback, received_at_us);
+        }
+    }
+
+    /// Same as above with RFC 8888.
+    pub(crate) fn handle_ccfb(&mut self, feedback: &Ccfb, received_at_us: i64) {
+        if self.transport_feedback != TransportFeedback::Ccfb {
+            return;
+        }
+
+        let Some(feedback) =
+            self.ccfb_adapter
                 .process(feedback, &mut self.send_packet_history, received_at_us)
         else {
             return;
         };
+
+        if let Some(ect1_policy) = &mut self.ect1_policy {
+            ect1_policy.feedback_received(&feedback.packets);
+        }
+
+        self.handle_feedback(&feedback, received_at_us);
+        self.handle_marks(&feedback, received_at_us);
+    }
+
+    /// Reacts to the congestion marks. It goes after the delay, which prevails.
+    fn handle_marks(&mut self, feedback: &TransportPacketsFeedback, now_us: i64) {
+        let response = self.l4s_controller.feedback_received(
+            &feedback.packets,
+            self.target_rate_controller.rtt_us(),
+            now_us,
+        );
+
+        self.delay_based_bwe
+            .inhibit_increase(self.l4s_controller.is_congested());
+
+        match response {
+            Some(L4sResponse::Reduce(factor)) => {
+                if let Some(bitrate) = self.delay_based_bwe.reduce(factor, now_us) {
+                    self.target_rate_controller
+                        .set_delay_based_estimate(bitrate);
+                    self.may_notify_target_bitrate(now_us);
+                }
+            }
+            // There may be room for more than before.
+            Some(L4sResponse::Recovered) => self.request_probe(now_us),
+            None => {}
+        }
+    }
+
+    fn request_probe(&mut self, now_us: i64) {
+        self.probe_controller
+            .set_alr_start_us(self.alr_detector.start_time_us());
+
+        let configs = self.probe_controller.request_probe(now_us);
+
+        self.add_probe_clusters(&configs, now_us);
+    }
+
+    fn handle_feedback(&mut self, feedback: &TransportPacketsFeedback, received_at_us: i64) {
         let received_packets = feedback.received_packets();
 
         self.first_transport_feedback_received = true;
@@ -246,8 +403,7 @@ impl SenderTransportCongestionController {
                 .update_propagation_rtt(propagation_rtt_us, received_at_us);
         }
 
-        let alr_start_us = self.alr_detector.start_time_us();
-        let in_alr = alr_start_us.is_some();
+        let in_alr = self.alr_detector.start_time_us().is_some();
 
         if self.previously_in_alr && !in_alr {
             self.probe_controller.set_alr_ended_us(received_at_us);
@@ -308,11 +464,7 @@ impl SenderTransportCongestionController {
         }
 
         if result.recovered_from_overuse {
-            self.probe_controller.set_alr_start_us(alr_start_us);
-
-            let configs = self.probe_controller.request_probe(received_at_us);
-
-            self.add_probe_clusters(&configs, received_at_us);
+            self.request_probe(received_at_us);
         }
     }
 
@@ -395,13 +547,18 @@ impl SenderTransportCongestionController {
         }
 
         for (packet, probe_cluster) in self.probing_scheduler.handle_timeout(now_us) {
-            let sequence_number = self.transport_cc_feedback_supported.then(|| {
-                self.send_packet_history.add_packet(
-                    packet.len + self.packet_overhead,
-                    Some(probe_cluster),
-                    now_us,
-                )
-            });
+            let (sequence_number, ecn) = self.add_to_history(
+                &OutgoingRtpPacket {
+                    ssrc: packet.ssrc,
+                    sequence_number: packet.sequence_number,
+                    len: packet.len,
+                    is_audio: false,
+                    is_retransmission: false,
+                    has_transport_wide_cc: true,
+                },
+                Some(probe_cluster),
+                now_us,
+            );
 
             self.events
                 .push_back(SenderTransportCongestionControllerEvent::SendProbePacket {
@@ -409,6 +566,7 @@ impl SenderTransportCongestionController {
                     extensions: PacketToBeSent {
                         abs_send_time: Some(time::us_to_abs_send_time(now_us)),
                         sequence_number,
+                        ecn,
                     },
                 });
         }
@@ -491,7 +649,9 @@ impl SenderTransportCongestionController {
             return BandwidthLimitedCause::DelayBasedLimited;
         }
 
-        if self.delay_based_bwe.last_state() != BandwidthUsage::Normal {
+        if self.delay_based_bwe.last_state() != BandwidthUsage::Normal
+            || self.l4s_controller.is_congested()
+        {
             return BandwidthLimitedCause::DelayBasedLimitedDelayIncreased;
         }
 
@@ -551,13 +711,26 @@ impl SenderTransportCongestionController {
 mod tests {
     use super::SenderTransportCongestionControllerEvent::{SendProbePacket, TargetBitrate};
     use super::*;
-    use crate::rtc::rtcp::{Packet, TransportWideCcBuilder};
+    use crate::rtc::bwe::ccfb_generator::CcfbGenerator;
+    use crate::rtc::bwe::receiver_transport_congestion_controller::ReceivedRtpPacket;
+    use crate::rtc::rtcp::{CcfbArrival, CcfbStream, Packet, TransportWideCcBuilder};
 
     const START_US: i64 = 100_000_000;
     const REMOTE_US: i64 = 1_000_000_000_000;
     const START_BITRATE: i64 = 300_000;
     const MIN_BITRATE: i64 = 30_000;
     const PACKET_LEN: usize = 1024;
+
+    fn packet(sequence_number: u16, len: usize) -> OutgoingRtpPacket {
+        OutgoingRtpPacket {
+            ssrc: 1,
+            sequence_number,
+            len,
+            is_audio: false,
+            is_retransmission: false,
+            has_transport_wide_cc: true,
+        }
+    }
 
     struct Simulation {
         controller: SenderTransportCongestionController,
@@ -585,11 +758,12 @@ mod tests {
                     start_bitrate: START_BITRATE,
                     min_bitrate: MIN_BITRATE,
                     max_bitrate: 5_000_000,
+                    enable_l4s: true,
                 },
                 START_US,
             );
 
-            controller.set_transport_cc_feedback_supported(true);
+            controller.set_transport_feedback(TransportFeedback::TransportCc);
 
             Self {
                 controller,
@@ -637,7 +811,7 @@ mod tests {
         fn send(&mut self) -> i64 {
             let sequence_number = self
                 .controller
-                .on_packet_to_be_sent(PACKET_LEN, false, true, self.now_us)
+                .on_packet_to_be_sent(&packet(0, PACKET_LEN), self.now_us)
                 .sequence_number;
 
             self.controller
@@ -740,11 +914,13 @@ mod tests {
     #[test]
     fn extensions() {
         let mut simulation = Simulation::new();
-        let mut packet = |is_audio, has_transport_wide_cc| {
+        let mut prepare = |is_audio, has_transport_wide_cc| {
             simulation.controller.on_packet_to_be_sent(
-                1000,
-                is_audio,
-                has_transport_wide_cc,
+                &OutgoingRtpPacket {
+                    is_audio,
+                    has_transport_wide_cc,
+                    ..packet(0, 1000)
+                },
                 START_US,
             )
         };
@@ -758,21 +934,22 @@ mod tests {
             (false, true, Some(2)),
         ] {
             assert_eq!(
-                packet(is_audio, has_transport_wide_cc),
+                prepare(is_audio, has_transport_wide_cc),
                 PacketToBeSent {
                     abs_send_time: abs_send_time.filter(|_| !is_audio),
-                    sequence_number
+                    sequence_number,
+                    ecn: Ecn::NotEct,
                 }
             );
         }
 
         simulation
             .controller
-            .set_transport_cc_feedback_supported(false);
+            .set_transport_feedback(TransportFeedback::None);
         assert_eq!(
             simulation
                 .controller
-                .on_packet_to_be_sent(1000, false, true, START_US)
+                .on_packet_to_be_sent(&packet(0, 1000), START_US)
                 .sequence_number,
             None
         );
@@ -981,14 +1158,30 @@ mod tests {
         assert!(simulation.controller.available_bitrate() >= BWE_MIN_BITRATE);
     }
 
-    /// Relay with a queue between the SFU and a receiver that reports every 50 milliseconds.
+    /// Relay with a queue between the SFU and a receiver that reports every 50 milliseconds, or as
+    /// told by RFC 8888.
     struct Relay {
         simulation: Simulation,
         capacity: Option<i64>,
         /// When the relay ends sending what it has.
         busy_until_us: i64,
+        /// `None` if transport-cc is used.
+        ccfb_generator: Option<CcfbGenerator>,
+        next_rtp_sequence_number: u16,
+        /// Packets are marked if they have to wait for longer than this, if set.
+        marking_threshold_us: Option<i64>,
+        /// Whether the path removes the marks.
+        is_bleaching: bool,
+        /// Whether the packets of each frame are spread over the time rather than sent all at once.
+        is_paced: bool,
+        /// Bytes of the frames that were not sent yet, and those that can already be.
+        pending_bytes: i64,
+        allowed_bytes: i64,
+        num_marked: usize,
+        /// Longest time waited by a packet.
+        max_queue_us: i64,
         /// Arrival time and sequence number of the packets which are not reported yet.
-        arrivals: VecDeque<(i64, u16)>,
+        arrivals: VecDeque<(i64, u16, ReceivedRtpPacket)>,
         /// Bitrates of the layers, of which only one is sent.
         layers: Vec<i64>,
         next_feedback_us: i64,
@@ -1015,6 +1208,15 @@ mod tests {
                 simulation,
                 capacity: None,
                 busy_until_us: 0,
+                ccfb_generator: None,
+                next_rtp_sequence_number: 0,
+                marking_threshold_us: None,
+                is_bleaching: false,
+                is_paced: false,
+                pending_bytes: 0,
+                allowed_bytes: 0,
+                num_marked: 0,
+                max_queue_us: 0,
                 arrivals: VecDeque::new(),
                 layers: layers.to_vec(),
                 next_feedback_us: START_US,
@@ -1024,19 +1226,50 @@ mod tests {
             }
         }
 
+        /// Same as above with RFC 8888.
+        fn with_ccfb(layers: &[i64], seed: u32) -> Self {
+            let mut relay = Self::new(layers, seed);
+
+            relay
+                .simulation
+                .controller
+                .set_transport_feedback(TransportFeedback::Ccfb);
+            relay.ccfb_generator = Some(CcfbGenerator::new(1200, 1, REMOTE_US));
+
+            relay
+        }
+
         fn send(&mut self, packet_len: usize) {
             let now_us = self.simulation.now_us;
             let controller = &mut self.simulation.controller;
-            let sequence_number = controller
-                .on_packet_to_be_sent(packet_len, false, true, now_us)
-                .sequence_number;
+            let packet = packet(self.next_rtp_sequence_number, packet_len);
+            let extensions = controller.on_packet_to_be_sent(&packet, now_us);
 
-            controller.on_packet_sent(sequence_number, packet_len, now_us);
-            self.deliver(sequence_number.unwrap(), packet_len);
+            self.next_rtp_sequence_number = self.next_rtp_sequence_number.wrapping_add(1);
+            controller.on_packet_sent(extensions.sequence_number, packet_len, now_us);
+            self.deliver(packet.ssrc, packet.sequence_number, packet_len, extensions);
         }
 
-        fn deliver(&mut self, sequence_number: i64, len: usize) {
+        fn deliver(
+            &mut self,
+            ssrc: u32,
+            sequence_number: u16,
+            len: usize,
+            extensions: PacketToBeSent,
+        ) {
             let now_us = self.simulation.now_us;
+            let queue_us = self.busy_until_us - now_us;
+            let mut ecn = extensions.ecn;
+
+            self.max_queue_us = self.max_queue_us.max(queue_us);
+
+            if self.is_bleaching {
+                ecn = Ecn::NotEct;
+            } else if ecn == Ecn::Ect1 && self.marking_threshold_us.is_some_and(|us| queue_us > us)
+            {
+                ecn = Ecn::Ce;
+                self.num_marked += 1;
+            }
 
             if let Some(capacity) = self.capacity {
                 if self.busy_until_us - now_us > Self::MAX_QUEUE_US {
@@ -1049,8 +1282,21 @@ mod tests {
                 self.busy_until_us = self.busy_until_us.max(now_us) + 20;
             }
 
-            self.arrivals
-                .push_back((self.busy_until_us + Self::DELAY_US, sequence_number as u16));
+            self.arrivals.push_back((
+                self.busy_until_us + Self::DELAY_US,
+                extensions.sequence_number.unwrap() as u16,
+                ReceivedRtpPacket {
+                    ssrc,
+                    sequence_number,
+                    marker: false,
+                    ecn,
+                    is_video: true,
+                    len,
+                    payload_len: len,
+                    wide_sequence_number: None,
+                    abs_send_time: None,
+                },
+            ));
         }
 
         /// Bitrate of the highest layer that fits.
@@ -1072,7 +1318,7 @@ mod tests {
                 self.simulation.run(1000);
 
                 for (packet, extensions) in std::mem::take(&mut self.simulation.probes) {
-                    self.deliver(extensions.sequence_number.unwrap(), packet.len);
+                    self.deliver(packet.ssrc, packet.sequence_number, packet.len, extensions);
                 }
 
                 if self.simulation.now_us >= self.next_frame_us {
@@ -1084,14 +1330,12 @@ mod tests {
 
                     // Sizes of the frames vary up to 30%.
                     let percentage = 70 + i64::from(self.random >> 16) % 61;
-                    let mut len =
-                        self.sent_bitrate() * Self::FRAME_US / 8_000_000 * percentage / 100;
 
-                    while len > 0 {
-                        self.send(len.min(1200) as usize);
-                        len -= 1200;
-                    }
+                    self.pending_bytes +=
+                        self.sent_bitrate() * Self::FRAME_US / 8_000_000 * percentage / 100;
                 }
+
+                self.send_frames();
 
                 if let Some(next_audio_us) = &mut self.next_audio_us {
                     if self.simulation.now_us >= *next_audio_us {
@@ -1100,7 +1344,9 @@ mod tests {
                     }
                 }
 
-                if self.simulation.now_us >= self.next_feedback_us {
+                if self.ccfb_generator.is_some() {
+                    self.report_ccfb();
+                } else if self.simulation.now_us >= self.next_feedback_us {
                     self.next_feedback_us += 50_000;
                     self.report();
                 }
@@ -1109,15 +1355,55 @@ mod tests {
             self.simulation.controller.available_bitrate()
         }
 
+        fn send_frames(&mut self) {
+            self.allowed_bytes = if !self.is_paced {
+                i64::MAX
+            } else if self.pending_bytes > 0 {
+                // A bit faster than the media, during a millisecond.
+                (self.allowed_bytes + self.sent_bitrate() * 3 / 2 / 8000).min(1200)
+            } else {
+                0
+            };
+
+            while self.pending_bytes > 0 && self.allowed_bytes >= 0 {
+                let len = self.pending_bytes.min(1200);
+
+                self.send(len as usize);
+                self.pending_bytes -= len;
+                self.allowed_bytes -= len;
+            }
+        }
+
+        /// The receiver is always seen as it was some time ago.
+        fn report_ccfb(&mut self) {
+            let now_us = self.simulation.now_us;
+            let remote_us = now_us - Self::DELAY_US;
+            let generator = self.ccfb_generator.as_mut().unwrap();
+            let mut feedback = Vec::new();
+
+            while let Some((arrival_us, _, packet)) = self
+                .arrivals
+                .pop_front_if(|(arrival_us, ..)| *arrival_us <= remote_us)
+            {
+                feedback.extend(generator.receive_packet(&packet, arrival_us, remote_us));
+            }
+
+            feedback.extend(generator.handle_timeout(remote_us));
+
+            for feedback in feedback {
+                self.simulation.controller.handle_ccfb(&feedback, now_us);
+            }
+        }
+
         fn report(&mut self) {
             let now_us = self.simulation.now_us;
             let count = self
                 .arrivals
                 .iter()
-                .take_while(|(arrival_us, _)| *arrival_us + Self::DELAY_US <= now_us)
+                .take_while(|(arrival_us, ..)| *arrival_us + Self::DELAY_US <= now_us)
                 .count();
             let mut arrivals = self.arrivals.drain(..count);
-            let Some((arrival_us, sequence_number)) = arrivals.next() else {
+            let Some((arrival_us, sequence_number, _)) = arrivals.next() else {
                 return;
             };
             let remote_us = |arrival_us: i64| REMOTE_US + arrival_us - START_US;
@@ -1126,7 +1412,7 @@ mod tests {
             builder.set_base(sequence_number, remote_us(arrival_us));
             assert!(builder.add_received_packet(sequence_number, remote_us(arrival_us)));
 
-            for (arrival_us, sequence_number) in arrivals {
+            for (arrival_us, sequence_number, _) in arrivals {
                 assert!(builder.add_received_packet(sequence_number, remote_us(arrival_us)));
             }
 
@@ -1170,5 +1456,148 @@ mod tests {
                 assert_eq!(relay.sent_bitrate(), 1_500_000, "{capacity} {seed}");
             }
         }
+    }
+
+    #[test]
+    fn the_target_follows_the_link_with_ccfb() {
+        for seed in 1..=8 {
+            let mut relay = Relay::with_ccfb(&[250_000, 900_000, 2_000_000], seed);
+
+            assert!(relay.run(10_000_000) >= 2_000_000);
+            relay.capacity = Some(900_000);
+
+            let limited = relay.run(20_000_000);
+
+            assert!((250_000..1_200_000).contains(&limited), "{limited}");
+            relay.capacity = None;
+            assert!(relay.run(30_000_000) >= 2_000_000);
+            assert!(relay.simulation.controller.must_mark());
+        }
+    }
+
+    /// Bitrate in many small steps, so that the queue depends on the estimate and not on the layers.
+    fn fine_layers() -> Vec<i64> {
+        (1..=60).map(|step| step * 50_000).collect()
+    }
+
+    /// The router asks for less before the queue grows, without wasting the link.
+    #[test]
+    fn l4s_keeps_the_queue_short() {
+        const CAPACITY: i64 = 1_500_000;
+
+        // Longest time in the queue, bitrate and number of marked packets.
+        let average = |marking_threshold_us, seed| {
+            let mut relay = Relay::with_ccfb(&fine_layers(), seed);
+
+            relay.is_paced = true;
+            relay.capacity = Some(CAPACITY);
+            relay.marking_threshold_us = marking_threshold_us;
+            relay.run(20_000_000);
+            relay.num_marked = 0;
+
+            let (mut queue_us, mut bitrate) = (0, 0);
+
+            for _ in 0..100 {
+                relay.max_queue_us = 0;
+                relay.run(400_000);
+                bitrate += relay.sent_bitrate();
+                queue_us += relay.max_queue_us;
+            }
+
+            (queue_us / 100, bitrate / 100, relay.num_marked)
+        };
+
+        for seed in 1..=4 {
+            let without_l4s = average(None, seed);
+            // The usual one of these routers.
+            let with_l4s = average(Some(1000), seed);
+
+            assert_eq!(without_l4s.2, 0);
+            assert!(with_l4s.2 > 0);
+            assert!(
+                with_l4s.0 < without_l4s.0 / 4,
+                "{with_l4s:?} {without_l4s:?}"
+            );
+            assert!(
+                (CAPACITY * 6 / 10..CAPACITY).contains(&with_l4s.1),
+                "{with_l4s:?} {without_l4s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn packets_are_not_marked_unless_enabled() {
+        let mut relay = Relay::with_ccfb(&fine_layers(), 1);
+
+        relay.simulation.controller.ect1_policy = None;
+        relay.capacity = Some(1_500_000);
+        relay.marking_threshold_us = Some(0);
+        relay.run(5_000_000);
+        assert_eq!(relay.num_marked, 0);
+        assert!(relay.max_queue_us > 0);
+    }
+
+    #[test]
+    fn marks_are_not_sent_if_the_path_removes_them() {
+        let mut relay = Relay::with_ccfb(&fine_layers(), 1);
+
+        relay.is_bleaching = true;
+        relay.run(2_000_000);
+        assert!(!relay.simulation.controller.must_mark());
+        // It still works.
+        assert!(relay.run(20_000_000) > 2_000_000);
+
+        // The new path may be better.
+        let now_us = relay.simulation.now_us;
+
+        relay.simulation.controller.path_changed(now_us);
+        relay.is_bleaching = false;
+        relay.run(5_000_000);
+        assert!(relay.simulation.controller.must_mark());
+    }
+
+    /// Feedback of the mechanism that is not in use.
+    #[test]
+    fn other_feedback_is_ignored() {
+        let mut simulation = Simulation::new();
+        let ccfb = |sequence_number| {
+            let mut stream = CcfbStream::new(1, sequence_number);
+
+            stream.push(Some(CcfbArrival {
+                ecn: Ecn::Ect1,
+                offset_us: Some(0),
+            }));
+
+            Ccfb {
+                sender_ssrc: 1,
+                streams: vec![stream],
+                report_timestamp: 1,
+            }
+        };
+        let is_known = |simulation: &mut Simulation, id| {
+            simulation
+                .controller
+                .send_packet_history
+                .retrieve_packet(id, false)
+                .is_some()
+        };
+
+        let first = simulation.send();
+
+        simulation.controller.handle_ccfb(&ccfb(0), START_US);
+        assert!(is_known(&mut simulation, first));
+
+        simulation
+            .controller
+            .set_transport_feedback(TransportFeedback::Ccfb);
+
+        let second = simulation.send();
+
+        simulation
+            .controller
+            .handle_transport_wide_cc_feedback(&feedback(&[second as u16], REMOTE_US), START_US);
+        assert!(is_known(&mut simulation, second));
+        simulation.controller.handle_ccfb(&ccfb(0), START_US);
+        assert!(!is_known(&mut simulation, second));
     }
 }

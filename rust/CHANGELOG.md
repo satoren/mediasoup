@@ -9,6 +9,10 @@
   - **Breaking change:** Remove the `mediasoup-types` crate. Its types are those in `mediasoup::types`, as before.
 - **Breaking change:** The `dump()` methods return ids as strings, vectors rather than maps, and the fields that all the transports have in `base`. `rtp_parameters` is a `RtpParametersDump` in those of Producers and Consumers.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
+  - `RtcpFeedback`: Add `AckCcfb`.
+  - `TransportStats`: Add `ccfb_messages_sent` and `ccfb_messages_received`.
+- `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enable_l4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). It requires congestion control feedback (RFC 8888), and it has no effect in macOS.
 
 ### 1.0.0
 

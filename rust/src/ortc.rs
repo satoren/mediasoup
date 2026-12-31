@@ -712,6 +712,27 @@ pub(crate) fn get_consumer_rtp_parameters(
             .retain(|ext| ext.uri != RtpHeaderExtensionUri::Mid);
     }
 
+    // Congestion control feedback (RFC 8888) replaces both Transport-CC and REMB. It applies to all
+    // the packets of the transport, so browsers ignore it unless all the codecs of all the media
+    // sections have it. Hence it depends on the whole capabilities of the endpoint rather than on the
+    // codecs of this Consumer. RTX codecs may lack it since many endpoints announce them without any
+    // RTCP feedback.
+    let use_ccfb = enable_bwe
+        && remote_rtp_capabilities
+            .codecs
+            .iter()
+            .all(|codec| codec.is_rtx() || codec.rtcp_feedback().contains(&RtcpFeedback::AckCcfb));
+
+    for codec in &mut consumer_params.codecs {
+        let rtcp_feedback = codec.rtcp_feedback_mut();
+
+        rtcp_feedback.retain(|fb| fb != &RtcpFeedback::AckCcfb);
+
+        if use_ccfb {
+            rtcp_feedback.push(RtcpFeedback::AckCcfb);
+        }
+    }
+
     // A transport that doesn't run bandwidth estimation must not negotiate it. Dropping its header
     // extensions is enough, since the RTCP feedback below is reduced out of them.
     if !enable_bwe {
@@ -721,10 +742,21 @@ pub(crate) fn get_consumer_rtp_parameters(
                 RtpHeaderExtensionUri::AbsSendTime | RtpHeaderExtensionUri::TransportWideCcDraft01
             )
         });
+    } else if use_ccfb {
+        consumer_params
+            .header_extensions
+            .retain(|ext| ext.uri != RtpHeaderExtensionUri::TransportWideCcDraft01);
     }
 
-    // Reduce codecs' RTCP feedback. Use Transport-CC if available, REMB otherwise.
-    if consumer_params
+    // Reduce codecs' RTCP feedback. Use congestion control feedback if available, Transport-CC
+    // otherwise, and REMB as last resort.
+    if use_ccfb {
+        for codec in &mut consumer_params.codecs {
+            codec
+                .rtcp_feedback_mut()
+                .retain(|fb| !matches!(fb, RtcpFeedback::GoogRemb | RtcpFeedback::TransportCc));
+        }
+    } else if consumer_params
         .header_extensions
         .iter()
         .any(|ext| ext.uri == RtpHeaderExtensionUri::TransportWideCcDraft01)
@@ -850,8 +882,10 @@ pub(crate) fn get_pipe_consumer_rtp_parameters(
         // Drop the bandwidth estimation feedback, which a PipeTransport doesn't run, and the
         // generic NACK when there is no RTX to retransmit with.
         codec.rtcp_feedback_mut().retain(|fb| {
-            !matches!(fb, RtcpFeedback::GoogRemb | RtcpFeedback::TransportCc)
-                && (enable_rtx || fb != &RtcpFeedback::Nack)
+            !matches!(
+                fb,
+                RtcpFeedback::GoogRemb | RtcpFeedback::TransportCc | RtcpFeedback::AckCcfb
+            ) && (enable_rtx || fb != &RtcpFeedback::Nack)
         });
 
         consumer_params.codecs.push(codec);
@@ -903,9 +937,12 @@ pub(crate) fn disable_bwe_in_rtp_parameters(rtp_parameters: &mut RtpParameters) 
     });
 
     for codec in &mut rtp_parameters.codecs {
-        codec
-            .rtcp_feedback_mut()
-            .retain(|fb| !matches!(fb, RtcpFeedback::GoogRemb | RtcpFeedback::TransportCc));
+        codec.rtcp_feedback_mut().retain(|fb| {
+            !matches!(
+                fb,
+                RtcpFeedback::GoogRemb | RtcpFeedback::TransportCc | RtcpFeedback::AckCcfb
+            )
+        });
     }
 }
 

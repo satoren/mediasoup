@@ -573,7 +573,7 @@ mod tests {
                     size: 15_000,
                     ..Default::default()
                 },
-                receive_time_us: None,
+                ..Default::default()
             });
 
             controller.update_loss_based_controller(&packets, false, now_us);

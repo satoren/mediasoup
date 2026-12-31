@@ -19,6 +19,7 @@ use crate::rtc::bwe::sender_transport_congestion_controller::PacketToBeSent;
 use crate::rtc::consumer::Consumer;
 use crate::rtc::data_consumer::{DataConsumer, SctpStreamInfo};
 use crate::rtc::data_message::DataMessage;
+use crate::rtc::ecn::Ecn;
 use crate::rtc::keys::{ConsumerKey, DataConsumerKey, DataProducerKey, ProducerKey};
 use crate::rtc::rate_calculator::{RateCalculator, DEFAULT_WINDOW_US};
 use crate::rtc::rtcp;
@@ -35,7 +36,7 @@ use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
 
-pub(crate) use bwe::{Bwe, TransportState};
+pub(crate) use bwe::{Bwe, BweSupport, TransportState};
 pub(crate) use media::Media;
 pub(crate) use plain::PlainTransport;
 pub(crate) use sctp::Sctp;
@@ -55,7 +56,12 @@ pub(crate) enum TransportEvent {
     Disconnected,
     /// The bytes that packets carry on top of their own length may have changed.
     PacketOverheadChanged,
-    Rtp(Packet),
+    /// Packets are sent through another path, so the above may also have changed.
+    PathChanged,
+    Rtp {
+        packet: Packet,
+        ecn: Ecn,
+    },
     RtpDecryptionFailed {
         ssrc: u32,
     },
@@ -434,27 +440,7 @@ impl Transport {
             has_consumers: !self.consumers.is_empty(),
             packet_overhead: self.packet_overhead(),
             rtcp_ssrc: self.media.rtcp_ssrc,
-        }
-    }
-
-    /// Feedback about what we send.
-    pub(crate) fn receive_bwe_feedback(&mut self, packet: &rtcp::Packet, now_us: i64) {
-        let supports_transport_cc = self.bwe.supports_transport_cc_feedback();
-        let supports_remb = self.bwe.supports_remb_feedback();
-        let Some(sender) = &mut self.bwe.sender else {
-            return;
-        };
-
-        match packet {
-            rtcp::Packet::TransportWideCc(feedback) if supports_transport_cc => {
-                sender
-                    .controller
-                    .handle_transport_wide_cc_feedback(feedback, now_us);
-            }
-            rtcp::Packet::Remb(remb) if supports_remb => {
-                sender.controller.handle_remb(remb.bitrate);
-            }
-            _ => {}
+            ntp_offset_us: self.shared.clock.ntp_offset_us(),
         }
     }
 
@@ -492,8 +478,8 @@ impl Transport {
         let mut data = packet.data().to_vec();
         let outcome = match &mut self.kind {
             TransportKind::Direct => SendOutcome::NotConnected,
-            TransportKind::Plain(plain) => plain.send_rtp(&mut data),
-            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(&mut data),
+            TransportKind::Plain(plain) => plain.send_rtp(extensions.ecn, &mut data),
+            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(extensions.ecn, &mut data),
         };
 
         self.account_outcome(outcome, now_us);
@@ -579,11 +565,17 @@ impl Transport {
         }
     }
 
-    pub(crate) fn handle_packet(&mut self, source: &PacketSource, data: &[u8], now_us: i64) {
+    pub(crate) fn handle_packet(
+        &mut self,
+        source: &PacketSource,
+        ecn: Ecn,
+        data: &[u8],
+        now_us: i64,
+    ) {
         match &mut self.kind {
             TransportKind::Direct => {}
-            TransportKind::Plain(plain) => plain.handle_packet(source, data, &mut self.events),
-            TransportKind::WebRtc(web_rtc) => web_rtc.handle_packet(source, data, now_us),
+            TransportKind::Plain(plain) => plain.handle_packet(source, ecn, data, &mut self.events),
+            TransportKind::WebRtc(web_rtc) => web_rtc.handle_packet(source, ecn, data, now_us),
         }
     }
 
@@ -637,9 +629,12 @@ impl Transport {
         is_retransmission: bool,
         now_us: i64,
     ) -> SendOutcome {
-        let sequence_number =
-            self.bwe
-                .prepare_packet(packet, consumer.kind == MediaKind::Audio, now_us);
+        let (sequence_number, ecn) = self.bwe.prepare_packet(
+            packet,
+            consumer.kind == MediaKind::Audio,
+            is_retransmission,
+            now_us,
+        );
 
         consumer.trace_packet(packet);
 
@@ -657,8 +652,8 @@ impl Transport {
 
                 SendOutcome::Sent(len)
             }
-            TransportKind::Plain(plain) => plain.send_rtp(packet.buffer_mut()),
-            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(packet.buffer_mut()),
+            TransportKind::Plain(plain) => plain.send_rtp(ecn, packet.buffer_mut()),
+            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(ecn, packet.buffer_mut()),
         };
 
         self.account_outcome(outcome, now_us);
@@ -777,10 +772,10 @@ pub(crate) enum ConnectRequest<'a> {
     RestartIce,
 }
 
-fn send(shared: &Shared, tuple: &TransportTuple, data: &[u8]) -> SendOutcome {
+fn send(shared: &Shared, tuple: &TransportTuple, ecn: Ecn, data: &[u8]) -> SendOutcome {
     if shared
         .net
-        .send(tuple.socket_id(), tuple.remote_address(), data)
+        .send(tuple.socket_id(), tuple.remote_address(), ecn, data)
     {
         SendOutcome::Sent(data.len())
     } else {

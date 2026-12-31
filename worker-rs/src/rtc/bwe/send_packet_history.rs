@@ -1,23 +1,38 @@
 //! Packets that were sent and whose feedback is awaited.
 
 use super::types::{ProbeCluster, SentPacket};
+use crate::rtc::ecn::Ecn;
 use crate::utils::unwrapped_sequence_number::Unwrapper;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// How long a packet is kept.
 const WINDOW_DURATION_US: i64 = 60_000_000;
+
+/// How RFC 8888 identifies a packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RtpPacketId {
+    pub(crate) ssrc: u32,
+    pub(crate) sequence_number: u16,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     packet: SentPacket,
     created_at_us: i64,
     sent: bool,
+    /// `None` if it is identified by its wide sequence number.
+    rtp_id: Option<RtpPacketId>,
+    /// Whether it is not possible to know if a report is about it or about a previous copy.
+    is_ambiguous: bool,
+    reported_as_lost: bool,
 }
 
 /// It gives sequence numbers to the packets, whose lowest 16 bits go on the wire.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SendPacketHistory {
     history: BTreeMap<i64, Entry>,
+    /// Sequence numbers of the packets identified that way.
+    by_rtp_id: HashMap<RtpPacketId, i64>,
     /// Shared by sent packets and feedback, so that there is a single count.
     unwrapper: Unwrapper<u16>,
     next_wire_sequence_number: u16,
@@ -34,12 +49,61 @@ impl SendPacketHistory {
         probe_cluster: Option<ProbeCluster>,
         now_us: i64,
     ) -> i64 {
-        while let Some(oldest) = self.history.first_entry() {
-            if now_us - oldest.get().created_at_us <= WINDOW_DURATION_US {
+        self.add(None, Ecn::NotEct, size, probe_cluster, now_us)
+    }
+
+    /// Same as above, with a packet which is not identified by its sequence number in the feedback.
+    pub(crate) fn add_rtp_packet(
+        &mut self,
+        id: RtpPacketId,
+        is_retransmission: bool,
+        ecn: Ecn,
+        size: usize,
+        probe_cluster: Option<ProbeCluster>,
+        now_us: i64,
+    ) -> i64 {
+        // NOTE: It may also be an old packet, since these sequence numbers wrap.
+        let previous = self
+            .by_rtp_id
+            .get(&id)
+            .copied()
+            .and_then(|sequence_number| self.remove(sequence_number));
+        let sequence_number = self.add(Some(id), ecn, size, probe_cluster, now_us);
+
+        // Retransmissions use another sequence number, unless RTX is not supported.
+        if let Some(entry) = self.history.get_mut(&sequence_number) {
+            entry.is_ambiguous = is_retransmission && previous.is_some();
+        }
+
+        self.by_rtp_id.insert(id, sequence_number);
+
+        sequence_number
+    }
+
+    fn remove(&mut self, sequence_number: i64) -> Option<Entry> {
+        let entry = self.history.remove(&sequence_number)?;
+
+        if let Some(id) = &entry.rtp_id {
+            self.by_rtp_id.remove(id);
+        }
+
+        Some(entry)
+    }
+
+    fn add(
+        &mut self,
+        rtp_id: Option<RtpPacketId>,
+        ecn: Ecn,
+        size: usize,
+        probe_cluster: Option<ProbeCluster>,
+        now_us: i64,
+    ) -> i64 {
+        while let Some((&oldest, entry)) = self.history.first_key_value() {
+            if now_us - entry.created_at_us <= WINDOW_DURATION_US {
                 break;
             }
 
-            oldest.remove();
+            self.remove(oldest);
         }
 
         let sequence_number = self.unwrapper.unwrap(self.next_wire_sequence_number);
@@ -50,10 +114,14 @@ impl SendPacketHistory {
                 sequence_number,
                 size,
                 probe_cluster,
+                ecn,
                 ..Default::default()
             },
             created_at_us: now_us,
             sent: false,
+            rtp_id,
+            is_ambiguous: false,
+            reported_as_lost: false,
         });
 
         sequence_number
@@ -101,10 +169,31 @@ impl SendPacketHistory {
         let packet = entry.packet;
 
         if received {
-            self.history.remove(&sequence_number);
+            self.remove(sequence_number);
         }
 
         Some(packet)
+    }
+
+    /// Same as above, with a packet reported by its RTP sequence number. Also returns whether the
+    /// report may be about a previous copy of it. Its loss is only told once.
+    pub(crate) fn retrieve_rtp_packet(
+        &mut self,
+        id: RtpPacketId,
+        received: bool,
+    ) -> Option<(SentPacket, bool)> {
+        let sequence_number = *self.by_rtp_id.get(&id)?;
+        let entry = self.history.get_mut(&sequence_number)?;
+        let is_ambiguous = entry.is_ambiguous;
+
+        if entry.sent && !received && std::mem::replace(&mut entry.reported_as_lost, true) {
+            return None;
+        }
+
+        Some((
+            self.retrieve_packet(sequence_number, received)?,
+            is_ambiguous,
+        ))
     }
 }
 
@@ -133,6 +222,7 @@ mod tests {
             size: 1000,
             prior_unacked_data: 0,
             probe_cluster,
+            ecn: Ecn::NotEct,
         });
 
         assert_eq!(history.process_sent_packet(0, NOW_US + 500), packet);
@@ -195,6 +285,61 @@ mod tests {
         }
 
         assert_eq!(prior_unacked_data, [0, 800, 0]);
+    }
+
+    #[test]
+    fn packets_identified_by_their_rtp_sequence_number() {
+        let mut history = SendPacketHistory::default();
+        let id = |sequence_number| RtpPacketId {
+            ssrc: 1,
+            sequence_number,
+        };
+        let send = |history: &mut SendPacketHistory, id, is_retransmission| {
+            let sequence_number =
+                history.add_rtp_packet(id, is_retransmission, Ecn::Ect1, 1000, None, NOW_US);
+
+            // It has not left yet.
+            assert_eq!(history.retrieve_rtp_packet(id, false), None);
+            assert_eq!(history.retrieve_rtp_packet(id, true), None);
+            assert_eq!(
+                history
+                    .process_sent_packet(sequence_number, NOW_US)
+                    .map(|packet| packet.ecn),
+                Some(Ecn::Ect1)
+            );
+        };
+        let retrieve = |history: &mut SendPacketHistory, id, received| {
+            history
+                .retrieve_rtp_packet(id, received)
+                .map(|(packet, is_ambiguous)| (packet.sequence_number, is_ambiguous))
+        };
+
+        send(&mut history, id(7), false);
+        send(&mut history, id(8), false);
+
+        // Its loss is told once, but it may arrive later.
+        assert_eq!(retrieve(&mut history, id(7), false), Some((0, false)));
+        assert_eq!(retrieve(&mut history, id(7), false), None);
+        assert_eq!(retrieve(&mut history, id(7), true), Some((0, false)));
+        assert_eq!(retrieve(&mut history, id(7), true), None);
+        assert_eq!(retrieve(&mut history, id(9), true), None);
+
+        // Sent again. The previous copy does not count anymore.
+        send(&mut history, id(8), true);
+        assert_eq!(history.history.len(), 1);
+        assert_eq!(retrieve(&mut history, id(8), true), Some((2, true)));
+        // The previous copy was already acknowledged.
+        send(&mut history, id(8), true);
+        assert_eq!(retrieve(&mut history, id(8), true), Some((3, false)));
+        // Sequence numbers have wrapped.
+        send(&mut history, id(8), false);
+        send(&mut history, id(8), false);
+        assert_eq!(retrieve(&mut history, id(8), true), Some((5, false)));
+
+        // They are removed as the others.
+        send(&mut history, id(10), false);
+        history.add_packet(1000, None, NOW_US + WINDOW_DURATION_US + 1);
+        assert_eq!((history.history.len(), history.by_rtp_id.len()), (1, 0));
     }
 
     #[test]

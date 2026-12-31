@@ -57,8 +57,8 @@ impl TryFrom<Vec<TransportListenInfo>> for WebRtcTransportListenInfos {
 /// WebRtcTransport options.
 ///
 /// # Notes on usage
-/// * `initial_available_outgoing_bitrate` is just applied when the consumer endpoint supports REMB
-///   or Transport-CC.
+/// * `initial_available_outgoing_bitrate` is just applied when the consumer endpoint supports REMB,
+///   Transport-CC or congestion control feedback (RFC 8888).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct WebRtcTransportOptions {
@@ -92,6 +92,16 @@ pub struct WebRtcTransportOptions {
     pub max_outgoing_bitrate: Option<u64>,
     /// Minimum outgoing bitrate (in bps). Unset by default, meaning no limit.
     pub min_outgoing_bitrate: Option<u64>,
+    /// Send RTP packets marked as ECT(1), so that the routers that support L4S (RFC 9330) tell about
+    /// congestion before delay and losses appear. It is only used in UDP, with Consumers whose
+    /// endpoint supports congestion control feedback (RFC 8888), and as long as the path preserves
+    /// the marks.
+    ///
+    /// Packets are not paced by mediasoup, so enable it only if the received media is. Otherwise such
+    /// routers mark each burst, which lowers the available outgoing bitrate more than needed. It has
+    /// no effect in macOS.
+    /// Default false.
+    pub enable_l4s: bool,
     /// Create a SCTP association.
     /// Default false.
     pub enable_sctp: bool,
@@ -141,6 +151,7 @@ impl WebRtcTransportOptions {
             max_incoming_bitrate: None,
             max_outgoing_bitrate: None,
             min_outgoing_bitrate: None,
+            enable_l4s: false,
             enable_sctp: false,
             max_send_message_size: 262_144,
             max_receive_message_size: 262_144,
@@ -168,6 +179,7 @@ impl WebRtcTransportOptions {
             max_incoming_bitrate: None,
             max_outgoing_bitrate: None,
             min_outgoing_bitrate: None,
+            enable_l4s: false,
             enable_sctp: false,
             max_send_message_size: 262_144,
             max_receive_message_size: 262_144,

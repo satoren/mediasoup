@@ -65,6 +65,19 @@ export type PlainTransportOptions<
 	minOutgoingBitrate?: number;
 
 	/**
+	 * Send RTP packets marked as ECT(1), so that the routers that support L4S
+	 * (RFC 9330) tell about congestion before delay and losses appear. It is only
+	 * used in UDP, with Consumers whose endpoint supports congestion control
+	 * feedback (RFC 8888), and as long as the path preserves the marks.
+	 *
+	 * Packets are not paced by mediasoup, so enable it only if the received media
+	 * is. Otherwise such routers mark each burst, which lowers the available
+	 * outgoing bitrate more than needed. It has no effect in macOS.
+	 * Default false.
+	 */
+	enableL4s?: boolean;
+
+	/**
 	 * Create a SCTP association. Default false.
 	 */
 	enableSctp?: boolean;

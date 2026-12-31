@@ -6,6 +6,7 @@ use crate::rtc::bwe::receiver_transport_congestion_controller::{
     ReceivedRtpPacket, ReceiverTransportCongestionController,
 };
 use crate::rtc::consts::BWE_PROBE_RTP_SSRC;
+use crate::rtc::ecn::Ecn;
 use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtcp::{DlrrSubBlock, ExtendedReport};
 use crate::rtc::rtp::packet::Extension;
@@ -16,6 +17,9 @@ use rtc::TransportTraceInfo as TraceInfo;
 /// Bitrate of the sent media is about 1 Mbps.
 const PACKET_LEN: usize = 1100;
 const PACKET_INTERVAL: Duration = Duration::from_millis(8);
+
+/// RFC 8888.
+const CCFB: &str = "ack ccfb";
 
 const WEB_RTC: RemoteKind = RemoteKind::WebRtc(Protocol::Udp);
 
@@ -45,14 +49,25 @@ struct Sender {
     seq: u16,
     last_sent_at: Instant,
     probation_packets: usize,
+    /// Whether that extension was negotiated. If not, it may be there but it means nothing.
+    has_transport_cc: bool,
+    /// Mark seen by the receiver, if it is not the one with which each packet arrives.
+    mark: Option<Ecn>,
+    /// Marks with which the last packets arrived.
+    received_marks: Vec<Ecn>,
 }
 
 impl Sender {
     fn new(kind: RemoteKind, bwe_feedback: &str) -> Self {
+        Self::with_l4s(kind, bwe_feedback, true)
+    }
+
+    fn with_l4s(kind: RemoteKind, bwe_feedback: &str, enable_l4s: bool) -> Self {
         let (mut tester, remote) = Tester::with_remote(
             kind,
             rtc::TransportOptions {
                 initial_available_outgoing_bitrate: Some(300_000),
+                enable_l4s,
                 ..Default::default()
             },
         );
@@ -89,10 +104,19 @@ impl Sender {
             Some(300_000)
         );
 
+        let mut feedback = ReceiverTransportCongestionController::new(1200, 1);
+
+        if bwe_feedback == CCFB {
+            feedback.enable_ccfb(0);
+        }
+
         Self {
             tester,
             remote,
-            feedback: ReceiverTransportCongestionController::new(1200, 1),
+            feedback,
+            has_transport_cc: bwe_feedback == "transport-cc",
+            mark: None,
+            received_marks: Vec::new(),
             seq: 0,
             last_sent_at: Instant::now(),
             probation_packets: 0,
@@ -143,6 +167,9 @@ impl Sender {
             seq,
             last_sent_at,
             probation_packets,
+            has_transport_cc,
+            mark,
+            received_marks,
         } = self;
 
         tester.run_until(|tester| {
@@ -155,9 +182,19 @@ impl Sender {
             remote.process();
 
             let now_us = tester.worker.shared.clock.now_us();
-            let srtp = remote.srtp();
+            // They are unknown in a WebRtcTransport, as if the path removed them.
+            let mut marks = match remote {
+                Remote::Plain { marks, .. } => std::mem::take(marks),
+                Remote::WebRtc(_) => Vec::new(),
+            }
+            .into_iter();
 
-            for packet in std::mem::take(&mut srtp.rtp) {
+            for packet in std::mem::take(&mut remote.srtp().rtp) {
+                let received_mark = marks.next().unwrap_or_default();
+                let ecn = mark.unwrap_or(received_mark);
+
+                received_marks.push(received_mark);
+
                 if packet.ssrc() == BWE_PROBE_RTP_SSRC {
                     assert_eq!(packet.payload_type(), 127);
                     *probation_packets += 1;
@@ -168,11 +205,15 @@ impl Sender {
                 feedback.receive_rtp_packet(
                     &ReceivedRtpPacket {
                         ssrc: packet.ssrc(),
+                        sequence_number: packet.sequence_number(),
+                        marker: packet.has_marker(),
+                        ecn,
                         is_video: true,
                         len: packet.len(),
                         payload_len: packet.payload_len(),
                         wide_sequence_number: packet
                             .extension(mapping.1)
+                            .filter(|_| *has_transport_cc)
                             .map(|value| u16::from_be_bytes(value.try_into().unwrap())),
                         abs_send_time: packet
                             .extension(mapping.0)
@@ -201,16 +242,26 @@ impl Sender {
 
 #[test]
 fn outgoing_bitrate_of_a_web_rtc_transport() {
-    check_outgoing_bitrate(WEB_RTC);
+    check_outgoing_bitrate(WEB_RTC, "transport-cc");
+}
+
+#[test]
+fn outgoing_bitrate_of_a_web_rtc_transport_with_ccfb() {
+    check_outgoing_bitrate(WEB_RTC, CCFB);
 }
 
 #[test]
 fn outgoing_bitrate_of_a_plain_transport() {
-    check_outgoing_bitrate(RemoteKind::Plain { rtcp_mux: false });
+    check_outgoing_bitrate(RemoteKind::Plain { rtcp_mux: false }, "transport-cc");
 }
 
-fn check_outgoing_bitrate(kind: RemoteKind) {
-    let mut sender = Sender::new(kind, "transport-cc");
+#[test]
+fn outgoing_bitrate_of_a_plain_transport_with_ccfb() {
+    check_outgoing_bitrate(RemoteKind::Plain { rtcp_mux: false }, CCFB);
+}
+
+fn check_outgoing_bitrate(kind: RemoteKind, bwe_feedback: &str) {
+    let mut sender = Sender::new(kind, bwe_feedback);
 
     // The path is much better than the initial bitrate, which is found out by probing.
     sender.run_until(|tester| {
@@ -226,6 +277,8 @@ fn check_outgoing_bitrate(kind: RemoteKind) {
 
     assert!(stats.probation_rtp_bytes_sent > 0);
     assert!(stats.rtp_bytes_sent > 0);
+    assert_eq!(stats.ccfb_messages_received > 0, bwe_feedback == CCFB);
+    assert_eq!(stats.ccfb_messages_sent, 0);
 
     let traces: Vec<_> = sender
         .tester
@@ -300,6 +353,58 @@ fn check_outgoing_bitrate(kind: RemoteKind) {
     }
 }
 
+/// The Worker marks its packets, and it reacts to what the path does with them.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+#[test]
+fn marks_of_the_sent_packets() {
+    let available = |tester: &mut Tester| {
+        tester
+            .transport_stats("t")
+            .available_outgoing_bitrate
+            .unwrap()
+    };
+    let mut sender = Sender::new(RemoteKind::Plain { rtcp_mux: true }, CCFB);
+
+    sender.run_until(|tester| available(tester) > 600_000);
+    assert!(sender.probation_packets > 0);
+    assert!(sender.received_marks.iter().all(|mark| *mark == Ecn::Ect1));
+
+    // There is congestion.
+    sender.mark = Some(Ecn::Ce);
+    sender.run_until(|tester| available(tester) < 200_000);
+    // The path removes the marks.
+    sender.mark = Some(Ecn::NotEct);
+
+    let num_received = sender.tester.transport_stats("t").ccfb_messages_received;
+
+    sender
+        .run_until(|tester| tester.transport_stats("t").ccfb_messages_received > num_received + 5);
+    sender.received_marks.clear();
+    sender
+        .run_until(|tester| tester.transport_stats("t").ccfb_messages_received > num_received + 10);
+    assert!(!sender.received_marks.is_empty());
+    assert!(sender
+        .received_marks
+        .iter()
+        .all(|mark| *mark == Ecn::NotEct));
+
+    // There is nothing to be done with the marks if they are not reported. Besides it must be enabled.
+    for (bwe_feedback, enable_l4s) in [("transport-cc", true), (CCFB, false)] {
+        let mut sender = Sender::with_l4s(
+            RemoteKind::Plain { rtcp_mux: true },
+            bwe_feedback,
+            enable_l4s,
+        );
+
+        sender.run_until(|tester| tester.transport_stats("t").rtp_bytes_sent > 20_000);
+        assert!(!sender.received_marks.is_empty());
+        assert!(sender
+            .received_marks
+            .iter()
+            .all(|mark| *mark == Ecn::NotEct));
+    }
+}
+
 #[test]
 fn outgoing_bitrate_with_remb() {
     let mut sender = Sender::new(WEB_RTC, "goog-remb");
@@ -323,6 +428,9 @@ fn outgoing_bitrate_with_remb() {
         feedback.receive_rtp_packet(
             &ReceivedRtpPacket {
                 ssrc: CONSUMER_SSRC,
+                sequence_number: seq,
+                marker: true,
+                ecn: Ecn::NotEct,
                 is_video: true,
                 len: 1000,
                 payload_len: 900,
@@ -516,4 +624,53 @@ fn incoming_media_with_transport_cc() {
     assert!(count >= 1 && count < seq);
     // It is the remote side who knows it.
     assert_eq!(tester.transport_stats("t").available_incoming_bitrate, None);
+}
+
+#[test]
+fn incoming_media_with_ccfb() {
+    for kind in [WEB_RTC, RemoteKind::Plain { rtcp_mux: false }] {
+        let (mut tester, mut remote) = Tester::with_remote(kind, rtc::TransportOptions::default());
+        let mut seq = 1;
+        let mut is_marked = false;
+
+        if let Remote::Plain { socket, .. } = &remote {
+            is_marked = cfg!(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "freebsd"
+            ));
+            socket2::SockRef::from(socket)
+                .set_tos_v4(Ecn::Ce.to_bits().into())
+                .unwrap();
+        }
+
+        tester.produce("t", CCFB);
+
+        let (ssrc, packets) =
+            receive_feedback(&mut tester, &mut remote, &mut seq, |packet| match packet {
+                rtcp::Packet::Ccfb(feedback) => Some((
+                    feedback.streams[0].ssrc,
+                    feedback.streams[0].packets().collect::<Vec<_>>(),
+                )),
+                _ => None,
+            });
+
+        assert_eq!(ssrc, PRODUCER_SSRC);
+        assert_eq!(packets[0].0, 1);
+
+        for (sequence_number, arrival) in packets {
+            assert!(sequence_number < seq);
+            assert_eq!(
+                arrival.unwrap().ecn,
+                if is_marked { Ecn::Ce } else { Ecn::NotEct }
+            );
+        }
+
+        let stats = tester.transport_stats("t");
+
+        assert!(stats.ccfb_messages_sent > 0);
+        assert_eq!(stats.ccfb_messages_received, 0);
+        // It is the remote side who knows it.
+        assert_eq!(stats.available_incoming_bitrate, None);
+    }
 }

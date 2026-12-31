@@ -2,8 +2,11 @@
 //!
 //! Packets sent and received over TCP are framed as in RFC 4571.
 
+pub(crate) mod udp_ecn;
+
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::TCP_FRAMING_SIZE;
+use crate::rtc::ecn::Ecn;
 use crate::rtc::port_manager::Protocol;
 use crate::timers::Timers;
 use mio::event::{Event, Source};
@@ -39,6 +42,8 @@ pub(crate) enum NetEvent<'a, O> {
     Packet {
         owner: O,
         source: PacketSource,
+        /// Always [`Ecn::NotEct`] over TCP, in which the operating system takes care of it.
+        ecn: Ecn,
         data: &'a [u8],
     },
     /// It is not reported if it was closed by means of [`Net::close()`].
@@ -60,8 +65,15 @@ pub(crate) struct PacketSource {
 
 struct Udp {
     socket: UdpSocket,
-    queue: RefCell<VecDeque<(SocketAddr, Vec<u8>)>>,
+    queue: RefCell<VecDeque<Datagram>>,
     queued_len: Cell<usize>,
+}
+
+/// Datagram waiting to be sent.
+struct Datagram {
+    remote_address: SocketAddr,
+    ecn: Ecn,
+    data: Vec<u8>,
 }
 
 struct TcpServer {
@@ -119,6 +131,14 @@ impl<O: Copy> Net<O> {
 
     /// Takes a non-blocking UDP socket already bound.
     pub(crate) fn add_udp_socket(&self, socket: Socket, owner: O) -> io::Result<SocketId> {
+        if let Err(error) = udp_ecn::enable_receiving(&socket) {
+            ms_warn_tag!(
+                Info,
+                "AddUdpSocket",
+                "cannot get the ECN marks of the received packets: {error}"
+            );
+        }
+
         let mut socket = UdpSocket::from_std(socket.into());
         let id = self.next_id();
 
@@ -217,8 +237,15 @@ impl<O: Copy> Net<O> {
         }
     }
 
-    /// Sends a packet through an UDP socket or TCP connection. Returns `false` if it was dropped.
-    pub(crate) fn send(&self, id: SocketId, remote_address: SocketAddr, data: &[u8]) -> bool {
+    /// Sends a packet through an UDP socket or TCP connection. Returns `false` if it was dropped. The
+    /// ECN mark only applies to UDP.
+    pub(crate) fn send(
+        &self,
+        id: SocketId,
+        remote_address: SocketAddr,
+        ecn: Ecn,
+        data: &[u8],
+    ) -> bool {
         let Some(entry) = self.entry(id) else {
             return false;
         };
@@ -228,7 +255,7 @@ impl<O: Copy> Net<O> {
         }
 
         match &entry.kind {
-            Kind::Udp(udp) => udp.send(remote_address, data),
+            Kind::Udp(udp) => udp.send(remote_address, ecn, data),
             // NOTE: If it fails, the failure is also reported when reading.
             Kind::TcpConnection(connection) => connection.send(data),
             Kind::TcpServer(_) => false,
@@ -330,9 +357,9 @@ impl<O: Copy> Net<O> {
         let buffer = &mut *self.read_buffer.borrow_mut();
 
         for _ in 0..MAX_READS_AT_ONCE {
-            match udp.socket.recv_from(buffer) {
-                Ok((0, _)) => {}
-                Ok((len, remote_address)) => callback(NetEvent::Packet {
+            match udp_ecn::recv_from(&udp.socket, buffer) {
+                Ok((0, ..)) => {}
+                Ok((len, remote_address, ecn)) => callback(NetEvent::Packet {
                     owner: entry.owner,
                     source: PacketSource {
                         protocol: Protocol::Udp,
@@ -341,6 +368,7 @@ impl<O: Copy> Net<O> {
                         local_address: entry.local_address,
                         remote_address,
                     },
+                    ecn,
                     data: &buffer[..len],
                 }),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => return true,
@@ -465,6 +493,7 @@ impl<O: Copy> Net<O> {
                             local_address: entry.local_address,
                             remote_address: connection.remote_address,
                         },
+                        ecn: Ecn::NotEct,
                         data,
                     });
 
@@ -522,12 +551,12 @@ impl<O: Copy> Net<O> {
 }
 
 impl Udp {
-    fn send(&self, remote_address: SocketAddr, data: &[u8]) -> bool {
+    fn send(&self, remote_address: SocketAddr, ecn: Ecn, data: &[u8]) -> bool {
         let mut queue = self.queue.borrow_mut();
 
         // Keep the order.
         if queue.is_empty() {
-            match self.socket.send_to(data, remote_address) {
+            match udp_ecn::send_to(&self.socket, data, remote_address, ecn) {
                 Ok(len) => return len == data.len(),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 // For instance, because of an IPv6 destination in an IPv4 socket.
@@ -540,7 +569,11 @@ impl Udp {
         }
 
         self.queued_len.set(self.queued_len.get() + data.len());
-        queue.push_back((remote_address, data.to_vec()));
+        queue.push_back(Datagram {
+            remote_address,
+            ecn,
+            data: data.to_vec(),
+        });
 
         true
     }
@@ -548,8 +581,13 @@ impl Udp {
     fn flush(&self) {
         let mut queue = self.queue.borrow_mut();
 
-        while let Some((remote_address, data)) = queue.front() {
-            match self.socket.send_to(data, *remote_address) {
+        while let Some(Datagram {
+            remote_address,
+            ecn,
+            data,
+        }) = queue.front()
+        {
+            match udp_ecn::send_to(&self.socket, data, *remote_address, *ecn) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => return,
                 _ => {}
             }
@@ -627,6 +665,7 @@ mod tests {
         poll: Poll,
         net: Net<u8>,
         packets: Vec<(u8, PacketSource, Vec<u8>)>,
+        ecns: Vec<Ecn>,
         closed: Vec<SocketId>,
     }
 
@@ -639,6 +678,7 @@ mod tests {
                 poll,
                 net,
                 packets: Vec::new(),
+                ecns: Vec::new(),
                 closed: Vec::new(),
             }
         }
@@ -656,13 +696,17 @@ mod tests {
                     .poll(&mut events, Some(Duration::from_millis(timeout)))
                     .unwrap();
 
-                let (packets, closed) = (&mut self.packets, &mut self.closed);
+                let (packets, ecns, closed) = (&mut self.packets, &mut self.ecns, &mut self.closed);
                 let mut callback = |event: NetEvent<'_, u8>| match event {
                     NetEvent::Packet {
                         owner,
                         source,
+                        ecn,
                         data,
-                    } => packets.push((owner, source, data.to_vec())),
+                    } => {
+                        packets.push((owner, source, data.to_vec()));
+                        ecns.push(ecn);
+                    }
                     NetEvent::TcpConnectionClosed { socket_id, .. } => closed.push(socket_id),
                 };
 
@@ -716,18 +760,20 @@ mod tests {
 
         assert!(event_loop
             .net
-            .send(id, peer.local_addr().unwrap(), b"hello"));
+            .send(id, peer.local_addr().unwrap(), Ecn::NotEct, b"hello"));
 
         let mut buffer = [0; 10];
         let (len, from) = peer.recv_from(&mut buffer).unwrap();
 
         assert_eq!((&buffer[..len], from), (&b"hello"[..], address));
-        assert!(!event_loop.net.send(id, "[::1]:9".parse().unwrap(), b"a"));
+        assert!(!event_loop
+            .net
+            .send(id, "[::1]:9".parse().unwrap(), Ecn::NotEct, b"a"));
 
         event_loop.net.close(id, 0);
         assert!(!event_loop
             .net
-            .send(id, peer.local_addr().unwrap(), b"hello"));
+            .send(id, peer.local_addr().unwrap(), Ecn::NotEct, b"hello"));
         // The port is free again.
         std::net::UdpSocket::bind(address).unwrap();
     }
@@ -765,9 +811,12 @@ mod tests {
         assert_eq!(source.local_address, address);
         assert_eq!(source.remote_address, peer.local_addr().unwrap());
 
-        assert!(event_loop
-            .net
-            .send(source.socket_id, source.remote_address, b"hello"));
+        assert!(event_loop.net.send(
+            source.socket_id,
+            source.remote_address,
+            Ecn::NotEct,
+            b"hello"
+        ));
 
         let mut buffer = [0; 7];
 
@@ -797,9 +846,12 @@ mod tests {
         let source = event_loop.packets[0].1;
         let sent = (0..COUNT)
             .filter(|_| {
-                event_loop
-                    .net
-                    .send(source.socket_id, source.remote_address, &[1; 60000])
+                event_loop.net.send(
+                    source.socket_id,
+                    source.remote_address,
+                    Ecn::NotEct,
+                    &[1; 60000],
+                )
             })
             .count();
 
@@ -879,9 +931,12 @@ mod tests {
         let mut event_loop = Loop::new();
         let (mut peer, source) = connect(&mut event_loop);
         let send = |event_loop: &Loop, number| {
-            event_loop
-                .net
-                .send(source.socket_id, source.remote_address, &numbered(number))
+            event_loop.net.send(
+                source.socket_id,
+                source.remote_address,
+                Ecn::NotEct,
+                &numbered(number),
+            )
         };
         // Until the queue is full.
         let mut expected: Vec<_> = (0..)
@@ -939,9 +994,12 @@ mod tests {
             let mut event_loop = Loop::new();
             let (peer, source) = connect(&mut event_loop);
             let send = |event_loop: &Loop| {
-                event_loop
-                    .net
-                    .send(source.socket_id, source.remote_address, &[1; 60000])
+                event_loop.net.send(
+                    source.socket_id,
+                    source.remote_address,
+                    Ecn::NotEct,
+                    &[1; 60000],
+                )
             };
 
             // Something remains to be sent.
@@ -974,10 +1032,12 @@ mod tests {
         let mut event_loop = Loop::new();
         let (_peer, source) = connect(&mut event_loop);
 
-        while event_loop
-            .net
-            .send(source.socket_id, source.remote_address, &[1; 60000])
-        {}
+        while event_loop.net.send(
+            source.socket_id,
+            source.remote_address,
+            Ecn::NotEct,
+            &[1; 60000],
+        ) {}
 
         event_loop.net.close(source.socket_id, 5);
         // It cannot be saved anymore.
@@ -1075,27 +1135,31 @@ mod tests {
             unreachable!()
         };
 
-        udp.queue.borrow_mut().push_back((address, b"0".to_vec()));
+        udp.queue.borrow_mut().push_back(Datagram {
+            remote_address: address,
+            ecn: Ecn::NotEct,
+            data: b"0".to_vec(),
+        });
         udp.queued_len.set(1);
 
         // The order is kept.
-        assert!(event_loop.net.send(id, address, b"1"));
+        assert!(event_loop.net.send(id, address, Ecn::NotEct, b"1"));
         // It cannot be sent, which does not affect the others.
         assert!(event_loop
             .net
-            .send(id, "[::1]:9".parse().unwrap(), b"unreachable"));
-        assert!(event_loop.net.send(id, address, b"2"));
+            .send(id, "[::1]:9".parse().unwrap(), Ecn::NotEct, b"unreachable"));
+        assert!(event_loop.net.send(id, address, Ecn::NotEct, b"2"));
         assert_eq!(udp.queued_len.get(), 14);
 
         // It has a limit.
         udp.queued_len.set(MAX_QUEUED_LEN - 1);
-        assert!(event_loop.net.send(id, address, b"3"));
-        assert!(!event_loop.net.send(id, address, b"4"));
+        assert!(event_loop.net.send(id, address, Ecn::NotEct, b"3"));
+        assert!(!event_loop.net.send(id, address, Ecn::NotEct, b"4"));
         udp.queued_len.set(15);
 
         event_loop.net.flush(id);
         assert_eq!((udp.queued_len.get(), udp.queue.borrow().len()), (0, 0));
-        assert!(event_loop.net.send(id, address, b"5"));
+        assert!(event_loop.net.send(id, address, Ecn::NotEct, b"5"));
 
         for expected in [b"0", b"1", b"2", b"3", b"5"] {
             let mut buffer = [0; 10];
@@ -1113,10 +1177,98 @@ mod tests {
         let (_peer, source) = connect(&mut event_loop);
         let net = &event_loop.net;
 
-        assert!(!net.send(source.socket_id, source.remote_address, b""));
+        assert!(!net.send(source.socket_id, source.remote_address, Ecn::NotEct, b""));
         // Its length does not fit in the framing.
-        assert!(!net.send(source.socket_id, source.remote_address, &[1; 65536]));
-        assert!(!net.send(source.listener_id, source.remote_address, b"a"));
-        assert!(net.send(source.socket_id, source.remote_address, b"a"));
+        assert!(!net.send(
+            source.socket_id,
+            source.remote_address,
+            Ecn::NotEct,
+            &[1; 65536]
+        ));
+        assert!(!net.send(source.listener_id, source.remote_address, Ecn::NotEct, b"a"));
+        assert!(net.send(source.socket_id, source.remote_address, Ecn::NotEct, b"a"));
+    }
+
+    /// Marks go through, but where they are not supported.
+    #[test]
+    fn ecn() {
+        const SUPPORTED: bool = cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd"
+        ));
+
+        let mut addresses = vec![("127.0.0.1", "127.0.0.1")];
+
+        // The last one is an IPv4 path between IPv6 sockets.
+        // NOTE: There may be no IPv6 at all.
+        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+            addresses.extend([("::1", "::1"), ("::", "::ffff:127.0.0.1")]);
+        }
+
+        for (local_ip, remote_ip) in addresses {
+            let mut event_loop = Loop::new();
+            let [sender, receiver] = [(); 2].map(|()| {
+                let socket = PortManager::bind(
+                    Protocol::Udp,
+                    local_ip.parse::<IpAddr>().unwrap().into(),
+                    0,
+                    SocketFlags::default(),
+                )
+                .unwrap();
+
+                event_loop.net.add_udp_socket(socket, 0).unwrap()
+            });
+            let address = SocketAddr::new(
+                remote_ip.parse().unwrap(),
+                event_loop.net.local_address(receiver).unwrap().port(),
+            );
+            let sent = [Ecn::Ect1, Ecn::NotEct, Ecn::Ce, Ecn::Ect0];
+
+            for ecn in sent {
+                assert!(event_loop.net.send(sender, address, ecn, b"a"));
+            }
+
+            event_loop.run_until(|this| this.packets.len() == sent.len());
+            assert_eq!(
+                event_loop.ecns,
+                sent.map(|ecn| if SUPPORTED { ecn } else { Ecn::NotEct }),
+                "{remote_ip}"
+            );
+            assert!(event_loop
+                .packets
+                .iter()
+                .all(
+                    |(_, source, data)| source.remote_address.ip() == address.ip() && data == b"a"
+                ));
+        }
+    }
+
+    #[test]
+    fn queued_datagrams_keep_their_mark() {
+        let mut event_loop = Loop::new();
+        let [sender, receiver] = [(); 2].map(|()| {
+            event_loop
+                .net
+                .add_udp_socket(bind(Protocol::Udp), 0)
+                .unwrap()
+        });
+        let entry = event_loop.net.entry(sender).unwrap();
+        let Kind::Udp(udp) = &entry.kind else {
+            panic!();
+        };
+
+        udp.queue.borrow_mut().push_back(Datagram {
+            remote_address: event_loop.net.local_address(receiver).unwrap(),
+            ecn: Ecn::Ect1,
+            data: b"a".to_vec(),
+        });
+        udp.queued_len.set(1);
+        event_loop.net.flush(sender);
+        event_loop.run_until(|this| !this.packets.is_empty());
+
+        if cfg!(target_os = "linux") {
+            assert_eq!(event_loop.ecns, [Ecn::Ect1]);
+        }
     }
 }

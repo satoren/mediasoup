@@ -7,7 +7,11 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 			mimeType: 'audio/opus',
 			clockRate: 48000,
 			channels: 2,
-			rtcpFeedback: [{ type: 'nack' }, { type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'nack' },
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
@@ -20,7 +24,11 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 				num_streams: 2,
 				coupled_streams: 2,
 			},
-			rtcpFeedback: [{ type: 'nack' }, { type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'nack' },
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
@@ -33,7 +41,11 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 				num_streams: 4,
 				coupled_streams: 2,
 			},
-			rtcpFeedback: [{ type: 'nack' }, { type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'nack' },
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
@@ -46,77 +58,115 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 				num_streams: 5,
 				coupled_streams: 3,
 			},
-			rtcpFeedback: [{ type: 'nack' }, { type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'nack' },
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/red',
 			clockRate: 48000,
 			channels: 2,
-			rtcpFeedback: [{ type: 'nack' }, { type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'nack' },
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/PCMU',
 			preferredPayloadType: 0,
 			clockRate: 8000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/PCMA',
 			preferredPayloadType: 8,
 			clockRate: 8000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/ISAC',
 			clockRate: 32000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/ISAC',
 			clockRate: 16000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/G722',
 			preferredPayloadType: 9,
 			clockRate: 8000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/iLBC',
 			clockRate: 8000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/SILK',
 			clockRate: 24000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/SILK',
 			clockRate: 16000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/SILK',
 			clockRate: 12000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/SILK',
 			clockRate: 8000,
-			rtcpFeedback: [{ type: 'transport-cc' }],
+			rtcpFeedback: [
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		},
 		{
 			kind: 'audio',
@@ -140,22 +190,26 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 			kind: 'audio',
 			mimeType: 'audio/telephone-event',
 			clockRate: 48000,
+			rtcpFeedback: [{ type: 'ack', parameter: 'ccfb' }],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/telephone-event',
 			clockRate: 32000,
+			rtcpFeedback: [{ type: 'ack', parameter: 'ccfb' }],
 		},
 
 		{
 			kind: 'audio',
 			mimeType: 'audio/telephone-event',
 			clockRate: 16000,
+			rtcpFeedback: [{ type: 'ack', parameter: 'ccfb' }],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/telephone-event',
 			clockRate: 8000,
+			rtcpFeedback: [{ type: 'ack', parameter: 'ccfb' }],
 		},
 		{
 			kind: 'video',
@@ -167,6 +221,7 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 				{ type: 'ccm', parameter: 'fir' },
 				{ type: 'goog-remb' },
 				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
 			],
 		},
 		{
@@ -179,6 +234,7 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 				{ type: 'ccm', parameter: 'fir' },
 				{ type: 'goog-remb' },
 				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
 			],
 		},
 		{
@@ -194,6 +250,7 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 				{ type: 'ccm', parameter: 'fir' },
 				{ type: 'goog-remb' },
 				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
 			],
 		},
 		{
@@ -207,6 +264,7 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 				{ type: 'ccm', parameter: 'fir' },
 				{ type: 'goog-remb' },
 				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
 			],
 		},
 	],

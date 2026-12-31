@@ -8,6 +8,7 @@ let device;
 let sendTransport;
 let recvTransport;
 let dataProducer;
+let withCcfb = false;
 const producers = {};
 const consumers = {};
 const messages = [];
@@ -22,6 +23,49 @@ async function rpc(method, data = {}) {
 	return result;
 }
 
+/**
+ * mediasoup-client neither answers with congestion control feedback for RTX, so
+ * the browser ignores it in the media that it sends, nor removes Transport-CC.
+ */
+function useCcfbWhenSending() {
+	const { prototype } = window.RTCPeerConnection;
+	const { setRemoteDescription } = prototype;
+
+	prototype.setRemoteDescription = function ({ type, sdp }) {
+		if (type === 'answer') {
+			sdp = sdp
+				.split('\r\n')
+				.filter(line => !/ack ccfb|transport-cc|transport-wide-cc/.test(line))
+				.join('\r\n')
+				// The attribute goes at the end of each media section.
+				.split(/(?=^m=)/m)
+				.map(section =>
+					/^m=(audio|video)/.test(section)
+						? `${section}a=rtcp-fb:* ack ccfb\r\n`
+						: section
+				)
+				.join('');
+		}
+
+		return setRemoteDescription.call(this, { type, sdp });
+	};
+}
+
+function removeTransportCc({ codecs, headerExtensions, ...rest }) {
+	return {
+		...rest,
+		codecs: codecs.map(codec => ({
+			...codec,
+			rtcpFeedback: codec.rtcpFeedback.filter(
+				({ type }) => type !== 'transport-cc'
+			),
+		})),
+		headerExtensions: headerExtensions.filter(
+			({ uri }) => !uri.includes('transport-wide-cc')
+		),
+	};
+}
+
 async function createTransport(direction) {
 	const options = await rpc('createTransport', { direction });
 	const transport =
@@ -34,7 +78,17 @@ async function createTransport(direction) {
 	transport.on('connect', forward('connect'));
 
 	if (direction === 'send') {
-		transport.on('produce', forward('produce'));
+		transport.on('produce', ({ rtpParameters, ...data }, ...callbacks) =>
+			forward('produce')(
+				{
+					...data,
+					rtpParameters: withCcfb
+						? removeTransportCc(rtpParameters)
+						: rtpParameters,
+				},
+				...callbacks
+			)
+		);
 		transport.on('producedata', forward('produceData'));
 	}
 
@@ -98,7 +152,13 @@ async function waitForOpen(dataEntity) {
 	}
 }
 
-window.start = async ({ mimeType, encodings }) => {
+window.start = async ({ mimeType, encodings, ...options }) => {
+	withCcfb = options.withCcfb;
+
+	if (withCcfb) {
+		useCcfbWhenSending();
+	}
+
 	// NOTE: A headless browser is not detected.
 	device = await Device.factory({ handlerName: 'Chrome111' });
 
@@ -165,6 +225,9 @@ window.getState = async () => {
 		);
 	const video = await getInbound('video');
 	const audio = await getInbound('audio');
+	const sendTransportStats = [
+		...(await sendTransport.getStats()).values(),
+	].find(entry => entry.type === 'transport');
 
 	return {
 		connectionStates: [
@@ -174,6 +237,8 @@ window.getState = async () => {
 		framesDecoded: video?.framesDecoded ?? 0,
 		audioPackets: audio?.packetsReceived ?? 0,
 		audioEnergy: audio?.totalAudioEnergy ?? 0,
+		ccfbReceived: sendTransportStats?.ccfbMessagesReceived ?? 0,
+		packetsWithEct1: video?.packetsReceivedWithEct1 ?? 0,
 		messages,
 	};
 };

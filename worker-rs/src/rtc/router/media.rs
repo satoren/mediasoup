@@ -10,6 +10,7 @@ use crate::rtc::bwe::bitrate_allocator::AllocationCandidate;
 use crate::rtc::bwe::sender_transport_congestion_controller::SenderTransportCongestionControllerEvent;
 use crate::rtc::consts::{BWE_PROBE_RTP_SSRC, INCOMING_RTP_PACKET_MAX_SIZE};
 use crate::rtc::consumer::{Consumer, ConsumerEvent};
+use crate::rtc::ecn::Ecn;
 use crate::rtc::keys::{ConsumerKey, ProducerKey, TransportKey};
 use crate::rtc::producer::{Producer, ProducerEvent, ReceiveResult};
 use crate::rtc::rtcp;
@@ -113,12 +114,9 @@ impl Router {
 
         let state = transport.state_for_bwe();
 
-        transport.bwe.producer_added(
-            producer.supports_transport_cc(),
-            producer.supports_remb(),
-            state,
-            self.shared.clock.now_us(),
-        );
+        transport
+            .bwe
+            .producer_added(producer.bwe_support(), state, self.shared.clock.now_us());
         self.pending_work.push_back(Work::FlushBwe(transport_key));
 
         Ok(key)
@@ -227,9 +225,7 @@ impl Router {
         }
 
         transport.consumers.push(key);
-        transport
-            .bwe
-            .consumer_added(consumer.supports_transport_cc(), consumer.supports_remb());
+        transport.bwe.consumer_added(consumer.bwe_support());
         self.producers[producer_key].consumers.push(key);
 
         Ok(key)
@@ -641,13 +637,14 @@ impl Router {
         let transport_key = self.producers[key].transport;
 
         self.transports[transport_key].data_received(data.len(), now_us);
-        self.receive_rtp_packet(transport_key, packet, now_us);
+        self.receive_rtp_packet(transport_key, packet, Ecn::NotEct, now_us);
     }
 
     pub(super) fn receive_rtp_packet(
         &mut self,
         transport_key: TransportKey,
         mut packet: Packet,
+        ecn: Ecn,
         now_us: i64,
     ) {
         let transport = &mut self.transports[transport_key];
@@ -659,9 +656,12 @@ impl Router {
 
         // NOTE: Its arrival must be reported even if there is no Producer, since otherwise the remote
         // side would think that the link lost it.
-        transport
-            .bwe
-            .receive_rtp_packet(&packet, key.map(|key| self.producers[key].kind), now_us);
+        transport.bwe.receive_rtp_packet(
+            &packet,
+            ecn,
+            key.map(|key| self.producers[key].kind),
+            now_us,
+        );
 
         let Some(key) = key else {
             ms_warn_tag!(
@@ -787,8 +787,8 @@ impl Router {
                     });
                 }
             }
-            rtcp::Packet::Remb(_) | rtcp::Packet::TransportWideCc(_) => {
-                self.transports[key].receive_bwe_feedback(&packet, now_us);
+            rtcp::Packet::Remb(_) | rtcp::Packet::TransportWideCc(_) | rtcp::Packet::Ccfb(_) => {
+                self.transports[key].bwe.receive_feedback(&packet, now_us);
             }
             rtcp::Packet::Bye(bye) => {
                 for ssrc in bye.ssrcs {
@@ -1109,12 +1109,7 @@ impl Router {
         loop {
             let transport = &mut self.transports[key];
 
-            if let Some(packet) = transport
-                .bwe
-                .receiver
-                .as_mut()
-                .and_then(|receiver| receiver.poll_event())
-            {
+            if let Some(packet) = transport.bwe.poll_feedback() {
                 let mut compound = rtcp::CompoundPacket::default();
 
                 compound.push(packet);

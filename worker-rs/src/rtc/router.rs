@@ -520,8 +520,10 @@ impl Router {
         };
 
         match event {
-            NetEvent::Packet { source, data, .. } => {
-                transport.handle_packet(&source, data, now_us);
+            NetEvent::Packet {
+                source, ecn, data, ..
+            } => {
+                transport.handle_packet(&source, ecn, data, now_us);
             }
             NetEvent::TcpConnectionClosed { socket_id, .. } => {
                 transport.handle_connection_closed(socket_id, now_us);
@@ -613,7 +615,15 @@ impl Router {
                 TransportEvent::PacketOverheadChanged => {
                     self.transports[key].packet_overhead_changed();
                 }
-                TransportEvent::Rtp(packet) => self.receive_rtp_packet(key, packet, now_us),
+                TransportEvent::PathChanged => {
+                    let transport = &mut self.transports[key];
+
+                    transport.packet_overhead_changed();
+                    transport.bwe.path_changed(now_us);
+                }
+                TransportEvent::Rtp { packet, ecn } => {
+                    self.receive_rtp_packet(key, packet, ecn, now_us);
+                }
                 TransportEvent::RtpDecryptionFailed { ssrc } => {
                     self.receive_rtp_packet_failed_decryption(key, ssrc);
                 }

@@ -7,7 +7,7 @@ use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::rtc::consts::MID_RTP_EXTENSION_MAX_LENGTH;
 use crate::rtc::consumer_types::VideoLayers;
 use crate::rtc::keys::{ProducerKey, TransportKey};
-use crate::rtc::producer::{is_rtcp_due, stream_params, supports_bwe, type_name, Producer};
+use crate::rtc::producer::{bwe_support, is_rtcp_due, stream_params, type_name, Producer};
 use crate::rtc::producer_stream_manager::{
     BitrateOption, BitrateOptions, ConsumerState, ProcessResult, ProducerStream,
     ProducerStreamManager, ProducerStreamManagerEvent, ProducerStreamManagerParams,
@@ -25,6 +25,7 @@ use crate::rtc::rtp::red;
 use crate::rtc::rtp::rtp_stream_send::{Loss, ReceiverReportResult, RtpStreamSend};
 use crate::rtc::seq_manager::SeqManager;
 use crate::rtc::stats::Stats;
+use crate::rtc::transport::BweSupport;
 use crate::shared::Shared;
 use crate::types::ConsumerDump;
 use crate::utils::crypto::random_index;
@@ -328,22 +329,8 @@ impl Consumer {
             .filter_map(|encoding| encoding.rtx_ssrc)
     }
 
-    pub(crate) fn supports_transport_cc(&self) -> bool {
-        supports_bwe(
-            &self.rtp_parameters,
-            &self.extension_mapping,
-            RtpHeaderExtensionUriType::TransportWideCc01,
-            "transport-cc",
-        )
-    }
-
-    pub(crate) fn supports_remb(&self) -> bool {
-        supports_bwe(
-            &self.rtp_parameters,
-            &self.extension_mapping,
-            RtpHeaderExtensionUriType::AbsSendTime,
-            "goog-remb",
-        )
+    pub(crate) fn bwe_support(&self) -> BweSupport {
+        bwe_support(&self.rtp_parameters, &self.extension_mapping)
     }
 
     /// Calls the manager and handles what it asks for.

@@ -4,11 +4,15 @@ pub(crate) mod aimd_rate_control;
 pub(crate) mod alr_detector;
 pub(crate) mod bitrate_allocator;
 pub(crate) mod bitrate_prober;
+pub(crate) mod ccfb_adapter;
+pub(crate) mod ccfb_generator;
 pub(crate) mod delay_based_bwe;
+pub(crate) mod ect1_policy;
 pub(crate) mod feedback_adapter;
 pub(crate) mod inter_arrival;
 pub(crate) mod inter_arrival_delta;
 pub(crate) mod interval_budget;
+pub(crate) mod l4s_controller;
 pub(crate) mod link_capacity_estimator;
 #[cfg(test)]
 mod link_simulator;

@@ -40,6 +40,9 @@ uuid = { version = "1.29.3", features = ["serde", "v4"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
+nix = { version = "0.31.2", default-features = false, features = ["net", "socket", "uio"] }
+
 [lints.rust]
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
