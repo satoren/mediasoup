@@ -1,86 +1,78 @@
 //! Names of the channel requests, for logs and error messages.
 
-use crate::fbs::channel::ChannelRequestBodyRef;
+use crate::fbs::channel::ChannelRequestBody;
 
-pub(crate) fn method_name(body: &ChannelRequestBodyRef<'_>) -> &'static str {
+pub(crate) fn method_name(body: &ChannelRequestBody) -> &'static str {
     match body {
-        ChannelRequestBodyRef::WorkerDump(_) => "worker.dump",
-        ChannelRequestBodyRef::WorkerGetResourceUsage(_) => "worker.getResourceUsage",
-        ChannelRequestBodyRef::WorkerUpdateSettings(_) => "worker.updateSettings",
-        ChannelRequestBodyRef::WorkerCreateRouter(_) => "worker.createRouter",
-        ChannelRequestBodyRef::WorkerCloseRouter(_) => "worker.closeRouter",
-        ChannelRequestBodyRef::WorkerCreateWebRtcServer(_) => "worker.createWebRtcServer",
-        ChannelRequestBodyRef::WorkerCloseWebRtcServer(_) => "worker.closeWebRtcServer",
-        ChannelRequestBodyRef::RouterDump(_) => "router.dump",
-        ChannelRequestBodyRef::RouterCreateWebRtcTransport(_) => "router.createWebRtcTransport",
-        ChannelRequestBodyRef::RouterCreatePlainTransport(_) => "router.createPlainTransport",
-        ChannelRequestBodyRef::RouterCreatePipeTransport(_) => "router.createPipeTransport",
-        ChannelRequestBodyRef::RouterCreateDirectTransport(_) => "router.createDirectTransport",
-        ChannelRequestBodyRef::RouterCloseTransport(_) => "router.closeTransport",
-        ChannelRequestBodyRef::RouterCreateActiveSpeakerObserver(_) => {
+        ChannelRequestBody::WorkerDump(_) => "worker.dump",
+        ChannelRequestBody::WorkerGetResourceUsage(_) => "worker.getResourceUsage",
+        ChannelRequestBody::WorkerUpdateSettings(_) => "worker.updateSettings",
+        ChannelRequestBody::WorkerCreateRouter(_) => "worker.createRouter",
+        ChannelRequestBody::WorkerCloseRouter(_) => "worker.closeRouter",
+        ChannelRequestBody::WorkerCreateWebRtcServer(_) => "worker.createWebRtcServer",
+        ChannelRequestBody::WorkerCloseWebRtcServer(_) => "worker.closeWebRtcServer",
+        ChannelRequestBody::RouterDump(_) => "router.dump",
+        ChannelRequestBody::RouterCreateWebRtcTransport(_) => "router.createWebRtcTransport",
+        ChannelRequestBody::RouterCreatePlainTransport(_) => "router.createPlainTransport",
+        ChannelRequestBody::RouterCreatePipeTransport(_) => "router.createPipeTransport",
+        ChannelRequestBody::RouterCreateDirectTransport(_) => "router.createDirectTransport",
+        ChannelRequestBody::RouterCloseTransport(_) => "router.closeTransport",
+        ChannelRequestBody::RouterCreateActiveSpeakerObserver(_) => {
             "router.createActiveSpeakerObserver"
         }
-        ChannelRequestBodyRef::RouterCreateAudioLevelObserver(_) => {
-            "router.createAudioLevelObserver"
-        }
-        ChannelRequestBodyRef::RouterCloseRtpObserver(_) => "router.closeRtpObserver",
-        ChannelRequestBodyRef::WebRtcServerDump(_) => "webRtcServer.dump",
-        ChannelRequestBodyRef::TransportDump(_) => "transport.dump",
-        ChannelRequestBodyRef::TransportGetStats(_) => "transport.getStats",
-        ChannelRequestBodyRef::TransportSetMaxIncomingBitrate(_) => {
-            "transport.setMaxIncomingBitrate"
-        }
-        ChannelRequestBodyRef::TransportSetMaxOutgoingBitrate(_) => {
-            "transport.setMaxOutgoingBitrate"
-        }
-        ChannelRequestBodyRef::TransportSetMinOutgoingBitrate(_) => {
-            "transport.setMinOutgoingBitrate"
-        }
-        ChannelRequestBodyRef::TransportProduce(_) => "transport.produce",
-        ChannelRequestBodyRef::TransportProduceData(_) => "transport.produceData",
-        ChannelRequestBodyRef::TransportConsume(_) => "transport.consume",
-        ChannelRequestBodyRef::TransportConsumeData(_) => "transport.consumeData",
-        ChannelRequestBodyRef::TransportEnableTraceEvent(_) => "transport.enableTraceEvent",
-        ChannelRequestBodyRef::TransportCloseProducer(_) => "transport.closeProducer",
-        ChannelRequestBodyRef::TransportCloseConsumer(_) => "transport.closeConsumer",
-        ChannelRequestBodyRef::TransportCloseDataProducer(_) => "transport.closeDataProducer",
-        ChannelRequestBodyRef::TransportCloseDataConsumer(_) => "transport.closeDataConsumer",
-        ChannelRequestBodyRef::PlainTransportConnect(_) => "plainTransport.connect",
-        ChannelRequestBodyRef::PipeTransportConnect(_) => "pipeTransport.connect",
-        ChannelRequestBodyRef::WebRtcTransportConnect(_) => "webRtcTransport.connect",
-        ChannelRequestBodyRef::WebRtcTransportRestartIce(_) => "webRtcTransport.restartIce",
-        ChannelRequestBodyRef::ProducerDump(_) => "producer.dump",
-        ChannelRequestBodyRef::ProducerGetStats(_) => "producer.getStats",
-        ChannelRequestBodyRef::ProducerPause(_) => "producer.pause",
-        ChannelRequestBodyRef::ProducerResume(_) => "producer.resume",
-        ChannelRequestBodyRef::ProducerEnableTraceEvent(_) => "producer.enableTraceEvent",
-        ChannelRequestBodyRef::ConsumerDump(_) => "consumer.dump",
-        ChannelRequestBodyRef::ConsumerGetStats(_) => "consumer.getStats",
-        ChannelRequestBodyRef::ConsumerPause(_) => "consumer.pause",
-        ChannelRequestBodyRef::ConsumerResume(_) => "consumer.resume",
-        ChannelRequestBodyRef::ConsumerSetPreferredLayers(_) => "consumer.setPreferredLayers",
-        ChannelRequestBodyRef::ConsumerSetPriority(_) => "consumer.setPriority",
-        ChannelRequestBodyRef::ConsumerRequestKeyFrame(_) => "consumer.requestKeyFrame",
-        ChannelRequestBodyRef::ConsumerEnableTraceEvent(_) => "consumer.enableTraceEvent",
-        ChannelRequestBodyRef::DataProducerDump(_) => "dataProducer.dump",
-        ChannelRequestBodyRef::DataProducerGetStats(_) => "dataProducer.getStats",
-        ChannelRequestBodyRef::DataProducerPause(_) => "dataProducer.pause",
-        ChannelRequestBodyRef::DataProducerResume(_) => "dataProducer.resume",
-        ChannelRequestBodyRef::DataConsumerDump(_) => "dataConsumer.dump",
-        ChannelRequestBodyRef::DataConsumerGetStats(_) => "dataConsumer.getStats",
-        ChannelRequestBodyRef::DataConsumerPause(_) => "dataConsumer.pause",
-        ChannelRequestBodyRef::DataConsumerResume(_) => "dataConsumer.resume",
-        ChannelRequestBodyRef::DataConsumerGetBufferedAmount(_) => "dataConsumer.getBufferedAmount",
-        ChannelRequestBodyRef::DataConsumerSetBufferedAmountLowThreshold(_) => {
+        ChannelRequestBody::RouterCreateAudioLevelObserver(_) => "router.createAudioLevelObserver",
+        ChannelRequestBody::RouterCloseRtpObserver(_) => "router.closeRtpObserver",
+        ChannelRequestBody::WebRtcServerDump(_) => "webRtcServer.dump",
+        ChannelRequestBody::TransportDump(_) => "transport.dump",
+        ChannelRequestBody::TransportGetStats(_) => "transport.getStats",
+        ChannelRequestBody::TransportSetMaxIncomingBitrate(_) => "transport.setMaxIncomingBitrate",
+        ChannelRequestBody::TransportSetMaxOutgoingBitrate(_) => "transport.setMaxOutgoingBitrate",
+        ChannelRequestBody::TransportSetMinOutgoingBitrate(_) => "transport.setMinOutgoingBitrate",
+        ChannelRequestBody::TransportProduce(_) => "transport.produce",
+        ChannelRequestBody::TransportProduceData(_) => "transport.produceData",
+        ChannelRequestBody::TransportConsume(_) => "transport.consume",
+        ChannelRequestBody::TransportConsumeData(_) => "transport.consumeData",
+        ChannelRequestBody::TransportEnableTraceEvent(_) => "transport.enableTraceEvent",
+        ChannelRequestBody::TransportCloseProducer(_) => "transport.closeProducer",
+        ChannelRequestBody::TransportCloseConsumer(_) => "transport.closeConsumer",
+        ChannelRequestBody::TransportCloseDataProducer(_) => "transport.closeDataProducer",
+        ChannelRequestBody::TransportCloseDataConsumer(_) => "transport.closeDataConsumer",
+        ChannelRequestBody::PlainTransportConnect(_) => "plainTransport.connect",
+        ChannelRequestBody::PipeTransportConnect(_) => "pipeTransport.connect",
+        ChannelRequestBody::WebRtcTransportConnect(_) => "webRtcTransport.connect",
+        ChannelRequestBody::WebRtcTransportRestartIce(_) => "webRtcTransport.restartIce",
+        ChannelRequestBody::ProducerDump(_) => "producer.dump",
+        ChannelRequestBody::ProducerGetStats(_) => "producer.getStats",
+        ChannelRequestBody::ProducerPause(_) => "producer.pause",
+        ChannelRequestBody::ProducerResume(_) => "producer.resume",
+        ChannelRequestBody::ProducerEnableTraceEvent(_) => "producer.enableTraceEvent",
+        ChannelRequestBody::ConsumerDump(_) => "consumer.dump",
+        ChannelRequestBody::ConsumerGetStats(_) => "consumer.getStats",
+        ChannelRequestBody::ConsumerPause(_) => "consumer.pause",
+        ChannelRequestBody::ConsumerResume(_) => "consumer.resume",
+        ChannelRequestBody::ConsumerSetPreferredLayers(_) => "consumer.setPreferredLayers",
+        ChannelRequestBody::ConsumerSetPriority(_) => "consumer.setPriority",
+        ChannelRequestBody::ConsumerRequestKeyFrame(_) => "consumer.requestKeyFrame",
+        ChannelRequestBody::ConsumerEnableTraceEvent(_) => "consumer.enableTraceEvent",
+        ChannelRequestBody::DataProducerDump(_) => "dataProducer.dump",
+        ChannelRequestBody::DataProducerGetStats(_) => "dataProducer.getStats",
+        ChannelRequestBody::DataProducerPause(_) => "dataProducer.pause",
+        ChannelRequestBody::DataProducerResume(_) => "dataProducer.resume",
+        ChannelRequestBody::DataConsumerDump(_) => "dataConsumer.dump",
+        ChannelRequestBody::DataConsumerGetStats(_) => "dataConsumer.getStats",
+        ChannelRequestBody::DataConsumerPause(_) => "dataConsumer.pause",
+        ChannelRequestBody::DataConsumerResume(_) => "dataConsumer.resume",
+        ChannelRequestBody::DataConsumerGetBufferedAmount(_) => "dataConsumer.getBufferedAmount",
+        ChannelRequestBody::DataConsumerSetBufferedAmountLowThreshold(_) => {
             "dataConsumer.setBufferedAmountLowThreshold"
         }
-        ChannelRequestBodyRef::DataConsumerSend(_) => "dataConsumer.send",
-        ChannelRequestBodyRef::DataConsumerSetSubchannels(_) => "dataConsumer.setSubchannels",
-        ChannelRequestBodyRef::DataConsumerAddSubchannel(_) => "dataConsumer.addSubchannel",
-        ChannelRequestBodyRef::DataConsumerRemoveSubchannel(_) => "dataConsumer.removeSubchannel",
-        ChannelRequestBodyRef::RtpObserverPause(_) => "rtpObserver.pause",
-        ChannelRequestBodyRef::RtpObserverResume(_) => "rtpObserver.resume",
-        ChannelRequestBodyRef::RtpObserverAddProducer(_) => "rtpObserver.addProducer",
-        ChannelRequestBodyRef::RtpObserverRemoveProducer(_) => "rtpObserver.removeProducer",
+        ChannelRequestBody::DataConsumerSend(_) => "dataConsumer.send",
+        ChannelRequestBody::DataConsumerSetSubchannels(_) => "dataConsumer.setSubchannels",
+        ChannelRequestBody::DataConsumerAddSubchannel(_) => "dataConsumer.addSubchannel",
+        ChannelRequestBody::DataConsumerRemoveSubchannel(_) => "dataConsumer.removeSubchannel",
+        ChannelRequestBody::RtpObserverPause(_) => "rtpObserver.pause",
+        ChannelRequestBody::RtpObserverResume(_) => "rtpObserver.resume",
+        ChannelRequestBody::RtpObserverAddProducer(_) => "rtpObserver.addProducer",
+        ChannelRequestBody::RtpObserverRemoveProducer(_) => "rtpObserver.removeProducer",
     }
 }

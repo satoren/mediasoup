@@ -90,7 +90,7 @@ mod tests {
     use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType as Uri;
 
     fn parameters(codecs: &[(&str, u8)], extensions: &[(Uri, u8)]) -> RtpParameters {
-        RtpParameters::from_owned_fbs(fbs::RtpParameters {
+        RtpParameters::from_fbs(fbs::RtpParameters {
             codecs: codecs
                 .iter()
                 .map(|(mime_type, payload_type)| codec(mime_type, *payload_type))

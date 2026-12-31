@@ -63,22 +63,15 @@ pub(crate) use {ms_debug_tag, ms_error, ms_error_std, ms_warn_tag};
 #[cfg(test)]
 pub(crate) fn capture_logs(f: impl FnOnce()) -> Vec<String> {
     use crate::channel::WorkerMessage;
-    use crate::fbs::channel::{ChannelSocketMessageBodyRef as Body, ChannelSocketMessageRef};
     use crate::settings;
-    use planus::ReadAsRoot;
 
     let logs = Rc::new(RefCell::new(Vec::new()));
     let channel = ChannelSocket::new({
         let logs = Rc::clone(&logs);
 
         move |message| {
-            let WorkerMessage::Serialized(message) = message else {
-                return;
-            };
-            let message = ChannelSocketMessageRef::read_as_root(message).unwrap();
-
-            if let Body::ChannelSocketLog(log) = message.data().unwrap() {
-                logs.borrow_mut().push(log.data().unwrap().to_owned());
+            if let WorkerMessage::Log(log) = message {
+                logs.borrow_mut().push(log);
             }
         }
     });

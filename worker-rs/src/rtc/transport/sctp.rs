@@ -40,16 +40,13 @@ pub(crate) struct Sctp {
 }
 
 impl Sctp {
-    pub(super) fn new(
-        options: fbs::TransportOptionsRef<'_>,
-        security: SctpSecurity,
-    ) -> Result<Self> {
+    pub(super) fn new(options: &fbs::TransportOptions, security: SctpSecurity) -> Result<Self> {
         const FUNC: &str = "Transport";
 
-        let receiver_window = options.sctp_max_receiver_window_buffer_size()? as usize;
-        let send_buffer_size = options.sctp_send_buffer_size()?;
-        let per_stream_send_queue_limit = options.sctp_per_stream_send_queue_limit()?;
-        let low_threshold = options.sctp_default_stream_buffered_amount_low_threshold()?;
+        let receiver_window = options.sctp_max_receiver_window_buffer_size as usize;
+        let send_buffer_size = options.sctp_send_buffer_size;
+        let per_stream_send_queue_limit = options.sctp_per_stream_send_queue_limit;
+        let low_threshold = options.sctp_default_stream_buffered_amount_low_threshold;
 
         if receiver_window < SCTP_RECEIVER_WINDOW_BUFFER_MIN_SIZE {
             return Err(ms_new_type_error!(
@@ -83,18 +80,18 @@ impl Sctp {
             ));
         }
 
-        let is_data_channel = options.is_data_channel()?;
+        let is_data_channel = options.is_data_channel;
         let options = SctpOptions {
             mtu: OUTGOING_SCTP_PACKET_MAX_SIZE,
-            max_send_message_size: options.max_send_message_size()? as usize,
+            max_send_message_size: options.max_send_message_size as usize,
             max_send_buffer_size: send_buffer_size as usize,
             per_stream_send_queue_limit: per_stream_send_queue_limit as usize,
-            max_receive_message_size: options.max_receive_message_size()? as usize,
+            max_receive_message_size: options.max_receive_message_size as usize,
             max_message_overhead: security.max_message_overhead,
             max_receiver_window_buffer_size: receiver_window,
             default_stream_buffered_amount_low_threshold: low_threshold as usize,
             total_buffered_amount_low_threshold: (u64::from(send_buffer_size) * 9 / 10) as usize,
-            zero_checksum_method: ZeroChecksumMethod::from_fbs(options.sctp_zero_checksum()?),
+            zero_checksum_method: ZeroChecksumMethod::from_fbs(options.sctp_zero_checksum),
             require_authenticated_cookie: security.require_authenticated_cookie,
             ..SctpOptions::default()
         };

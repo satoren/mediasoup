@@ -1,7 +1,6 @@
 //! Bandwidth estimation of a Transport.
 
 use super::SendOutcome;
-use crate::error::Result;
 use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::rtc::bwe::bitrate_allocator::BitrateAllocator;
@@ -66,27 +65,24 @@ pub(crate) struct Bwe {
 }
 
 impl Bwe {
-    pub(super) fn new(
-        options: fbs::TransportOptionsRef<'_>,
-        congestion_control_supported: bool,
-    ) -> Result<Self> {
+    pub(super) fn new(options: &fbs::TransportOptions, congestion_control_supported: bool) -> Self {
         let mut this = Self {
-            enabled: options.enable_bwe()? && congestion_control_supported,
+            enabled: options.enable_bwe && congestion_control_supported,
             sender: None,
             receiver: None,
             allocator: BitrateAllocator::default(),
             outgoing_desired_bitrate: 0,
             min_outgoing_bitrate: options
-                .min_outgoing_bitrate()?
+                .min_outgoing_bitrate
                 .map_or(ABSOLUTE_MIN_BITRATE, to_bitrate),
             max_outgoing_bitrate: options
-                .max_outgoing_bitrate()?
+                .max_outgoing_bitrate
                 .map_or(ABSOLUTE_MAX_BITRATE, to_bitrate),
             initial_available_outgoing_bitrate: options
-                .initial_available_outgoing_bitrate()?
+                .initial_available_outgoing_bitrate
                 .map_or(DEFAULT_INITIAL_AVAILABLE_OUTGOING_BITRATE, to_bitrate),
             max_incoming_bitrate: options
-                .max_incoming_bitrate()?
+                .max_incoming_bitrate
                 .map_or(ABSOLUTE_MAX_BITRATE, to_bitrate),
             send_supports_transport_cc: false,
             send_supports_remb: false,
@@ -95,8 +91,7 @@ impl Bwe {
         };
 
         this.fix_limits();
-
-        Ok(this)
+        this
     }
 
     fn fix_limits(&mut self) {
@@ -636,13 +631,7 @@ mod tests {
     }
 
     fn new_bwe(options: fbs::TransportOptions) -> Bwe {
-        let data = planus::Builder::new().finish(options, None).to_vec();
-
-        Bwe::new(
-            planus::ReadAsRoot::read_as_root(&data[..]).unwrap(),
-            /* congestion_control_supported */ true,
-        )
-        .unwrap()
+        Bwe::new(&options, /* congestion_control_supported */ true)
     }
 
     #[test]

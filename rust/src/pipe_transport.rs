@@ -116,21 +116,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::RouterCloseTransportRequest, _, _>(
-                        fbs::rtc::RouterCloseTransportRequest::builder()
-                            .transport_id(self.id.to_string()),
-                        self.router.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    fbs::rtc::RouterCloseTransportRequest {
+                        transport_id: self.id.to_string(),
+                    },
+                    self.router.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::rtc::RouterCloseTransportRequest>(
-                            pending_request,
-                        )
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!("transport closing failed on drop: Channel already closed");
                             }
@@ -329,7 +324,7 @@ impl TransportGeneric for PipeTransport {
         debug!("dump()");
 
         let ResponseData::PipeTransportDump(dump) = self.dump_impl().await? else {
-            panic!("Wrong message from worker [method:dump]");
+            return Err(RequestError::ResponseConversion("wrong response".into()));
         };
 
         Ok(*dump)
@@ -401,10 +396,10 @@ impl PipeTransport {
 
             channel.subscribe_to_notifications(id.into(), move |notification| {
                 let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification.body()? {
-                        fbs::channel::ChannelNotificationBodyRef::TransportSctpStateChange(body) => {
+                    match notification {
+                        fbs::channel::ChannelNotificationBody::TransportSctpStateChange(body) => {
                             let sctp_state =
-                                fbs_conversions::sctp_state_from_fbs(body.sctp_state()?);
+                                fbs_conversions::sctp_state_from_fbs(body.sctp_state);
 
                             data.sctp_state.lock().replace(sctp_state);
 
@@ -412,19 +407,19 @@ impl PipeTransport {
                                 callback(sctp_state);
                             });
                         }
-                        fbs::channel::ChannelNotificationBodyRef::TransportSctpNegotiatedCapabilities(
+                        fbs::channel::ChannelNotificationBody::TransportSctpNegotiatedCapabilities(
                             body,
                         ) => {
                             let negotiated_capabilities =
                                 fbs_conversions::sctp_negotiated_capabilities_from_fbs(
-                                    body.negotiated_capabilities()?,
-                                )?;
+                                    &body.negotiated_capabilities,
+                                );
 
                             data.sctp_negotiated_capabilities
                                 .lock()
                                 .replace(negotiated_capabilities);
                         }
-                        fbs::channel::ChannelNotificationBodyRef::TransportTrace(body) => {
+                        fbs::channel::ChannelNotificationBody::TransportTrace(body) => {
                             let trace_event_data =
                                 fbs_conversions::transport_trace_event_data_from_fbs(body)?;
 
@@ -522,31 +517,27 @@ impl PipeTransport {
     ) -> Result<(), RequestError> {
         debug!("connect()");
 
-        let response = self
+        let body = self
             .inner
             .channel
             .request(
-                fbs::rtc::PipeTransportConnectRequest::builder()
-                    .ip(remote_parameters.ip.to_string())
-                    .port(remote_parameters.port)
-                    .srtp_parameters(
-                        remote_parameters
-                            .srtp_parameters
-                            .as_ref()
-                            .map(fbs_conversions::srtp_parameters_to_fbs),
-                    ),
+                fbs::rtc::PipeTransportConnectRequest {
+                    ip: remote_parameters.ip.to_string(),
+                    port: Some(remote_parameters.port),
+                    srtp_parameters: remote_parameters
+                        .srtp_parameters
+                        .as_ref()
+                        .map(fbs_conversions::srtp_parameters_to_fbs)
+                        .map(Box::new),
+                },
                 self.id(),
             )
             .await?;
-        let body = response.body()?;
 
-        (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-            *self.inner.data.tuple.lock() =
-                fbs_conversions::transport_tuple_from_fbs(body.tuple()?)?;
+        *self.inner.data.tuple.lock() = fbs_conversions::transport_tuple_from_fbs(&body.tuple)
+            .map_err(RequestError::ResponseConversion)?;
 
-            Ok(())
-        })()
-        .map_err(RequestError::ResponseConversion)
+        Ok(())
     }
 
     /// Set maximum incoming bitrate for media streams sent by the remote endpoint over this

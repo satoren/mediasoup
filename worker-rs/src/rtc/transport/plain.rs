@@ -98,18 +98,19 @@ impl PlainTransport {
         shared: &Rc<Shared>,
         id: &str,
         owner: SocketOwner,
-        options: fbs::PlainTransportOptionsRef<'_>,
+        options: &fbs::PlainTransportOptions,
     ) -> Result<Self> {
         const FUNC: &str = "PlainTransport";
 
-        let listen_info = udp_listen_info(options.listen_info()?, "listen")?;
+        let listen_info = udp_listen_info(&options.listen_info, "listen")?;
         let rtcp_listen_info = options
-            .rtcp_listen_info()?
+            .rtcp_listen_info
+            .as_ref()
             .map(|info| udp_listen_info(info, "RTCP listen"))
             .transpose()?;
-        let srtp = if options.enable_srtp()? {
+        let srtp = if options.enable_srtp {
             let crypto_suite = options
-                .srtp_crypto_suite()?
+                .srtp_crypto_suite
                 .ok_or_else(|| ms_new_type_error!(FUNC, "missing srtpCryptoSuite"))?;
 
             Some(SrtpEndpoint::new(crypto_suite))
@@ -121,7 +122,7 @@ impl PlainTransport {
             id: id.to_owned(),
             shared: Rc::clone(shared),
             mode: Mode::Plain {
-                comedia: options.comedia()?,
+                comedia: options.comedia,
                 connect_called: false,
             },
             rtp: Endpoint::new(shared, &listen_info, owner)?,
@@ -137,20 +138,20 @@ impl PlainTransport {
         shared: &Rc<Shared>,
         id: &str,
         owner: SocketOwner,
-        options: fbs::PipeTransportOptionsRef<'_>,
+        options: &fbs::PipeTransportOptions,
     ) -> Result<Self> {
-        let listen_info = udp_listen_info(options.listen_info()?, "listen")?;
+        let listen_info = udp_listen_info(&options.listen_info, "listen")?;
 
         Ok(Self {
             id: id.to_owned(),
             shared: Rc::clone(shared),
             mode: Mode::Pipe {
-                rtx: options.enable_rtx()?,
+                rtx: options.enable_rtx,
             },
             rtp: Endpoint::new(shared, &listen_info, owner)?,
             rtcp: None,
             srtp: options
-                .enable_srtp()?
+                .enable_srtp
                 .then(|| SrtpEndpoint::new(PIPE_CRYPTO_SUITE)),
             events: Vec::new(),
         })
@@ -236,7 +237,7 @@ impl PlainTransport {
 
     pub(crate) fn connect_plain(
         &mut self,
-        body: fbs::PlainTransportConnectRequestRef<'_>,
+        body: &fbs::PlainTransportConnectRequest,
     ) -> Result<ChannelRequestResponseBody> {
         const FUNC: &str = "HandleRequest";
 
@@ -257,13 +258,14 @@ impl PlainTransport {
             None
         } else {
             let ip = body
-                .ip()?
+                .ip
+                .as_ref()
                 .ok_or_else(|| ms_new_type_error!(FUNC, "missing ip"))?;
             let ip = parse_ip(ip)?;
             let port = body
-                .port()?
+                .port
                 .ok_or_else(|| ms_new_type_error!(FUNC, "missing port"))?;
-            let rtcp_port = body.rtcp_port()?;
+            let rtcp_port = body.rtcp_port;
 
             match (&self.rtcp, rtcp_port) {
                 (None, Some(_)) => {
@@ -284,7 +286,7 @@ impl PlainTransport {
             Some((ip.with_port(port), rtcp_port.map(|port| ip.with_port(port))))
         };
 
-        self.connect_srtp(body.srtp_parameters()?)?;
+        self.connect_srtp(body.srtp_parameters.as_deref())?;
 
         // In comedia mode a received packet may have connected it already.
         let was_connected = self.is_connected();
@@ -326,7 +328,7 @@ impl PlainTransport {
 
     pub(crate) fn connect_pipe(
         &mut self,
-        body: fbs::PipeTransportConnectRequestRef<'_>,
+        body: &fbs::PipeTransportConnectRequest,
     ) -> Result<ChannelRequestResponseBody> {
         const FUNC: &str = "HandleRequest";
 
@@ -338,14 +340,14 @@ impl PlainTransport {
             return Err(ms_new_error!(FUNC, "connect() already called"));
         }
 
-        let ip = parse_ip(body.ip()?)?;
+        let ip = parse_ip(&body.ip)?;
         let port = body
-            .port()?
+            .port
             .ok_or_else(|| ms_new_type_error!(FUNC, "missing port"))?;
-        let srtp_parameters = body.srtp_parameters()?;
+        let srtp_parameters = body.srtp_parameters.as_deref();
 
         if let (Some(_), Some(parameters)) = (&self.srtp, &srtp_parameters) {
-            if parameters.crypto_suite()? != PIPE_CRYPTO_SUITE {
+            if parameters.crypto_suite != PIPE_CRYPTO_SUITE {
                 return Err(ms_new_type_error!(
                     FUNC,
                     "invalid/unsupported srtpParameters.cryptoSuite"
@@ -368,7 +370,7 @@ impl PlainTransport {
 
     fn connect_srtp(
         &mut self,
-        parameters: Option<fbs::srtp::types::SrtpParametersRef<'_>>,
+        parameters: Option<&fbs::srtp::types::SrtpParameters>,
     ) -> Result<()> {
         const FUNC: &str = "HandleRequest";
 
@@ -627,10 +629,7 @@ fn set_tuple(
     tuple
 }
 
-fn udp_listen_info(
-    info: fbs::transport_types::ListenInfoRef<'_>,
-    name: &str,
-) -> Result<ListenInfo> {
+fn udp_listen_info(info: &fbs::transport_types::ListenInfo, name: &str) -> Result<ListenInfo> {
     let info = ListenInfo::from_fbs(info)?;
 
     if info.protocol() != Protocol::Udp {

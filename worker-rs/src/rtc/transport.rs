@@ -137,10 +137,10 @@ impl Transport {
     pub(crate) fn new(
         shared: &Rc<Shared>,
         registration: Registration,
-        options: fbs::TransportOptionsRef<'_>,
+        options: &fbs::TransportOptions,
         kind: TransportKind,
     ) -> Result<Self> {
-        let sctp = if options.enable_sctp()? {
+        let sctp = if options.enable_sctp {
             let security = match &kind {
                 TransportKind::Direct => {
                     return Err(ms_new_type_error!(
@@ -173,7 +173,7 @@ impl Transport {
             TransportKind::Plain(plain) => !plain.is_pipe(),
             TransportKind::WebRtc(_) => true,
         };
-        let bwe = Bwe::new(options, congestion_control_supported)?;
+        let bwe = Bwe::new(options, congestion_control_supported);
 
         Ok(Self {
             producers: Vec::new(),
@@ -183,8 +183,8 @@ impl Transport {
             rtp_listener: RtpListener::default(),
             recv_extension_mapping: ExtensionMapping::default(),
             probe_extension_mapping: None,
-            max_send_message_size: options.max_send_message_size()? as usize,
-            max_receive_message_size: options.max_receive_message_size()? as usize,
+            max_send_message_size: options.max_send_message_size as usize,
+            max_receive_message_size: options.max_receive_message_size as usize,
             kind,
             media: Media::new(),
             sctp,
@@ -568,14 +568,16 @@ impl Transport {
     /// What happens in this and in the following methods must be taken with [`Self::take_events()`].
     pub(crate) fn connect(
         &mut self,
-        body: ConnectRequest<'_>,
+        body: ConnectRequest,
         now_us: i64,
     ) -> Result<ChannelRequestResponseBody> {
         match (&mut self.kind, body) {
-            (TransportKind::Plain(plain), ConnectRequest::Plain(body)) => plain.connect_plain(body),
-            (TransportKind::Plain(plain), ConnectRequest::Pipe(body)) => plain.connect_pipe(body),
+            (TransportKind::Plain(plain), ConnectRequest::Plain(body)) => {
+                plain.connect_plain(&body)
+            }
+            (TransportKind::Plain(plain), ConnectRequest::Pipe(body)) => plain.connect_pipe(&body),
             (TransportKind::WebRtc(web_rtc), ConnectRequest::WebRtc(body)) => {
-                web_rtc.connect(body, now_us)
+                web_rtc.connect(&body, now_us)
             }
             (TransportKind::WebRtc(web_rtc), ConnectRequest::RestartIce) => {
                 Ok(web_rtc.restart_ice(now_us))
@@ -775,10 +777,10 @@ impl Transport {
 }
 
 /// Request that establishes the connection with the remote side.
-pub(crate) enum ConnectRequest<'a> {
-    Plain(fbs::PlainTransportConnectRequestRef<'a>),
-    Pipe(fbs::PipeTransportConnectRequestRef<'a>),
-    WebRtc(fbs::WebRtcTransportConnectRequestRef<'a>),
+pub(crate) enum ConnectRequest {
+    Plain(Box<fbs::PlainTransportConnectRequest>),
+    Pipe(Box<fbs::PipeTransportConnectRequest>),
+    WebRtc(Box<fbs::WebRtcTransportConnectRequest>),
     /// It is not really a connect request.
     RestartIce,
 }

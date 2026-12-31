@@ -168,9 +168,9 @@ pub(crate) fn print() {
 
 pub(crate) fn handle_update_request(
     request: &ChannelRequest<'_>,
-    body: fbs::WorkerUpdateSettingsRequestRef<'_>,
+    body: &fbs::WorkerUpdateSettingsRequest,
 ) -> Result<()> {
-    if let Some(level) = body.log_level()? {
+    if let Some(level) = &body.log_level {
         LOG_LEVEL.set(
             level
                 .parse()
@@ -178,13 +178,11 @@ pub(crate) fn handle_update_request(
         );
     }
 
-    if let Some(tags) = body.log_tags()? {
-        let tags = tags.iter().collect::<planus::Result<Vec<_>>>()?;
-
+    if let Some(tags) = &body.log_tags {
         // NOTE: Unknown ones are ignored.
         set_log_tags(
             &tags
-                .into_iter()
+                .iter()
                 .filter_map(|tag| tag.parse().ok())
                 .collect::<Vec<_>>(),
         );

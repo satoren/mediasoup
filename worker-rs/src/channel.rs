@@ -1,6 +1,6 @@
 //! Channel between the Worker and the Node or Rust library that owns it.
 //!
-//! The event loop reads messages from a [`WorkerInput`], given by the owner, while everyone writes
+//! The event loop takes messages from a [`WorkerInput`], given by the owner, while everyone writes
 //! them to a shared [`ChannelSocket`].
 
 mod input;
@@ -11,7 +11,7 @@ mod registrator;
 mod request;
 
 pub use input::{Waker, WorkerInput};
-pub use message::{ResponseData, WorkerMessage};
+pub use message::{InputMessage, Response, ResponseData, WorkerMessage};
 pub(crate) use producer::ChannelSocket;
 pub(crate) use registrator::{ChannelMessageRegistrator, HandlerId, Registration, RouterEntity};
 pub(crate) use request::ChannelRequest;

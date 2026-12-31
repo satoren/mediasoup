@@ -2001,7 +2001,6 @@ dependencies = [
  "mediasoup-worker",
  "nohash-hasher",
  "parking_lot 0.13.0",
- "planus",
  "portpicker",
  "serde",
  "serde_json",
@@ -2048,7 +2047,6 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
- "planus",
  "serde",
  "serde_json",
 ]

@@ -74,7 +74,7 @@ pub(crate) struct WebRtcListener {
 impl WebRtcListener {
     pub(crate) fn new(
         shared: &Rc<Shared>,
-        infos: planus::Vector<'_, planus::Result<fbs::transport_types::ListenInfoRef<'_>>>,
+        infos: &[fbs::transport_types::ListenInfo],
         owner: SocketOwner,
     ) -> Result<Self> {
         const FUNC: &str = "WebRtcListener";
@@ -89,7 +89,7 @@ impl WebRtcListener {
         let sockets = infos
             .iter()
             .map(|info| {
-                let info = ListenInfo::from_fbs(info?)?;
+                let info = ListenInfo::from_fbs(info)?;
 
                 Ok(Socket {
                     socket: ListenSocket::new(shared, &info, owner)?,

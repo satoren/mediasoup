@@ -2,14 +2,11 @@
 //! libraries do.
 
 use super::*;
-use crate::channel::ResponseData;
 use crate::fbs::channel::{
     ChannelNotification, ChannelNotificationBody as Notification, ChannelRequest,
-    ChannelRequestBody as Request, ChannelRequestResponseBody as Response, ChannelSocketMessage,
-    ChannelSocketMessageBody as Message, ChannelSocketMessageRef,
+    ChannelRequestBody as Request,
 };
 use crate::types::{WorkerDtlsFiles, WorkerLogLevel, WorkerLogTag};
-use planus::ReadAsRoot;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -20,73 +17,55 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 struct Pending {
-    messages: VecDeque<Vec<u8>>,
+    messages: VecDeque<InputMessage>,
     /// It is known once the Worker reads for first time.
     waker: Option<Waker>,
 }
 
 struct Input {
     pending: Arc<Mutex<Pending>>,
-    current: Vec<u8>,
 }
 
 impl WorkerInput for Input {
-    fn next(&mut self, waker: &Waker) -> Option<&[u8]> {
+    fn next(&mut self, waker: &Waker) -> Option<InputMessage> {
         let mut pending = self.pending.lock().unwrap();
 
         pending.waker = Some(waker.clone());
-        self.current = pending.messages.pop_front()?;
-
-        Some(&self.current)
+        pending.messages.pop_front()
     }
 }
 
 struct Tester {
     pending: Arc<Mutex<Pending>>,
-    sent: Receiver<Message>,
-    /// Responses that are not serialized.
-    responses: Receiver<(u32, ResponseData)>,
+    sent: Receiver<WorkerMessage>,
     thread: Option<JoinHandle<Result<(), ExitError>>>,
 }
 
 impl Tester {
     /// `messages` are available before the Worker starts.
-    fn new(settings: Settings, messages: Vec<Message>) -> Self {
+    fn new(settings: Settings, messages: Vec<InputMessage>) -> Self {
         let (sender, sent) = mpsc::channel();
-        let (response_sender, responses) = mpsc::channel();
         let pending = Arc::new(Mutex::new(Pending {
-            messages: messages.into_iter().map(serialize).collect(),
+            messages: messages.into(),
             waker: None,
         }));
         let input = Input {
             pending: Arc::clone(&pending),
-            current: Vec::new(),
         };
         let thread = thread::spawn(move || {
             run(settings, "test", input, move |message| {
-                let message = match message {
-                    WorkerMessage::Serialized(message) => message,
-                    WorkerMessage::Response { id, data } => {
-                        return response_sender.send((id, data)).unwrap();
-                    }
-                };
-                let message = ChannelSocketMessageRef::read_as_root(message)
-                    .and_then(ChannelSocketMessage::try_from)
-                    .unwrap();
-
-                sender.send(message.data).unwrap();
+                sender.send(message).unwrap();
             })
         });
 
         Self {
             pending,
             sent,
-            responses,
             thread: Some(thread),
         }
     }
 
-    fn receive(&self) -> Message {
+    fn receive(&self) -> WorkerMessage {
         self.sent.recv_timeout(TIMEOUT).unwrap()
     }
 
@@ -97,12 +76,8 @@ impl Tester {
         pending.waker.as_ref().unwrap().wake()
     }
 
-    fn give(&self, message: Message) {
-        self.pending
-            .lock()
-            .unwrap()
-            .messages
-            .push_back(serialize(message));
+    fn give(&self, message: InputMessage) {
+        self.pending.lock().unwrap().messages.push_back(message);
     }
 
     /// Those sent that were not received yet, once it terminated.
@@ -110,7 +85,7 @@ impl Tester {
         self.sent
             .try_iter()
             .filter_map(|message| match message {
-                Message::ChannelSocketLog(log) => Some(log.data),
+                WorkerMessage::Log(log) => Some(log),
                 _ => None,
             })
             .collect()
@@ -137,21 +112,15 @@ fn dtls_files(certificate: &str, private_key: &str) -> WorkerDtlsFiles {
     }
 }
 
-fn serialize(data: Message) -> Vec<u8> {
-    planus::Builder::new()
-        .finish(ChannelSocketMessage { data }, None)
-        .to_vec()
-}
-
-fn request(id: u32, body: Request) -> Message {
-    Message::ChannelRequest(Box::new(ChannelRequest {
+fn request(id: u32, body: Request) -> InputMessage {
+    InputMessage::Request(ChannelRequest {
         id,
         handler_id: String::new(),
         body,
-    }))
+    })
 }
 
-fn create_router(id: u32, router_id: &str) -> Message {
+fn create_router(id: u32, router_id: &str) -> InputMessage {
     request(
         id,
         Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
@@ -160,28 +129,29 @@ fn create_router(id: u32, router_id: &str) -> Message {
     )
 }
 
-fn close() -> Message {
-    Message::ChannelNotification(Box::new(ChannelNotification {
+fn close() -> InputMessage {
+    InputMessage::Notification(ChannelNotification {
         handler_id: String::new(),
         body: Notification::WorkerClose(Box::default()),
-    }))
+    })
 }
 
-fn assert_running(message: &Message) {
+fn assert_running(message: &WorkerMessage) {
     assert!(
-        matches!(message, Message::ChannelNotification(notification)
+        matches!(message, WorkerMessage::Notification(notification)
             if matches!(notification.body, Notification::WorkerRunning(_))
                 && notification.handler_id == std::process::id().to_string()),
         "{message:?}"
     );
 }
 
-/// Id and body of a response that must not be an error.
-fn response(message: Message) -> (u32, Option<Response>) {
+/// Id and content of a response that must not be an error.
+fn response(message: WorkerMessage) -> (u32, Response) {
     match message {
-        Message::ChannelRequestResponse(response) if response.error.is_none() => {
-            (response.id, response.body)
-        }
+        WorkerMessage::Response {
+            id,
+            result: Ok(response),
+        } => (id, response),
         message => panic!("unexpected message: {message:?}"),
     }
 }
@@ -195,7 +165,7 @@ fn worker_in_a_thread() {
     for (tester, id) in testers.iter().zip(["a", "b"]) {
         assert_running(&tester.receive());
         // Those given before it started are not missed.
-        assert_eq!(response(tester.receive()), (1, None));
+        assert_eq!(response(tester.receive()), (1, Response::Empty));
 
         // Several messages at once.
         for request_id in 2..=100 {
@@ -205,13 +175,13 @@ fn worker_in_a_thread() {
         assert!(tester.wake());
 
         for request_id in 2..=100 {
-            assert_eq!(response(tester.receive()), (request_id, None));
+            assert_eq!(response(tester.receive()), (request_id, Response::Empty));
         }
 
         tester.give(request(101, Request::WorkerDump(Box::default())));
         assert!(tester.wake());
 
-        let Ok((101, ResponseData::WorkerDump(dump))) = tester.responses.recv_timeout(TIMEOUT)
+        let (101, Response::Data(ResponseData::WorkerDump(dump))) = response(tester.receive())
         else {
             panic!("not a dump");
         };
@@ -235,7 +205,7 @@ fn worker_in_a_thread() {
 
     running.give(create_router(200, "c"));
     assert!(running.wake());
-    assert_eq!(response(running.receive()), (200, None));
+    assert_eq!(response(running.receive()), (200, Response::Empty));
     running.give(close());
     assert!(running.wake());
     assert_eq!(running.exit_result(), Ok(()));
@@ -323,7 +293,7 @@ fn exit_results() {
             tester
                 .sent
                 .try_iter()
-                .any(|message| matches!(message, Message::ChannelNotification(_))),
+                .any(|message| matches!(message, WorkerMessage::Notification(_))),
             result.is_ok()
         );
     }
@@ -335,7 +305,7 @@ fn panics_abort_the_worker() {
     struct PanickingInput;
 
     impl WorkerInput for PanickingInput {
-        fn next(&mut self, _waker: &Waker) -> Option<&[u8]> {
+        fn next(&mut self, _waker: &Waker) -> Option<InputMessage> {
             panic!("on purpose");
         }
     }

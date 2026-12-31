@@ -615,9 +615,6 @@ fn worker_requests() {
         ["server"]
     );
 
-    // Garbage is ignored.
-    tester.worker.handle_message(&[]);
-    tester.worker.handle_message(&[1; 64]);
     tester.notify("", Notification::WorkerClose(Box::default()));
     assert!(tester.worker.closed);
 }
@@ -650,11 +647,11 @@ fn packets_do_not_wait_for_many_messages() {
     assert!(shared.net.send(id, address, b"b"));
     // Packets were just sent.
     tester.worker.flushed_us = i64::MAX;
-    tester.worker.handle_message(&[]);
+    tester.create_router("a");
     assert_eq!(receive(), None);
     // It was long ago.
     tester.worker.flushed_us = 0;
-    tester.worker.handle_message(&[]);
+    tester.create_router("b");
 
     let start = Instant::now();
 

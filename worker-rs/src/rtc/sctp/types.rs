@@ -201,12 +201,12 @@ pub(crate) struct SctpStreamParameters {
 }
 
 impl SctpStreamParameters {
-    pub(crate) fn from_fbs(data: fbs::SctpStreamParametersRef<'_>) -> Result<Self> {
+    pub(crate) fn from_fbs(data: &fbs::SctpStreamParameters) -> Result<Self> {
         Self::new(
-            data.stream_id()?,
-            data.ordered()?,
-            data.max_packet_life_time()?,
-            data.max_retransmits()?,
+            data.stream_id,
+            data.ordered,
+            data.max_packet_life_time,
+            data.max_retransmits,
         )
     }
 

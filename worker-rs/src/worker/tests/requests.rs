@@ -4,6 +4,7 @@ use super::data::{consume_data, produce_data};
 use super::web_rtc::individual;
 use super::*;
 use crate::error::ErrorKind::{Generic, NotFound, Type};
+use crate::flatbuffers;
 use rtc::rtp::types::RtpParametersType;
 use rtc::transport_types::SocketFlags;
 
@@ -443,18 +444,20 @@ fn malformed_messages() {
     tester.create_direct("direct");
 
     let serialize = |data| {
+        use fbs::channel::ChannelSocketMessage;
+
         planus::Builder::new()
             .finish(ChannelSocketMessage { data }, None)
             .to_vec()
     };
     let request = |handler_id: &str, body| {
-        serialize(ChannelSocketMessageBody::ChannelRequest(Box::new(
-            OwnedRequest {
+        serialize(fbs::channel::ChannelSocketMessageBody::ChannelRequest(
+            Box::new(OwnedRequest {
                 id: 1,
                 handler_id: handler_id.to_owned(),
                 body,
-            },
-        )))
+            }),
+        ))
     };
     let messages = [
         request("", Request::WorkerCreateRouter(Box::default())),
@@ -462,12 +465,12 @@ fn malformed_messages() {
         request("direct", Request::TransportConsume(Box::default())),
         request("direct", Request::TransportProduceData(Box::default())),
         request("router", create_plain(listen_info(Protocol::Udp))),
-        serialize(ChannelSocketMessageBody::ChannelNotification(Box::new(
-            ChannelNotification {
+        serialize(fbs::channel::ChannelSocketMessageBody::ChannelNotification(
+            Box::new(ChannelNotification {
                 handler_id: "direct".to_owned(),
                 body: Notification::TransportSendRtcp(Box::default()),
-            },
-        ))),
+            }),
+        )),
     ];
     let mut num_invalid = 0;
 
@@ -482,11 +485,17 @@ fn malformed_messages() {
                 tester.last_reply = None;
                 tester.logs.clear();
                 tester.sent.clear();
-                tester.worker.handle_message(&wrong);
-                tester.read_channel();
 
-                num_invalid += usize::from(matches!(&tester.last_reply, Some(Err((Generic, text)))
-                    if text.starts_with("invalid message received through the channel")));
+                match flatbuffers::parse(&wrong) {
+                    Ok(message) => tester.send(message),
+                    Err(WorkerMessage::Response { result, .. }) => {
+                        assert!(result.unwrap_err().reason.starts_with("invalid message"));
+                        num_invalid += 1;
+                    }
+                    Err(WorkerMessage::Log(_)) => {}
+                    Err(message) => panic!("unexpected message: {message:?}"),
+                }
+
                 assert!(!tester.worker.closed);
             }
         }

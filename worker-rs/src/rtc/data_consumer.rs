@@ -55,13 +55,13 @@ impl DataConsumer {
         transport: TransportKey,
         producer: DataProducerKey,
         producer_paused: bool,
-        data: fbs::TransportConsumeDataRequestRef<'_>,
+        data: &fbs::TransportConsumeDataRequest,
         max_message_size: usize,
         pipe: bool,
     ) -> Result<Self> {
-        let stream_parameters = match data.type_()? {
+        let stream_parameters = match data.type_ {
             Type::Sctp => {
-                let parameters = data.sctp_stream_parameters()?.ok_or_else(|| {
+                let parameters = data.sctp_stream_parameters.as_ref().ok_or_else(|| {
                     ms_new_type_error!("DataConsumer", "missing sctpStreamParameters")
                 })?;
 
@@ -74,16 +74,13 @@ impl DataConsumer {
             transport,
             producer,
             stream_parameters,
-            paused: data.paused()?,
-            subchannels: data
-                .subchannels()?
-                .map(|subchannels| subchannels.iter().collect())
-                .unwrap_or_default(),
+            paused: data.paused,
+            subchannels: data.subchannels.iter().flatten().copied().collect(),
             registration,
             shared: Rc::clone(shared),
-            producer_id: data.data_producer_id()?.to_owned(),
-            label: data.label()?.unwrap_or_default().to_owned(),
-            protocol: data.protocol()?.unwrap_or_default().to_owned(),
+            producer_id: data.data_producer_id.clone(),
+            label: data.label.clone().unwrap_or_default(),
+            protocol: data.protocol.clone().unwrap_or_default(),
             pipe,
             max_message_size,
             producer_paused,

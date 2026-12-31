@@ -127,12 +127,12 @@ impl Producer {
         transport: TransportKey,
         transport_stats_id: String,
         rtcp_ssrc: u32,
-        data: fbs::TransportProduceRequestRef<'_>,
+        data: fbs::TransportProduceRequest,
     ) -> Result<Self> {
         const FUNC: &str = "Producer";
 
-        let kind = data.kind()?;
-        let rtp_parameters = RtpParameters::from_fbs(data.rtp_parameters()?)?;
+        let kind = data.kind;
+        let rtp_parameters = RtpParameters::from_fbs(*data.rtp_parameters)?;
         let type_ = rtp_parameters
             .type_()
             .ok_or_else(|| ms_new_type_error!(FUNC, "invalid RTP parameters"))?;
@@ -148,17 +148,13 @@ impl Producer {
             ));
         }
 
-        let mapping = data.rtp_mapping()?;
-        let encodings = mapping.encodings()?;
+        let mapping = data.rtp_mapping;
+        let encodings = mapping.encodings;
         let num_encodings = encodings.len();
         let encodings = encodings
-            .iter()
+            .into_iter()
             .map(|encoding| {
-                let encoding = encoding?;
-                let rid = encoding.rid()?;
-                let ssrc = encoding.ssrc()?;
-
-                if ssrc.is_none() && rid.is_none() {
+                if encoding.ssrc.is_none() && encoding.rid.is_none() {
                     if num_encodings > 1 {
                         return Err(ms_new_type_error!(
                             FUNC,
@@ -175,9 +171,7 @@ impl Producer {
                     }
                 }
 
-                let mapped_ssrc = encoding.mapped_ssrc()?;
-
-                if mapped_ssrc == 0 {
+                if encoding.mapped_ssrc == 0 {
                     return Err(ms_new_type_error!(
                         FUNC,
                         "wrong entry in rtpMapping.encodings (missing mappedSsrc)"
@@ -185,9 +179,9 @@ impl Producer {
                 }
 
                 Ok(EncodingMapping {
-                    rid: rid.unwrap_or_default().to_owned(),
-                    ssrc,
-                    mapped_ssrc,
+                    rid: encoding.rid.unwrap_or_default(),
+                    ssrc: encoding.ssrc,
+                    mapped_ssrc: encoding.mapped_ssrc,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -200,14 +194,10 @@ impl Producer {
         }
 
         let codecs_mapping = mapping
-            .codecs()?
+            .codecs
             .iter()
-            .map(|codec| {
-                let codec = codec?;
-
-                Ok((codec.payload_type()?, codec.mapped_payload_type()?))
-            })
-            .collect::<planus::Result<_>>()?;
+            .map(|codec| (codec.payload_type, codec.mapped_payload_type))
+            .collect();
         let red_payload_types = rtp_parameters
             .codecs
             .iter()
@@ -216,7 +206,7 @@ impl Producer {
             .collect();
         let key_frame_request_manager = if kind == MediaKind::Video {
             Some(KeyFrameRequestManager::new(
-                i64::from(data.key_frame_request_delay()?) * 1000,
+                i64::from(data.key_frame_request_delay) * 1000,
             ))
         } else {
             None
@@ -230,7 +220,7 @@ impl Producer {
             type_,
             extension_mapping: ExtensionMapping::new(&rtp_parameters.header_extensions),
             rtp_parameters,
-            paused: data.paused()?,
+            paused: data.paused,
             registration,
             shared: Rc::clone(shared),
             transport_stats_id,
@@ -244,7 +234,7 @@ impl Producer {
             rtx_ssrcs: HashMap::new(),
             scores: vec![0; num_encodings],
             key_frame_request_manager,
-            enable_mediasoup_packet_id: data.enable_mediasoup_packet_id_header_extension()?,
+            enable_mediasoup_packet_id: data.enable_mediasoup_packet_id_header_extension,
             rtcp_ssrc,
             last_rtcp_sent_at_us: 0,
             trace_events: Vec::new(),

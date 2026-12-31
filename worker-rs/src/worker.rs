@@ -1,11 +1,12 @@
 //! Worker and its event loop.
 
-use crate::channel::{ChannelRequest, ChannelSocket, HandlerId, ResponseData, Waker, WorkerInput};
+use crate::channel::{
+    ChannelRequest, ChannelSocket, HandlerId, InputMessage, ResponseData, Waker, WorkerInput,
+};
 use crate::error::{ms_new_error, ms_new_not_found_error, Result};
 use crate::fbs;
 use crate::fbs::channel::{
-    ChannelNotificationBody, ChannelNotificationBodyRef, ChannelRequestBodyRef,
-    ChannelRequestResponseBody, ChannelSocketMessageBodyRef, ChannelSocketMessageRef,
+    ChannelNotification, ChannelNotificationBody, ChannelRequestBody, ChannelRequestResponseBody,
 };
 use crate::logger::ms_error;
 use crate::net::NetEvent;
@@ -19,7 +20,6 @@ use crate::sys;
 use crate::types::WorkerDump;
 use mio::event::Event;
 use mio::{Events, Poll, Token};
-use planus::ReadAsRoot;
 use slotmap::SlotMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -229,66 +229,64 @@ impl Worker {
         }
     }
 
-    fn handle_message(&mut self, message: &[u8]) {
-        const FUNC: &str = "HandleMessage";
-
+    fn handle_message(&mut self, message: InputMessage) {
         self.flush_if_due();
 
-        match ChannelSocketMessageRef::read_as_root(message).and_then(|message| message.data()) {
-            Ok(ChannelSocketMessageBodyRef::ChannelRequest(request)) => {
+        match message {
+            InputMessage::Request(fbs::channel::ChannelRequest {
+                id,
+                handler_id,
+                body,
+            }) => {
                 let shared = Rc::clone(&self.shared);
+                let request = ChannelRequest::new(&shared.channel, id, &body);
 
-                match ChannelRequest::new(&shared.channel, request) {
-                    Ok(request) => {
-                        if let Err(error) = self.handle_request(&request) {
-                            request.reject(&error);
-                        }
-                    }
-                    Err(error) => ms_error!(FUNC, "discarding wrong request: {error}"),
+                if let Err(error) = self.handle_request(&request, &handler_id, body) {
+                    request.reject(&error);
                 }
             }
-            Ok(ChannelSocketMessageBodyRef::ChannelNotification(notification)) => {
+            InputMessage::Notification(notification) => {
                 if let Err(error) = self.handle_notification(notification) {
-                    ms_error!(FUNC, "notification failed: {error}");
+                    ms_error!("HandleMessage", "notification failed: {error}");
                 }
             }
-            Ok(_) => ms_error!(FUNC, "discarding wrong Channel data"),
-            Err(error) => ms_error!(FUNC, "discarding wrong Channel data: {error}"),
         }
     }
 
-    fn handle_request(&mut self, request: &ChannelRequest<'_>) -> Result<()> {
+    fn handle_request(
+        &mut self,
+        request: &ChannelRequest<'_>,
+        handler_id: &str,
+        body: ChannelRequestBody,
+    ) -> Result<()> {
         const FUNC: &str = "HandleRequest";
 
         let method = request.method;
 
-        match request.body {
-            ChannelRequestBodyRef::WorkerDump(_) => {
+        match body {
+            ChannelRequestBody::WorkerDump(_) => {
                 request.accept_with_data(ResponseData::WorkerDump(Box::new(self.dump())));
             }
-            ChannelRequestBodyRef::WorkerGetResourceUsage(_) => {
+            ChannelRequestBody::WorkerGetResourceUsage(_) => {
                 request.accept_with(ChannelRequestResponseBody::WorkerGetResourceUsageResponse(
                     Box::new(sys::resource_usage().map_err(|error| {
                         ms_new_error!("HandleRequest", "cannot get resource usage: {error}")
                     })?),
                 ));
             }
-            ChannelRequestBodyRef::WorkerUpdateSettings(body) => {
-                settings::handle_update_request(request, body)?;
+            ChannelRequestBody::WorkerUpdateSettings(body) => {
+                settings::handle_update_request(request, &body)?;
             }
-            ChannelRequestBodyRef::WorkerCreateRouter(body) => {
-                let router_id = body.router_id()?;
-
+            ChannelRequestBody::WorkerCreateRouter(body) => {
                 self.routers
-                    .try_insert_with_key(|key| Router::new(&self.shared, key, router_id))?;
+                    .try_insert_with_key(|key| Router::new(&self.shared, key, &body.router_id))?;
                 request.accept();
             }
-            ChannelRequestBodyRef::WorkerCloseRouter(body) => {
-                let router_id = body.router_id()?;
+            ChannelRequestBody::WorkerCloseRouter(body) => {
                 let key = self
                     .routers
                     .iter()
-                    .find(|(_, router)| router.id() == router_id)
+                    .find(|(_, router)| router.id() == body.router_id)
                     .map(|(key, _)| key)
                     .ok_or_else(|| {
                         ms_new_not_found_error!(
@@ -303,20 +301,22 @@ impl Worker {
 
                 request.accept();
             }
-            ChannelRequestBodyRef::WorkerCreateWebRtcServer(body) => {
-                let web_rtc_server_id = body.web_rtc_server_id()?;
-
+            ChannelRequestBody::WorkerCreateWebRtcServer(body) => {
                 self.web_rtc_servers.try_insert_with_key(|key| {
-                    WebRtcServer::new(&self.shared, key, web_rtc_server_id, body.listen_infos()?)
+                    WebRtcServer::new(
+                        &self.shared,
+                        key,
+                        &body.web_rtc_server_id,
+                        &body.listen_infos,
+                    )
                 })?;
                 request.accept();
             }
-            ChannelRequestBodyRef::WorkerCloseWebRtcServer(body) => {
-                let web_rtc_server_id = body.web_rtc_server_id()?;
+            ChannelRequestBody::WorkerCloseWebRtcServer(body) => {
                 let key = self
                     .web_rtc_servers
                     .iter()
-                    .find(|(_, server)| server.id() == web_rtc_server_id)
+                    .find(|(_, server)| server.id() == body.web_rtc_server_id)
                     .map(|(key, _)| key)
                     .ok_or_else(|| {
                         ms_new_not_found_error!(
@@ -337,8 +337,7 @@ impl Worker {
                 request.accept();
             }
             // Any other request must be delivered to the corresponding handler.
-            _ => {
-                let handler_id = request.handler_id;
+            body => {
                 let not_found = || {
                     ms_new_not_found_error!(
                         FUNC,
@@ -354,11 +353,11 @@ impl Worker {
                     .ok_or_else(not_found)?
                 {
                     HandlerId::WebRtcServer(key) => {
-                        self.web_rtc_servers[key].handle_request(request)?;
+                        self.web_rtc_servers[key].handle_request(request, &body)?;
                     }
-                    HandlerId::Router(key) => self.routers[key].handle_request(request)?,
+                    HandlerId::Router(key) => self.routers[key].handle_request(request, body)?,
                     HandlerId::RouterEntity(key, entity) => {
-                        self.routers[key].handle_entity_request(entity, request)?;
+                        self.routers[key].handle_entity_request(entity, request, body)?;
                     }
                 }
             }
@@ -367,29 +366,24 @@ impl Worker {
         Ok(())
     }
 
-    fn handle_notification(
-        &mut self,
-        notification: fbs::channel::ChannelNotificationRef<'_>,
-    ) -> Result<()> {
-        match notification.body()? {
-            ChannelNotificationBodyRef::WorkerClose(_) => {
+    fn handle_notification(&mut self, notification: ChannelNotification) -> Result<()> {
+        let ChannelNotification { handler_id, body } = notification;
+
+        match body {
+            ChannelNotificationBody::WorkerClose(_) => {
                 self.close();
 
                 Ok(())
             }
-            body => {
-                let handler_id = notification.handler_id()?;
-
-                match self.shared.registrator.handler(handler_id) {
-                    Some(HandlerId::RouterEntity(key, entity)) => {
-                        self.routers[key].handle_entity_notification(entity, body)
-                    }
-                    _ => Err(ms_new_not_found_error!(
-                        "HandleNotification",
-                        "Channel notification handler with ID {handler_id} not found"
-                    )),
+            body => match self.shared.registrator.handler(&handler_id) {
+                Some(HandlerId::RouterEntity(key, entity)) => {
+                    self.routers[key].handle_entity_notification(entity, body)
                 }
-            }
+                _ => Err(ms_new_not_found_error!(
+                    "HandleNotification",
+                    "Channel notification handler with ID {handler_id} not found"
+                )),
+            },
         }
     }
 

@@ -79,17 +79,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::RouterCloseRtpObserverRequest, _, _>(
-                        fbs::rtc::RouterCloseRtpObserverRequest::builder()
-                            .rtp_observer_id(self.id.to_string()),
-                        self.router.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    fbs::rtc::RouterCloseRtpObserverRequest {
+                        rtp_observer_id: self.id.to_string(),
+                    },
+                    self.router.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::rtc::RouterCloseRtpObserverRequest>(
+                        match Channel::wait_for_response(
                             pending_request,
                         )
                         .await
@@ -156,7 +155,7 @@ impl RtpObserver for ActiveSpeakerObserver {
 
         self.inner
             .channel
-            .request(fbs::rtc::RtpObserverPauseRequest::builder(), self.id())
+            .request(fbs::rtc::RtpObserverPauseRequest {}, self.id())
             .await?;
 
         let was_paused = self.inner.paused.swap(true, Ordering::SeqCst);
@@ -173,7 +172,7 @@ impl RtpObserver for ActiveSpeakerObserver {
 
         self.inner
             .channel
-            .request(fbs::rtc::RtpObserverResumeRequest::builder(), self.id())
+            .request(fbs::rtc::RtpObserverResumeRequest {}, self.id())
             .await?;
 
         let was_paused = self.inner.paused.swap(false, Ordering::SeqCst);
@@ -200,8 +199,9 @@ impl RtpObserver for ActiveSpeakerObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverAddProducerRequest::builder()
-                    .producer_id(producer_id.to_string()),
+                fbs::rtc::RtpObserverAddProducerRequest {
+                    producer_id: producer_id.to_string(),
+                },
                 self.id(),
             )
             .await?;
@@ -223,8 +223,9 @@ impl RtpObserver for ActiveSpeakerObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverRemoveProducerRequest::builder()
-                    .producer_id(producer_id.to_string()),
+                fbs::rtc::RtpObserverRemoveProducerRequest {
+                    producer_id: producer_id.to_string(),
+                },
                 self.id(),
             )
             .await?;
@@ -288,11 +289,11 @@ impl ActiveSpeakerObserver {
 
             channel.subscribe_to_notifications(id.into(), move |notification| {
                 let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification.body()? {
-                        fbs::channel::ChannelNotificationBodyRef::ActiveSpeakerObserverDominantSpeaker(
+                    match notification {
+                        fbs::channel::ChannelNotificationBody::ActiveSpeakerObserverDominantSpeaker(
                             body,
                         ) => {
-                            let producer_id: ProducerId = body.producer_id()?.parse()?;
+                            let producer_id: ProducerId = body.producer_id.parse()?;
 
                             match router.get_producer(&producer_id) {
                                 Some(producer) => {

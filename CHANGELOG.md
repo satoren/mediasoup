@@ -24,6 +24,7 @@
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.
 - Worker: Reduce system calls by sending and receiving many UDP datagrams at once (`sendmmsg()` and `recvmmsg()`, just in Linux), writing TCP packets together, and not waking up the event loop every time that something is sent.
+- Worker: Reply with an error to the requests that cannot be parsed. Before, some of them were just logged, so they never finished.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
   - **Breaking change:** `mediasoup.getSupportedRtpCapabilities()` and `mediasoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.

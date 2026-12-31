@@ -1,3 +1,6 @@
+use crate::fbs::channel::{
+    ChannelNotification, ChannelRequest, ChannelRequestError, ChannelRequestResponseBody,
+};
 use crate::types::{
     ConsumerDump, DataConsumerDump, DataProducerDump, DirectTransportDump, PipeTransportDump,
     PlainTransportDump, ProducerDump, RouterDump, Stats, WebRtcServerDump, WebRtcTransportDump,
@@ -5,17 +8,40 @@ use crate::types::{
 };
 use serde::Serialize;
 
-/// What a Worker sends to its owner.
-#[derive(Debug)]
-pub enum WorkerMessage<'a> {
-    /// Notification, log or response to a request, serialized as a
-    /// [`ChannelSocketMessage`](crate::fbs::channel::ChannelSocketMessage).
-    Serialized(&'a [u8]),
-    /// Successful response to the request with the given id, for those that get a [`ResponseData`].
-    Response { id: u32, data: ResponseData },
+/// What the owner of a Worker sends to it.
+///
+/// NOTE: These are the types generated from the schemas, but they are never serialized unless the
+/// owner needs it, see [`flatbuffers`](crate::flatbuffers).
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputMessage {
+    /// It gets a [`WorkerMessage::Response`] with the same id.
+    Request(ChannelRequest),
+    Notification(ChannelNotification),
 }
 
-/// Response given to the owner as is rather than serialized.
+/// What a Worker sends to its owner.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkerMessage {
+    Response {
+        /// That of the request.
+        id: u32,
+        result: Result<Response, ChannelRequestError>,
+    },
+    Notification(ChannelNotification),
+    /// Its first character tells the level.
+    Log(String),
+}
+
+/// Successful response to a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Response {
+    Empty,
+    Body(ChannelRequestResponseBody),
+    Data(ResponseData),
+}
+
+/// Response that does not come from the schemas. It is given as JSON to the owners that need it
+/// serialized.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ResponseData {

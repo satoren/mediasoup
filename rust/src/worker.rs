@@ -217,8 +217,8 @@ impl Inner {
         let _handler = self.channel.subscribe_to_notifications(
             SubscriptionTarget::String(std::process::id().to_string()),
             move |notification| {
-                let result = match notification.body() {
-                    Ok(fbs::channel::ChannelNotificationBodyRef::WorkerRunning(_)) => {
+                let result = match notification {
+                    fbs::channel::ChannelNotificationBody::WorkerRunning(_) => {
                         debug!("worker thread running [id:{}]", id);
                         Ok(())
                     }
@@ -250,9 +250,12 @@ impl Inner {
         let already_closed = self.closed.swap(true, Ordering::SeqCst);
 
         if !already_closed {
-            let _ = self
-                .channel
-                .notify(fbs::WorkerCloseNotification::builder(), "");
+            let _ = self.channel.notify(
+                fbs::channel::ChannelNotificationBody::WorkerClose(Box::new(
+                    fbs::WorkerCloseNotification {},
+                )),
+                "",
+            );
 
             self.handlers.routers_close.call_simple();
             self.handlers.webrtc_servers_close.call_simple();
@@ -316,10 +319,10 @@ impl Worker {
         let response = self
             .inner
             .channel
-            .request(fbs::WorkerDumpRequest::builder(), "")
+            .request(fbs::WorkerDumpRequest {}, "")
             .await?;
 
-        Ok(*response.into_data())
+        Ok(*response)
     }
 
     /// Updates the worker settings in runtime. Just a subset of the worker settings can be updated.
@@ -332,14 +335,17 @@ impl Worker {
         self.inner
             .channel
             .request(
-                fbs::WorkerUpdateSettingsRequest::builder()
-                    .log_level(data.log_level.map(|log_level| log_level.as_str()))
-                    .log_tags(data.log_tags.as_ref().map(|log_tags| {
+                fbs::WorkerUpdateSettingsRequest {
+                    log_level: data
+                        .log_level
+                        .map(|log_level| log_level.as_str().to_owned()),
+                    log_tags: data.log_tags.as_ref().map(|log_tags| {
                         log_tags
                             .iter()
-                            .map(|log_tag| log_tag.as_str())
-                            .collect::<Vec<_>>()
-                    })),
+                            .map(|log_tag| log_tag.as_str().to_owned())
+                            .collect()
+                    }),
+                },
                 "",
             )
             .await?;
@@ -372,7 +378,9 @@ impl Worker {
         self.inner
             .channel
             .request(
-                fbs::WorkerCreateRouterRequest::builder().router_id(router_id.to_string()),
+                fbs::WorkerCreateRouterRequest {
+                    router_id: router_id.to_string(),
+                },
                 "",
             )
             .await
@@ -434,12 +442,13 @@ impl Worker {
         self.inner
             .channel
             .request(
-                fbs::WorkerCreateWebRtcServerRequest::builder()
-                    .web_rtc_server_id(webrtc_server_id.to_string())
-                    .listen_infos(fbs_conversions::vector_to_fbs(
-                        listen_infos.iter(),
-                        fbs_conversions::transport_listen_info_to_fbs,
-                    )),
+                fbs::WorkerCreateWebRtcServerRequest {
+                    web_rtc_server_id: webrtc_server_id.to_string(),
+                    listen_infos: listen_infos
+                        .iter()
+                        .map(fbs_conversions::transport_listen_info_to_fbs)
+                        .collect(),
+                },
                 "",
             )
             .await

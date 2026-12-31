@@ -63,21 +63,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::WorkerCloseWebRtcServerRequest, _, _>(
-                        fbs::WorkerCloseWebRtcServerRequest::builder()
-                            .web_rtc_server_id(self.id.to_string()),
-                        "",
-                    );
+                let pending_request = self.channel.send_request(
+                    fbs::WorkerCloseWebRtcServerRequest {
+                        web_rtc_server_id: self.id.to_string(),
+                    },
+                    "",
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::WorkerCloseWebRtcServerRequest>(
-                            pending_request,
-                        )
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!(
                                     "WebRTC server closing failed on drop: Channel already closed"
@@ -185,10 +180,10 @@ impl WebRtcServer {
         let response = self
             .inner
             .channel
-            .request(fbs::rtc::WebRtcServerDumpRequest::builder(), self.id())
+            .request(fbs::rtc::WebRtcServerDumpRequest {}, self.id())
             .await?;
 
-        Ok(*response.into_data())
+        Ok(*response)
     }
 
     /// Callback is called when the worker this WebRTC server belongs to is closed for whatever

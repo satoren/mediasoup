@@ -18,7 +18,6 @@ use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
 use crate::rtc::subchannels_codec::Subchannels;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::{Shared, SocketOwner};
-use planus::ReadAsRoot;
 use std::net::SocketAddr;
 use std::rc::Rc;
 
@@ -465,25 +464,12 @@ impl Session {
 
     /// Once set up it is ignored if it fails.
     fn request(&mut self, handler_id: &str, body: Body) {
-        let mut builder = planus::Builder::new();
-        let message = builder
-            .finish(
-                fbs::channel::ChannelRequest {
-                    id: 1,
-                    handler_id: handler_id.to_owned(),
-                    body,
-                },
-                None,
-            )
-            .to_vec();
-        let request = fbs::channel::ChannelRequestRef::read_as_root(&message)
-            .and_then(|request| ChannelRequest::new(&self.shared.channel, request))
-            .expect("valid request");
+        let request = ChannelRequest::new(&self.shared.channel, 1, &body);
         let result = match self.shared.registrator.handler(handler_id) {
             Some(HandlerId::RouterEntity(_, entity)) => {
-                self.router.handle_entity_request(entity, &request)
+                self.router.handle_entity_request(entity, &request, body)
             }
-            _ => self.router.handle_request(&request),
+            _ => self.router.handle_request(&request, body),
         };
 
         if let Err(error) = result {

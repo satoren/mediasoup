@@ -134,13 +134,13 @@ impl Consumer {
         transport_stats_id: String,
         producer_key: ProducerKey,
         producer: &Producer,
-        data: fbs::TransportConsumeRequestRef<'_>,
+        data: fbs::TransportConsumeRequest,
     ) -> Result<Self> {
         const FUNC: &str = "Consumer";
 
-        let kind = data.kind()?;
-        let pipe = data.type_()? == RtpParametersType::Pipe;
-        let rtp_parameters = RtpParameters::from_fbs(data.rtp_parameters()?)?;
+        let kind = data.kind;
+        let pipe = data.type_ == RtpParametersType::Pipe;
+        let rtp_parameters = RtpParameters::from_fbs(*data.rtp_parameters)?;
 
         if rtp_parameters.mid.len() > MID_RTP_EXTENSION_MAX_LENGTH {
             return Err(ms_new_type_error!(
@@ -175,10 +175,10 @@ impl Consumer {
 
         let encoding = &rtp_parameters.encodings[0];
         let consumable_encodings = data
-            .consumable_rtp_encodings()?
-            .iter()
+            .consumable_rtp_encodings
+            .into_iter()
             .map(|consumable| {
-                RtpEncodingParameters::from_fbs_ref(consumable?, encoding.codec_payload_type)
+                RtpEncodingParameters::from_fbs(consumable, encoding.codec_payload_type)
             })
             .collect::<Result<Vec<_>>>()?;
         let mapped_ssrcs = consumable_encodings
@@ -218,18 +218,15 @@ impl Consumer {
             &rtp_parameters,
             mapped_ssrcs,
             &extension_mapping,
-            &data,
+            data.preferred_layers.as_deref(),
+            data.ignore_dtx,
         )?;
         let payload_types = data
-            .codecs_mapping()?
-            .into_iter()
+            .codecs_mapping
+            .iter()
             .flatten()
-            .map(|codec| {
-                let codec = codec?;
-
-                Ok((codec.payload_type()?, codec.mapped_payload_type()?))
-            })
-            .collect::<Result<Vec<_>>>()?;
+            .map(|codec| (codec.payload_type, codec.mapped_payload_type))
+            .collect::<Vec<_>>();
         let supported_payload_types = sent_payload_types(&rtp_parameters)
             .map(|sent| {
                 payload_types
@@ -246,7 +243,7 @@ impl Consumer {
             registration,
             shared: Rc::clone(shared),
             transport_stats_id,
-            producer_id: data.producer_id()?.to_owned(),
+            producer_id: data.producer_id,
             type_,
             rtp_parameters,
             consumable_encodings,
@@ -255,7 +252,7 @@ impl Consumer {
             supported_payload_types,
             streams: Vec::new(),
             manager,
-            paused: data.paused()?,
+            paused: data.paused,
             producer_paused: producer.paused,
             transport_connected: false,
             bwe_managed: false,
@@ -554,7 +551,7 @@ impl Consumer {
     pub(crate) fn set_preferred_layers(
         &mut self,
         producer: &Producer,
-        layers: fbs::ConsumerLayersRef<'_>,
+        layers: &fbs::ConsumerLayers,
         now_us: i64,
     ) -> Result<Option<fbs::ConsumerLayers>> {
         if matches!(
@@ -565,7 +562,7 @@ impl Consumer {
         }
 
         let mode = &self.rtp_parameters.encodings[0].scalability_mode;
-        let layers = preferred_layers(Some(layers), mode.spatial_layers, mode.temporal_layers)?;
+        let layers = preferred_layers(Some(layers), mode.spatial_layers, mode.temporal_layers);
         let changed = layers != self.manager.preferred_layers();
 
         self.manager.set_preferred_layers(layers);
@@ -1283,7 +1280,8 @@ fn create_manager(
     rtp_parameters: &RtpParameters,
     mapped_ssrcs: Vec<u32>,
     extension_mapping: &ExtensionMapping,
-    data: &fbs::TransportConsumeRequestRef<'_>,
+    requested_layers: Option<&fbs::ConsumerLayers>,
+    ignore_dtx: bool,
 ) -> Result<ProducerStreamManager> {
     const FUNC: &str = "Consumer";
 
@@ -1311,11 +1309,7 @@ fn create_manager(
         kind,
         key_frame_supported: mime_type.can_be_key_frame(),
         preferred_layers: if has_layers {
-            preferred_layers(
-                data.preferred_layers()?,
-                mode.spatial_layers,
-                mode.temporal_layers,
-            )?
+            preferred_layers(requested_layers, mode.spatial_layers, mode.temporal_layers)
         } else {
             VideoLayers::NONE
         },
@@ -1360,12 +1354,9 @@ fn create_manager(
                         },
                     );
 
-                    data.ignore_dtx().map(|ignore_dtx| {
-                        context.set_ignore_dtx(ignore_dtx);
-                        context
-                    })
-                })
-                .transpose()?;
+                    context.set_ignore_dtx(ignore_dtx);
+                    context
+                });
 
             ProducerStreamManager::new_simple(params, context)
         }
@@ -1379,25 +1370,25 @@ fn create_manager(
 
 /// Given layers limited to the existing ones, being the highest ones the default.
 fn preferred_layers(
-    layers: Option<fbs::ConsumerLayersRef<'_>>,
+    layers: Option<&fbs::ConsumerLayers>,
     spatial_layers: u8,
     temporal_layers: u8,
-) -> Result<VideoLayers> {
+) -> VideoLayers {
     let (max_spatial, max_temporal) = (
         spatial_layers.saturating_sub(1),
         temporal_layers.saturating_sub(1),
     );
 
-    Ok(match layers {
+    match layers {
         Some(layers) => VideoLayers::new(
-            layers.spatial_layer()?.min(max_spatial),
+            layers.spatial_layer.min(max_spatial),
             layers
-                .temporal_layer()?
+                .temporal_layer
                 .unwrap_or(max_temporal)
                 .min(max_temporal),
         ),
         None => VideoLayers::new(max_spatial, max_temporal),
-    })
+    }
 }
 
 fn layers_to_fbs(layers: VideoLayers) -> Option<fbs::ConsumerLayers> {

@@ -9,11 +9,8 @@ mod streams;
 mod timers;
 
 use super::*;
-use crate::channel::{ChannelSocket, ResponseData, WorkerMessage};
-use crate::fbs::channel::{
-    ChannelNotificationBody, ChannelRequest as FbsRequest, ChannelRequestBody as Body,
-    ChannelRequestRef, ChannelSocketMessage, ChannelSocketMessageBody, ChannelSocketMessageRef,
-};
+use crate::channel::{ChannelSocket, Response, ResponseData, WorkerMessage};
+use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestBody as Body};
 use crate::fbs::rtc::rtp::types::{
     MediaKind, RtcpFeedback, RtcpParameters, RtpCodecParameters, RtpEncodingParameters,
     RtpHeaderExtensionParameters, RtpParameters, RtpParametersType, RtpRtxParameters,
@@ -28,7 +25,6 @@ use crate::rtc::stats::Stats;
 use crate::settings::{LogLevel, LogTag};
 use crate::shared::Shared;
 use crate::{logger, settings};
-use planus::ReadAsRoot;
 use std::cell::RefCell;
 use RtpHeaderExtensionUriType as Uri;
 
@@ -86,8 +82,8 @@ struct Tester {
     router: Router,
     shared: Rc<Shared>,
     /// Messages sent through the channel.
-    messages: Rc<RefCell<Vec<ChannelSocketMessage>>>,
-    /// Those that are not serialized.
+    messages: Rc<RefCell<Vec<WorkerMessage>>>,
+    /// Those of the responses that have data rather than a body.
     responses: Rc<RefCell<Vec<ResponseData>>>,
     now_us: i64,
 }
@@ -110,14 +106,11 @@ impl Tester {
             let responses = Rc::clone(&responses);
 
             move |message| match message {
-                WorkerMessage::Serialized(message) => {
-                    let message = ChannelSocketMessageRef::read_as_root(message)
-                        .and_then(TryInto::try_into)
-                        .unwrap();
-
-                    messages.borrow_mut().push(message);
-                }
-                WorkerMessage::Response { data, .. } => responses.borrow_mut().push(data),
+                WorkerMessage::Response {
+                    result: Ok(Response::Data(data)),
+                    ..
+                } => responses.borrow_mut().push(data),
+                message => messages.borrow_mut().push(message),
             }
         });
         let shared = Rc::new(Shared::with_channel_for_tests(channel));
@@ -189,40 +182,28 @@ impl Tester {
     }
 
     fn request(&mut self, handler_id: &str, body: Body) -> Result<()> {
-        let mut builder = planus::Builder::new();
-        let message = builder
-            .finish(
-                FbsRequest {
-                    id: 1,
-                    handler_id: handler_id.to_owned(),
-                    body,
-                },
-                None,
-            )
-            .to_vec();
         let channel = Rc::clone(&self.shared.channel);
-        let request =
-            ChannelRequest::new(&channel, ChannelRequestRef::read_as_root(&message)?).unwrap();
+        let request = ChannelRequest::new(&channel, 1, &body);
         let now_us = self.now_us;
         let router = &mut self.router;
         let result = match self.shared.registrator.handler(handler_id) {
             Some(HandlerId::RouterEntity(_, entity)) => match entity {
                 RouterEntity::Transport(key) => {
-                    router.handle_transport_request(key, &request, now_us)
+                    router.handle_transport_request(key, &request, body, now_us)
                 }
                 RouterEntity::Producer(key) => {
-                    router.handle_producer_request(key, &request, now_us)
+                    router.handle_producer_request(key, &request, body, now_us)
                 }
                 RouterEntity::Consumer(key) => {
-                    router.handle_consumer_request(key, &request, now_us)
+                    router.handle_consumer_request(key, &request, body, now_us)
                 }
                 RouterEntity::RtpObserver(key) => {
-                    router.handle_rtp_observer_request(key, &request, now_us)
+                    router.handle_rtp_observer_request(key, &request, body, now_us)
                 }
                 entity => panic!("unexpected entity: {entity:?}"),
             },
             _ => {
-                let result = router.handle_request(&request);
+                let result = router.handle_request(&request, body);
 
                 // NOTE: It uses the real time.
                 self.now_us = now_us.max(self.shared.clock.now_us());
@@ -281,15 +262,16 @@ impl Tester {
         let mut output = Output::default();
 
         for message in self.messages.take() {
-            match message.data {
-                ChannelSocketMessageBody::ChannelNotification(notification) => {
+            match message {
+                WorkerMessage::Notification(notification) => {
                     output.add_notification(&notification.handler_id, notification.body);
                 }
-                ChannelSocketMessageBody::ChannelRequestResponse(response) => {
-                    output.responses.extend(response.body);
+                WorkerMessage::Response { result, .. } => {
+                    if let Ok(Response::Body(body)) = result {
+                        output.responses.push(body);
+                    }
                 }
-                ChannelSocketMessageBody::ChannelSocketLog(log) => output.logs.push(log.data),
-                ChannelSocketMessageBody::ChannelRequest(_) => panic!("unexpected request"),
+                WorkerMessage::Log(log) => output.logs.push(log),
             }
         }
 

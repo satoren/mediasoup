@@ -4,7 +4,7 @@ use super::{unknown_method, Router};
 use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, ErrorKind, Result};
 use crate::fbs::channel::{
-    ChannelNotificationBody, ChannelRequestBodyRef, ChannelRequestResponseBody,
+    ChannelNotificationBody, ChannelRequestBody, ChannelRequestResponseBody,
 };
 use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
@@ -25,20 +25,18 @@ impl Router {
     pub(super) fn create_data_producer(
         &mut self,
         transport_key: TransportKey,
-        body: fbs::TransportProduceDataRequestRef<'_>,
+        body: &fbs::TransportProduceDataRequest,
     ) -> Result<DataProducerKey> {
         let transport = &mut self.transports[transport_key];
 
         transport.assert_supports_data("")?;
-
-        let id = body.data_producer_id()?;
 
         let max_message_size = transport.max_receive_message_size;
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
         let key = self.data_producers.try_insert_with_key(|key| {
             let registration = Registration::new(
                 &shared,
-                id,
+                &body.data_producer_id,
                 HandlerId::RouterEntity(router_key, RouterEntity::DataProducer(key)),
             )?;
             let producer = DataProducer::new(registration, transport_key, body, max_message_size)?;
@@ -89,19 +87,18 @@ impl Router {
         &mut self,
         transport_key: TransportKey,
         method: &str,
-        body: fbs::TransportConsumeDataRequestRef<'_>,
+        body: &fbs::TransportConsumeDataRequest,
     ) -> Result<DataConsumerKey> {
         let transport = &mut self.transports[transport_key];
 
         transport.assert_supports_data("")?;
 
-        let id = body.data_consumer_id()?;
-        let producer_id = body.data_producer_id()?;
+        let producer_id = &body.data_producer_id;
 
         let (producer_key, producer) = self
             .data_producers
             .iter()
-            .find(|(_, producer)| producer.id() == producer_id)
+            .find(|(_, producer)| producer.id() == *producer_id)
             .ok_or_else(|| {
                 ms_new_not_found_error!(
                     "OnTransportNewDataConsumer",
@@ -112,7 +109,7 @@ impl Router {
         let key = self.data_consumers.try_insert_with_key(|key| {
             let registration = Registration::new(
                 &shared,
-                id,
+                &body.data_consumer_id,
                 HandlerId::RouterEntity(router_key, RouterEntity::DataConsumer(key)),
             )?;
             let consumer = DataConsumer::new(
@@ -252,14 +249,15 @@ impl Router {
         &mut self,
         key: DataProducerKey,
         request: &ChannelRequest<'_>,
+        body: ChannelRequestBody,
     ) -> Result<()> {
         let producer = &mut self.data_producers[key];
 
-        match request.body {
-            ChannelRequestBodyRef::DataProducerDump(_) => {
+        match body {
+            ChannelRequestBody::DataProducerDump(_) => {
                 request.accept_with_data(ResponseData::DataProducerDump(Box::new(producer.dump())));
             }
-            ChannelRequestBodyRef::DataProducerGetStats(_) => {
+            ChannelRequestBody::DataProducerGetStats(_) => {
                 let state = self.transports[producer.transport]
                     .sctp_stream_info(None)
                     .state;
@@ -267,10 +265,9 @@ impl Router {
 
                 request.accept_with_data(stats_response(vec![stats]));
             }
-            ChannelRequestBodyRef::DataProducerPause(_)
-            | ChannelRequestBodyRef::DataProducerResume(_) => {
-                producer.paused =
-                    matches!(request.body, ChannelRequestBodyRef::DataProducerPause(_));
+            ChannelRequestBody::DataProducerPause(_)
+            | ChannelRequestBody::DataProducerResume(_) => {
+                producer.paused = matches!(body, ChannelRequestBody::DataProducerPause(_));
 
                 for consumer_key in &producer.consumers {
                     self.data_consumers[*consumer_key].set_producer_paused(producer.paused);
@@ -288,30 +285,31 @@ impl Router {
         &mut self,
         key: DataConsumerKey,
         request: &ChannelRequest<'_>,
+        body: ChannelRequestBody,
         now_us: i64,
     ) -> Result<()> {
         let consumer = &mut self.data_consumers[key];
         let transport = &mut self.transports[consumer.transport];
         let stream = transport.sctp_stream_info(consumer.stream_id());
 
-        match request.body {
-            ChannelRequestBodyRef::DataConsumerDump(_) => {
+        match body {
+            ChannelRequestBody::DataConsumerDump(_) => {
                 request.accept_with_data(self.dump_data_consumer(key));
             }
-            ChannelRequestBodyRef::DataConsumerGetStats(_) => {
+            ChannelRequestBody::DataConsumerGetStats(_) => {
                 let stats = consumer.stats(self.shared.clock.epoch_ms(), stream);
 
                 request.accept_with_data(stats_response(vec![stats]));
             }
-            ChannelRequestBodyRef::DataConsumerPause(_) => {
+            ChannelRequestBody::DataConsumerPause(_) => {
                 consumer.paused = true;
                 request.accept();
             }
-            ChannelRequestBodyRef::DataConsumerResume(_) => {
+            ChannelRequestBody::DataConsumerResume(_) => {
                 consumer.paused = false;
                 request.accept();
             }
-            ChannelRequestBodyRef::DataConsumerGetBufferedAmount(_) => {
+            ChannelRequestBody::DataConsumerGetBufferedAmount(_) => {
                 consumer.assert_sctp()?;
                 request.accept_with(
                     ChannelRequestResponseBody::DataConsumerGetBufferedAmountResponse(Box::new(
@@ -321,24 +319,22 @@ impl Router {
                     )),
                 );
             }
-            ChannelRequestBodyRef::DataConsumerSetBufferedAmountLowThreshold(body) => {
+            ChannelRequestBody::DataConsumerSetBufferedAmountLowThreshold(body) => {
                 consumer.assert_sctp()?;
 
                 if let (Some(sctp), Some(stream_id)) = (&mut transport.sctp, consumer.stream_id()) {
-                    sctp.set_buffered_amount_low_threshold(stream_id, body.threshold()?)?;
+                    sctp.set_buffered_amount_low_threshold(stream_id, body.threshold)?;
                 }
 
                 request.accept();
             }
-            ChannelRequestBodyRef::DataConsumerSend(body) => {
-                let payload = body.data()?;
-
+            ChannelRequestBody::DataConsumerSend(body) => {
                 consumer.assert_sctp()?;
-                consumer.assert_message_size(payload.len())?;
+                consumer.assert_message_size(body.data.len())?;
 
                 let message = DataMessage {
-                    ppid: body.ppid()?,
-                    payload: payload.to_vec(),
+                    ppid: body.ppid,
+                    payload: body.data,
                 };
 
                 let filter = MessageFilter::default();
@@ -363,8 +359,8 @@ impl Router {
                     }
                 }
             }
-            ChannelRequestBodyRef::DataConsumerSetSubchannels(body) => {
-                consumer.subchannels = body.subchannels()?.iter().collect();
+            ChannelRequestBody::DataConsumerSetSubchannels(body) => {
+                consumer.subchannels = body.subchannels.into_iter().collect();
                 request.accept_with(
                     ChannelRequestResponseBody::DataConsumerSetSubchannelsResponse(Box::new(
                         fbs::DataConsumerSetSubchannelsResponse {
@@ -373,8 +369,8 @@ impl Router {
                     )),
                 );
             }
-            ChannelRequestBodyRef::DataConsumerAddSubchannel(body) => {
-                consumer.subchannels.insert(body.subchannel()?);
+            ChannelRequestBody::DataConsumerAddSubchannel(body) => {
+                consumer.subchannels.insert(body.subchannel);
                 request.accept_with(
                     ChannelRequestResponseBody::DataConsumerAddSubchannelResponse(Box::new(
                         fbs::DataConsumerAddSubchannelResponse {
@@ -383,8 +379,8 @@ impl Router {
                     )),
                 );
             }
-            ChannelRequestBodyRef::DataConsumerRemoveSubchannel(body) => {
-                consumer.subchannels.remove(&body.subchannel()?);
+            ChannelRequestBody::DataConsumerRemoveSubchannel(body) => {
+                consumer.subchannels.remove(&body.subchannel);
                 request.accept_with(
                     ChannelRequestResponseBody::DataConsumerRemoveSubchannelResponse(Box::new(
                         fbs::DataConsumerRemoveSubchannelResponse {

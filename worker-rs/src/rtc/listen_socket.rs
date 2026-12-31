@@ -28,31 +28,31 @@ pub(crate) struct ListenInfo {
 }
 
 impl ListenInfo {
-    pub(crate) fn from_fbs(info: fbs::ListenInfoRef<'_>) -> Result<Self> {
-        let port_range = info.port_range()?;
-        let flags = info.flags()?;
+    pub(crate) fn from_fbs(info: &fbs::ListenInfo) -> Result<Self> {
+        let port_range = &info.port_range;
+        let flags = &info.flags;
 
         Ok(Self {
-            protocol: match info.protocol()? {
+            protocol: match info.protocol {
                 fbs::Protocol::Udp => Protocol::Udp,
                 fbs::Protocol::Tcp => Protocol::Tcp,
             },
-            ip: parse_ip(info.ip()?)?,
-            port: info.port()?,
-            port_range: (port_range.min()?, port_range.max()?),
+            ip: parse_ip(&info.ip)?,
+            port: info.port,
+            port_range: (port_range.min, port_range.max),
             flags: SocketFlags {
-                ipv6_only: flags.ipv6_only()?,
-                udp_reuse_port: flags.udp_reuse_port()?,
+                ipv6_only: flags.ipv6_only,
+                udp_reuse_port: flags.udp_reuse_port,
             },
-            send_buffer_size: info.send_buffer_size()?,
-            recv_buffer_size: info.recv_buffer_size()?,
+            send_buffer_size: info.send_buffer_size,
+            recv_buffer_size: info.recv_buffer_size,
             // As in C++, an empty one is the same as none.
             announced_address: info
-                .announced_address()?
-                .filter(|address| !address.is_empty())
-                .map(str::to_owned),
-            expose_internal_ip: info.expose_internal_ip()?,
-            tcp_validation_timeout_ms: info.tcp_validation_timeout_ms()?,
+                .announced_address
+                .clone()
+                .filter(|address| !address.is_empty()),
+            expose_internal_ip: info.expose_internal_ip,
+            tcp_validation_timeout_ms: info.tcp_validation_timeout_ms,
         })
     }
 

@@ -302,14 +302,10 @@ pub(crate) struct RtpEncodingParameters {
 
 impl RtpEncodingParameters {
     /// `default_payload_type` is the one used if there is none.
-    pub(crate) fn from_fbs_ref(
-        data: fbs::RtpEncodingParametersRef<'_>,
+    pub(crate) fn from_fbs(
+        data: fbs::RtpEncodingParameters,
         default_payload_type: u8,
     ) -> Result<Self> {
-        Self::from_fbs(data.try_into()?, default_payload_type)
-    }
-
-    fn from_fbs(data: fbs::RtpEncodingParameters, default_payload_type: u8) -> Result<Self> {
         Ok(Self {
             ssrc: data.ssrc,
             rid: data.rid.unwrap_or_default(),
@@ -471,11 +467,7 @@ pub(crate) struct RtpParameters {
 }
 
 impl RtpParameters {
-    pub(crate) fn from_fbs(data: fbs::RtpParametersRef<'_>) -> Result<Self> {
-        Self::from_owned_fbs(data.try_into()?)
-    }
-
-    pub(crate) fn from_owned_fbs(data: fbs::RtpParameters) -> Result<Self> {
+    pub(crate) fn from_fbs(data: fbs::RtpParameters) -> Result<Self> {
         const FUNC: &str = "RtpParameters";
 
         let rtcp = RtcpParameters::from_fbs(*data.rtcp)?;
@@ -740,7 +732,7 @@ pub(crate) mod tests {
         codecs: Vec<fbs::RtpCodecParameters>,
         encodings: Vec<fbs::RtpEncodingParameters>,
     ) -> Result<RtpParameters> {
-        RtpParameters::from_owned_fbs(fbs::RtpParameters {
+        RtpParameters::from_fbs(fbs::RtpParameters {
             mid: None,
             codecs,
             header_extensions: Vec::new(),

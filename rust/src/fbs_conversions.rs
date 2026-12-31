@@ -32,13 +32,13 @@ pub(crate) fn ice_state_from_fbs(state: fbs::rtc::ice::types::IceState) -> IceSt
 }
 
 pub(crate) fn ice_parameters_from_fbs(
-    parameters: fbs::rtc::ice::types::IceParametersRef<'_>,
-) -> Result<IceParameters, Box<dyn Error + Send + Sync>> {
-    Ok(IceParameters {
-        username_fragment: parameters.username_fragment()?.to_string(),
-        password: parameters.password()?.to_string(),
-        ice_lite: parameters.ice_lite()?,
-    })
+    parameters: &fbs::rtc::ice::types::IceParameters,
+) -> IceParameters {
+    IceParameters {
+        username_fragment: parameters.username_fragment.clone(),
+        password: parameters.password.clone(),
+        ice_lite: parameters.ice_lite,
+    }
 }
 
 // DTLS.
@@ -83,20 +83,21 @@ pub(crate) fn dtls_fingerprint_algorithm_to_fbs(
 
 pub(crate) fn dtls_parameters_to_fbs(
     parameters: &DtlsParameters,
-) -> impl planus::WriteAs<planus::Offset<fbs::rtc::dtls::types::DtlsParameters>> + '_ {
-    fbs::rtc::dtls::types::DtlsParameters::builder()
-        .fingerprints(vector_to_fbs(
-            parameters.fingerprints.iter(),
-            |fingerprint| {
-                fbs::rtc::dtls::types::DtlsFingerprint::builder()
-                    .algorithm(dtls_fingerprint_algorithm_to_fbs(fingerprint.algorithm))
-                    .value(fingerprint.value.as_str())
-            },
-        ))
-        .role(match parameters.role {
+) -> fbs::rtc::dtls::types::DtlsParameters {
+    fbs::rtc::dtls::types::DtlsParameters {
+        fingerprints: parameters
+            .fingerprints
+            .iter()
+            .map(|fingerprint| fbs::rtc::dtls::types::DtlsFingerprint {
+                algorithm: dtls_fingerprint_algorithm_to_fbs(fingerprint.algorithm),
+                value: fingerprint.value.clone(),
+            })
+            .collect(),
+        role: match parameters.role {
             Some(role) => dtls_role_to_fbs(role),
             None => fbs::rtc::dtls::types::DtlsRole::Auto,
-        })
+        },
+    }
 }
 
 // RTP.
@@ -108,78 +109,60 @@ pub(crate) fn media_kind_to_fbs(kind: MediaKind) -> fbs::rtc::rtp::types::MediaK
     }
 }
 
-pub(crate) fn rtp_packet_dump_from_fbs(
-    dump: fbs::rtc::rtp::PacketDumpRef<'_>,
-) -> Result<RtpPacketDump, Box<dyn Error + Send + Sync>> {
-    Ok(RtpPacketDump {
-        payload_type: dump.payload_type()?,
-        sequence_number: dump.sequence_number()?,
-        timestamp: dump.timestamp()?,
-        marker: dump.marker()?,
-        ssrc: dump.ssrc()?,
-        size: dump.size()?,
-        payload_size: dump.payload_size()?,
-        mid: dump.mid()?.map(ToString::to_string),
-        rid: dump.rid()?.map(ToString::to_string),
-        rrid: dump.rrid()?.map(ToString::to_string),
-        wide_sequence_number: dump.wide_sequence_number()?,
-        is_key_frame: dump.is_key_frame()?,
-        spatial_layer: dump.spatial_layer()?,
-        temporal_layer: dump.temporal_layer()?,
-    })
+pub(crate) fn rtp_packet_dump_from_fbs(dump: &fbs::rtc::rtp::PacketDump) -> RtpPacketDump {
+    RtpPacketDump {
+        payload_type: dump.payload_type,
+        sequence_number: dump.sequence_number,
+        timestamp: dump.timestamp,
+        marker: dump.marker,
+        ssrc: dump.ssrc,
+        size: dump.size,
+        payload_size: dump.payload_size,
+        mid: dump.mid.clone(),
+        rid: dump.rid.clone(),
+        rrid: dump.rrid.clone(),
+        wide_sequence_number: dump.wide_sequence_number,
+        is_key_frame: dump.is_key_frame,
+        spatial_layer: dump.spatial_layer,
+        temporal_layer: dump.temporal_layer,
+    }
 }
 
 pub(crate) fn rtp_parameters_entries_to_fbs(
     parameters: &RtpCodecParametersParameters,
-) -> impl planus::WriteAs<
-    planus::Offset<[planus::Offset<fbs::rtc::rtp::types::KeyValueParametersEntry>]>,
-> + planus::WriteAsOptional<
-    planus::Offset<[planus::Offset<fbs::rtc::rtp::types::KeyValueParametersEntry>]>,
-> + '_ {
-    vector_to_fbs(parameters.iter(), |(key, value)| {
-        fbs::rtc::rtp::types::KeyValueParametersEntry::builder()
-            .key(key.as_ref())
-            .value(RtpParametersEntryValueFbs(value))
-    })
-}
+) -> Vec<fbs::rtc::rtp::types::KeyValueParametersEntry> {
+    use fbs::rtc::rtp::types::{
+        KeyValueParametersDouble, KeyValueParametersEntry, KeyValueParametersInteger,
+        KeyValueParametersString, KeyValueParametersValue,
+    };
 
-/// Writes the `KeyValueParametersValue` union of a parameters entry. The planus builder of each
-/// variant has its own type, so a single expression cannot pick the variant at runtime.
-struct RtpParametersEntryValueFbs<'a>(&'a RtpCodecParametersParametersValue);
-
-impl planus::WriteAsUnion<fbs::rtc::rtp::types::KeyValueParametersValue>
-    for RtpParametersEntryValueFbs<'_>
-{
-    fn prepare(
-        &self,
-        builder: &mut planus::Builder,
-    ) -> planus::UnionOffset<fbs::rtc::rtp::types::KeyValueParametersValue> {
-        match self.0 {
-            RtpCodecParametersParametersValue::String(string) => {
-                fbs::rtc::rtp::types::KeyValueParametersValue::builder()
-                    .key_value_parameters_string(
-                        fbs::rtc::rtp::types::KeyValueParametersString::builder()
-                            .value(string.as_ref()),
-                    )
-                    .finish(builder)
-            }
-            RtpCodecParametersParametersValue::Number(number) => {
-                fbs::rtc::rtp::types::KeyValueParametersValue::builder()
-                    .key_value_parameters_integer(
-                        fbs::rtc::rtp::types::KeyValueParametersInteger::builder()
-                            .value(*number as i32),
-                    )
-                    .finish(builder)
-            }
-            RtpCodecParametersParametersValue::Double(double) => {
-                fbs::rtc::rtp::types::KeyValueParametersValue::builder()
-                    .key_value_parameters_double(
-                        fbs::rtc::rtp::types::KeyValueParametersDouble::builder().value(*double),
-                    )
-                    .finish(builder)
-            }
-        }
-    }
+    parameters
+        .iter()
+        .map(|(key, value)| KeyValueParametersEntry {
+            key: key.to_string(),
+            value: match value {
+                RtpCodecParametersParametersValue::String(value) => {
+                    KeyValueParametersValue::KeyValueParametersString(Box::new(
+                        KeyValueParametersString {
+                            value: value.to_string(),
+                        },
+                    ))
+                }
+                RtpCodecParametersParametersValue::Number(value) => {
+                    KeyValueParametersValue::KeyValueParametersInteger(Box::new(
+                        KeyValueParametersInteger {
+                            value: *value as i32,
+                        },
+                    ))
+                }
+                RtpCodecParametersParametersValue::Double(value) => {
+                    KeyValueParametersValue::KeyValueParametersDouble(Box::new(
+                        KeyValueParametersDouble { value: *value },
+                    ))
+                }
+            },
+        })
+        .collect()
 }
 
 pub(crate) fn rtp_header_extension_uri_to_fbs(
@@ -222,68 +205,75 @@ pub(crate) fn rtp_header_extension_uri_to_fbs(
 
 pub(crate) fn rtp_encoding_parameters_to_fbs(
     encodings: &[RtpEncodingParameters],
-) -> impl planus::WriteAs<
-    planus::Offset<[planus::Offset<fbs::rtc::rtp::types::RtpEncodingParameters>]>,
-> + '_ {
-    vector_to_fbs(encodings.iter(), |encoding| {
-        fbs::rtc::rtp::types::RtpEncodingParameters::builder()
-            .ssrc(encoding.ssrc)
-            .rid(encoding.rid.as_deref())
-            .codec_payload_type(encoding.codec_payload_type)
-            .rtx(
-                encoding
-                    .rtx
-                    .map(|rtx| fbs::rtc::rtp::types::RtpRtxParameters::builder().ssrc(rtx.ssrc)),
-            )
-            .dtx(encoding.dtx.unwrap_or_default())
-            .scalability_mode(encoding.scalability_mode.as_deref())
-            .max_bitrate(encoding.max_bitrate)
-    })
+) -> Vec<fbs::rtc::rtp::types::RtpEncodingParameters> {
+    encodings
+        .iter()
+        .map(|encoding| fbs::rtc::rtp::types::RtpEncodingParameters {
+            ssrc: encoding.ssrc,
+            rid: encoding.rid.clone(),
+            codec_payload_type: encoding.codec_payload_type,
+            rtx: encoding
+                .rtx
+                .map(|rtx| Box::new(fbs::rtc::rtp::types::RtpRtxParameters { ssrc: rtx.ssrc })),
+            dtx: encoding.dtx.unwrap_or_default(),
+            scalability_mode: encoding.scalability_mode.clone(),
+            max_bitrate: encoding.max_bitrate,
+        })
+        .collect()
 }
 
 pub(crate) fn rtp_parameters_to_fbs(
     rtp_parameters: &RtpParameters,
-) -> impl planus::WriteAs<planus::Offset<fbs::rtc::rtp::types::RtpParameters>> + '_ {
-    fbs::rtc::rtp::types::RtpParameters::builder()
-        .mid(rtp_parameters.mid.as_deref())
-        .codecs(vector_to_fbs(rtp_parameters.codecs.iter(), |codec| {
-            fbs::rtc::rtp::types::RtpCodecParameters::builder()
-                .mime_type(codec.mime_type().as_str())
-                .payload_type(codec.payload_type())
-                .clock_rate(codec.clock_rate().get())
-                .channels(match codec {
+) -> fbs::rtc::rtp::types::RtpParameters {
+    fbs::rtc::rtp::types::RtpParameters {
+        mid: rtp_parameters.mid.clone(),
+        codecs: rtp_parameters
+            .codecs
+            .iter()
+            .map(|codec| fbs::rtc::rtp::types::RtpCodecParameters {
+                mime_type: codec.mime_type().as_str().to_owned(),
+                payload_type: codec.payload_type(),
+                clock_rate: codec.clock_rate().get(),
+                channels: match codec {
                     RtpCodecParameters::Audio { channels, .. } => Some(channels.get()),
                     RtpCodecParameters::Video { .. } => None,
-                })
-                .parameters(rtp_parameters_entries_to_fbs(codec.parameters()))
-                .rtcp_feedback(vector_to_fbs(
-                    codec.rtcp_feedback().iter(),
-                    |rtcp_feedback| {
-                        let (r#type, parameter) = rtcp_feedback.as_type_parameter();
+                },
+                parameters: Some(rtp_parameters_entries_to_fbs(codec.parameters())),
+                rtcp_feedback: Some(
+                    codec
+                        .rtcp_feedback()
+                        .iter()
+                        .map(|rtcp_feedback| {
+                            let (r#type, parameter) = rtcp_feedback.as_type_parameter();
 
-                        fbs::rtc::rtp::types::RtcpFeedback::builder()
-                            .type_(r#type)
-                            .parameter(parameter)
-                    },
-                ))
-        }))
-        .header_extensions(vector_to_fbs(
-            rtp_parameters.header_extensions.iter(),
-            |header_extension| {
-                fbs::rtc::rtp::types::RtpHeaderExtensionParameters::builder()
-                    .uri(rtp_header_extension_uri_to_fbs(header_extension.uri))
-                    .id(header_extension.id)
-                    .encrypt(header_extension.encrypt.unwrap_or_default())
-                    .parameters(rtp_parameters_entries_to_fbs(&header_extension.parameters))
-            },
-        ))
-        .encodings(rtp_encoding_parameters_to_fbs(&rtp_parameters.encodings))
-        .rtcp(
-            fbs::rtc::rtp::types::RtcpParameters::builder()
-                .cname(rtp_parameters.rtcp.cname.as_deref())
-                .reduced_size(rtp_parameters.rtcp.reduced_size.unwrap_or(true)),
-        )
-        .msid(rtp_parameters.msid.as_deref())
+                            fbs::rtc::rtp::types::RtcpFeedback {
+                                type_: r#type.to_owned(),
+                                parameter: Some(parameter.to_owned()),
+                            }
+                        })
+                        .collect(),
+                ),
+            })
+            .collect(),
+        header_extensions: rtp_parameters
+            .header_extensions
+            .iter()
+            .map(
+                |header_extension| fbs::rtc::rtp::types::RtpHeaderExtensionParameters {
+                    uri: rtp_header_extension_uri_to_fbs(header_extension.uri),
+                    id: header_extension.id,
+                    encrypt: header_extension.encrypt.unwrap_or_default(),
+                    parameters: Some(rtp_parameters_entries_to_fbs(&header_extension.parameters)),
+                },
+            )
+            .collect(),
+        encodings: rtp_encoding_parameters_to_fbs(&rtp_parameters.encodings),
+        rtcp: Box::new(fbs::rtc::rtp::types::RtcpParameters {
+            cname: rtp_parameters.rtcp.cname.clone(),
+            reduced_size: rtp_parameters.rtcp.reduced_size.unwrap_or(true),
+        }),
+        msid: rtp_parameters.msid.clone(),
+    }
 }
 
 // SRTP.
@@ -319,22 +309,21 @@ pub(crate) fn srtp_crypto_suite_to_fbs(
 }
 
 pub(crate) fn srtp_parameters_from_fbs(
-    parameters: fbs::rtc::srtp::types::SrtpParametersRef<'_>,
-) -> Result<SrtpParameters, Box<dyn Error + Send + Sync>> {
-    Ok(SrtpParameters {
-        crypto_suite: srtp_crypto_suite_from_fbs(parameters.crypto_suite()?),
-        key_base64: parameters.key_base64()?.to_string(),
-    })
+    parameters: &fbs::rtc::srtp::types::SrtpParameters,
+) -> SrtpParameters {
+    SrtpParameters {
+        crypto_suite: srtp_crypto_suite_from_fbs(parameters.crypto_suite),
+        key_base64: parameters.key_base64.clone(),
+    }
 }
 
 pub(crate) fn srtp_parameters_to_fbs(
     parameters: &SrtpParameters,
-) -> impl planus::WriteAs<planus::Offset<fbs::rtc::srtp::types::SrtpParameters>>
-       + planus::WriteAsOptional<planus::Offset<fbs::rtc::srtp::types::SrtpParameters>>
-       + '_ {
-    fbs::rtc::srtp::types::SrtpParameters::builder()
-        .crypto_suite(srtp_crypto_suite_to_fbs(parameters.crypto_suite))
-        .key_base64(parameters.key_base64.as_str())
+) -> fbs::rtc::srtp::types::SrtpParameters {
+    fbs::rtc::srtp::types::SrtpParameters {
+        crypto_suite: srtp_crypto_suite_to_fbs(parameters.crypto_suite),
+        key_base64: parameters.key_base64.clone(),
+    }
 }
 
 // SCTP.
@@ -360,23 +349,23 @@ pub(crate) fn sctp_zero_checksum_to_fbs(
 }
 
 pub(crate) fn sctp_negotiated_capabilities_from_fbs(
-    capabilities: fbs::rtc::sctp::types::SctpNegotiatedCapabilitiesRef<'_>,
-) -> Result<SctpNegotiatedCapabilities, Box<dyn Error + Send + Sync>> {
-    Ok(SctpNegotiatedCapabilities {
-        negotiated_max_outbound_streams: capabilities.negotiated_max_outbound_streams()?,
-        negotiated_max_inbound_streams: capabilities.negotiated_max_inbound_streams()?,
-    })
+    capabilities: &fbs::rtc::sctp::types::SctpNegotiatedCapabilities,
+) -> SctpNegotiatedCapabilities {
+    SctpNegotiatedCapabilities {
+        negotiated_max_outbound_streams: capabilities.negotiated_max_outbound_streams,
+        negotiated_max_inbound_streams: capabilities.negotiated_max_inbound_streams,
+    }
 }
 
 pub(crate) fn sctp_stream_parameters_to_fbs(
     parameters: &SctpStreamParameters,
-) -> impl planus::WriteAs<planus::Offset<fbs::rtc::sctp::types::SctpStreamParameters>>
-       + planus::WriteAsOptional<planus::Offset<fbs::rtc::sctp::types::SctpStreamParameters>> {
-    fbs::rtc::sctp::types::SctpStreamParameters::builder()
-        .stream_id(parameters.stream_id)
-        .ordered(Some(parameters.ordered))
-        .max_packet_life_time(parameters.max_packet_life_time)
-        .max_retransmits(parameters.max_retransmits)
+) -> fbs::rtc::sctp::types::SctpStreamParameters {
+    fbs::rtc::sctp::types::SctpStreamParameters {
+        stream_id: parameters.stream_id,
+        ordered: Some(parameters.ordered),
+        max_packet_life_time: parameters.max_packet_life_time,
+        max_retransmits: parameters.max_retransmits,
+    }
 }
 
 // Transport.
@@ -424,66 +413,33 @@ pub(crate) fn transport_protocol_to_fbs(
 
 pub(crate) fn transport_listen_info_to_fbs(
     listen_info: &TransportListenInfo,
-) -> impl planus::WriteAs<
-    planus::Offset<fbs::rtc::transport_types::ListenInfo>,
-    Prepared = planus::Offset<fbs::rtc::transport_types::ListenInfo>,
-> + planus::WriteAsOptional<planus::Offset<fbs::rtc::transport_types::ListenInfo>>
-       + '_ {
-    TransportListenInfoFbs(listen_info)
-}
+) -> fbs::rtc::transport_types::ListenInfo {
+    let default = fbs::rtc::transport_types::ListenInfo::default();
 
-/// Writes a `ListenInfo` leaving out a `tcp_validation_timeout_ms` that the user did not set, so
-/// that the worker takes its FBS default. The planus builder of the table cannot do it in a single
-/// expression, since leaving a field out gives the builder another type.
-struct TransportListenInfoFbs<'a>(&'a TransportListenInfo);
-
-impl planus::WriteAsOptional<planus::Offset<fbs::rtc::transport_types::ListenInfo>>
-    for TransportListenInfoFbs<'_>
-{
-    type Prepared = planus::Offset<fbs::rtc::transport_types::ListenInfo>;
-
-    fn prepare(&self, builder: &mut planus::Builder) -> Option<Self::Prepared> {
-        Some(planus::WriteAs::prepare(self, builder))
-    }
-}
-
-impl planus::WriteAs<planus::Offset<fbs::rtc::transport_types::ListenInfo>>
-    for TransportListenInfoFbs<'_>
-{
-    type Prepared = planus::Offset<fbs::rtc::transport_types::ListenInfo>;
-
-    fn prepare(&self, builder: &mut planus::Builder) -> Self::Prepared {
-        let listen_info = self.0;
-        let listen_info_builder = fbs::rtc::transport_types::ListenInfo::builder()
-            .protocol(transport_protocol_to_fbs(listen_info.protocol))
-            .ip(listen_info.ip.to_string())
-            .announced_address(listen_info.announced_address.as_deref())
-            .expose_internal_ip(listen_info.expose_internal_ip.unwrap_or_default())
-            .port(listen_info.port.unwrap_or(0))
-            .port_range(transport_port_range_to_fbs(listen_info.port_range.as_ref()))
-            .flags(transport_socket_flags_to_fbs(listen_info.flags))
-            .send_buffer_size(listen_info.send_buffer_size.unwrap_or(0))
-            .recv_buffer_size(listen_info.recv_buffer_size.unwrap_or(0));
-
-        match listen_info.tcp_validation_timeout_ms {
-            Some(tcp_validation_timeout_ms) => listen_info_builder
-                .tcp_validation_timeout_ms(tcp_validation_timeout_ms)
-                .finish(builder),
-            None => listen_info_builder
-                .tcp_validation_timeout_ms_as_default()
-                .finish(builder),
-        }
+    fbs::rtc::transport_types::ListenInfo {
+        protocol: transport_protocol_to_fbs(listen_info.protocol),
+        ip: listen_info.ip.to_string(),
+        announced_address: listen_info.announced_address.clone(),
+        expose_internal_ip: listen_info.expose_internal_ip.unwrap_or_default(),
+        port: listen_info.port.unwrap_or(0),
+        port_range: Box::new(transport_port_range_to_fbs(listen_info.port_range.as_ref())),
+        flags: Box::new(transport_socket_flags_to_fbs(listen_info.flags)),
+        send_buffer_size: listen_info.send_buffer_size.unwrap_or(0),
+        recv_buffer_size: listen_info.recv_buffer_size.unwrap_or(0),
+        tcp_validation_timeout_ms: listen_info
+            .tcp_validation_timeout_ms
+            .unwrap_or(default.tcp_validation_timeout_ms),
     }
 }
 
 pub(crate) fn transport_tuple_from_fbs(
-    tuple: fbs::rtc::TransportTupleRef<'_>,
+    tuple: &fbs::rtc::TransportTuple,
 ) -> Result<TransportTuple, Box<dyn Error + Send + Sync>> {
-    let local_address = tuple.local_address()?.to_string();
-    let local_port = tuple.local_port()?;
-    let protocol = transport_protocol_from_fbs(tuple.protocol()?);
+    let local_address = tuple.local_address.clone();
+    let local_port = tuple.local_port;
+    let protocol = transport_protocol_from_fbs(tuple.protocol);
 
-    Ok(match (tuple.remote_ip()?, tuple.remote_port()?) {
+    Ok(match (&tuple.remote_ip, tuple.remote_port) {
         (Some(remote_ip), Some(remote_port)) => TransportTuple::WithRemote {
             local_address,
             local_port,
@@ -508,45 +464,43 @@ pub(crate) fn transport_tuple_from_fbs(
 // Transport.
 
 pub(crate) fn transport_trace_event_data_from_fbs(
-    trace: fbs::rtc::TransportTraceNotificationRef<'_>,
+    trace: &fbs::rtc::TransportTraceNotification,
 ) -> Result<TransportTraceEventData, Box<dyn Error + Send + Sync>> {
-    let direction = match trace.direction()? {
+    let direction = match trace.direction {
         fbs::rtc::transport_types::TraceDirection::DirectionIn => TransportTraceEventDirection::In,
         fbs::rtc::transport_types::TraceDirection::DirectionOut => {
             TransportTraceEventDirection::Out
         }
     };
 
-    match trace.type_()? {
+    match trace.type_ {
         fbs::rtc::transport_types::TraceEventType::Bwe => {
-            let Some(fbs::rtc::TransportTraceInfoRef::TransportBweTraceInfo(info)) =
-                trace.info()?
+            let Some(fbs::rtc::TransportTraceInfo::TransportBweTraceInfo(info)) = &trace.info
             else {
                 return Err("wrong info in BWE trace event".into());
             };
 
             Ok(TransportTraceEventData::Bwe {
-                timestamp: trace.timestamp()?,
+                timestamp: trace.timestamp,
                 direction,
                 info: TransportBweTraceInfo {
-                    desired_bitrate: info.desired_bitrate()?,
-                    min_bitrate: info.min_bitrate()?,
-                    max_bitrate: info.max_bitrate()?,
-                    available_bitrate: info.available_bitrate()?,
+                    desired_bitrate: info.desired_bitrate,
+                    min_bitrate: info.min_bitrate,
+                    max_bitrate: info.max_bitrate,
+                    available_bitrate: info.available_bitrate,
                 },
             })
         }
         fbs::rtc::transport_types::TraceEventType::Probation => {
-            let Some(fbs::rtc::TransportTraceInfoRef::TransportProbationTraceInfo(info)) =
-                trace.info()?
+            let Some(fbs::rtc::TransportTraceInfo::TransportProbationTraceInfo(info)) = &trace.info
             else {
                 return Err("wrong info in probation trace event".into());
             };
 
             Ok(TransportTraceEventData::Probation {
-                timestamp: trace.timestamp()?,
+                timestamp: trace.timestamp,
                 direction,
-                info: rtp_packet_dump_from_fbs(info.rtp_packet()?)?,
+                info: rtp_packet_dump_from_fbs(&info.rtp_packet),
             })
         }
     }
@@ -608,45 +562,50 @@ pub(crate) fn consumer_rtp_codecs_mapping_to_fbs(
 
 pub(crate) fn producer_rtp_mapping_to_fbs(
     rtp_mapping: &RtpCodecsEncodingsMapping,
-) -> impl planus::WriteAs<planus::Offset<fbs::rtc::ProducerRtpMapping>> + '_ {
-    fbs::rtc::ProducerRtpMapping::builder()
-        .codecs(vector_to_fbs(rtp_mapping.codecs.iter(), |codec| {
-            fbs::rtc::ProducerRtpCodecMapping::builder()
-                .payload_type(codec.payload_type)
-                .mapped_payload_type(codec.mapped_payload_type)
-        }))
-        .encodings(vector_to_fbs(rtp_mapping.encodings.iter(), |encoding| {
-            fbs::rtc::ProducerRtpEncodingMapping::builder()
-                .rid(encoding.rid.as_deref())
-                .ssrc(encoding.ssrc)
-                .mapped_ssrc(encoding.mapped_ssrc)
-        }))
+) -> fbs::rtc::ProducerRtpMapping {
+    fbs::rtc::ProducerRtpMapping {
+        codecs: rtp_mapping
+            .codecs
+            .iter()
+            .map(|codec| fbs::rtc::ProducerRtpCodecMapping {
+                payload_type: codec.payload_type,
+                mapped_payload_type: codec.mapped_payload_type,
+            })
+            .collect(),
+        encodings: rtp_mapping
+            .encodings
+            .iter()
+            .map(|encoding| fbs::rtc::ProducerRtpEncodingMapping {
+                rid: encoding.rid.clone(),
+                ssrc: encoding.ssrc,
+                mapped_ssrc: encoding.mapped_ssrc,
+            })
+            .collect(),
+    }
 }
 
-pub(crate) fn producer_score_from_fbs(
-    score: fbs::rtc::ProducerScoreRef<'_>,
-) -> Result<ProducerScore, Box<dyn Error + Send + Sync>> {
-    Ok(ProducerScore {
-        encoding_idx: score.encoding_idx()?,
-        ssrc: score.ssrc()?,
-        rid: score.rid()?.map(|rid| rid.to_string()),
-        score: score.score()?,
-    })
+pub(crate) fn producer_score_from_fbs(score: &fbs::rtc::ProducerScore) -> ProducerScore {
+    ProducerScore {
+        encoding_idx: score.encoding_idx,
+        ssrc: score.ssrc,
+        rid: score.rid.clone(),
+        score: score.score,
+    }
 }
 
 pub(crate) fn producer_video_orientation_from_fbs(
-    notification: fbs::rtc::ProducerVideoOrientationChangeNotificationRef<'_>,
-) -> Result<ProducerVideoOrientation, Box<dyn Error + Send + Sync>> {
-    Ok(ProducerVideoOrientation {
-        camera: notification.camera()?,
-        flip: notification.flip()?,
-        rotation: match notification.rotation()? {
+    notification: &fbs::rtc::ProducerVideoOrientationChangeNotification,
+) -> ProducerVideoOrientation {
+    ProducerVideoOrientation {
+        camera: notification.camera,
+        flip: notification.flip,
+        rotation: match notification.rotation {
             90 => Rotation::Clockwise,
             180 => Rotation::Rotate180,
             270 => Rotation::CounterClockwise,
             _ => Rotation::None,
         },
-    })
+    }
 }
 
 pub(crate) fn producer_trace_event_type_to_fbs(
@@ -663,36 +622,35 @@ pub(crate) fn producer_trace_event_type_to_fbs(
 }
 
 pub(crate) fn producer_trace_event_data_from_fbs(
-    trace: fbs::rtc::ProducerTraceNotificationRef<'_>,
+    trace: &fbs::rtc::ProducerTraceNotification,
 ) -> Result<ProducerTraceEventData, Box<dyn Error + Send + Sync>> {
-    let timestamp = trace.timestamp()?;
-    let direction = match trace.direction()? {
+    let timestamp = trace.timestamp;
+    let direction = match trace.direction {
         fbs::rtc::producer_types::TraceDirection::DirectionIn => ProducerTraceEventDirection::In,
         fbs::rtc::producer_types::TraceDirection::DirectionOut => ProducerTraceEventDirection::Out,
     };
-    let info = trace.info()?;
 
-    match (trace.type_()?, info) {
+    match (trace.type_, &trace.info) {
         (
             fbs::rtc::producer_types::TraceEventType::Rtp,
-            Some(fbs::rtc::ProducerTraceInfoRef::ProducerRtpTraceInfo(info)),
+            Some(fbs::rtc::ProducerTraceInfo::ProducerRtpTraceInfo(info)),
         ) => Ok(ProducerTraceEventData::Rtp {
             timestamp,
             direction,
             info: ProducerRtpTraceInfo {
-                rtp_packet: rtp_packet_dump_from_fbs(info.rtp_packet()?)?,
-                is_rtx: info.is_rtx()?,
+                rtp_packet: rtp_packet_dump_from_fbs(&info.rtp_packet),
+                is_rtx: info.is_rtx,
             },
         }),
         (
             fbs::rtc::producer_types::TraceEventType::Keyframe,
-            Some(fbs::rtc::ProducerTraceInfoRef::ProducerKeyFrameTraceInfo(info)),
+            Some(fbs::rtc::ProducerTraceInfo::ProducerKeyFrameTraceInfo(info)),
         ) => Ok(ProducerTraceEventData::KeyFrame {
             timestamp,
             direction,
             info: ProducerKeyFrameTraceInfo {
-                rtp_packet: rtp_packet_dump_from_fbs(info.rtp_packet()?)?,
-                is_rtx: info.is_rtx()?,
+                rtp_packet: rtp_packet_dump_from_fbs(&info.rtp_packet),
+                is_rtx: info.is_rtx,
             },
         }),
         (fbs::rtc::producer_types::TraceEventType::Nack, _) => Ok(ProducerTraceEventData::Nack {
@@ -701,33 +659,33 @@ pub(crate) fn producer_trace_event_data_from_fbs(
         }),
         (
             fbs::rtc::producer_types::TraceEventType::Pli,
-            Some(fbs::rtc::ProducerTraceInfoRef::ProducerPliTraceInfo(info)),
+            Some(fbs::rtc::ProducerTraceInfo::ProducerPliTraceInfo(info)),
         ) => Ok(ProducerTraceEventData::Pli {
             timestamp,
             direction,
-            info: ProducerPliTraceInfo { ssrc: info.ssrc()? },
+            info: ProducerPliTraceInfo { ssrc: info.ssrc },
         }),
         (
             fbs::rtc::producer_types::TraceEventType::Fir,
-            Some(fbs::rtc::ProducerTraceInfoRef::ProducerFirTraceInfo(info)),
+            Some(fbs::rtc::ProducerTraceInfo::ProducerFirTraceInfo(info)),
         ) => Ok(ProducerTraceEventData::Fir {
             timestamp,
             direction,
-            info: ProducerFirTraceInfo { ssrc: info.ssrc()? },
+            info: ProducerFirTraceInfo { ssrc: info.ssrc },
         }),
         (
             fbs::rtc::producer_types::TraceEventType::Sr,
-            Some(fbs::rtc::ProducerTraceInfoRef::ProducerSrTraceInfo(info)),
+            Some(fbs::rtc::ProducerTraceInfo::ProducerSrTraceInfo(info)),
         ) => Ok(ProducerTraceEventData::Sr {
             timestamp,
             direction,
             info: ProducerSrTraceInfo {
-                ssrc: info.ssrc()?,
-                ntp_sec: info.ntp_sec()?,
-                ntp_frac: info.ntp_frac()?,
-                rtp_ts: info.rtp_ts()?,
-                packet_count: info.packet_count()?,
-                octet_count: info.octet_count()?,
+                ssrc: info.ssrc,
+                ntp_sec: info.ntp_sec,
+                ntp_frac: info.ntp_frac,
+                rtp_ts: info.rtp_ts,
+                packet_count: info.packet_count,
+                octet_count: info.octet_count,
             },
         }),
         (event_type, _) => Err(format!("wrong info in Producer {event_type:?} trace event").into()),
@@ -736,32 +694,26 @@ pub(crate) fn producer_trace_event_data_from_fbs(
 
 // Consumer.
 
-pub(crate) fn consumer_layers_from_fbs(
-    layers: fbs::rtc::ConsumerLayersRef<'_>,
-) -> Result<ConsumerLayers, Box<dyn Error + Send + Sync>> {
-    Ok(ConsumerLayers {
-        spatial_layer: layers.spatial_layer()?,
-        temporal_layer: layers.temporal_layer()?,
-    })
+pub(crate) fn consumer_layers_from_fbs(layers: &fbs::rtc::ConsumerLayers) -> ConsumerLayers {
+    ConsumerLayers {
+        spatial_layer: layers.spatial_layer,
+        temporal_layer: layers.temporal_layer,
+    }
 }
 
-pub(crate) fn consumer_layers_to_fbs(
-    layers: ConsumerLayers,
-) -> impl planus::WriteAs<planus::Offset<fbs::rtc::ConsumerLayers>>
-       + planus::WriteAsOptional<planus::Offset<fbs::rtc::ConsumerLayers>> {
-    fbs::rtc::ConsumerLayers::builder()
-        .spatial_layer(layers.spatial_layer)
-        .temporal_layer(layers.temporal_layer)
+pub(crate) fn consumer_layers_to_fbs(layers: ConsumerLayers) -> fbs::rtc::ConsumerLayers {
+    fbs::rtc::ConsumerLayers {
+        spatial_layer: layers.spatial_layer,
+        temporal_layer: layers.temporal_layer,
+    }
 }
 
-pub(crate) fn consumer_score_from_fbs(
-    score: fbs::rtc::ConsumerScoreRef<'_>,
-) -> Result<ConsumerScore, Box<dyn Error + Send + Sync>> {
-    Ok(ConsumerScore {
-        score: score.score()?,
-        producer_score: score.producer_score()?,
-        producer_scores: score.producer_scores()?.to_vec(),
-    })
+pub(crate) fn consumer_score_from_fbs(score: &fbs::rtc::ConsumerScore) -> ConsumerScore {
+    ConsumerScore {
+        score: score.score,
+        producer_score: score.producer_score,
+        producer_scores: score.producer_scores.clone(),
+    }
 }
 
 pub(crate) fn consumer_trace_event_type_to_fbs(
@@ -777,36 +729,35 @@ pub(crate) fn consumer_trace_event_type_to_fbs(
 }
 
 pub(crate) fn consumer_trace_event_data_from_fbs(
-    trace: fbs::rtc::ConsumerTraceNotificationRef<'_>,
+    trace: &fbs::rtc::ConsumerTraceNotification,
 ) -> Result<ConsumerTraceEventData, Box<dyn Error + Send + Sync>> {
-    let timestamp = trace.timestamp()?;
-    let direction = match trace.direction()? {
+    let timestamp = trace.timestamp;
+    let direction = match trace.direction {
         fbs::rtc::consumer_types::TraceDirection::DirectionIn => ConsumerTraceEventDirection::In,
         fbs::rtc::consumer_types::TraceDirection::DirectionOut => ConsumerTraceEventDirection::Out,
     };
-    let info = trace.info()?;
 
-    match (trace.type_()?, info) {
+    match (trace.type_, &trace.info) {
         (
             fbs::rtc::consumer_types::TraceEventType::Rtp,
-            Some(fbs::rtc::ConsumerTraceInfoRef::ConsumerRtpTraceInfo(info)),
+            Some(fbs::rtc::ConsumerTraceInfo::ConsumerRtpTraceInfo(info)),
         ) => Ok(ConsumerTraceEventData::Rtp {
             timestamp,
             direction,
             info: ConsumerRtpTraceInfo {
-                rtp_packet: rtp_packet_dump_from_fbs(info.rtp_packet()?)?,
-                is_rtx: info.is_rtx()?,
+                rtp_packet: rtp_packet_dump_from_fbs(&info.rtp_packet),
+                is_rtx: info.is_rtx,
             },
         }),
         (
             fbs::rtc::consumer_types::TraceEventType::Keyframe,
-            Some(fbs::rtc::ConsumerTraceInfoRef::ConsumerKeyFrameTraceInfo(info)),
+            Some(fbs::rtc::ConsumerTraceInfo::ConsumerKeyFrameTraceInfo(info)),
         ) => Ok(ConsumerTraceEventData::KeyFrame {
             timestamp,
             direction,
             info: ConsumerKeyFrameTraceInfo {
-                rtp_packet: rtp_packet_dump_from_fbs(info.rtp_packet()?)?,
-                is_rtx: info.is_rtx()?,
+                rtp_packet: rtp_packet_dump_from_fbs(&info.rtp_packet),
+                is_rtx: info.is_rtx,
             },
         }),
         (fbs::rtc::consumer_types::TraceEventType::Nack, _) => Ok(ConsumerTraceEventData::Nack {
@@ -815,19 +766,19 @@ pub(crate) fn consumer_trace_event_data_from_fbs(
         }),
         (
             fbs::rtc::consumer_types::TraceEventType::Pli,
-            Some(fbs::rtc::ConsumerTraceInfoRef::ConsumerPliTraceInfo(info)),
+            Some(fbs::rtc::ConsumerTraceInfo::ConsumerPliTraceInfo(info)),
         ) => Ok(ConsumerTraceEventData::Pli {
             timestamp,
             direction,
-            info: ConsumerPliTraceInfo { ssrc: info.ssrc()? },
+            info: ConsumerPliTraceInfo { ssrc: info.ssrc },
         }),
         (
             fbs::rtc::consumer_types::TraceEventType::Fir,
-            Some(fbs::rtc::ConsumerTraceInfoRef::ConsumerFirTraceInfo(info)),
+            Some(fbs::rtc::ConsumerTraceInfo::ConsumerFirTraceInfo(info)),
         ) => Ok(ConsumerTraceEventData::Fir {
             timestamp,
             direction,
-            info: ConsumerFirTraceInfo { ssrc: info.ssrc()? },
+            info: ConsumerFirTraceInfo { ssrc: info.ssrc },
         }),
         (event_type, _) => Err(format!("wrong info in Consumer {event_type:?} trace event").into()),
     }
@@ -852,61 +803,5 @@ pub(crate) fn data_consumer_type_to_fbs(
     match r#type {
         DataConsumerType::Sctp => fbs::rtc::data_consumer_types::Type::Sctp,
         DataConsumerType::Direct => fbs::rtc::data_consumer_types::Type::Direct,
-    }
-}
-
-/// Write a vector of tables, each item converted by `item_to_fbs()` into anything that writes the
-/// table, usually its planus builder. A vector given to a planus builder only takes items that are
-/// owned tables or offsets, so each item is written first and the vector is made of their offsets.
-/// `items` is an iterator over borrowed items, such as `slice.iter()`, cloned to walk them when the
-/// vector is written.
-pub(crate) fn vector_to_fbs<T, Items, W, F>(
-    items: Items,
-    item_to_fbs: F,
-) -> impl planus::WriteAs<planus::Offset<[planus::Offset<T>]>>
-       + planus::WriteAsOptional<planus::Offset<[planus::Offset<T>]>>
-where
-    Items: Iterator + Clone,
-    W: planus::WriteAs<planus::Offset<T>, Prepared = planus::Offset<T>>,
-    F: Fn(Items::Item) -> W,
-{
-    VectorToFbs { items, item_to_fbs }
-}
-
-struct VectorToFbs<Items, F> {
-    items: Items,
-    item_to_fbs: F,
-}
-
-impl<T, Items, W, F> planus::WriteAs<planus::Offset<[planus::Offset<T>]>> for VectorToFbs<Items, F>
-where
-    Items: Iterator + Clone,
-    W: planus::WriteAs<planus::Offset<T>, Prepared = planus::Offset<T>>,
-    F: Fn(Items::Item) -> W,
-{
-    type Prepared = planus::Offset<[planus::Offset<T>]>;
-
-    fn prepare(&self, builder: &mut planus::Builder) -> Self::Prepared {
-        let offsets = self
-            .items
-            .clone()
-            .map(|item| planus::WriteAs::prepare(&(self.item_to_fbs)(item), builder))
-            .collect::<Vec<_>>();
-
-        planus::WriteAs::prepare(&offsets, builder)
-    }
-}
-
-impl<T, Items, W, F> planus::WriteAsOptional<planus::Offset<[planus::Offset<T>]>>
-    for VectorToFbs<Items, F>
-where
-    Items: Iterator + Clone,
-    W: planus::WriteAs<planus::Offset<T>, Prepared = planus::Offset<T>>,
-    F: Fn(Items::Item) -> W,
-{
-    type Prepared = planus::Offset<[planus::Offset<T>]>;
-
-    fn prepare(&self, builder: &mut planus::Builder) -> Option<Self::Prepared> {
-        Some(planus::WriteAs::prepare(self, builder))
     }
 }

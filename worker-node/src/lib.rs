@@ -1,18 +1,20 @@
 //! Native addon of the Node library. It runs each Worker in its own thread of the Node process and
-//! exchanges the messages of the channel with it as a [`WorkerInput`].
+//! exchanges the messages of the channel with it, which are serialized as FlatBuffers just between
+//! JavaScript and here.
 
 pub mod ortc;
 
-use mediasoup_worker::fbs::channel::{
-    ChannelNotification, ChannelNotificationBody, ChannelSocketMessage, ChannelSocketMessageBody,
-};
+use mediasoup_worker::fbs::channel::{ChannelNotification, ChannelNotificationBody};
+use mediasoup_worker::flatbuffers::{self, Serialized, Serializer};
 use mediasoup_worker::types::{ExitError, WorkerDtlsFiles};
-use mediasoup_worker::{ResponseData, Settings, Waker, WorkerInput, WorkerMessage};
+use mediasoup_worker::{InputMessage, ResponseData, Settings, Waker, WorkerInput, WorkerMessage};
 use napi::bindgen_prelude::{Buffer, FnArgs, Function, Uint8ArraySlice};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Error, Result, Status};
 use napi_derive::napi;
+use std::cell::RefCell;
 use std::mem;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
@@ -31,6 +33,18 @@ struct Requests {
     /// To tell the Worker that there are messages. It is only set while the Worker needs it, this is,
     /// once it read everything and until it is told.
     waker: Option<Waker>,
+    /// Whether the Worker must be closed once it handles all the messages.
+    must_close: bool,
+}
+
+impl Requests {
+    /// Tells the Worker unless it is busy, since then it reads until there is nothing left.
+    fn wake(&mut self) {
+        if let Some(waker) = self.waker.take() {
+            // It just fails if the Worker already terminated.
+            waker.wake();
+        }
+    }
 }
 
 /// What the Worker sent and JavaScript did not take yet.
@@ -59,12 +73,14 @@ impl Shared {
             .data
             .extend_from_slice(&(message.len() as u32).to_ne_bytes());
         requests.data.extend_from_slice(message);
+        requests.wake();
+    }
 
-        // Otherwise the Worker is busy, and it reads until there is nothing left.
-        if let Some(waker) = requests.waker.take() {
-            // It just fails if the Worker already terminated.
-            waker.wake();
-        }
+    fn close(&self) {
+        let mut requests = lock(&self.requests);
+
+        requests.must_close = true;
+        requests.wake();
     }
 }
 
@@ -78,14 +94,16 @@ type OnOutput = ThreadsafeFunction<(), (), OnOutputArgs, Status, false>;
 /// Gives the messages to the Worker.
 struct Input {
     shared: Arc<Shared>,
+    output: Rc<OutputWriter>,
     /// Messages already taken from [`Requests`].
     data: Vec<u8>,
     /// Where the next one starts.
     position: usize,
 }
 
-impl WorkerInput for Input {
-    fn next(&mut self, waker: &Waker) -> Option<&[u8]> {
+impl Input {
+    /// Takes the next serialized message, if any.
+    fn next_message(&mut self, waker: &Waker) -> Option<&[u8]> {
         if self.position == self.data.len() {
             let mut requests = lock(&self.shared.requests);
 
@@ -109,58 +127,96 @@ impl WorkerInput for Input {
     }
 }
 
+impl WorkerInput for Input {
+    fn next(&mut self, waker: &Waker) -> Option<InputMessage> {
+        while let Some(message) = self.next_message(waker) {
+            match flatbuffers::parse(message) {
+                Ok(message) => return Some(message),
+                // It is wrong, so just tell JavaScript.
+                Err(message) => self.output.write(message),
+            }
+        }
+
+        let requests = lock(&self.shared.requests);
+
+        // More messages may have arrived since the last one was read. If so, the Worker was woken up
+        // and it reads them first.
+        (requests.must_close && requests.data.is_empty()).then(|| {
+            InputMessage::Notification(ChannelNotification {
+                handler_id: String::new(),
+                body: ChannelNotificationBody::WorkerClose(Box::default()),
+            })
+        })
+    }
+}
+
+/// Gives JavaScript what the Worker sends.
+struct OutputWriter {
+    shared: Arc<Shared>,
+    on_output: OnOutput,
+    /// Both are reused.
+    buffers: RefCell<(Serializer, Vec<u8>)>,
+}
+
+impl OutputWriter {
+    fn write(&self, message: WorkerMessage) {
+        let (serializer, json) = &mut *self.buffers.borrow_mut();
+
+        json.clear();
+
+        // NOTE: Everything is serialized here, rather than when JavaScript takes it, since it has a
+        // lot of small allocations that this thread must release, see [`Requests`].
+        let bytes = match serializer.serialize(message) {
+            Serialized::Message(bytes) => bytes,
+            Serialized::Data { id, data } => {
+                write_response(json, id, &data);
+                &[]
+            }
+        };
+        let mut output = lock(&self.shared.output);
+        // Otherwise JavaScript was already told, and it takes everything at once.
+        let must_notify = output.data.is_empty();
+
+        output.responses.extend_from_slice(json);
+        output
+            .data
+            .extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        output.data.extend_from_slice(bytes);
+        drop(output);
+
+        if must_notify {
+            notify_output(&self.on_output);
+        }
+    }
+}
+
 /// Makes JavaScript take the output. It does nothing if Node is terminating.
 fn notify_output(on_output: &OnOutput) {
     on_output.call((), ThreadsafeFunctionCallMode::NonBlocking);
 }
 
 fn run(settings: WorkerSettings, version: &str, shared: &Arc<Shared>, on_output: OnOutput) {
+    let output = Rc::new(OutputWriter {
+        shared: Arc::clone(shared),
+        on_output,
+        buffers: RefCell::default(),
+    });
     let input = Input {
         shared: Arc::clone(shared),
+        output: Rc::clone(&output),
         data: Vec::new(),
         position: 0,
     };
-    let on_output = Arc::new(on_output);
-    // It is reused.
-    let mut json = Vec::new();
     let result = settings.try_into().and_then(|settings| {
         mediasoup_worker::run(settings, version, input, {
-            let shared = Arc::clone(shared);
-            let on_output = Arc::clone(&on_output);
+            let output = Rc::clone(&output);
 
-            move |message| {
-                json.clear();
-
-                // NOTE: Responses are turned into JSON here, rather than when JavaScript takes them, since
-                // they have a lot of small allocations that this thread must release, see [`Requests`].
-                let bytes = match message {
-                    WorkerMessage::Serialized(bytes) => bytes,
-                    WorkerMessage::Response { id, data } => {
-                        write_response(&mut json, id, &data);
-                        &[]
-                    }
-                };
-                let mut output = lock(&shared.output);
-                // Otherwise JavaScript was already told, and it takes everything at once.
-                let must_notify = output.data.is_empty();
-
-                output.responses.extend_from_slice(&json);
-
-                output
-                    .data
-                    .extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-                output.data.extend_from_slice(bytes);
-                drop(output);
-
-                if must_notify {
-                    notify_output(&on_output);
-                }
-            }
+            move |message| output.write(message)
         })
     });
 
     lock(&shared.output).exit = Some(result.into());
-    notify_output(&on_output);
+    notify_output(&output.on_output);
 }
 
 fn write_response(json: &mut Vec<u8>, id: u32, data: &ResponseData) {
@@ -324,16 +380,7 @@ impl NativeWorker {
 /// that created it terminates), so the thread must not outlive it.
 impl Drop for NativeWorker {
     fn drop(&mut self) {
-        let message = ChannelSocketMessage {
-            data: ChannelSocketMessageBody::ChannelNotification(Box::new(ChannelNotification {
-                handler_id: String::new(),
-                body: ChannelNotificationBody::WorkerClose(Box::default()),
-            })),
-        };
-
-        // It is ignored if the Worker already terminated.
-        self.shared
-            .send(planus::Builder::new().finish(message, None));
+        self.shared.close();
 
         if let Some(thread) = self.thread.take() {
             // Panics of the Worker are already caught.

@@ -10,12 +10,11 @@ mod transports;
 mod web_rtc;
 
 use super::*;
-use crate::channel::{ResponseData, WorkerMessage};
+use crate::channel::{Response as SentResponse, WorkerMessage};
 use crate::error::ErrorKind;
 use crate::fbs::channel::{
-    ChannelNotification, ChannelRequest as OwnedRequest, ChannelRequestBody as Request,
-    ChannelRequestErrorType, ChannelRequestResponseBody as Response, ChannelSocketMessage,
-    ChannelSocketMessageBody,
+    ChannelRequest as OwnedRequest, ChannelRequestBody as Request, ChannelRequestErrorType,
+    ChannelRequestResponseBody as Response,
 };
 use crate::fbs::rtc;
 use crate::fbs::rtc::transport_types::{ListenInfo, Protocol};
@@ -42,21 +41,15 @@ enum Sent {
     Notification(String, Notification),
 }
 
-enum Received {
-    Message(ChannelSocketMessage),
-    /// Response that is not serialized.
-    Data(ResponseData),
-}
-
 struct Tester {
     worker: Worker,
     poll: Poll,
     /// Messages sent through the channel that were not read yet.
-    received: Rc<RefCell<Vec<Received>>>,
+    received: Rc<RefCell<Vec<WorkerMessage>>>,
     sent: Vec<Sent>,
     logs: Vec<String>,
     last_reply: Option<Reply<Option<Response>>>,
-    /// That of the last successful request, if it is not serialized. The reply is then empty.
+    /// That of the last successful request, if it has no body. The reply is then empty.
     last_data: Option<ResponseData>,
 }
 
@@ -68,16 +61,7 @@ impl Tester {
         let channel = Rc::new(ChannelSocket::new({
             let received = Rc::clone(&received);
 
-            move |message| {
-                received.borrow_mut().push(match message {
-                    WorkerMessage::Serialized(message) => Received::Message(
-                        ChannelSocketMessageRef::read_as_root(message)
-                            .and_then(ChannelSocketMessage::try_from)
-                            .unwrap(),
-                    ),
-                    WorkerMessage::Response { data, .. } => Received::Data(data),
-                });
-            }
+            move |message| received.borrow_mut().push(message)
         }));
 
         // They tell why something was ignored, see [`Self::has_logged()`].
@@ -124,55 +108,47 @@ impl Tester {
     }
 
     fn read_channel(&mut self) {
-        for received in self.received.take() {
-            let message = match received {
-                Received::Message(message) => message,
-                Received::Data(data) => {
-                    self.sent.push(Sent::Reply(None));
-                    assert!(self.last_reply.is_none(), "replied twice");
-                    self.last_reply = Some(Ok(None));
-                    self.last_data = Some(data);
+        for message in self.received.take() {
+            match message {
+                WorkerMessage::Response { result, .. } => {
+                    let reply = match result {
+                        Ok(SentResponse::Empty) => Ok(None),
+                        Ok(SentResponse::Body(body)) => Ok(Some(body)),
+                        Ok(SentResponse::Data(data)) => {
+                            self.last_data = Some(data);
 
-                    continue;
-                }
-            };
+                            Ok(None)
+                        }
+                        Err(error) => {
+                            let kind = match error.type_ {
+                                ChannelRequestErrorType::GenericError => ErrorKind::Generic,
+                                ChannelRequestErrorType::TypeError => ErrorKind::Type,
+                                ChannelRequestErrorType::NotFoundError => ErrorKind::NotFound,
+                            };
 
-            match message.data {
-                ChannelSocketMessageBody::ChannelRequestResponse(response) => {
-                    let error = response.error.map(|error| {
-                        let kind = match error.type_ {
-                            ChannelRequestErrorType::GenericError => ErrorKind::Generic,
-                            ChannelRequestErrorType::TypeError => ErrorKind::Type,
-                            ChannelRequestErrorType::NotFoundError => ErrorKind::NotFound,
-                        };
-
-                        (kind, error.reason)
-                    });
+                            Err((kind, error.reason))
+                        }
+                    };
 
                     self.sent.push(Sent::Reply(
-                        error.as_ref().map(|(_, reason)| reason.clone()),
+                        reply.as_ref().err().map(|(_, reason)| reason.clone()),
                     ));
                     assert!(self.last_reply.is_none(), "replied twice");
-                    self.last_reply = Some(error.map_or(Ok(response.body), Err));
+                    self.last_reply = Some(reply);
                 }
-                ChannelSocketMessageBody::ChannelNotification(notification) => {
+                WorkerMessage::Notification(notification) => {
                     self.sent.push(Sent::Notification(
                         notification.handler_id,
                         notification.body,
                     ));
                 }
-                ChannelSocketMessageBody::ChannelSocketLog(log) => self.logs.push(log.data),
-                ChannelSocketMessageBody::ChannelRequest(_) => panic!("unexpected request"),
+                WorkerMessage::Log(log) => self.logs.push(log),
             }
         }
     }
 
-    fn send(&mut self, data: ChannelSocketMessageBody) {
-        let message = planus::Builder::new()
-            .finish(ChannelSocketMessage { data }, None)
-            .to_vec();
-
-        self.worker.handle_message(&message);
+    fn send(&mut self, message: InputMessage) {
+        self.worker.handle_message(message);
         self.read_channel();
     }
 
@@ -180,13 +156,11 @@ impl Tester {
     fn request(&mut self, handler_id: &str, body: Request) -> Reply<Option<Response>> {
         self.last_reply = None;
         self.last_data = None;
-        self.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
-            OwnedRequest {
-                id: 1,
-                handler_id: handler_id.to_owned(),
-                body,
-            },
-        )));
+        self.send(InputMessage::Request(OwnedRequest {
+            id: 1,
+            handler_id: handler_id.to_owned(),
+            body,
+        }));
 
         self.last_reply.take().expect("no reply")
     }
@@ -195,7 +169,7 @@ impl Tester {
         self.request(handler_id, body).unwrap()
     }
 
-    /// Returns what was responded without serializing it.
+    /// Returns the data of the response, which has no body.
     fn data(&mut self, handler_id: &str, body: Request) -> ResponseData {
         self.ok(handler_id, body);
 
@@ -203,12 +177,10 @@ impl Tester {
     }
 
     fn notify(&mut self, handler_id: &str, body: Notification) {
-        self.send(ChannelSocketMessageBody::ChannelNotification(Box::new(
-            ChannelNotification {
-                handler_id: handler_id.to_owned(),
-                body,
-            },
-        )));
+        self.send(InputMessage::Notification(ChannelNotification {
+            handler_id: handler_id.to_owned(),
+            body,
+        }));
     }
 
     /// Everything sent since the last call.

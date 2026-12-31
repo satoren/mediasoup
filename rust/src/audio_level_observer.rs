@@ -76,17 +76,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::RouterCloseRtpObserverRequest, _, _>(
-                        fbs::rtc::RouterCloseRtpObserverRequest::builder()
-                            .rtp_observer_id(self.id.to_string()),
-                        self.router.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    fbs::rtc::RouterCloseRtpObserverRequest {
+                        rtp_observer_id: self.id.to_string(),
+                    },
+                    self.router.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::rtc::RouterCloseRtpObserverRequest>(
+                        match Channel::wait_for_response(
                             pending_request,
                         )
                         .await
@@ -153,7 +152,7 @@ impl RtpObserver for AudioLevelObserver {
 
         self.inner
             .channel
-            .request(fbs::rtc::RtpObserverPauseRequest::builder(), self.id())
+            .request(fbs::rtc::RtpObserverPauseRequest {}, self.id())
             .await?;
 
         let was_paused = self.inner.paused.swap(true, Ordering::SeqCst);
@@ -170,7 +169,7 @@ impl RtpObserver for AudioLevelObserver {
 
         self.inner
             .channel
-            .request(fbs::rtc::RtpObserverResumeRequest::builder(), self.id())
+            .request(fbs::rtc::RtpObserverResumeRequest {}, self.id())
             .await?;
 
         let was_paused = self.inner.paused.swap(false, Ordering::SeqCst);
@@ -197,8 +196,9 @@ impl RtpObserver for AudioLevelObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverAddProducerRequest::builder()
-                    .producer_id(producer_id.to_string()),
+                fbs::rtc::RtpObserverAddProducerRequest {
+                    producer_id: producer_id.to_string(),
+                },
                 self.id(),
             )
             .await?;
@@ -220,8 +220,9 @@ impl RtpObserver for AudioLevelObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverRemoveProducerRequest::builder()
-                    .producer_id(producer_id.to_string()),
+                fbs::rtc::RtpObserverRemoveProducerRequest {
+                    producer_id: producer_id.to_string(),
+                },
                 self.id(),
             )
             .await?;
@@ -285,20 +286,17 @@ impl AudioLevelObserver {
 
             channel.subscribe_to_notifications(id.into(), move |notification| {
                 let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification.body()? {
-                        fbs::channel::ChannelNotificationBodyRef::AudioLevelObserverVolumes(
-                            body,
-                        ) => {
+                    match notification {
+                        fbs::channel::ChannelNotificationBody::AudioLevelObserverVolumes(body) => {
                             let mut volumes = Vec::new();
 
-                            for volume in body.volumes()?.iter() {
-                                let volume = volume?;
-                                let producer_id: ProducerId = volume.producer_id()?.parse()?;
+                            for volume in body.volumes.iter() {
+                                let producer_id: ProducerId = volume.producer_id.parse()?;
 
                                 if let Some(producer) = router.get_producer(&producer_id) {
                                     volumes.push(AudioLevelObserverVolume {
                                         producer,
-                                        volume: volume.volume()?,
+                                        volume: volume.volume,
                                     });
                                 }
                             }
@@ -309,7 +307,7 @@ impl AudioLevelObserver {
                                 });
                             }
                         }
-                        fbs::channel::ChannelNotificationBodyRef::AudioLevelObserverSilence(_) => {
+                        fbs::channel::ChannelNotificationBody::AudioLevelObserverSilence(_) => {
                             handlers.silence.call_simple();
                         }
                         _ => {

@@ -9,6 +9,7 @@ mod channel;
 mod clock;
 mod error;
 mod fbs_conversions;
+pub mod flatbuffers;
 #[cfg(fuzzing)]
 pub mod fuzzing;
 mod logger;
@@ -26,7 +27,7 @@ pub mod types;
 mod utils;
 mod worker;
 
-pub use channel::{ResponseData, Waker, WorkerInput, WorkerMessage};
+pub use channel::{InputMessage, Response, ResponseData, Waker, WorkerInput, WorkerMessage};
 pub use planus_codegen::*;
 pub use settings::Settings;
 
@@ -50,7 +51,7 @@ pub fn run(
     settings: Settings,
     version: &str,
     input: impl WorkerInput,
-    on_message: impl FnMut(WorkerMessage<'_>) + 'static,
+    on_message: impl FnMut(WorkerMessage) + 'static,
 ) -> Result<(), ExitError> {
     let channel = Rc::new(ChannelSocket::new(on_message));
 

@@ -29,12 +29,12 @@ impl DataProducer {
     pub(crate) fn new(
         registration: Registration,
         transport: TransportKey,
-        data: fbs::TransportProduceDataRequestRef<'_>,
+        data: &fbs::TransportProduceDataRequest,
         max_message_size: usize,
     ) -> Result<Self> {
-        let stream_parameters = match data.type_()? {
+        let stream_parameters = match data.type_ {
             Type::Sctp => {
-                let parameters = data.sctp_stream_parameters()?.ok_or_else(|| {
+                let parameters = data.sctp_stream_parameters.as_ref().ok_or_else(|| {
                     ms_new_type_error!("DataProducer", "missing sctpStreamParameters")
                 })?;
 
@@ -47,10 +47,10 @@ impl DataProducer {
             transport,
             consumers: Vec::new(),
             stream_parameters,
-            paused: data.paused()?,
+            paused: data.paused,
             registration,
-            label: data.label()?.unwrap_or_default().to_owned(),
-            protocol: data.protocol()?.unwrap_or_default().to_owned(),
+            label: data.label.clone().unwrap_or_default(),
+            protocol: data.protocol.clone().unwrap_or_default(),
             max_message_size,
             messages_received: 0,
             bytes_received: 0,
@@ -93,12 +93,12 @@ impl DataProducer {
     /// Takes the message that the other side of the channel wants to send.
     pub(crate) fn message_to_send(
         &self,
-        data: fbs::DataProducerSendNotificationRef<'_>,
+        data: fbs::DataProducerSendNotification,
     ) -> Result<(DataMessage, MessageFilter)> {
         const FUNC: &str = "HandleNotification";
         const MAX_SUBCHANNELS: usize = 0xFFFF;
 
-        let payload = data.data()?;
+        let payload = data.data;
 
         if payload.len() > self.max_message_size {
             return Err(ms_new_type_error!(
@@ -109,10 +109,7 @@ impl DataProducer {
             ));
         }
 
-        let subchannels: Vec<_> = data
-            .subchannels()?
-            .map(|subchannels| subchannels.iter().collect())
-            .unwrap_or_default();
+        let subchannels = data.subchannels.unwrap_or_default();
 
         if subchannels.len() > MAX_SUBCHANNELS {
             return Err(ms_new_type_error!(
@@ -124,13 +121,13 @@ impl DataProducer {
 
         Ok((
             DataMessage {
-                ppid: data.ppid()?,
-                payload: payload.to_vec(),
+                ppid: data.ppid,
+                payload,
             },
             MessageFilter {
                 subchannels,
-                required_subchannel: data.required_subchannel()?,
-                ignored_subchannel: data.ignored_subchannel()?,
+                required_subchannel: data.required_subchannel,
+                ignored_subchannel: data.ignored_subchannel,
             },
         ))
     }

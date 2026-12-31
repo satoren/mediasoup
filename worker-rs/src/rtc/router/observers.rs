@@ -1,7 +1,7 @@
 use super::{unknown_method, Router};
 use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
 use crate::error::{ms_new_not_found_error, Error, Result};
-use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestBodyRef};
+use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestBody};
 use crate::rtc::keys::{ProducerKey, RtpObserverKey};
 use crate::rtc::rtp_observer::RtpObserver;
 use std::rc::Rc;
@@ -63,19 +63,20 @@ impl Router {
         &mut self,
         key: RtpObserverKey,
         request: &ChannelRequest<'_>,
+        body: ChannelRequestBody,
         now_us: i64,
     ) -> Result<()> {
-        match request.body {
-            ChannelRequestBodyRef::RtpObserverPause(_) => {
+        match body {
+            ChannelRequestBody::RtpObserverPause(_) => {
                 let notification = self.rtp_observers[key].inner.pause();
 
                 self.notify_from_rtp_observer(key, notification);
             }
-            ChannelRequestBodyRef::RtpObserverResume(_) => {
+            ChannelRequestBody::RtpObserverResume(_) => {
                 self.rtp_observers[key].inner.resume(now_us);
             }
-            ChannelRequestBodyRef::RtpObserverAddProducer(body) => {
-                let producer_key = self.producer_for_rtp_observer(body.producer_id()?)?;
+            ChannelRequestBody::RtpObserverAddProducer(body) => {
+                let producer_key = self.producer_for_rtp_observer(&body.producer_id)?;
                 let producer = &mut self.producers[producer_key];
 
                 self.rtp_observers[key].inner.add_producer(
@@ -90,8 +91,8 @@ impl Router {
                     producer.observers.push(key);
                 }
             }
-            ChannelRequestBodyRef::RtpObserverRemoveProducer(body) => {
-                let producer_key = self.producer_for_rtp_observer(body.producer_id()?)?;
+            ChannelRequestBody::RtpObserverRemoveProducer(body) => {
+                let producer_key = self.producer_for_rtp_observer(&body.producer_id)?;
                 let notification = self.rtp_observers[key]
                     .inner
                     .remove_producer(producer_key, now_us);

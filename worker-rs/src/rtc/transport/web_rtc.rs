@@ -59,25 +59,25 @@ impl WebRtcTransport {
         shared: &Rc<Shared>,
         id: &str,
         key: (RouterKey, TransportKey),
-        options: fbs::WebRtcTransportOptionsRef<'_>,
+        options: &fbs::WebRtcTransportOptions,
         now_us: i64,
     ) -> Result<Self> {
         const FUNC: &str = "WebRtcTransport";
 
-        let (listener, candidate_options) = match options.listen()? {
-            fbs::WebRtcTransportListenRef::WebRtcTransportListenIndividual(listen) => (
+        let (listener, candidate_options) = match &options.listen {
+            fbs::WebRtcTransportListen::WebRtcTransportListenIndividual(listen) => (
                 Rc::new(WebRtcListener::new(
                     shared,
-                    listen.listen_infos()?,
+                    &listen.listen_infos,
                     SocketOwner::Transport(key.0, key.1),
                 )?),
                 CandidateOptions::default(),
             ),
-            fbs::WebRtcTransportListenRef::WebRtcTransportListenServer(listen) => {
+            fbs::WebRtcTransportListen::WebRtcTransportListenServer(listen) => {
                 let listener = shared
                     .web_rtc_listeners
                     .borrow()
-                    .get(listen.web_rtc_server_id()?)
+                    .get(&listen.web_rtc_server_id)
                     .cloned()
                     .ok_or_else(|| {
                         ms_new_error!(
@@ -89,10 +89,10 @@ impl WebRtcTransport {
                 (
                     listener,
                     CandidateOptions {
-                        enable_udp: options.enable_udp()?,
-                        enable_tcp: options.enable_tcp()?,
-                        prefer_udp: options.prefer_udp()?,
-                        prefer_tcp: options.prefer_tcp()?,
+                        enable_udp: options.enable_udp,
+                        enable_tcp: options.enable_tcp,
+                        prefer_udp: options.prefer_udp,
+                        prefer_tcp: options.prefer_tcp,
                     },
                 )
             }
@@ -112,7 +112,7 @@ impl WebRtcTransport {
             ice: IceServer::new(
                 random_string(ICE_CREDENTIAL_LEN),
                 random_string(ICE_CREDENTIAL_LEN),
-                options.ice_consent_timeout()?,
+                options.ice_consent_timeout,
             ),
             dtls: DtlsTransport::new(Rc::clone(&shared.dtls_context), now_us),
             dtls_role: DtlsRole::Auto,
@@ -241,7 +241,7 @@ impl WebRtcTransport {
 
     pub(crate) fn connect(
         &mut self,
-        body: fbs::WebRtcTransportConnectRequestRef<'_>,
+        body: &fbs::WebRtcTransportConnectRequest,
         now_us: i64,
     ) -> Result<ChannelRequestResponseBody> {
         const FUNC: &str = "HandleRequest";
@@ -250,15 +250,15 @@ impl WebRtcTransport {
             return Err(ms_new_error!(FUNC, "connect() already called"));
         }
 
-        let parameters = body.dtls_parameters()?;
+        let parameters = &body.dtls_parameters;
         // NOTE: Just take the first fingerprint.
         let fingerprint = parameters
-            .fingerprints()?
-            .get(0)
-            .ok_or_else(|| ms_new_type_error!(FUNC, "empty dtlsParameters.fingerprints array"))??
-            .try_into()?;
+            .fingerprints
+            .first()
+            .ok_or_else(|| ms_new_type_error!(FUNC, "empty dtlsParameters.fingerprints array"))?
+            .clone();
 
-        self.dtls_role = match parameters.role()? {
+        self.dtls_role = match parameters.role {
             DtlsRole::Client => DtlsRole::Server,
             // If the remote one is 'auto' we become client since we are ICE controlled.
             DtlsRole::Server | DtlsRole::Auto => DtlsRole::Client,

@@ -111,21 +111,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::RouterCloseTransportRequest, _, _>(
-                        fbs::rtc::RouterCloseTransportRequest::builder()
-                            .transport_id(self.id.to_string()),
-                        self.router.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    fbs::rtc::RouterCloseTransportRequest {
+                        transport_id: self.id.to_string(),
+                    },
+                    self.router.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::rtc::RouterCloseTransportRequest>(
-                            pending_request,
-                        )
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!("transport closing failed on drop: Channel already closed");
                             }
@@ -331,7 +326,7 @@ impl TransportGeneric for DirectTransport {
         debug!("dump()");
 
         let ResponseData::DirectTransportDump(dump) = self.dump_impl().await? else {
-            panic!("Wrong message from worker [method:dump]");
+            return Err(RequestError::ResponseConversion("wrong response".into()));
         };
 
         Ok(*dump)
@@ -389,15 +384,15 @@ impl DirectTransport {
 
             channel.subscribe_to_notifications(id.into(), move |notification| {
                 let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification.body()? {
-                        fbs::channel::ChannelNotificationBodyRef::TransportTrace(body) => {
+                    match notification {
+                        fbs::channel::ChannelNotificationBody::TransportTrace(body) => {
                             let trace_event_data =
                                 fbs_conversions::transport_trace_event_data_from_fbs(body)?;
 
                             handlers.trace.call_simple(&trace_event_data);
                         }
-                        fbs::channel::ChannelNotificationBodyRef::DirectTransportRtcp(body) => {
-                            let data = body.data()?;
+                        fbs::channel::ChannelNotificationBody::DirectTransportRtcp(body) => {
+                            let data = &body.data;
 
                             handlers.rtcp.call(|callback| {
                                 callback(data);
@@ -501,7 +496,9 @@ impl DirectTransport {
     /// * `rtcp_packet` - Bytes containing a valid RTCP packet (can be a compound packet).
     pub fn send_rtcp(&self, rtcp_packet: Vec<u8>) -> Result<(), NotificationError> {
         self.inner.channel.notify(
-            fbs::rtc::TransportSendRtcpNotification::builder().data(rtcp_packet.as_slice()),
+            fbs::channel::ChannelNotificationBody::TransportSendRtcp(Box::new(
+                fbs::rtc::TransportSendRtcpNotification { data: rtcp_packet },
+            )),
             self.id(),
         )
     }
