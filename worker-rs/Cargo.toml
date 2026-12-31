@@ -43,6 +43,14 @@ libc = "0.2.191"
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
 nix = { version = "0.31.2", default-features = false, features = ["net", "socket", "uio"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
 [lints.rust]
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

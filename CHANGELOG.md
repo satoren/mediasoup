@@ -5,19 +5,18 @@
 - Use the Rust worker (`worker-rs`) rather than the C++ one ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
   - **Breaking change:** `dtlsCertificateFile` must be an ECDSA certificate (P-256 or P-384). RSA ones are not supported.
   - Building it requires Rust rather than Python and a C++ compiler.
-  - **Breaking change:** Windows is not supported.
   - Remove the C++ worker.
 - Run Workers in threads of the Node process by means of a native addon, rather than in child processes.
   - **Breaking change:** `workerBin` and `MEDIASOUP_WORKER_BIN` must be the path of the native addon (`mediasoup-worker.node`) rather than the one of an executable.
   - **Breaking change:** `worker.pid` is the PID of the Node process, so Workers cannot be killed by sending signals to it.
   - **Breaking change:** Workers are no longer closed when the Node process receives `SIGINT` or `SIGTERM`, so those signals terminate the process unless the application handles them. To tell remote endpoints about it, handle them and call `process.exit()`, or close the Workers and wait for their `subprocessclose` event.
   - **Breaking change:** Remove `MEDIASOUP_USE_VALGRIND`, `MEDIASOUP_VALGRIND_BIN` and `MEDIASOUP_VALGRIND_OPTIONS` environment variables.
-  - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), and the one of the whole process in other platforms.
+  - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), just the CPU times of it in Windows, and the one of the whole process in other platforms.
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
-- Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
+- Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS and Windows). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
   - `TransportStats`: Add `ccfbMessagesSent` and `ccfbMessagesReceived`.
-- `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enableL4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). Video is paced in that case. It requires congestion control feedback (RFC 8888), and it has no effect in macOS.
+- `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enableL4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). Video is paced in that case. It requires congestion control feedback (RFC 8888), and it has no effect in macOS nor Windows.
 - Worker: Build the native addon with link time optimization, which reduces the CPU usage of the forwarding of RTP packets.
 - Worker: Reuse the memory of the RTP packets sent to Consumers, and do not copy those of simulcast streams that are not being sent.
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.

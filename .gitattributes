@@ -1,0 +1,3 @@
+# Some tests compare the contents of files.
+* text=auto eol=lf
+*.raw binary

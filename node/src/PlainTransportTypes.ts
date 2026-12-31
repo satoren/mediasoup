@@ -72,7 +72,7 @@ export type PlainTransportOptions<
 	 *
 	 * Packets of video are paced instead of being sent as they arrive, since
 	 * otherwise such routers would mark each burst. So they may be delayed for some
-	 * tens of milliseconds. It has no effect in macOS.
+	 * tens of milliseconds. It has no effect in macOS nor Windows.
 	 * Default false.
 	 */
 	enableL4s?: boolean;

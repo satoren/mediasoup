@@ -405,7 +405,8 @@ fn marks_of_the_sent_packets() {
     }
 }
 
-/// L4S routers would mark the bursts.
+/// L4S routers would mark the bursts. If the marks do not arrive, there is no need of it.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
 #[test]
 fn bursts_are_paced() {
     const NUM_PACKETS: usize = 50;

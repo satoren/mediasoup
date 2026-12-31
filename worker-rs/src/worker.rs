@@ -15,6 +15,7 @@ use crate::rtc::router::Router;
 use crate::rtc::web_rtc_server::WebRtcServer;
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
+use crate::sys;
 use crate::types::WorkerDump;
 use mio::event::Event;
 use mio::{Events, Poll, Token};
@@ -244,7 +245,9 @@ impl Worker {
             }
             ChannelRequestBodyRef::WorkerGetResourceUsage(_) => {
                 request.accept_with(ChannelRequestResponseBody::WorkerGetResourceUsageResponse(
-                    Box::new(resource_usage()?),
+                    Box::new(sys::resource_usage().map_err(|error| {
+                        ms_new_error!("HandleRequest", "cannot get resource usage: {error}")
+                    })?),
                 ));
             }
             ChannelRequestBodyRef::WorkerUpdateSettings(body) => {
@@ -401,50 +404,4 @@ impl Worker {
             channel_message_handlers: self.shared.registrator.dump(),
         }
     }
-}
-
-/// The one of the thread of the Worker, since others may run in the same process.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
-const RUSAGE_WHO: libc::c_int = libc::RUSAGE_THREAD;
-/// There is nothing else.
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
-const RUSAGE_WHO: libc::c_int = libc::RUSAGE_SELF;
-
-// The type of the fields of `rusage` depends on the platform.
-#[allow(clippy::unnecessary_cast)]
-// The standard library has no safe way to call `getrusage()`.
-#[expect(unsafe_code)]
-fn resource_usage() -> Result<fbs::WorkerGetResourceUsageResponse> {
-    // SAFETY: All zeros is a valid `rusage`.
-    let mut usage = unsafe { mem::zeroed::<libc::rusage>() };
-
-    // SAFETY: `usage` is valid to be written.
-    if unsafe { libc::getrusage(RUSAGE_WHO, &mut usage) } != 0 {
-        return Err(ms_new_error!(
-            "resource_usage",
-            "getrusage() failed: {}",
-            io::Error::last_os_error()
-        ));
-    }
-
-    let to_ms = |time: libc::timeval| time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
-
-    Ok(fbs::WorkerGetResourceUsageResponse {
-        ru_utime: to_ms(usage.ru_utime),
-        ru_stime: to_ms(usage.ru_stime),
-        ru_maxrss: usage.ru_maxrss as u64,
-        ru_ixrss: usage.ru_ixrss as u64,
-        ru_idrss: usage.ru_idrss as u64,
-        ru_isrss: usage.ru_isrss as u64,
-        ru_minflt: usage.ru_minflt as u64,
-        ru_majflt: usage.ru_majflt as u64,
-        ru_nswap: usage.ru_nswap as u64,
-        ru_inblock: usage.ru_inblock as u64,
-        ru_oublock: usage.ru_oublock as u64,
-        ru_msgsnd: usage.ru_msgsnd as u64,
-        ru_msgrcv: usage.ru_msgrcv as u64,
-        ru_nsignals: usage.ru_nsignals as u64,
-        ru_nvcsw: usage.ru_nvcsw as u64,
-        ru_nivcsw: usage.ru_nivcsw as u64,
-    })
 }
