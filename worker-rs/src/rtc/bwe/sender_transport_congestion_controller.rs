@@ -1204,6 +1204,10 @@ mod tests {
         next_frame_us: i64,
         /// `None` if there is no audio.
         next_audio_us: Option<i64>,
+        /// The delay changes up to this much, in both directions, every 20 milliseconds.
+        jitter_us: i64,
+        jitter_offset_us: i64,
+        next_jitter_us: i64,
         random: u32,
     }
 
@@ -1236,6 +1240,9 @@ mod tests {
                 next_feedback_us: START_US,
                 next_frame_us: START_US,
                 next_audio_us: None,
+                jitter_us: 0,
+                jitter_offset_us: 0,
+                next_jitter_us: START_US,
                 random: seed,
             }
         }
@@ -1296,8 +1303,15 @@ mod tests {
                 self.busy_until_us = self.busy_until_us.max(now_us) + 20;
             }
 
+            // Packets are not reordered.
+            let arrival_us = self
+                .arrivals
+                .back()
+                .map_or(0, |(arrival_us, ..)| *arrival_us)
+                .max(self.busy_until_us + Self::DELAY_US + self.jitter_offset());
+
             self.arrivals.push_back((
-                self.busy_until_us + Self::DELAY_US,
+                arrival_us,
                 extensions.sequence_number.unwrap() as u16,
                 ReceivedRtpPacket {
                     ssrc,
@@ -1311,6 +1325,25 @@ mod tests {
                     abs_send_time: None,
                 },
             ));
+        }
+
+        fn next_random(&mut self) -> i64 {
+            self.random = self
+                .random
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+
+            i64::from(self.random >> 16)
+        }
+
+        fn jitter_offset(&mut self) -> i64 {
+            while self.jitter_us > 0 && self.next_jitter_us <= self.simulation.now_us {
+                self.next_jitter_us += 20_000;
+                self.jitter_offset_us =
+                    self.next_random() * 2 * self.jitter_us / 0xFFFF - self.jitter_us;
+            }
+
+            self.jitter_offset_us
         }
 
         /// Bitrate of the highest layer that fits.
@@ -1337,13 +1370,9 @@ mod tests {
 
                 if self.simulation.now_us >= self.next_frame_us {
                     self.next_frame_us += Self::FRAME_US;
-                    self.random = self
-                        .random
-                        .wrapping_mul(1_664_525)
-                        .wrapping_add(1_013_904_223);
 
                     // Sizes of the frames vary up to 30%.
-                    let percentage = 70 + i64::from(self.random >> 16) % 61;
+                    let percentage = 70 + self.next_random() % 61;
 
                     self.send_frame(
                         self.sent_bitrate() * Self::FRAME_US / 8_000_000 * percentage / 100,
@@ -1472,6 +1501,30 @@ mod tests {
                 relay.run(40_000_000);
                 assert_eq!(relay.sent_bitrate(), 1_500_000, "{capacity} {seed}");
             }
+        }
+    }
+
+    /// Jitter is not congestion.
+    ///
+    /// https://github.com/versatica/mediasoup/issues/2045
+    #[test]
+    fn jitter_does_not_limit_the_target() {
+        for seed in 1..=8 {
+            let mut relay = Relay::new(&[190_000, 440_000, 1_540_000], seed);
+
+            relay.next_audio_us = Some(START_US);
+            relay.jitter_us = 20_000;
+            relay.run(30_000_000);
+
+            let average = (0..90)
+                .map(|_| {
+                    relay.run(1_000_000);
+                    relay.sent_bitrate()
+                })
+                .sum::<i64>()
+                / 90;
+
+            assert!(average > 1_000_000, "{seed}: {average}");
         }
     }
 
