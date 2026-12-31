@@ -414,7 +414,7 @@ impl Transport {
     }
 
     /// Bytes that RTP packets carry on top of their own length.
-    fn packet_overhead(&self) -> usize {
+    pub(crate) fn packet_overhead(&self) -> usize {
         match &self.kind {
             TransportKind::Direct => 0,
             TransportKind::Plain(plain) => plain.packet_overhead(),

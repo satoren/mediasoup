@@ -191,14 +191,14 @@ mod tests {
         assert_eq!(tester.manager.current_mapped_ssrc(), None);
         assert!(tester.manager.is_packet_for_current_stream(SSRCS[1]));
         assert_eq!(
-            tester.call(|manager, state| manager.bitrate_options(state)),
+            tester.call(|manager, state| manager.bitrate_options(state, 0)),
             BitrateOptions::single(300)
         );
         // It does not matter whether streams exist.
         tester.streams.clear();
         assert!(tester.call(|manager, state| manager.is_active(state)));
         assert_eq!(
-            tester.call(|manager, state| manager.bitrate_options(state)),
+            tester.call(|manager, state| manager.bitrate_options(state, 0)),
             BitrateOptions::single(0)
         );
     }

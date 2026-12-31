@@ -247,6 +247,13 @@ impl Producer {
         self.events.pop_front()
     }
 
+    /// Clock rate of the stream with the given mapped SSRC.
+    pub(crate) fn clock_rate(&self, mapped_ssrc: u32) -> Option<u32> {
+        self.streams
+            .stream(mapped_ssrc)
+            .map(ProducerStream::clock_rate)
+    }
+
     pub(crate) fn streams(&self) -> &impl ProducerStreams<Stream = RtpStreamRecv> {
         &self.streams
     }
@@ -520,8 +527,14 @@ impl Producer {
 
         self.trace_packet(&packet, result == ReceiveResult::Retransmission);
 
+        let received_len = packet.len();
+
         if !self.mangle_packet(&mut packet, mapped_ssrc, estimator.as_deref()) {
             return (result, None);
+        }
+
+        if let Some(stream) = &mut self.streams.streams[index] {
+            stream.packet_mangled(received_len, packet.len());
         }
 
         // Once RTX encoded and protected with SRTP it could be larger than what receivers accept.

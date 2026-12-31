@@ -682,7 +682,13 @@ impl Consumer {
         }
     }
 
-    pub(crate) fn bitrate_options(&self, producer: &Producer, now_us: i64) -> BitrateOptions {
+    /// `packet_overhead` are the bytes that the Transport adds to every packet.
+    pub(crate) fn bitrate_options(
+        &self,
+        producer: &Producer,
+        packet_overhead: usize,
+        now_us: i64,
+    ) -> BitrateOptions {
         if !self.is_active() {
             return BitrateOptions {
                 options: vec![BitrateOption::default()],
@@ -690,11 +696,13 @@ impl Consumer {
             };
         }
 
-        self.manager.bitrate_options(ConsumerState {
+        let state = ConsumerState {
             streams: &ProducerRef(producer),
             is_active: true,
             now_us,
-        })
+        };
+
+        self.manager.bitrate_options(state, packet_overhead)
     }
 
     pub(crate) fn set_bitrate_option(
@@ -708,16 +716,23 @@ impl Consumer {
         });
     }
 
-    pub(crate) fn desired_bitrate(&self, producer: &Producer, now_us: i64) -> i64 {
+    /// See [`Self::bitrate_options()`] about `packet_overhead`.
+    pub(crate) fn desired_bitrate(
+        &self,
+        producer: &Producer,
+        packet_overhead: usize,
+        now_us: i64,
+    ) -> i64 {
         if !self.is_active() {
             return 0;
         }
 
-        let desired_bitrate = self.manager.desired_bitrate(ConsumerState {
+        let state = ConsumerState {
             streams: &ProducerRef(producer),
             is_active: true,
             now_us,
-        });
+        };
+        let desired_bitrate = self.manager.desired_bitrate(state, packet_overhead);
 
         desired_bitrate.max(self.rtp_parameters.encodings[0].max_bitrate.unwrap_or(0))
     }

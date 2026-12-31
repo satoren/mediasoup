@@ -142,6 +142,7 @@ impl SimulcastProducerStreamManager {
         &self,
         common: &Common,
         state: ConsumerState<'_, S>,
+        packet_overhead: usize,
     ) -> Vec<BitrateOption> {
         // NOTE: Each stream has a single spatial layer.
         common.bitrate_options(
@@ -154,7 +155,7 @@ impl SimulcastProducerStreamManager {
             },
             |spatial, temporal| {
                 stream(common, state, Some(spatial)).map_or(0, |stream| {
-                    stream.cumulative_temporal_layer_bitrate(state.now_us, 0, temporal)
+                    stream.sent_bitrate(state.now_us, 0..=0, 0..=temporal, packet_overhead)
                 })
             },
         )
@@ -1156,7 +1157,7 @@ mod tests {
         let mut tester = tester_with(3, true, VideoLayers::new(2, 2));
         let layers = |tester: &mut Tester| {
             tester
-                .call(|manager, state| manager.bitrate_options(state))
+                .call(|manager, state| manager.bitrate_options(state, 0))
                 .options
                 .iter()
                 .map(|option| (option.layers, option.bitrate))
@@ -1178,8 +1179,22 @@ mod tests {
             ]
         );
         assert_eq!(
-            tester.call(|manager, state| manager.desired_bitrate(state)),
+            tester.call(|manager, state| manager.desired_bitrate(state, 0)),
             700
+        );
+
+        // Each layer sends a packet per second.
+        let with_overhead: Vec<_> = tester
+            .call(|manager, state| manager.bitrate_options(state, 10))
+            .options
+            .iter()
+            .map(|option| option.bitrate)
+            .collect();
+
+        assert_eq!(with_overhead, [0, 81, 163, 247, 190, 940]);
+        assert_eq!(
+            tester.call(|manager, state| manager.desired_bitrate(state, 10)),
+            940
         );
         tester.manager.set_preferred_layers(VideoLayers::new(1, 0));
         assert_eq!(
@@ -1198,14 +1213,14 @@ mod tests {
             [(VideoLayers::NONE, 0), (VideoLayers::new(2, 0), 100)]
         );
 
-        let options = tester.call(|manager, state| manager.bitrate_options(state));
+        let options = tester.call(|manager, state| manager.bitrate_options(state, 0));
 
         assert_eq!(options.current_option, None);
         tester.call(|manager, state| manager.set_bitrate_option(state, options.options[1]));
         assert_eq!(tester.manager.target_layers(), VideoLayers::new(2, 0));
         assert_eq!(
             tester
-                .call(|manager, state| manager.bitrate_options(state))
+                .call(|manager, state| manager.bitrate_options(state, 0))
                 .current_option,
             Some(1)
         );

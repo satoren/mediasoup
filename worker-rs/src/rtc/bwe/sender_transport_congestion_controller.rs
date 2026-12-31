@@ -22,6 +22,8 @@ const MS_CLASS: &str = "RTC::BWE::SenderTransportCongestionController";
 
 /// How often everything that depends on the elapsed time is run.
 const PROCESS_INTERVAL_US: i64 = 100_000;
+/// Time without sending anything after which the measures of the link are outdated.
+const MEASURES_TIMEOUT_US: i64 = 2_000_000;
 /// A probe cannot reduce the estimate below this fraction of the throughput.
 const PROBE_DROP_THROUGHPUT_FRACTION: f64 = 0.85;
 
@@ -100,6 +102,7 @@ pub(crate) struct SenderTransportCongestionController {
     enable_probing: bool,
     transport_cc_feedback_supported: bool,
     first_packet_sent: bool,
+    last_sent_us: Option<i64>,
     first_transport_feedback_received: bool,
     previously_in_alr: bool,
     last_notified: Option<Notified>,
@@ -127,6 +130,7 @@ impl SenderTransportCongestionController {
             enable_probing: false,
             transport_cc_feedback_supported: false,
             first_packet_sent: false,
+            last_sent_us: None,
             first_transport_feedback_received: false,
             previously_in_alr: false,
             last_notified: None,
@@ -218,6 +222,7 @@ impl SenderTransportCongestionController {
         }
 
         self.target_rate_controller.on_packet_sent(sent_at_us);
+        self.last_sent_us = Some(sent_at_us);
     }
 
     pub(crate) fn handle_transport_wide_cc_feedback(
@@ -426,6 +431,8 @@ impl SenderTransportCongestionController {
     fn process(&mut self, now_us: i64) {
         self.target_rate_controller.update(now_us);
 
+        self.alr_detector.process(now_us);
+
         // Do not probe if nobody measures it.
         self.probe_controller.set_alr_start_us(
             self.alr_detector
@@ -457,7 +464,7 @@ impl SenderTransportCongestionController {
             is_bandwidth_limited: self.alr_detector.start_time_us().is_none(),
         };
 
-        let bandwidth_limited_cause = self.bandwidth_limited_cause();
+        let bandwidth_limited_cause = self.bandwidth_limited_cause(now_us);
 
         // NOTE: Do it even if there is nothing to notify. If the link recovers while the sender does not
         // fill it, the estimate cannot change without probing, which the old cause would prevent.
@@ -484,7 +491,16 @@ impl SenderTransportCongestionController {
             ));
     }
 
-    fn bandwidth_limited_cause(&self) -> BandwidthLimitedCause {
+    fn bandwidth_limited_cause(&self, now_us: i64) -> BandwidthLimitedCause {
+        // Without packets there is no feedback, so what was measured stays as it was no matter how the
+        // link is now. If it was congestion, probing is the only way to know that it is over.
+        if self
+            .last_sent_us
+            .is_some_and(|last_us| now_us - last_us > MEASURES_TIMEOUT_US)
+        {
+            return BandwidthLimitedCause::DelayBasedLimited;
+        }
+
         if self.delay_based_bwe.last_state() != BandwidthUsage::Normal {
             return BandwidthLimitedCause::DelayBasedLimitedDelayIncreased;
         }
@@ -943,6 +959,8 @@ mod tests {
         layers: Vec<i64>,
         next_feedback_us: i64,
         next_frame_us: i64,
+        /// `None` if there is no audio.
+        next_audio_us: Option<i64>,
         random: u32,
     }
 
@@ -967,8 +985,20 @@ mod tests {
                 layers: layers.to_vec(),
                 next_feedback_us: START_US,
                 next_frame_us: START_US,
+                next_audio_us: None,
                 random: seed,
             }
+        }
+
+        fn send(&mut self, packet_len: usize) {
+            let now_us = self.simulation.now_us;
+            let controller = &mut self.simulation.controller;
+            let sequence_number = controller
+                .on_packet_to_be_sent(packet_len, false, true, now_us)
+                .sequence_number;
+
+            controller.on_packet_sent(sequence_number, packet_len, now_us);
+            self.deliver(sequence_number.unwrap(), packet_len);
         }
 
         fn deliver(&mut self, sequence_number: i64, len: usize) {
@@ -1024,16 +1054,15 @@ mod tests {
                         self.sent_bitrate() * Self::FRAME_US / 8_000_000 * percentage / 100;
 
                     while len > 0 {
-                        let packet_len = len.min(1200) as usize;
-                        let now_us = self.simulation.now_us;
-                        let controller = &mut self.simulation.controller;
-                        let sequence_number = controller
-                            .on_packet_to_be_sent(packet_len, false, true, now_us)
-                            .sequence_number;
-
-                        controller.on_packet_sent(sequence_number, packet_len, now_us);
-                        self.deliver(sequence_number.unwrap(), packet_len);
+                        self.send(len.min(1200) as usize);
                         len -= 1200;
+                    }
+                }
+
+                if let Some(next_audio_us) = &mut self.next_audio_us {
+                    if self.simulation.now_us >= *next_audio_us {
+                        *next_audio_us += 20_000;
+                        self.send(100);
                     }
                 }
 
@@ -1084,6 +1113,28 @@ mod tests {
             assert!(relay.run(20_000_000) < 1_200_000);
             relay.capacity = None;
             assert!(relay.run(15_000_000) >= 2_000_000, "{seed}");
+        }
+    }
+    /// The link gets so narrow that no layer fits, and then its limit is gone.
+    ///
+    /// https://github.com/versatica/mediasoup/issues/2045
+    #[test]
+    fn video_comes_back_after_being_starved() {
+        // Without audio nothing at all is sent, and with it the losses limit the target.
+        for (capacity, has_audio) in [(40_000, false), (60_000, true), (250_000, false)] {
+            for seed in 1..=8 {
+                let mut relay = Relay::new(&[150_000, 500_000, 1_500_000], seed);
+
+                relay.next_audio_us = has_audio.then_some(START_US);
+                relay.run(10_000_000);
+                assert_eq!(relay.sent_bitrate(), 1_500_000);
+                relay.capacity = Some(capacity);
+                relay.run(60_000_000);
+                assert!(relay.sent_bitrate() <= 150_000);
+                relay.capacity = None;
+                relay.run(40_000_000);
+                assert_eq!(relay.sent_bitrate(), 1_500_000, "{capacity} {seed}");
+            }
         }
     }
 }

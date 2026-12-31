@@ -163,7 +163,14 @@ impl RtpObserver {
         }
     }
 
-    pub(crate) fn receive_packet(&mut self, key: ProducerKey, packet: &Packet, now_us: i64) {
+    /// `clock_rate` is the one of the stream of the packet.
+    pub(crate) fn receive_packet(
+        &mut self,
+        key: ProducerKey,
+        packet: &Packet,
+        clock_rate: Option<u32>,
+        now_us: i64,
+    ) {
         if self.is_paused() {
             return;
         }
@@ -174,7 +181,13 @@ impl RtpObserver {
 
         match &mut self.kind {
             Kind::ActiveSpeaker(observer) => observer.receive_level(key, level.volume, now_us),
-            Kind::AudioLevel(observer) => observer.receive_level(key, level.volume),
+            Kind::AudioLevel(observer) => observer.receive_level(
+                key,
+                level.volume,
+                packet.sequence_number(),
+                packet.timestamp(),
+                clock_rate,
+            ),
         }
     }
 }
@@ -285,8 +298,8 @@ mod tests {
         let key = ProducerKey::default();
         let receive_all = |observer: &mut RtpObserver| {
             for _ in 0..10 {
-                observer.receive_packet(key, &packet(Some(20)), NOW_US);
-                observer.receive_packet(key, &packet(None), NOW_US);
+                observer.receive_packet(key, &packet(Some(20)), None, NOW_US);
+                observer.receive_packet(key, &packet(None), None, NOW_US);
             }
         };
 

@@ -11,6 +11,8 @@ const MS_CLASS: &str = "RTC::BWE::LossBasedController";
 
 const INIT_HOLD_DURATION_US: i64 = 300_000;
 const MAX_HOLD_DURATION_US: i64 = 60_000_000;
+/// Time since the estimate was reduced from which the losses may be over.
+const MIN_TIME_WITHOUT_REDUCTIONS_US: i64 = 4_000_000;
 
 #[derive(Debug, Clone)]
 pub(crate) struct LossBasedControllerOptions {
@@ -68,6 +70,8 @@ pub(crate) struct LossBasedControllerOptions {
     pub(crate) use_in_start_phase: bool,
     /// How much longer each hold is. 0 to disable them.
     pub(crate) hold_duration_factor: f64,
+    /// Average loss up to which the link is no longer considered loss limited.
+    pub(crate) loss_over_threshold: f64,
     /// Whether losses are measured in bytes rather than in packets.
     pub(crate) use_byte_loss_rate: bool,
     /// Whether an estimate that exceeds its limits is reduced to them.
@@ -114,6 +118,7 @@ impl Default for LossBasedControllerOptions {
             not_use_acked_rate_in_alr: true,
             use_in_start_phase: true,
             hold_duration_factor: 2.0,
+            loss_over_threshold: 0.02,
             use_byte_loss_rate: true,
             bound_best_candidate: true,
             median_sending_rate_factor: 2.0,
@@ -363,7 +368,7 @@ impl LossBasedController {
             best.loss_limited_bitrate = best.loss_limited_bitrate.min(current_bitrate);
         }
 
-        if self.is_in_loss_limited_state() {
+        if self.is_in_loss_limited_state() && !self.is_loss_over(last_send_time_us) {
             self.limit_increase(&mut best, last_send_time_us);
         }
 
@@ -411,6 +416,19 @@ impl LossBasedController {
         }
 
         best
+    }
+
+    /// Whether the losses that limited the estimate are gone.
+    ///
+    /// The estimate can only grow in proportion to what is acknowledged, which in turn does not grow
+    /// unless the estimate allows a higher layer. Without this it could remain limited forever.
+    fn is_loss_over(&self, last_send_time_us: i64) -> bool {
+        self.last_hold_info.until_us <= last_send_time_us
+            && self.last_bitrate_reduced_us.is_none_or(|reduced_us| {
+                last_send_time_us - reduced_us >= MIN_TIME_WITHOUT_REDUCTIONS_US
+            })
+            && self.observations.len() == self.options.observation_window_size
+            && self.average_reported_loss_ratio <= self.options.loss_over_threshold
     }
 
     /// Limits how much a loss limited estimate may grow.

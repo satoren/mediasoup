@@ -93,6 +93,7 @@ impl LayersTransmission {
         &self,
         spatial_layers: RangeInclusive<u8>,
         temporal_layers: RangeInclusive<u8>,
+        overhead: i64,
         now_us: i64,
     ) -> i64 {
         (0..=u8::MAX)
@@ -100,7 +101,11 @@ impl LayersTransmission {
             .filter(|(layer, _)| spatial_layers.contains(layer))
             .flat_map(|(_, layers)| (0..=u8::MAX).zip(layers))
             .filter(|(layer, _)| temporal_layers.contains(layer))
-            .filter_map(|(_, calculator)| calculator.borrow_mut().bitrate(now_us))
+            .filter_map(|(_, calculator)| {
+                calculator
+                    .borrow_mut()
+                    .bitrate_with_overhead(overhead, now_us)
+            })
             .sum()
     }
 }
@@ -135,6 +140,8 @@ pub(crate) struct RtpStreamRecv {
     /// Packets that are forwarded, each one counted once whether it arrives in the media stream or
     /// recovered by RTX.
     layers_transmission: LayersTransmission,
+    /// Bytes that the last forwarded packet gained once the Producer replaced its header extensions.
+    header_growth: i64,
     /// Valid packets of the media stream, forwarded or not.
     packets_received: u64,
     /// Those of such packets without headers and padding.
@@ -224,6 +231,7 @@ impl RtpStreamRecv {
                 temporal_layers,
                 layers_window_us,
             ),
+            header_growth: 0,
             packets_received: 0,
             payload_bytes: 0,
             header_bytes: 0,
@@ -249,6 +257,11 @@ impl RtpStreamRecv {
 
     pub(crate) fn poll_event(&mut self) -> Option<RtpStreamRecvEvent> {
         self.events.pop_front()
+    }
+
+    /// To be called with every packet to be forwarded, given its length before and after being mangled.
+    pub(crate) fn packet_mangled(&mut self, received_len: usize, len: usize) {
+        self.header_growth = len as i64 - received_len as i64;
     }
 
     pub(crate) fn next_timeout(&self) -> Option<i64> {
@@ -1010,6 +1023,40 @@ impl RtpStreamRecv {
             .collect()
     }
 
+    /// Total received bitrate in bps.
+    fn bitrate(&self, now_us: i64) -> i64 {
+        self.layers_transmission
+            .bitrate(0..=u8::MAX, 0..=u8::MAX, 0, now_us)
+    }
+
+    /// It is what a receiver gets in K-SVC or simulcast, where a single spatial layer is forwarded.
+    fn cumulative_temporal_layer_bitrate(
+        &self,
+        now_us: i64,
+        spatial_layer: u8,
+        temporal_layer: u8,
+    ) -> i64 {
+        self.layers_transmission.bitrate(
+            spatial_layer..=spatial_layer,
+            0..=temporal_layer,
+            0,
+            now_us,
+        )
+    }
+
+    /// It is 0 if the given layers are not being received.
+    ///
+    /// It is what a receiver gets when told to decode the given layers in full SVC, where all the frames
+    /// of a picture share its temporal layer and hence are dropped together.
+    fn cumulative_bitrate(&self, now_us: i64, spatial_layer: u8, temporal_layer: u8) -> i64 {
+        if self.temporal_layer_bitrate(now_us, spatial_layer, temporal_layer) <= 0 {
+            return 0;
+        }
+
+        self.layers_transmission
+            .bitrate(0..=spatial_layer, 0..=temporal_layer, 0, now_us)
+    }
+
     /// What it takes to receive up to each layer. `None` if there is just one.
     fn bitrate_by_layer(&self, now_us: i64) -> Option<Vec<fbs::BitrateByLayer>> {
         let (spatial_layers, temporal_layers) = (self.spatial_layers(), self.temporal_layers());
@@ -1086,46 +1133,33 @@ impl ProducerStream for RtpStreamRecv {
         )
     }
 
-    fn bitrate(&self, now_us: i64) -> i64 {
-        self.layers_transmission
-            .bitrate(0..=u8::MAX, 0..=u8::MAX, now_us)
-    }
-
     fn spatial_layer_bitrate(&self, now_us: i64, spatial_layer: u8) -> i64 {
         self.layers_transmission
-            .bitrate(spatial_layer..=spatial_layer, 0..=u8::MAX, now_us)
+            .bitrate(spatial_layer..=spatial_layer, 0..=u8::MAX, 0, now_us)
     }
 
     fn temporal_layer_bitrate(&self, now_us: i64, spatial_layer: u8, temporal_layer: u8) -> i64 {
         self.layers_transmission.bitrate(
             spatial_layer..=spatial_layer,
             temporal_layer..=temporal_layer,
+            0,
             now_us,
         )
     }
 
-    /// It is what a receiver gets in K-SVC or simulcast, where a single spatial layer is forwarded.
-    fn cumulative_temporal_layer_bitrate(
+    fn sent_bitrate(
         &self,
         now_us: i64,
-        spatial_layer: u8,
-        temporal_layer: u8,
+        spatial_layers: RangeInclusive<u8>,
+        temporal_layers: RangeInclusive<u8>,
+        packet_overhead: usize,
     ) -> i64 {
-        self.layers_transmission
-            .bitrate(spatial_layer..=spatial_layer, 0..=temporal_layer, now_us)
-    }
-
-    /// It is 0 if the given layers are not being received.
-    ///
-    /// It is what a receiver gets when told to decode the given layers in full SVC, where all the frames
-    /// of a picture share its temporal layer and hence are dropped together.
-    fn cumulative_bitrate(&self, now_us: i64, spatial_layer: u8, temporal_layer: u8) -> i64 {
-        if self.temporal_layer_bitrate(now_us, spatial_layer, temporal_layer) <= 0 {
-            return 0;
-        }
-
-        self.layers_transmission
-            .bitrate(0..=spatial_layer, 0..=temporal_layer, now_us)
+        self.layers_transmission.bitrate(
+            spatial_layers,
+            temporal_layers,
+            packet_overhead as i64 + self.header_growth,
+            now_us,
+        )
     }
 }
 
@@ -1926,6 +1960,23 @@ mod tests {
         assert_eq!(recv.cumulative_bitrate(now_us, 1, 0), layer * 2);
         assert_eq!(recv.cumulative_bitrate(now_us, 1, 1), 0);
         assert_eq!(recv.cumulative_bitrate(now_us, 7, 7), 0);
+
+        // There are 100 packets per second of 125 bytes in each layer.
+        let received = recv.bitrate(now_us);
+
+        stream.stream.packet_mangled(100, 115);
+
+        let recv = &stream.stream;
+
+        assert_eq!(recv.bitrate(now_us), received);
+
+        for (spatial, temporal, layers) in [(0..=0, 0..=0, 1), (0..=1, 0..=0, 2), (0..=1, 0..=1, 3)]
+        {
+            let sent = recv.sent_bitrate(now_us, spatial, temporal, 35);
+            let expected = layer * layers * (125 + 35 + 15) / 125;
+
+            assert!((sent - expected).abs() <= 3, "{sent} {expected}");
+        }
 
         let by_layer = recv.bitrate_by_layer(now_us).unwrap();
 

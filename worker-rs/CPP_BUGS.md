@@ -13,7 +13,7 @@ The last column tells whether the Rust worker has the same problem.
 | --- | --- | --- | --- | --- |
 | 1 | Buffered packets are sent with the MID of another Consumer | `RTC/Consumer.cpp` | Reproduced | Fixed |
 | 2 | Nagle's algorithm is not disabled in TCP connections, so the available bitrate is too low | `handles/TcpConnectionHandle.cpp` | Reproduced | Fixed |
-| 3 | The available bitrate stays low once the limit is gone | BWE | Reproduced | Partially fixed |
+| 3 | The available bitrate stays low once the limit is gone | BWE | Reproduced | Fixed except in jittery links |
 | 4 | An unnegotiated FORWARD-TSN aborts the peer but does not close the association | `RTC/SCTP/association/Association.cpp` | Reproduced | Fixed |
 | 5 | `Shutdown()` during the SCTP handshake stalls if COOKIE-ECHO is lost | `RTC/SCTP/association/Association.cpp` | Reproduced, unused by the worker | Fixed |
 | 6 | Late packets are not stored around a timestamp wrap | `RTC/RTP/RetransmissionBuffer.cpp` | By reading, reproduced in Rust | Fixed |
@@ -21,6 +21,8 @@ The last column tells whether the Rust worker has the same problem.
 | 8 | DataConsumer statistics count messages that were never sent | `RTC/DataConsumer.cpp` | By reading | Fixed |
 | 9 | Transport statistics count RTP packets that were never sent | `RTC/Transport.cpp` | By reading | Fixed |
 | 10 | 'connected' is notified although the sending SRTP session could not be created | `RTC/WebRtcTransport.cpp` | By reading | Fixed |
+| 11 | Layers are chosen without taking into account the overhead of the packets ([#2122](https://github.com/versatica/mediasoup/issues/2122)) | `RTC/Transport.cpp` | By reading | Fixed |
+| 12 | AudioLevelObserver ignores Producers that send long packets ([#1022](https://github.com/versatica/mediasoup/issues/1022)) | `RTC/AudioLevelObserver.cpp` | By reading | Fixed |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -43,9 +45,11 @@ The last column tells whether the Rust worker has the same problem.
 - **Trigger**: seen with Chromium behind a relay limited to 900 kbps. In some of the runs it stayed at around 300 kbps, with both workers alike.
 - **Consequence**: Consumers get lower layers than they could.
 - **Cause 1, fixed in Rust**: `SenderTransportCongestionController::MayNotifyTargetBitrate()` tells `ProbeController` why the bandwidth is limited only if the target bitrate, or something else that is notified, has changed. If the last change happened during the congestion, `ProbeController` keeps on believing that there is congestion and refuses to probe. Without probing the estimation cannot grow beyond 1.5 times what is being sent, so nothing changes any more and it remains there forever. Reproduced in Rust with a simulated link.
-- **Cause 2, same in Rust**: periodic probing needs the sender to be in ALR, that is, to use less than 65% of the estimation. The estimation stops growing at around 1.5 times what is being sent, which is about the same point, so with some layer bitrates it takes tens of seconds to probe, or it never happens.
-- **Evidence**: in simulations with 5 sets of layers, 3 limits and 20 seeds each, the highest layer was not back 2 minutes after removing the limit in 117 of 300 runs, and in 66 once the cause 1 is fixed.
-- **Discarded fix for the cause 2**: probing every 5 seconds while the estimation is lower than the desired bitrate, in ALR or not. It recovers in a few seconds, but while the limit exists the bursts congest the link and the sent bitrate gets much lower (from 700 to 237 kbps with a layer of 700 kbps and a limit of 900 kbps).
+- **Cause 2, fixed in Rust**: if nothing is sent (video turned off and no audio), neither `AlrDetector` nor the delay based state are ever updated, so there is no probing at all. In Rust the former advances with time and what was measured before a silence of 2 seconds is not taken as congestion.
+- **Cause 3, fixed in Rust**: while loss limited, `LossBasedController` does not let the estimation exceed 1.2 or 1.5 times the acknowledged bitrate. An SFU cannot send more unless a higher layer fits, so without a single loss it may remain limited forever. In Rust that limit no longer applies once the hold is over, the estimation was not reduced in 4 seconds and the average loss is 2% at most.
+- **Evidence**: in simulations with 5 sets of layers, 3 limits and 10 seeds each, in which the limit lasts 3 minutes, the highest layer was not back 2 minutes after removing it in 35 of 150 runs with just the cause 1 fixed, and in none with all of them fixed. While the limit exists the sent bitrate is similar on average, but in some cases it is lower (from 300 to 236 kbps in the worst one) since it is no longer frozen. Not checked with a real browser.
+- **Remaining, same in Rust**: the estimation is too low in links with a lot of jitter and no other limit, because jitter is taken as congestion. With 150 ms of delay and 30 ms of jitter only the lowest layer is sent.
+- **Discarded**: periodic probing out of ALR while the estimation is lower than the desired bitrate. It helps with jitter, but the bursts reduce what is sent through links that really are limited (up to 20% less, even if the period is doubled each time).
 
 ### 4. An unnegotiated FORWARD-TSN aborts the peer but does not close the association
 
@@ -83,6 +87,17 @@ The last column tells whether the Rust worker has the same problem.
 - **What**: `OnDtlsTransportConnected()` just logs the failure of the sending session and goes on.
 - **Consequence**: media is never sent and the application is not told. Very unlikely.
 
+### 11. Layers are chosen without taking into account the overhead of the packets
+
+- **What**: reported as [versatica/mediasoup#2122](https://github.com/versatica/mediasoup/issues/2122). The available bitrate includes the overhead of the transport and SRTP, but the bitrates of the layers that it is compared with do not. Neither does the desired bitrate.
+- **Consequence**: a layer that does not fit may be chosen. The difference is around 4% in video and much higher in audio.
+- **Fix in Rust**: the overhead, along with what the packets gain or lose when their header extensions are replaced, is added according to the packet rate of each layer. The statistics do not change.
+
+### 12. AudioLevelObserver ignores Producers that send long packets
+
+- **What**: reported as [versatica/mediasoup#1022](https://github.com/versatica/mediasoup/issues/1022). It needs 10 packets per interval, which with 30 ms packets do not fit in the minimum interval of 250 ms.
+- **Fix in Rust**: it needs 200 ms of audio, or 10 packets if they are shorter than 20 ms.
+
 ## Suspected or minor
 
 By reading unless told otherwise.
@@ -95,3 +110,12 @@ By reading unless told otherwise.
 - `RTC/SCTP/association/Association.cpp`: an INIT-ACK chunk with Initiate Tag 0 is accepted, against RFC 9260 section 3.3.3. Fixed in Rust.
 - `Utils/IP.cpp`, `NormalizeIp()`: it drops the zone of a link-local IPv6 address, so listening on it probably fails. Fixed in Rust.
 - `Utils/String.cpp`: Base64 decoding accepts some malformed inputs. Harmless, same in Rust.
+
+## Other issues reported in the original repository
+
+Checked among the ones open in December 2026.
+
+- [#2119](https://github.com/versatica/mediasoup/issues/2119): Chrome keeps on requesting key frames of the probation stream. Same in Rust. It just wastes some RTCP traffic, and avoiding it requires probing with retransmissions of real packets instead.
+- [#1616](https://github.com/versatica/mediasoup/issues/1616): freezes with VP9 SVC and losses. According to the analysis in the issue it is a bug of libwebrtc, so there is nothing to fix here.
+- [#1370](https://github.com/versatica/mediasoup/issues/1370): sorted containers with 16 bits sequence numbers as keys. Not in Rust, `NackGenerator` unwraps them.
+- [#2117](https://github.com/versatica/mediasoup/issues/2117): short writes with `io_uring` over TCP. Not in Rust, it does not use `io_uring`.
