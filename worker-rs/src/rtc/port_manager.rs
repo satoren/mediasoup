@@ -302,6 +302,48 @@ mod tests {
     }
 
     #[test]
+    fn ports_in_use_are_not_bound_in_other_address() {
+        let any = ScopedIp::from(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let localhost = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+        for protocol in [Protocol::Udp, Protocol::Tcp] {
+            // BSD systems allow it if `SO_REUSEADDR` is set.
+            if protocol == Protocol::Tcp && cfg!(target_vendor = "apple") {
+                continue;
+            }
+
+            for (first, second) in [(any, localhost), (localhost, any)] {
+                let socket = PortManager::bind(protocol, first, 0, SocketFlags::default()).unwrap();
+                let port = socket.local_addr().unwrap().as_socket().unwrap().port();
+
+                assert!(
+                    PortManager::bind(protocol, second, port, SocketFlags::default()).is_err(),
+                    "{protocol} {first} {second}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tcp_ports_can_be_bound_again_after_closing_their_connections() {
+        let ip = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let server = PortManager::bind(Protocol::Tcp, ip, 0, SocketFlags::default()).unwrap();
+        let address = server.local_addr().unwrap().as_socket().unwrap();
+
+        server.set_nonblocking(false).unwrap();
+
+        let peer = std::net::TcpStream::connect(address).unwrap();
+        let (connection, _) = server.accept().unwrap();
+
+        // The first one to be closed is the one that remains in TIME_WAIT state.
+        drop(connection);
+        drop(server);
+        drop(peer);
+
+        PortManager::bind(Protocol::Tcp, ip, address.port(), SocketFlags::default()).unwrap();
+    }
+
+    #[test]
     fn ipv6_sockets_handle_ipv4_unless_told_otherwise() {
         // Not every host has IPv6.
         if std::net::UdpSocket::bind("[::]:0").is_err() {
