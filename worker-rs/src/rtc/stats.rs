@@ -34,3 +34,47 @@ fn position(stats: &Stats) -> usize {
         Stats::DataConsumerStats(_) => 10,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regardless of the order in which they are given, which is kept within the same type.
+    #[test]
+    fn stats_are_sorted_by_type() {
+        let transport = |id: &str| {
+            Stats::TransportTupleStats(Box::new(fbs::TransportTupleStats {
+                id: id.to_owned(),
+                ..Default::default()
+            }))
+        };
+        let sorted = vec![
+            Stats::TransportStats(Box::default()),
+            transport("b"),
+            transport("a"),
+            Stats::DtlsCertificateStats(Box::default()),
+            Stats::InboundRtpStats(Box::default()),
+            Stats::RemoteOutboundRtpStats(Box::default()),
+            Stats::OutboundRtpStats(Box::default()),
+            Stats::RemoteInboundRtpStats(Box::default()),
+            Stats::CodecStats(Box::default()),
+            Stats::SctpTransportStats(Box::default()),
+            Stats::DataProducerStats(Box::default()),
+            Stats::DataConsumerStats(Box::default()),
+        ];
+        let mut unsorted = sorted.clone();
+
+        unsorted.reverse();
+        // Those of the same type.
+        unsorted.swap(9, 10);
+
+        let ChannelRequestResponseBody::StatsCollectorGetStatsResponse(response) =
+            stats_response(unsorted)
+        else {
+            panic!("not stats");
+        };
+        let stats: Vec<_> = response.stats.into_iter().map(|stats| stats.data).collect();
+
+        assert_eq!(stats, sorted);
+    }
+}

@@ -1301,4 +1301,97 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn negotiation() {
+        use dimpl::crypto::Dtls12CipherSuite as Suite;
+        use dimpl::{NamedGroup, SrtpProfile as Profile};
+
+        // What the client offers, along with what is chosen.
+        for (profiles, suite, group, expected) in [
+            (
+                &[Profile::AES128_CM_SHA1_80, Profile::AEAD_AES_128_GCM][..],
+                Suite::ECDHE_ECDSA_AES128_GCM_SHA256,
+                NamedGroup::X25519,
+                Some((
+                    SrtpCryptoSuite::AeadAes128Gcm,
+                    "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+                    "x25519",
+                )),
+            ),
+            (
+                &[Profile::AES128_CM_SHA1_80],
+                Suite::ECDHE_ECDSA_AES256_GCM_SHA384,
+                NamedGroup::Secp256r1,
+                Some((
+                    SrtpCryptoSuite::AesCm128HmacSha180,
+                    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+                    "secp256r1",
+                )),
+            ),
+            (
+                &[Profile::AEAD_AES_256_GCM],
+                Suite::ECDHE_ECDSA_CHACHA20_POLY1305_SHA256,
+                NamedGroup::Secp384r1,
+                Some((
+                    SrtpCryptoSuite::AeadAes256Gcm,
+                    "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+                    "secp384r1",
+                )),
+            ),
+            // SRTP is required.
+            (
+                &[],
+                Suite::ECDHE_ECDSA_AES128_GCM_SHA256,
+                NamedGroup::X25519,
+                None,
+            ),
+        ] {
+            let mut context = DtlsContext::generate().unwrap();
+
+            context.config = std::sync::Arc::new(
+                dimpl::Config::builder()
+                    .with_crypto_provider(dimpl::crypto::rust_crypto::default_provider())
+                    .require_client_certificate(true)
+                    .use_server_cookie(false)
+                    .srtp_profiles(profiles)
+                    .dtls12_cipher_suites(&[suite])
+                    .kx_groups(&[group])
+                    .build()
+                    .unwrap(),
+            );
+
+            let mut client = Peer::new(context);
+            let mut server = Peer::new(DtlsContext::generate().unwrap());
+            let logs = crate::logger::capture_logs(|| {
+                start(&mut client, &mut server);
+                exchange(&mut client, &mut server);
+            });
+
+            let Some((crypto_suite, cipher, group)) = expected else {
+                assert_eq!((server.state(), server.failed), (DtlsState::Failed, 1));
+                assert!(logs
+                    .iter()
+                    .any(|log| log.contains("SRTP crypto suite not negotiated")));
+
+                continue;
+            };
+
+            assert_eq!((client.connected, server.connected), (1, 1));
+
+            for peer in [&client, &server] {
+                let keys = peer.keys.as_ref().unwrap();
+
+                assert_eq!(keys.crypto_suite, crypto_suite);
+                assert_eq!(peer.transport.negotiated_version(), Some("FEFD"));
+                assert_eq!(peer.transport.negotiated_cipher(), Some(cipher));
+                assert_eq!(peer.transport.negotiated_group(), Some(group));
+                // They must not be revealed by accident.
+                assert_eq!(
+                    format!("{keys:?}"),
+                    format!("SrtpKeys {{ crypto_suite: {crypto_suite:?}, .. }}")
+                );
+            }
+        }
+    }
 }

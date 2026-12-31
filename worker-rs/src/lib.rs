@@ -16,6 +16,8 @@ mod net;
 mod rtc;
 mod settings;
 mod shared;
+#[cfg(test)]
+mod tests;
 mod timers;
 mod utils;
 mod worker;

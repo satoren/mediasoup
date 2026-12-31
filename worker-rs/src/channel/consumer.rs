@@ -229,6 +229,33 @@ mod tests {
     }
 
     #[test]
+    fn reading_can_be_stopped() {
+        let (mut consumer, mut peer) = pair();
+        let mut messages = 0;
+
+        peer.write_all(b"\x01\0\0\0a\x01\0\0\0b").unwrap();
+
+        let status = consumer.read(|_| {
+            messages += 1;
+
+            false
+        });
+
+        assert_eq!((messages, status), (1, ReadStatus::Drained));
+    }
+
+    #[test]
+    fn errors_close_the_channel() {
+        // It cannot be read.
+        let file = File::options().write(true).open("/dev/null").unwrap();
+
+        assert_eq!(
+            read_all(&mut ConsumerSocket::from_pipe(file)),
+            (vec![], ReadStatus::Closed)
+        );
+    }
+
+    #[test]
     fn too_big_message_closes_the_channel() {
         let (mut consumer, mut peer) = pair();
 
