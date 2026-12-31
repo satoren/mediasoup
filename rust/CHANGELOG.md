@@ -4,7 +4,6 @@
 
 - Use the Rust worker (`mediasoup-worker` crate) rather than the C++ one (`mediasoup-sys` crate) ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
   - **Breaking change:** The certificate in `WorkerDtlsFiles` must be an ECDSA one (P-256 or P-384). RSA ones are not supported.
-  - **Breaking change:** Windows is not supported.
   - Remove the C++ worker and the `mediasoup-sys` crate.
   - **Breaking change:** Remove the `mediasoup-types` crate. Its types are those in `mediasoup::types`, as before.
 - **Breaking change:** The `dump()` methods return ids as strings, vectors rather than maps, and the fields that all the transports have in `base`. `rtp_parameters` is a `RtpParametersDump` in those of Producers and Consumers.

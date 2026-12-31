@@ -40,6 +40,14 @@ uuid = { version = "1.29.3", features = ["serde", "v4"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
 [lints.rust]
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
