@@ -887,6 +887,8 @@ test('pipeTransport.getStats() succeeds', async () => {
 			sendRetransmittedRtpBitrate: 0,
 			probationRtpBytesSent: 0,
 			sendProbationRtpBitrate: 0,
+			ccfbMessagesSent: 0,
+			ccfbMessagesReceived: 0,
 			srtpCipher: 'SRTP_AEAD_AES_256_GCM',
 		},
 		{
@@ -1530,6 +1532,7 @@ test('pipeTransport removes BWE stuff from RTP parameters', async () => {
 						{ type: 'nack', parameter: 'pli' },
 						{ type: 'goog-remb' },
 						{ type: 'transport-cc' },
+						{ type: 'ack', parameter: 'ccfb' },
 					],
 				},
 			],
@@ -1584,6 +1587,7 @@ test('pipeTransport removes BWE stuff from RTP parameters', async () => {
 		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain(
 			'transport-cc'
 		);
+		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain('ack');
 	}
 
 	pipeTransport.close();

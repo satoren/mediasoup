@@ -261,6 +261,8 @@ test('ordered DataProducer delivers all SCTP messages to the DataConsumer', asyn
 			sendRetransmittedRtpBitrate: 0,
 			probationRtpBytesSent: 0,
 			sendProbationRtpBitrate: 0,
+			ccfbMessagesSent: 0,
+			ccfbMessagesReceived: 0,
 			sctpState: 'connected',
 		},
 		{

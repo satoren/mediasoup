@@ -188,6 +188,7 @@ fn create_webrtc_transport_succeeds() {
 
                 webrtc_transport_options.enable_tcp = true;
                 webrtc_transport_options.prefer_udp = true;
+                webrtc_transport_options.enable_l4s = true;
                 webrtc_transport_options.enable_sctp = true;
                 webrtc_transport_options.max_send_message_size = 1000001;
                 webrtc_transport_options.max_receive_message_size = 1000002;
@@ -515,6 +516,8 @@ fn get_stats_succeeds() {
                 send_probation_rtp_bitrate: 0,
                 available_outgoing_bitrate: None,
                 available_incoming_bitrate: None,
+                ccfb_messages_sent: 0,
+                ccfb_messages_received: 0,
                 round_trip_time: None,
                 ice_role: Some(IceRole::Controlled),
                 ice_local_username_fragment: Some(
@@ -769,6 +772,7 @@ fn enable_bwe_false_removes_bwe_stuff_from_rtp_parameters() {
                             RtcpFeedback::NackPli,
                             RtcpFeedback::GoogRemb,
                             RtcpFeedback::TransportCc,
+                            RtcpFeedback::AckCcfb,
                         ],
                     }],
                     header_extensions: vec![
@@ -840,6 +844,7 @@ fn enable_bwe_false_removes_bwe_stuff_from_rtp_parameters() {
         for codec in &consumer.rtp_parameters().codecs {
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::GoogRemb));
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::TransportCc));
+            assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::AckCcfb));
         }
     });
 }

@@ -84,6 +84,7 @@ test('router.createPlainTransport() succeeds', async () => {
 			announcedAddress: '9.9.9.1',
 			portRange: { min: 2000, max: 3000 },
 		},
+		enableL4s: true,
 		enableSctp: true,
 		appData: { foo: 'bar' },
 	});
@@ -526,6 +527,8 @@ test('plainTransport.getStats() succeeds', async () => {
 			sendRetransmittedRtpBitrate: 0,
 			probationRtpBytesSent: 0,
 			sendProbationRtpBitrate: 0,
+			ccfbMessagesSent: 0,
+			ccfbMessagesReceived: 0,
 		},
 		{
 			id: expect.stringMatching(/^tuple-rtp-/),
@@ -652,6 +655,7 @@ test('plainTransport with enableBwe false removes BWE stuff from RTP parameters'
 						{ type: 'nack', parameter: 'pli' },
 						{ type: 'goog-remb' },
 						{ type: 'transport-cc' },
+						{ type: 'ack', parameter: 'ccfb' },
 					],
 				},
 			],
@@ -707,6 +711,7 @@ test('plainTransport with enableBwe false removes BWE stuff from RTP parameters'
 		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain(
 			'transport-cc'
 		);
+		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain('ack');
 	}
 
 	router.close();

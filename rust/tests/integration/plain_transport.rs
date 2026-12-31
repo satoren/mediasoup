@@ -133,6 +133,7 @@ fn create_plain_transport_succeeds() {
                     ..udp_listen_info()
                 });
 
+                plain_transport_options.enable_l4s = true;
                 plain_transport_options.enable_sctp = true;
                 plain_transport_options.app_data = AppData::new(CustomAppData { foo: "bar" });
 
@@ -676,6 +677,8 @@ fn get_stats_succeeds() {
                 send_probation_rtp_bitrate: 0,
                 available_outgoing_bitrate: None,
                 available_incoming_bitrate: None,
+                ccfb_messages_sent: 0,
+                ccfb_messages_received: 0,
                 round_trip_time: None,
                 ice_role: None,
                 ice_local_username_fragment: None,
@@ -907,6 +910,7 @@ fn enable_bwe_false_removes_bwe_stuff_from_rtp_parameters() {
                             RtcpFeedback::NackPli,
                             RtcpFeedback::GoogRemb,
                             RtcpFeedback::TransportCc,
+                            RtcpFeedback::AckCcfb,
                         ],
                     }],
                     header_extensions: vec![
@@ -978,6 +982,7 @@ fn enable_bwe_false_removes_bwe_stuff_from_rtp_parameters() {
         for codec in &consumer.rtp_parameters().codecs {
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::GoogRemb));
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::TransportCc));
+            assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::AckCcfb));
         }
     });
 }

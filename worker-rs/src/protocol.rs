@@ -272,6 +272,8 @@ pub struct TransportOptions {
     pub max_incoming_bitrate: Option<u64>,
     pub max_outgoing_bitrate: Option<u64>,
     pub min_outgoing_bitrate: Option<u64>,
+    /// Send RTP packets marked as ECT(1), for L4S.
+    pub enable_l4s: bool,
     pub enable_sctp: bool,
     pub max_send_message_size: u32,
     pub max_receive_message_size: u32,
@@ -291,6 +293,7 @@ impl Default for TransportOptions {
             max_incoming_bitrate: None,
             max_outgoing_bitrate: None,
             min_outgoing_bitrate: None,
+            enable_l4s: false,
             enable_sctp: false,
             max_send_message_size: 0,
             max_receive_message_size: 0,

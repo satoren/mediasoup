@@ -203,10 +203,10 @@ impl DtlsTransport {
         let now = self.clock.to_instant(now_us);
         let new_dtls = Dtls::new_auto;
         #[cfg(test)]
-        let new_dtls = if self.context.is_dtls12_only {
-            Dtls::new_12
-        } else {
-            new_dtls
+        let new_dtls = match self.context.only_version {
+            Some(ProtocolVersion::DTLS1_2) => Dtls::new_12,
+            Some(ProtocolVersion::DTLS1_3) => Dtls::new_13,
+            _ => new_dtls,
         };
         let mut dtls = new_dtls(
             Arc::clone(&self.context.config),
@@ -575,11 +575,14 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
+    mod bench;
+
     use super::*;
     use crate::rtc::dtls::DtlsFingerprintAlgorithm;
     use crate::rtc::srtp::SrtpSession;
     use crate::utils::bytes::get_u16;
     use crate::utils::crypto::{random_bytes, random_index};
+    use dimpl::NamedGroup;
 
     const START_US: i64 = 1_000_000;
 
@@ -609,21 +612,23 @@ mod tests {
         connected: usize,
         failed: usize,
         closed: usize,
+        sent: usize,
         sent_len: usize,
         /// Sent as soon as it gets connected.
         early_data: Option<Vec<u8>>,
     }
 
     impl Peer {
-        fn new(context: DtlsContext) -> Self {
+        fn new(context: impl Into<Rc<DtlsContext>>) -> Self {
             Self {
-                transport: DtlsTransport::new(Rc::new(context), START_US),
+                transport: DtlsTransport::new(context.into(), START_US),
                 to_send: VecDeque::new(),
                 application_data: Vec::new(),
                 keys: None,
                 connected: 0,
                 failed: 0,
                 closed: 0,
+                sent: 0,
                 sent_len: 0,
                 early_data: None,
             }
@@ -631,10 +636,10 @@ mod tests {
 
         /// Client and server.
         fn pair(versions: Versions) -> (Self, Self) {
-            let new = |is_dtls12_only| {
+            let new = |is_dtls12_only: bool| {
                 let mut context = DtlsContext::generate().unwrap();
 
-                context.is_dtls12_only = is_dtls12_only;
+                context.only_version = is_dtls12_only.then_some(ProtocolVersion::DTLS1_2);
 
                 Self::new(context)
             };
@@ -661,6 +666,7 @@ mod tests {
                     DtlsEvent::Closed => self.closed += 1,
                     DtlsEvent::SendData(datagram) => {
                         check_datagram(&datagram);
+                        self.sent += 1;
                         self.sent_len += datagram.len();
                         self.to_send.push_back(datagram);
                     }
@@ -806,11 +812,16 @@ mod tests {
     #[test]
     fn handshake() {
         for versions in VERSIONS {
-            let (version, cipher) = match versions {
-                Versions::All => (TransportStatsTlsVersion::Fefc, "TLS_AES_128_GCM_SHA256"),
+            let (version, cipher, group) = match versions {
+                Versions::All => (
+                    TransportStatsTlsVersion::Fefc,
+                    "TLS_AES_128_GCM_SHA256",
+                    "X25519MLKEM768",
+                ),
                 _ => (
                     TransportStatsTlsVersion::Fefd,
                     "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+                    "x25519",
                 ),
             };
             let (mut client, mut server) = Peer::pair(versions);
@@ -847,7 +858,76 @@ mod tests {
                 );
                 assert_eq!(local.transport.negotiated_version(), Some(version));
                 assert_eq!(local.transport.negotiated_cipher(), Some(cipher));
-                assert_eq!(local.transport.negotiated_group(), Some("x25519"));
+                assert_eq!(local.transport.negotiated_group(), Some(group));
+            }
+        }
+    }
+
+    /// Groups of a peer with the post-quantum key exchange.
+    const POST_QUANTUM_GROUPS: [NamedGroup; 2] = [NamedGroup::X25519MLKEM768, NamedGroup::X25519];
+
+    #[test]
+    fn post_quantum_key_exchange() {
+        const GROUP: &str = "X25519MLKEM768";
+
+        let new = |is_enabled: bool, only_version| {
+            // The last one is classical.
+            let groups = &POST_QUANTUM_GROUPS[usize::from(!is_enabled)..];
+            let mut context = DtlsContext::generate_with_groups(groups);
+
+            context.only_version = only_version;
+
+            Peer::new(context)
+        };
+
+        // Browsers send the key share in the first ClientHello, as dimpl does if it just supports
+        // DTLS 1.3. Otherwise the server has to ask for it, which takes another round trip.
+        for (client_version, round_trips) in [(Some(ProtocolVersion::DTLS1_3), 2), (None, 3)] {
+            let (mut client, mut server) = (new(true, client_version), new(true, None));
+
+            start(&mut client, &mut server);
+
+            let time_us = simulate(&mut client, &mut server, 1_000_000, |_| false);
+
+            // The last flight just goes to the server.
+            assert_eq!(time_us, 40_000 * round_trips - 20_000);
+            check_connected(&client, &server);
+
+            for peer in [&client, &server] {
+                assert_eq!(peer.transport.negotiated_group(), Some(GROUP));
+            }
+
+            // Every datagram of the handshake can be lost.
+            for lost_index in 0..client.sent + server.sent {
+                let (mut client, mut server) = (new(true, client_version), new(true, None));
+                let mut index = 0;
+
+                start(&mut client, &mut server);
+                simulate(&mut client, &mut server, 2_000_000, |_| {
+                    index += 1;
+                    index == lost_index + 1
+                });
+                check_connected(&client, &server);
+            }
+        }
+
+        // Only one of them supports it.
+        for (is_client, only_version) in [
+            (true, None),
+            (false, None),
+            (true, Some(ProtocolVersion::DTLS1_2)),
+            (false, Some(ProtocolVersion::DTLS1_2)),
+        ] {
+            let (mut client, mut server) = if is_client {
+                (new(true, None), new(false, only_version))
+            } else {
+                (new(false, only_version), new(true, None))
+            };
+
+            connect(&mut client, &mut server);
+
+            for peer in [&client, &server] {
+                assert_eq!(peer.transport.negotiated_group(), Some("x25519"));
             }
         }
     }
@@ -953,12 +1033,13 @@ mod tests {
     }
 
     /// Runs both peers with a one way delay of 20 ms until they are connected or time is over.
+    /// Returns the time taken.
     fn simulate(
         client: &mut Peer,
         server: &mut Peer,
         duration_us: i64,
-        mut is_lost: impl FnMut() -> bool,
-    ) {
+        mut is_lost: impl FnMut(&[u8]) -> bool,
+    ) -> i64 {
         const DELAY_US: i64 = 20_000;
 
         let end_us = START_US + duration_us;
@@ -970,7 +1051,7 @@ mod tests {
         {
             for (is_to_server, peer) in [(true, &mut *client), (false, &mut *server)] {
                 for datagram in peer.to_send.drain(..) {
-                    if !is_lost() {
+                    if !is_lost(&datagram) {
                         in_flight.push((now_us + DELAY_US, is_to_server, datagram));
                     }
                 }
@@ -999,6 +1080,8 @@ mod tests {
                 peer.poll();
             }
         }
+
+        now_us - START_US
     }
 
     /// Splits a datagram made of a whole ClientHello into several ones, along with its extensions
@@ -1070,8 +1153,11 @@ mod tests {
                 while !client.to_send.is_empty() {
                     let datagram = client.to_send.pop_front().unwrap();
 
-                    // It may be sent twice, the second one with a cookie.
-                    if (datagram[0], datagram[13]) == (22, 1) {
+                    // It may be sent twice. The one with the post-quantum key share is already
+                    // fragmented.
+                    let is_whole = datagram[0] == 22 && datagram[14..17] == datagram[22..25];
+
+                    if is_whole && datagram[13] == 1 {
                         let mut fragments = fragment_client_hello(&datagram, &[], 60);
 
                         assert!(fragments.len() >= 2);
@@ -1131,7 +1217,7 @@ mod tests {
                 let mut index = 0;
 
                 start(&mut client, &mut server);
-                simulate(&mut client, &mut server, 2_000_000, || {
+                simulate(&mut client, &mut server, 2_000_000, |_| {
                     index += 1;
                     index == lost_index + 1
                 });
@@ -1144,7 +1230,7 @@ mod tests {
                     let (mut client, mut server) = Peer::pair(versions);
 
                     start(&mut client, &mut server);
-                    simulate(&mut client, &mut server, 36_000_000, || {
+                    simulate(&mut client, &mut server, 36_000_000, |_| {
                         random_index(3) == 0
                     });
 
@@ -1370,14 +1456,22 @@ mod tests {
             server = {
                 let mut context = DtlsContext::generate_with_subject(&"x".repeat(600)).unwrap();
 
-                context.is_dtls12_only = server.transport.context.is_dtls12_only;
+                context.only_version = server.transport.context.only_version;
                 Peer::new(context)
             };
             start(&mut client, &mut server);
             client.deliver_to(&mut server);
+
+            // It asks for the post-quantum key share first.
+            if versions == Versions::All {
+                assert_eq!(server.to_send.len(), 1);
+                server.deliver_to(&mut client);
+                client.deliver_to(&mut server);
+            }
+
             assert!(server.to_send.len() >= 2);
             server.to_send.make_contiguous().reverse();
-            simulate(&mut client, &mut server, 2_000_000, || false);
+            simulate(&mut client, &mut server, 2_000_000, |_| false);
             check_connected(&client, &server);
         }
     }
@@ -1572,7 +1666,7 @@ mod tests {
                         .unwrap(),
                 );
 
-                context.is_dtls12_only = !is_dtls13;
+                context.only_version = (!is_dtls13).then_some(ProtocolVersion::DTLS1_2);
                 let mut client = Peer::new(context);
                 let mut server = Peer::new(DtlsContext::generate().unwrap());
                 let logs = crate::logger::capture_logs(|| {

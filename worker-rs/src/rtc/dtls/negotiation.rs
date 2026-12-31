@@ -77,6 +77,7 @@ impl Negotiation {
             23 => Some("secp256r1"),
             24 => Some("secp384r1"),
             29 => Some("x25519"),
+            0x11EC => Some("X25519MLKEM768"),
             _ => None,
         }
     }

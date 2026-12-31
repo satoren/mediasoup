@@ -387,7 +387,7 @@ impl Tester {
         let packet = Packet::parse(packet.data().to_vec()).unwrap();
 
         self.router
-            .receive_rtp_packet(self.transport("send"), packet, self.now_us);
+            .receive_rtp_packet(self.transport("send"), packet, Ecn::NotEct, self.now_us);
         self.router.settle(self.now_us);
     }
 

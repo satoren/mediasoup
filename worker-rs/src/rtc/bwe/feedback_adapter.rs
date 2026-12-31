@@ -61,8 +61,10 @@ impl FeedbackAdapter {
                 Some(PacketResult {
                     sent_packet: history
                         .retrieve_packet(sequence_number, since_base_us.is_some())?,
+                    received: since_base_us.is_some(),
                     receive_time_us: since_base_us
                         .map(|since_base_us| self.current_offset_us + since_base_us),
+                    ..Default::default()
                 })
             })
             .collect();

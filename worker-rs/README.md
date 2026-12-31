@@ -17,8 +17,8 @@ It implements everything that the original C++ worker does, except what is liste
 - **DTLS certificates must be ECDSA (P-256 or P-384)**, both the ones given in `dtlsCertificateFile` and the ones of the remote endpoints. The Worker does not start if a RSA one is given. This comes from the [dimpl](https://crates.io/crates/dimpl) crate, as well as the following ones:
   - In DTLS 1.2 just the ECDHE-ECDSA cipher suites with AES-GCM or ChaCha20-Poly1305 are available, and the Extended Master Secret extension is mandatory. Current browsers fulfil all this.
   - In DTLS 1.3 a failure of the Worker in the middle of the handshake is not told to the remote endpoint, which gives up once its own handshake times out.
+  - When the Worker is the DTLS client, the post-quantum key exchange of DTLS 1.3 (X25519MLKEM768) takes another round trip, since its key share is only sent once the server asks for it with a HelloRetryRequest. As server, that just happens with clients that support it but do not send its key share at first.
   - `SRTP_AES128_CM_SHA1_32` is not negotiated in WebRtcTransports, although PlainTransports can use it.
-- The post-quantum key exchange of DTLS 1.3 (X25519MLKEM768) is not enabled.
 - Text dumps, `MS_RTC_LOGGER_RTP` and other compile time debugging options of the C++ worker do not exist.
 
 ## Development
@@ -38,7 +38,7 @@ cd worker-rs/fuzz
 cargo +nightly fuzz run router
 ```
 
-There are benchmarks of the forwarding of RTP packets, which go through real sockets, and of their encryption. Run them with the same optimizations that `npm run worker:build` uses:
+There are benchmarks of the forwarding of RTP packets, which go through real sockets, of their encryption, and of the DTLS 1.3 handshake with and without the post-quantum key exchange. Run them with the same optimizations that `npm run worker:build` uses:
 
 ```bash
 CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \

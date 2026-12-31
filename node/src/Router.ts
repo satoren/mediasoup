@@ -268,6 +268,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		maxIncomingBitrate,
 		maxOutgoingBitrate,
 		minOutgoingBitrate,
+		enableL4s = false,
 		enableSctp = false,
 		maxSendMessageSize = 262144,
 		maxReceiveMessageSize = 262144,
@@ -346,6 +347,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 					maxIncomingBitrate,
 					maxOutgoingBitrate,
 					minOutgoingBitrate,
+					enableL4s: Boolean(enableL4s),
 					enableSctp: Boolean(enableSctp),
 					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
 					maxReceiveMessageSize: protocolConversions.toUint32(
@@ -439,6 +441,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		maxIncomingBitrate,
 		maxOutgoingBitrate,
 		minOutgoingBitrate,
+		enableL4s = false,
 		enableSctp = false,
 		maxSendMessageSize = 262144,
 		maxReceiveMessageSize = 262144,
@@ -502,6 +505,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 					maxIncomingBitrate,
 					maxOutgoingBitrate,
 					minOutgoingBitrate,
+					enableL4s: Boolean(enableL4s),
 					enableSctp: Boolean(enableSctp),
 					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
 					maxReceiveMessageSize: protocolConversions.toUint32(
