@@ -1,4 +1,4 @@
-//! A worker represents a mediasoup C++ thread that runs on a single CPU core and handles
+//! A worker represents a mediasoup thread that runs on a single CPU core and handles
 //! [`Router`] instances.
 
 #[cfg(test)]
@@ -311,7 +311,7 @@ impl Inner {
     }
 }
 
-/// A worker represents a mediasoup C++ thread that runs on a single CPU core and handles
+/// A worker represents a mediasoup thread that runs on a single CPU core and handles
 /// [`Router`] instances.
 #[derive(Clone)]
 #[must_use = "Worker will be destroyed on drop, make sure to keep it around for as long as needed"]

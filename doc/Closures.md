@@ -1,5 +1,7 @@
 # Closures
 
+**NOTE:** The C++ classes below are the ones of the [original worker](https://github.com/satoren/mediasoup/tree/f83543703c301a52c3a76d94f11b8b415a79055e/worker), which has been replaced by the Rust one. It behaves the same, but it has neither destructors nor listeners.
+
 Some considerations:
 
 - Any JS `xxxxx.yyyyyClosed()` method is equivalent to the corresponding C++ `~Xxxxx()` destructor. They both silently destroy things without generating any internal notifications/events.

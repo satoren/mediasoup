@@ -26,7 +26,6 @@ const ESLINT_PATHS = [
 	'node/src',
 	'npm-scripts.mjs',
 	'rust-scripts.mjs',
-	'worker/scripts',
 ];
 // Paths for ESLint to ignore.
 const ESLINT_IGNORE_PATHS = ['node/src/fbs'];
@@ -47,7 +46,6 @@ const PRETTIER_PATHS = [
 	'package.json',
 	'rust-scripts.mjs',
 	'tsconfig.json',
-	'worker/scripts',
 ];
 
 const task = process.argv[2];
@@ -180,44 +178,8 @@ async function run() {
 			break;
 		}
 
-		case 'lint:worker': {
-			lintWorker();
-
-			break;
-		}
-
 		case 'format:node': {
 			formatNode();
-
-			break;
-		}
-
-		case 'format:worker': {
-			formatWorker();
-
-			break;
-		}
-
-		case 'tidy:worker': {
-			tidyWorker({ fix: false });
-
-			break;
-		}
-
-		case 'tidy:worker:fix': {
-			tidyWorker({ fix: true });
-
-			break;
-		}
-
-		case 'tidy:worker-changes': {
-			tidyWorkerChanges({ fix: false });
-
-			break;
-		}
-
-		case 'tidy:worker-changes:fix': {
-			tidyWorkerChanges({ fix: true });
 
 			break;
 		}
@@ -228,20 +190,8 @@ async function run() {
 			break;
 		}
 
-		case 'flatc:worker': {
-			flatcWorker();
-
-			break;
-		}
-
 		case 'test:node': {
 			testNode({ args: taskArgs });
-
-			break;
-		}
-
-		case 'test:worker': {
-			testWorker();
 
 			break;
 		}
@@ -434,52 +384,12 @@ function lintNode() {
 	executeCmd('knip --config knip.config.mjs --treat-config-hints-as-errors');
 }
 
-function lintWorker() {
-	logInfo('lintWorker()');
-
-	installInvoke();
-
-	executeCmd(`"${PYTHON}" -m invoke -r worker lint`);
-}
-
 function formatNode() {
 	logInfo('formatNode()');
 
 	const prettierFiles = PRETTIER_PATHS.join(' ');
 
 	executeCmd(`prettier --write ${prettierFiles}`);
-}
-
-function formatWorker() {
-	logInfo('formatWorker()');
-
-	installInvoke();
-
-	executeCmd(`"${PYTHON}" -m invoke -r worker format`);
-}
-
-function tidyWorker({ fix }) {
-	logInfo(`tidyWorker() [fix:${fix}]`);
-
-	installInvoke();
-
-	if (fix) {
-		executeCmd(`"${PYTHON}" -m invoke -r worker tidy-fix`);
-	} else {
-		executeCmd(`"${PYTHON}" -m invoke -r worker tidy`);
-	}
-}
-
-function tidyWorkerChanges({ fix }) {
-	logInfo(`tidyWorkerChanges() [fix:${fix}]`);
-
-	installInvoke();
-
-	if (fix) {
-		executeCmd(`"${PYTHON}" -m invoke -r worker tidy-changes-fix`);
-	} else {
-		executeCmd(`"${PYTHON}" -m invoke -r worker tidy-changes`);
-	}
 }
 
 async function flatcNode({ force }) {
@@ -550,26 +460,10 @@ async function flatcNode({ force }) {
 	}
 }
 
-function flatcWorker() {
-	logInfo('flatcWorker()');
-
-	installInvoke();
-
-	executeCmd(`"${PYTHON}" -m invoke -r worker flatc`);
-}
-
 function testNode({ args = '' } = {}) {
 	logInfo('testNode()');
 
 	executeCmd(`jest --silent false --detectOpenHandles ${args}`);
-}
-
-function testWorker() {
-	logInfo('testWorker()');
-
-	installInvoke();
-
-	executeCmd(`"${PYTHON}" -m invoke -r worker test`);
 }
 
 function coverageNode({ args = '' } = {}) {
@@ -590,7 +484,6 @@ function installNodeDeps() {
 
 	// Check vulnerabilities in deps.
 	executeCmd('npm audit --omit dev');
-	executeCmd('npm audit --prefix worker/scripts');
 }
 
 /**

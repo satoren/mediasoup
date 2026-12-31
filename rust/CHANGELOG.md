@@ -5,6 +5,7 @@
 - Use the Rust worker (`mediasoup-worker` crate) rather than the C++ one (`mediasoup-sys` crate) ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
   - **Breaking change:** The certificate in `WorkerDtlsFiles` must be an ECDSA one (P-256 or P-384). RSA ones are not supported.
   - **Breaking change:** Windows is not supported.
+  - Remove the C++ worker and the `mediasoup-sys` crate.
 
 ### 1.0.0
 

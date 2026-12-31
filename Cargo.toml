@@ -5,5 +5,3 @@ members = [
     "rust/types",
     "worker-rs"
 ]
-# The C++ worker, which is not used by any other crate.
-exclude = ["worker"]

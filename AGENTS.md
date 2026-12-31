@@ -9,15 +9,11 @@
 ## About this repository
 
 - It is an independent fork of `versatica/mediasoup`, whose main branch is `main`. Never open issues nor pull requests in the original repository.
-- The worker is the Rust one (`worker-rs/`), which does not support Windows. The C++ one (`worker/`) is not used by the libraries nor included in their packages: its code is kept as the reference of the Rust one. Both share the schemas in `worker/fbs/`, and `flatc` is built from `worker/` to generate the TypeScript code.
+- The worker is a port to Rust (`worker-rs/`) of the original C++ one, which has been removed from this repository. It does not support Windows. The `worker/` folder just has the FlatBuffers schemas (`worker/fbs/`) and what is needed to build `flatc`, which generates the TypeScript code from them.
 
 ## Worker (Rust)
 
 Read [`worker-rs/PORTING.md`](worker-rs/PORTING.md) before touching any file under `worker-rs/`.
-
-## Worker (C++)
-
-The rules for the C++ code of the mediasoup worker (its sources, headers, tests, mocks and fuzzers) live in [`worker/AGENTS.md`](worker/AGENTS.md). Read it before touching any file under `worker/`. They apply only to that C++ code, not to the Node.js or Rust code of this repository.
 
 ## Node and Rust (common)
 

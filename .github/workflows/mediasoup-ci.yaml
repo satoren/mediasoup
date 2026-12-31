@@ -1,17 +1,13 @@
 name: mediasoup-ci
 
-# Tests both libraries and the Rust worker that they use. The unit tests of the
-# C++ worker, which is not used by them, are in mediasoup-worker.yaml.
+# Tests both libraries and the worker.
 on:
   push:
     branches: [main]
     paths: &paths
       - 'node/**'
       - 'rust/**'
-      - 'worker/fbs/**'
-      - 'worker/subprojects/**'
-      - 'worker/meson*'
-      - 'worker/tasks.py'
+      - 'worker/**'
       - 'worker-rs/**'
       - '!**/*.md'
       - 'Cargo.toml'

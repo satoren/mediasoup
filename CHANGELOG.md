@@ -6,6 +6,7 @@
   - **Breaking change:** `dtlsCertificateFile` must be an ECDSA certificate (P-256 or P-384). RSA ones are not supported.
   - Building it requires Rust rather than Python and a C++ compiler.
   - **Breaking change:** Windows is not supported.
+  - Remove the C++ worker.
 
 ### 3.40.0
 
