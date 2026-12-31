@@ -11,6 +11,7 @@ mod error;
 mod ffi;
 #[cfg(fuzzing)]
 pub mod fuzzing;
+mod links;
 mod logger;
 mod net;
 mod rtc;

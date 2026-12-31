@@ -212,6 +212,7 @@ impl Worker {
                 .handle_pending_reads(now_us, |event| self.handle_packet(event, now_us));
             self.handle_timers(now_us);
         });
+        shared.links.flush();
     }
 
     fn handle_timers(&mut self, now_us: i64) {
@@ -239,6 +240,23 @@ impl Worker {
                 .net
                 .handle_event(event, now_us, |event| self.handle_packet(event, now_us));
         });
+        shared.links.flush();
+    }
+
+    /// Handles what was sent by other threads.
+    #[cfg_attr(not(test), expect(dead_code, reason = "threads are not created yet"))]
+    fn handle_links(&mut self) {
+        let shared = Rc::clone(&self.shared);
+        let now_us = shared.clock.now_us();
+
+        shared.net.batched(|| {
+            shared.links.receive(|(router, transport), data| {
+                if let Some(router) = self.routers.get_mut(router) {
+                    router.handle_link_packet(transport, data, now_us);
+                }
+            });
+        });
+        shared.links.flush();
     }
 
     fn handle_packet(&mut self, event: NetEvent<'_, SocketOwner>, now_us: i64) {
@@ -296,6 +314,8 @@ impl Worker {
             Ok(_) => ms_error!(FUNC, "discarding wrong Channel data"),
             Err(error) => ms_error!(FUNC, "discarding wrong Channel data: {error}"),
         }
+
+        self.shared.links.flush();
     }
 
     fn handle_request(&mut self, request: &ChannelRequest<'_>) -> Result<()> {

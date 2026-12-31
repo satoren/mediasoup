@@ -1,6 +1,7 @@
 use crate::channel::RouterEntity;
 use crate::channel::{ChannelMessageRegistrator, ChannelSocket};
 use crate::clock::Clock;
+use crate::links::Links;
 use crate::net::Net;
 use crate::rtc::dtls::DtlsContext;
 use crate::rtc::keys::{RouterKey, TransportKey, WebRtcServerKey};
@@ -25,6 +26,7 @@ pub(crate) struct Shared {
     pub(crate) registrator: ChannelMessageRegistrator,
     pub(crate) port_manager: RefCell<PortManager>,
     pub(crate) net: Net<SocketOwner>,
+    pub(crate) links: Links,
     pub(crate) clock: Clock,
     pub(crate) dtls_context: Rc<DtlsContext>,
     /// Those of the WebRtcServers, by id.
@@ -44,6 +46,7 @@ impl Shared {
             registrator: ChannelMessageRegistrator::default(),
             port_manager: RefCell::default(),
             net: Net::new(registry),
+            links: Links::default(),
             clock: Clock::new(),
             dtls_context: Rc::new(dtls_context),
             web_rtc_listeners: RefCell::default(),

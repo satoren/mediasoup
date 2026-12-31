@@ -7,6 +7,8 @@ mod gso;
 mod media;
 mod requests;
 mod sctp;
+#[cfg(target_os = "linux")]
+mod threads;
 mod transports;
 mod web_rtc;
 
@@ -242,6 +244,8 @@ impl Tester {
         for event in &events {
             self.worker.handle_net_event(event);
         }
+
+        self.worker.handle_links();
 
         self.read_channel();
     }

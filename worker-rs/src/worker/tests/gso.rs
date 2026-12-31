@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread;
 
-const FPS: u32 = 30;
+pub(super) const FPS: u32 = 30;
 /// 2.5 Mbps.
-const PACKETS_PER_FRAME: usize = 10;
+pub(super) const PACKETS_PER_FRAME: usize = 10;
 const PAYLOAD_LEN: usize = 1030;
 
 #[derive(Debug, Clone, Copy)]
-enum Pattern {
+pub(super) enum Pattern {
     /// Packets of a frame evenly distributed until the next one.
     Spread,
     /// 4 packets each 5 ms.
@@ -47,7 +47,7 @@ struct Outcome {
 }
 
 /// User and system time.
-fn thread_cpu() -> [Duration; 2] {
+pub(super) fn thread_cpu() -> [Duration; 2] {
     // SAFETY: All zeros is a valid `rusage`.
     let mut usage = unsafe { mem::zeroed::<libc::rusage>() };
 
@@ -59,6 +59,36 @@ fn thread_cpu() -> [Duration; 2] {
 
     [usage.ru_utime, usage.ru_stime]
         .map(|time| Duration::new(time.tv_sec as u64, time.tv_usec as u32 * 1000))
+}
+
+/// Protected packets of a sender and when to send them.
+pub(super) fn media(
+    client: &mut Client,
+    start: Duration,
+    frames: usize,
+    pattern: Pattern,
+) -> Vec<(Duration, Vec<u8>)> {
+    let srtp = client.srtp.as_mut().unwrap();
+    let mut packets = Vec::new();
+
+    for frame in 0..frames {
+        for index in 0..PACKETS_PER_FRAME {
+            let seq = (frame * PACKETS_PER_FRAME + index + 1) as u16;
+            // As libwebrtc does, the last ones have the remainder of the division.
+            let len = PAYLOAD_LEN + usize::from(index >= PACKETS_PER_FRAME / 2);
+            let mut packet = key_frame(seq, len);
+
+            assert_eq!(packet.ssrc(), PRODUCER_SSRC);
+            packet.set_timestamp(frame as u32 * 90_000 / FPS);
+            packet.set_marker(index == PACKETS_PER_FRAME - 1);
+            packets.push((
+                start + Duration::from_secs(1) / FPS * frame as u32 + pattern.offset(index),
+                srtp.protect_rtp(packet.data()),
+            ));
+        }
+    }
+
+    packets
 }
 
 fn run(
@@ -116,25 +146,12 @@ fn run(
         }
 
         let socket = Arc::new(client.udp_socket());
-        let srtp = client.srtp.as_mut().unwrap();
 
-        for frame in 0..frames {
-            for index in 0..PACKETS_PER_FRAME {
-                let seq = (frame * PACKETS_PER_FRAME + index + 1) as u16;
-                // As libwebrtc does, the last ones have the remainder of the division.
-                let len = PAYLOAD_LEN + usize::from(index >= PACKETS_PER_FRAME / 2);
-                let mut packet = key_frame(seq, len);
-
-                assert_eq!(packet.ssrc(), PRODUCER_SSRC);
-                packet.set_timestamp(frame as u32 * 90_000 / FPS);
-                packet.set_marker(index == PACKETS_PER_FRAME - 1);
-                packets.push((
-                    start + Duration::from_secs(1) / FPS * frame as u32 + pattern.offset(index),
-                    Arc::clone(&socket),
-                    srtp.protect_rtp(packet.data()),
-                ));
-            }
-        }
+        packets.extend(
+            media(&mut client, start, frames, pattern)
+                .into_iter()
+                .map(|(at, data)| (at, Arc::clone(&socket), data)),
+        );
     }
 
     packets.sort_by_key(|(at, ..)| *at);

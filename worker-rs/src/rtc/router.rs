@@ -8,6 +8,7 @@ use crate::fbs::channel::{
     ChannelNotificationBodyRef, ChannelRequestBodyRef, ChannelRequestResponseBody,
 };
 use crate::fbs::rtc as fbs;
+use crate::links::{Inbox, LinkId};
 use crate::logger::ms_warn_tag;
 use crate::net::NetEvent;
 use crate::rtc::consts::INCOMING_RTCP_PACKET_MAX_SIZE;
@@ -23,15 +24,17 @@ use crate::rtc::rtcp;
 use crate::rtc::rtp_observer::RtpObserver;
 use crate::rtc::stats::stats_response;
 use crate::rtc::transport::{
-    ConnectRequest, EntityIds, PlainTransport, Transport, TransportEvent, TransportKind,
-    WebRtcTransport,
+    ConnectRequest, EntityIds, LinkTransport, PlainTransport, Transport, TransportEvent,
+    TransportKind, WebRtcTransport,
 };
 use crate::shared::{Shared, SocketOwner};
 use media::trace_events;
 use observers::RegisteredRtpObserver;
+use planus::ReadAsRoot;
 use slotmap::SlotMap;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const MS_CLASS: &str = "RTC::Router";
 
@@ -401,6 +404,48 @@ impl Router {
         self.schedule_transport(key);
 
         Ok(key)
+    }
+
+    /// Creates one of the ends of a link with a Router in other thread, which must use the same
+    /// `link_id`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "threads are not created yet"))]
+    pub(crate) fn create_link_transport(
+        &mut self,
+        id: &str,
+        link_id: LinkId,
+        remote: Arc<Inbox>,
+    ) -> Result<()> {
+        let mut builder = planus::Builder::new();
+        let options = builder.finish(fbs::TransportOptions::default(), None);
+        let shared = Rc::clone(&self.shared);
+
+        self.create_transport(
+            "link",
+            id,
+            fbs::TransportOptionsRef::read_as_root(options)?,
+            |owner| {
+                let SocketOwner::Transport(router, transport) = owner else {
+                    unreachable!("Transports own their sockets");
+                };
+
+                LinkTransport::new(&shared, link_id, remote, (router, transport))
+                    .map(TransportKind::Link)
+            },
+        )?;
+
+        Ok(())
+    }
+
+    /// Handles a packet sent by a Router in other thread.
+    pub(crate) fn handle_link_packet(&mut self, key: TransportKey, data: Vec<u8>, now_us: i64) {
+        // It may have been closed by a previous packet.
+        let Some(transport) = self.transports.get_mut(key) else {
+            return;
+        };
+
+        transport.handle_link_packet(data);
+        self.handle_transport_events(key, now_us);
+        self.settle(now_us);
     }
 
     /// To be called when its WebRtcServer is being closed.

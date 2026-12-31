@@ -39,6 +39,12 @@ MEDIASOUP_EXPERIMENTAL_UDP_GSO=1 cargo test -p mediasoup-worker
 PRODUCERS=4 CONSUMERS=50 cargo test --release -p mediasoup-worker --lib udp_gso_benchmark -- --ignored --nocapture
 ```
 
+There is also a prototype that distributes the Transports of a Router among threads, see `src/links.rs`. It is just used by tests, the Worker does not create threads yet. To compare the CPU usage, the lost packets and the latency with 1 to `THREADS` threads:
+
+```bash
+PRODUCERS=14 CONSUMERS=50 THREADS=4 cargo test --release -p mediasoup-worker --lib threads_benchmark -- --ignored --nocapture
+```
+
 Parsers and the whole path of the packets through a Router are fuzzed with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which needs a nightly toolchain. The targets are in `fuzz/fuzz_targets`:
 
 ```bash

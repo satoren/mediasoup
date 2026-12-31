@@ -17,7 +17,7 @@ const PAYLOAD_TYPE: u8 = 100;
 pub(super) const PRODUCER_SSRC: u32 = 1000;
 pub(super) const CONSUMER_SSRC: u32 = 7000;
 const CONSUMER_RTX_SSRC: u32 = 7001;
-const MAPPED_SSRC: u32 = 5000;
+pub(super) const MAPPED_SSRC: u32 = 5000;
 /// Header extensions of the packets of the remote side.
 pub(super) const EXTENSIONS: [(Uri, u8); 2] = [(Uri::AbsSendTime, 4), (Uri::TransportWideCc01, 5)];
 
@@ -111,7 +111,7 @@ pub(super) fn feedback(type_: &str, parameter: &str) -> RtcpFeedback {
     }
 }
 
-fn rtp_parameters(ssrc: u32, bwe_feedback: &str) -> Box<RtpParameters> {
+pub(super) fn rtp_parameters(ssrc: u32, bwe_feedback: &str) -> Box<RtpParameters> {
     let mut codec = codec("video/VP8", PAYLOAD_TYPE);
 
     codec.rtcp_feedback = Some(vec![
