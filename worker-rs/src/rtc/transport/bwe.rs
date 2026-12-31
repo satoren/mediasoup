@@ -9,6 +9,7 @@ use crate::rtc::bwe::probe_packet_generator::ProbePacket;
 use crate::rtc::bwe::receiver_transport_congestion_controller::{
     ReceivedRtpPacket, ReceiverTransportCongestionController,
 };
+use crate::rtc::bwe::retransmission_limiter::RetransmissionLimiter;
 use crate::rtc::bwe::sender_transport_congestion_controller::{
     OutgoingRtpPacket, PacketToBeSent, SenderTransportCongestionController,
     SenderTransportCongestionControllerOptions, TransportFeedback,
@@ -40,6 +41,7 @@ pub(crate) struct Sender {
     pub(crate) controller: SenderTransportCongestionController,
     /// Stream of the probe packets.
     pub(crate) probator: RtpStreamSend,
+    retransmission_limiter: RetransmissionLimiter,
 }
 
 /// What depends on the state of the Transport when a controller is needed.
@@ -299,6 +301,19 @@ impl Bwe {
         None
     }
 
+    pub(super) fn retransmission_limiter(
+        &mut self,
+        now_us: i64,
+    ) -> Option<&mut RetransmissionLimiter> {
+        let sender = self.sender.as_mut()?;
+
+        sender
+            .retransmission_limiter
+            .refill(sender.controller.available_bitrate(), now_us);
+
+        Some(&mut sender.retransmission_limiter)
+    }
+
     /// Next packet whose time has come.
     pub(crate) fn poll_paced_packet(&mut self, now_us: i64) -> Option<PacedPacket> {
         let sender = self.sender.as_ref()?;
@@ -358,6 +373,7 @@ impl Bwe {
             Sender {
                 controller: SenderTransportCongestionController::new(options, now_us),
                 probator: RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID), None),
+                retransmission_limiter: RetransmissionLimiter::default(),
             }
         });
         let controller = &mut sender.controller;

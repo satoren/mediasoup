@@ -2,6 +2,7 @@ use crate::channel::Registration;
 use crate::error::{ms_new_type_error, Result};
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::protocol::{TransportConsumeRequest, TransportConsumeResponse, WorkerNotification};
+use crate::rtc::bwe::retransmission_limiter::RetransmissionLimiter;
 use crate::rtc::consts::MID_RTP_EXTENSION_MAX_LENGTH;
 use crate::rtc::consumer_types::VideoLayers;
 use crate::rtc::keys::{ProducerKey, TransportKey};
@@ -755,9 +756,16 @@ impl Consumer {
             .min()
     }
 
-    pub(crate) fn handle_timeout(&mut self, now_us: i64) {
+    /// `limiter` is the one of the Transport, if any.
+    pub(crate) fn handle_timeout(
+        &mut self,
+        mut limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) {
         for index in 0..self.streams.len() {
-            let packets = self.streams[index].stream.handle_timeout(now_us);
+            let packets = self.streams[index]
+                .stream
+                .handle_timeout(limiter.as_deref_mut(), now_us);
 
             self.retransmit_packets(index, packets);
         }
@@ -1024,7 +1032,13 @@ impl Consumer {
             .position(|stream| stream.stream.ssrc() == ssrc)
     }
 
-    pub(crate) fn receive_nack(&mut self, nack: &rtcp::Nack, now_us: i64) {
+    /// See [`Self::handle_timeout()`] about `limiter`.
+    pub(crate) fn receive_nack(
+        &mut self,
+        nack: &rtcp::Nack,
+        limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) {
         if !self.is_active() {
             return;
         }
@@ -1037,7 +1051,9 @@ impl Consumer {
         });
 
         if let Some(index) = self.stream_index(nack.media_ssrc) {
-            let packets = self.streams[index].stream.receive_nack(nack, now_us);
+            let packets = self.streams[index]
+                .stream
+                .receive_nack(nack, limiter, now_us);
 
             self.retransmit_packets(index, packets);
         }

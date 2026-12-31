@@ -16,6 +16,7 @@ use crate::protocol::{
     WebRtcTransportConnectRequest, WorkerNotification,
 };
 use crate::rtc::bwe::probe_packet_generator::ProbePacket;
+use crate::rtc::bwe::retransmission_limiter::RetransmissionLimiter;
 use crate::rtc::bwe::sender_transport_congestion_controller::PacketToBeSent;
 use crate::rtc::consumer::Consumer;
 use crate::rtc::data_consumer::{DataConsumer, SctpStreamInfo};
@@ -664,6 +665,12 @@ impl Transport {
             .packet_sent(sequence_number, packet_len, outcome, now_us);
 
         if let SendOutcome::Sent(_) = outcome {
+            if !is_retransmission {
+                if let Some(limiter) = self.bwe.retransmission_limiter(now_us) {
+                    limiter.media_sent(len);
+                }
+            }
+
             let calculator = if is_retransmission {
                 &mut self.media.sent_rtx
             } else {
@@ -674,6 +681,20 @@ impl Transport {
         }
 
         outcome
+    }
+
+    /// `None` if the retransmissions of that kind of media are not limited.
+    pub(crate) fn retransmission_limiter(
+        &mut self,
+        kind: MediaKind,
+        now_us: i64,
+    ) -> Option<&mut RetransmissionLimiter> {
+        // Audio takes too little to be worth it.
+        if kind == MediaKind::Audio {
+            return None;
+        }
+
+        self.bwe.retransmission_limiter(now_us)
     }
 
     /// Tells the remote side that it is being closed.
