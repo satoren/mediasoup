@@ -615,7 +615,14 @@ fn received_media() {
 
         tester.run_until(|this| {
             received.extend(this.take_notifications("cdirect"));
-            (received.len() >= 3).then_some(())
+
+            // NOTE: There are also scores. All packets must have arrived for the stats below.
+            let num_packets = received
+                .iter()
+                .filter(|body| matches!(body, Notification::ConsumerRtp { .. }))
+                .count();
+
+            (num_packets == 3).then_some(())
         });
 
         for (body, seq) in received.iter().zip(1..) {

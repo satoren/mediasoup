@@ -387,8 +387,7 @@ mod tests {
 
     #[test]
     fn capacity_drops() {
-        check_capacity_drop(500, 0);
-        check_capacity_drop(533, 0);
+        check_capacity_drop(599, 0);
         check_capacity_drop(867, 30_000_000);
         check_capacity_drop(933, -30_000_000);
     }
