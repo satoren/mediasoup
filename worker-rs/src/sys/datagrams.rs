@@ -6,7 +6,7 @@ use std::io;
 use std::net::SocketAddr;
 
 /// Datagrams taken from a socket before giving a chance to others.
-pub(super) const MAX_RECEIVED_AT_ONCE: usize = 32;
+pub(crate) const MAX_RECEIVED_AT_ONCE: usize = 32;
 #[cfg(target_os = "linux")]
 const MAX_SENT_AT_ONCE: usize = 64;
 /// Enough for any datagram.
@@ -14,7 +14,7 @@ const MAX_LEN: usize = 65536;
 
 /// Sends the first ones of a non-empty queue. Returns how many, or the error of the very first one.
 #[cfg(target_os = "linux")]
-pub(super) fn send(
+pub(crate) fn send(
     socket: &UdpSocket,
     queue: &VecDeque<(SocketAddr, Vec<u8>)>,
 ) -> io::Result<usize> {
@@ -53,7 +53,7 @@ pub(super) fn send(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn send(
+pub(crate) fn send(
     socket: &UdpSocket,
     queue: &VecDeque<(SocketAddr, Vec<u8>)>,
 ) -> io::Result<usize> {
@@ -64,7 +64,7 @@ pub(super) fn send(
 }
 
 /// Takes datagrams from sockets.
-pub(super) struct Receiver {
+pub(crate) struct Receiver {
     /// Room for [`MAX_RECEIVED_AT_ONCE`] datagrams of [`MAX_LEN`] bytes. The operating system just
     /// gives memory to the parts of it that are ever written.
     buffer: Vec<u8>,
@@ -75,7 +75,7 @@ pub(super) struct Receiver {
 }
 
 impl Receiver {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             buffer: vec![0; MAX_RECEIVED_AT_ONCE * MAX_LEN],
             received: Vec::with_capacity(MAX_RECEIVED_AT_ONCE),
@@ -85,7 +85,7 @@ impl Receiver {
     }
 
     /// What was taken by the last call to [`Self::receive()`].
-    pub(super) fn datagrams(&self) -> impl Iterator<Item = (SocketAddr, &[u8])> {
+    pub(crate) fn datagrams(&self) -> impl Iterator<Item = (SocketAddr, &[u8])> {
         self.received
             .iter()
             .zip(self.buffer.as_chunks::<MAX_LEN>().0)
@@ -95,7 +95,7 @@ impl Receiver {
     /// Replaces the datagrams with others. Returns whether there is nothing else to read, in which
     /// case the event loop tells about whatever arrives later.
     #[cfg(target_os = "linux")]
-    pub(super) fn receive(&mut self, socket: &UdpSocket, is_ipv4: bool) -> bool {
+    pub(crate) fn receive(&mut self, socket: &UdpSocket, is_ipv4: bool) -> bool {
         self.received.clear();
 
         for _ in 0..MAX_RECEIVED_AT_ONCE {
@@ -115,7 +115,7 @@ impl Receiver {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(super) fn receive(&mut self, socket: &UdpSocket, _is_ipv4: bool) -> bool {
+    pub(crate) fn receive(&mut self, socket: &UdpSocket, _is_ipv4: bool) -> bool {
         self.received.clear();
 
         for _ in 0..MAX_RECEIVED_AT_ONCE {

@@ -23,8 +23,6 @@
 //! The underlying worker is written in Rust (`mediasoup-worker` crate), so nothing else is needed to
 //! build it. The DTLS certificate given in the worker settings, if any, must be an ECDSA one.
 //!
-//! Windows is not supported.
-//!
 //! # Examples
 //! There are some examples in `examples` and `examples-frontend` directories (for server- and
 //! client-side respectively), you may want to look at those to get a general idea of what API looks

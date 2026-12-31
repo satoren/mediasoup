@@ -1,27 +1,27 @@
 //! UDP sockets and TCP servers and connections of the event loop.
 //!
 //! Packets sent and received over TCP are framed as in RFC 4571.
+//!
+//! NOTE: In Windows mio only tells again that a socket is ready once an operation on it has failed
+//! with `WouldBlock`. So whoever stops before must try again by itself.
 
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::TCP_FRAMING_SIZE;
 use crate::rtc::port_manager::Protocol;
+use crate::sys::datagrams::{self, Receiver};
 use crate::timers::Timers;
 use buffer_pool::BufferPool;
-use datagrams::Receiver;
 use mio::event::{Event, Source};
 use mio::net::{TcpListener, TcpStream, UdpSocket};
-use mio::unix::SourceFd;
 use mio::{Interest, Registry, Token};
 use socket2::Socket;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::SocketAddr;
-use std::os::fd::AsRawFd;
 use std::rc::Rc;
 
 mod buffer_pool;
-mod datagrams;
 
 const MS_CLASS: &str = "Net";
 
@@ -39,6 +39,8 @@ const MAX_REACHABLE_ADDRESSES: usize = 4096;
 const MAX_QUEUED_LEN: usize = 4 * 1024 * 1024;
 /// Time given to a closed TCP connection to send what it has pending.
 const TCP_SHUTDOWN_TIMEOUT_US: i64 = 3_000_000;
+/// Time to wait before accepting TCP connections again after a failure.
+const TCP_ACCEPT_RETRY_US: i64 = 100_000;
 
 /// Identifies an UDP socket, a TCP server or a TCP connection. They are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -69,7 +71,7 @@ pub(crate) struct PacketSource {
 }
 
 struct Udp {
-    socket: UdpSocket,
+    socket: RefCell<UdpSocket>,
     queue: RefCell<VecDeque<(SocketAddr, Vec<u8>)>>,
     queued_len: Cell<usize>,
     /// Those for which the operating system took the last packet. Only packets for them wait for
@@ -129,7 +131,8 @@ pub(crate) struct Net<O> {
     /// Sockets with something else to read, about which the operating system will not tell again.
     readable: RefCell<VecDeque<SocketId>>,
     /// When to close each TCP connection unless [`Net::validate_tcp_connection()`] is called
-    /// before, or unless what is pending is sent before if it is closing.
+    /// before, or unless what is pending is sent before if it is closing. For TCP servers it is when
+    /// to accept connections again.
     deadlines: RefCell<Timers<SocketId>>,
     read_buffer: RefCell<Vec<u8>>,
     receiver: RefCell<Receiver>,
@@ -172,7 +175,7 @@ impl<O: Copy> Net<O> {
                 owner,
                 socket.local_addr()?,
                 Kind::Udp(Udp {
-                    socket,
+                    socket: RefCell::new(socket),
                     queue: RefCell::default(),
                     queued_len: Cell::new(0),
                     reachable: RefCell::default(),
@@ -348,10 +351,19 @@ impl<O: Copy> Net<O> {
         self.deadlines.borrow_mut().next_deadline()
     }
 
-    /// Closes the connections not validated in time.
+    /// Closes the connections not validated in time, and makes the TCP servers that failed to accept
+    /// connections try it again along with the pending reads.
     pub(crate) fn handle_timeout(&self, now_us: i64, mut callback: impl FnMut(NetEvent<'_, O>)) {
         while let Some(id) = self.pop_expired(now_us) {
-            self.fail_connection(id, &mut callback);
+            let is_server = self
+                .entry(id)
+                .is_some_and(|entry| matches!(entry.kind, Kind::TcpServer(_)));
+
+            if is_server {
+                self.readable.borrow_mut().push_back(id);
+            } else {
+                self.fail_connection(id, &mut callback);
+            }
         }
     }
 
@@ -407,7 +419,7 @@ impl<O: Copy> Net<O> {
 
                     // NOTE: There is an event if it became writable in the meantime.
                     match self.registry.reregister(
-                        &mut SourceFd(&udp.socket.as_raw_fd()),
+                        &mut *udp.socket.borrow_mut(),
                         Token(id.0),
                         interest,
                     ) {
@@ -458,7 +470,7 @@ impl<O: Copy> Net<O> {
     ) -> bool {
         // NOTE: Nobody else uses it since the callback cannot read, same with TCP.
         let mut receiver = self.receiver.borrow_mut();
-        let drained = receiver.receive(&udp.socket, entry.local_address.is_ipv4());
+        let drained = receiver.receive(&udp.socket.borrow(), entry.local_address.is_ipv4());
 
         for (remote_address, data) in receiver.datagrams() {
             if data.is_empty() {
@@ -498,10 +510,17 @@ impl<O: Copy> Net<O> {
                     ms_warn_tag!(Info, FUNC, "error accepting a TCP connection: {error}");
 
                     // The peer may be already gone, which does not affect others. Otherwise, it is
-                    // likely that there are too many open files, so do not insist.
-                    if error.kind() == ErrorKind::ConnectionAborted {
+                    // likely that there are too many open files, so do not insist for a while.
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+                    ) {
                         continue;
                     }
+
+                    self.deadlines
+                        .borrow_mut()
+                        .schedule(id, Some(now_us + TCP_ACCEPT_RETRY_US));
 
                     return true;
                 }
@@ -655,7 +674,7 @@ impl<O: Copy> Net<O> {
 impl Udp {
     /// Returns whether the packet was sent, or `None` if the socket is blocked.
     fn send_now(&self, remote_address: SocketAddr, data: &[u8]) -> Option<bool> {
-        match self.socket.send_to(data, remote_address) {
+        match self.socket.borrow().send_to(data, remote_address) {
             Ok(_) => {
                 let mut reachable = self.reachable.borrow_mut();
 
@@ -690,7 +709,7 @@ impl Udp {
         let mut queue = self.queue.borrow_mut();
 
         while !queue.is_empty() {
-            let sent = match datagrams::send(&self.socket, &queue) {
+            let sent = match datagrams::send(&self.socket.borrow(), &queue) {
                 Ok(sent) => sent,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => return false,
                 // Drop just the one that cannot be sent.
@@ -1109,6 +1128,39 @@ mod tests {
         }
     }
 
+    // NOTE: Accepting cannot be made to fail without affecting other tests, so what is done then is
+    // checked by hand.
+    #[test]
+    fn tcp_servers_accept_again_after_a_failure() {
+        let mut event_loop = Loop::new();
+        let net = &event_loop.net;
+        let server_id = net.add_tcp_server(bind(Protocol::Tcp), 7, 0).unwrap();
+        let _peer = std::net::TcpStream::connect(net.local_address(server_id).unwrap()).unwrap();
+        let ignore = |event: NetEvent<'_, u8>| panic!("unexpected event: {event:?}");
+
+        net.deadlines.borrow_mut().schedule(server_id, Some(1000));
+        net.handle_timeout(999, ignore);
+        assert!(!net.has_pending_reads());
+        net.handle_timeout(1000, ignore);
+        assert!(net.has_pending_reads());
+        assert_eq!(net.next_timeout(), None);
+
+        // The operating system says nothing about it.
+        let start = Instant::now();
+
+        while net.entries.borrow().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10), "timeout");
+            net.readable.borrow_mut().push_back(server_id);
+            net.handle_pending_reads(1000, ignore);
+        }
+
+        // It does nothing once closed.
+        net.deadlines.borrow_mut().schedule(server_id, Some(2000));
+        net.close(server_id, 1000);
+        assert_eq!(net.next_timeout(), None);
+        event_loop.run_until(|this| !this.net.has_pending_reads());
+    }
+
     #[test]
     fn closing_tcp_connections_do_not_wait_forever() {
         let mut event_loop = Loop::new();
@@ -1242,7 +1294,7 @@ mod tests {
             .net
             .registry
             .reregister(
-                &mut SourceFd(&udp.socket.as_raw_fd()),
+                &mut *udp.socket.borrow_mut(),
                 Token(id.0),
                 Interest::READABLE | Interest::WRITABLE,
             )
@@ -1351,6 +1403,7 @@ mod tests {
         assert!(peer.recv(&mut buffer).is_err());
         assert!(tcp_peer.read(&mut buffer).is_err());
         net.flush();
+        peer.set_nonblocking(false).unwrap();
 
         for id in udp_ids {
             for data in [b"1", b"2"] {
@@ -1367,6 +1420,8 @@ mod tests {
         tcp_peer.read_exact(&mut received).unwrap();
         assert_eq!(received[..], [frame(b"1"), frame(b"2")].concat().repeat(2));
 
+        peer.set_nonblocking(true).unwrap();
+
         // They do not wait if there are too many.
         for _ in 0..MAX_UNSENT_PACKETS - 1 {
             assert!(net.send(udp_ids[0], address, b"a"));
@@ -1374,6 +1429,7 @@ mod tests {
 
         assert!(peer.recv(&mut buffer).is_err());
         assert!(net.send(udp_ids[0], address, b"a"));
+        peer.set_nonblocking(false).unwrap();
         assert!(peer.recv(&mut buffer).is_ok());
     }
 
