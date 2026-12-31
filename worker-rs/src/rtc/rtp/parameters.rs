@@ -137,6 +137,12 @@ impl CodecMimeType {
         )
     }
 
+    /// Redundant audio data, see [`super::red`]. It is not a media codec since it just carries blocks of
+    /// other ones.
+    pub(crate) fn is_audio_red(self) -> bool {
+        self.kind == MediaKind::Audio && self.subtype == MimeSubtype::Red
+    }
+
     /// Whether key frames can be told in it, and hence layers can be selected.
     pub(crate) fn can_be_key_frame(self) -> bool {
         use MimeSubtype::*;

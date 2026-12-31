@@ -50,6 +50,13 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 		},
 		{
 			kind: 'audio',
+			mimeType: 'audio/red',
+			clockRate: 48000,
+			channels: 2,
+			rtcpFeedback: [{ type: 'nack' }, { type: 'transport-cc' }],
+		},
+		{
+			kind: 'audio',
 			mimeType: 'audio/PCMU',
 			preferredPayloadType: 0,
 			clockRate: 8000,

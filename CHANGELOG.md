@@ -7,6 +7,7 @@
   - Building it requires Rust rather than Python and a C++ compiler.
   - **Breaking change:** Windows is not supported.
   - Remove the C++ worker.
+- Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
 
 ### 3.40.0
 

@@ -309,6 +309,29 @@ export function generateRouterRtpCapabilities(
 		}
 	}
 
+	// Make RED codecs point to the media codec they carry, which may have been
+	// given after them.
+	for (const codec of caps.codecs!) {
+		if (!isRedCodec(codec)) {
+			continue;
+		}
+
+		const associatedMediaCodec = findMediaCodecForRed(codec, caps.codecs!);
+
+		if (!associatedMediaCodec) {
+			throw new UnsupportedError(
+				`missing media codec for RED codec [clockRate:${codec.clockRate}, channels:${codec.channels}]`
+			);
+		}
+
+		const { preferredPayloadType } = associatedMediaCodec;
+
+		codec.parameters = replaceRedPayloadTypes(codec.parameters, [
+			preferredPayloadType,
+			preferredPayloadType,
+		]);
+	}
+
 	return caps;
 }
 
@@ -389,6 +412,15 @@ export function getProducerRtpParametersMapping(
 		codecToCapCodec.set(codec, associatedCapRtxCodec);
 	}
 
+	// Ensure that the codecs carried by RED codecs are present.
+	for (const codec of params.codecs) {
+		if (isRedCodec(codec) && !getRedPayloadTypes(codec, params.codecs)) {
+			throw new TypeError(
+				`missing media codec found for RED PT ${codec.payloadType}`
+			);
+		}
+	}
+
 	// Generate codecs mapping.
 	for (const [codec, capCodec] of codecToCapCodec) {
 		rtpMapping.codecs.push({
@@ -453,6 +485,19 @@ export function getConsumableRtpParameters(
 			rtcpFeedback: matchedCapCodec.rtcpFeedback,
 		};
 
+		// The parameters of a RED codec are the payload types it carries, so they
+		// must be mapped as the worker does with the ones within the packets.
+		if (isRedCodec(codec)) {
+			consumableCodec.parameters = replaceRedPayloadTypes(
+				codec.parameters,
+				getRedPayloadTypes(codec, params.codecs)!.map(
+					payloadType =>
+						rtpMapping.codecs.find(entry => entry.payloadType === payloadType)!
+							.mappedPayloadType
+				)
+			);
+		}
+
 		consumableParams.codecs.push(consumableCodec);
 
 		const consumableCapRtxCodec = caps.codecs!.find(
@@ -473,6 +518,12 @@ export function getConsumableRtpParameters(
 			consumableParams.codecs.push(consumableRtxCodec);
 		}
 	}
+
+	// Put RED codecs at the end so the first codec is always a media codec, no
+	// matter the order of codecs in the Producer.
+	consumableParams.codecs.sort(
+		(a, b) => Number(isRedCodec(a)) - Number(isRedCodec(b))
+	);
 
 	for (const capExt of caps.headerExtensions!) {
 		// Just take RTP header extension that can be used in Consumers.
@@ -562,6 +613,11 @@ export function canConsume(
 	const matchingCodecs: RtpCodecParameters[] = [];
 
 	for (const codec of consumableParams.codecs) {
+		// RED is useless without the codec it carries.
+		if (isRedCodec(codec)) {
+			continue;
+		}
+
 		const matchedCapCodec = caps.codecs!.find(capCodec =>
 			matchCodecs(capCodec, codec, { strict: true })
 		);
@@ -659,6 +715,12 @@ export function getConsumerRtpParameters({
 			}
 		}
 	}
+
+	// Same for RED codecs if any of the codecs they carry is not supported.
+	consumerParams.codecs = consumerParams.codecs.filter(
+		(codec, _idx, codecs) =>
+			!isRedCodec(codec) || getRedPayloadTypes(codec, codecs)
+	);
 
 	// Ensure there is at least one media codec.
 	if (
@@ -904,6 +966,84 @@ export function disableBweInRtpParameters(rtpParameters: RtpParameters): void {
 
 function isRtxCodec(codec: RtpCodecCapability | RtpCodecParameters): boolean {
 	return /.+\/rtx$/i.test(codec.mimeType);
+}
+
+function isRedCodec(codec: RtpCodecCapability | RtpCodecParameters): boolean {
+	return /^audio\/red$/i.test(codec.mimeType);
+}
+
+/**
+ * Find the media codec that a RED codec without parameters carries.
+ */
+function findMediaCodecForRed<
+	T extends RtpCodecCapability | RtpCodecParameters,
+>(redCodec: T, codecs: T[]): T | undefined {
+	return codecs.find(
+		codec =>
+			!isRedCodec(codec) &&
+			!isRtxCodec(codec) &&
+			codec.clockRate === redCodec.clockRate &&
+			codec.channels === redCodec.channels
+	);
+}
+
+/**
+ * The `fmtp` line of RED is not a list of key-value pairs but the payload types
+ * of its blocks (e.g. '111/111'), so it becomes a key without value in the codec
+ * parameters.
+ */
+function isRedPayloadTypesKey(key: string): boolean {
+	return /^\d+(\/\d+)*$/.test(key);
+}
+
+/**
+ * Get the payload types that a RED codec carries. If not given in its
+ * parameters they are deduced from the other codecs. It returns undefined if
+ * any of them is missing in the given codecs.
+ */
+function getRedPayloadTypes(
+	redCodec: RtpCodecParameters,
+	codecs: RtpCodecParameters[]
+): number[] | undefined {
+	const key = Object.keys(redCodec.parameters ?? {}).find(isRedPayloadTypesKey);
+
+	if (!key) {
+		const mediaCodec = findMediaCodecForRed(redCodec, codecs);
+
+		return mediaCodec
+			? [mediaCodec.payloadType, mediaCodec.payloadType]
+			: undefined;
+	}
+
+	const payloadTypes = key.split('/').map(Number);
+
+	return payloadTypes.every(payloadType =>
+		codecs.some(
+			codec =>
+				codec.payloadType === payloadType &&
+				!isRedCodec(codec) &&
+				!isRtxCodec(codec)
+		)
+	)
+		? payloadTypes
+		: undefined;
+}
+
+/**
+ * Get a copy of the parameters of a RED codec with the given payload types.
+ */
+function replaceRedPayloadTypes(
+	parameters: RtpCodecParameters['parameters'],
+	payloadTypes: number[]
+): RtpCodecParameters['parameters'] {
+	return {
+		...Object.fromEntries(
+			Object.entries(parameters ?? {}).filter(
+				([key]) => !isRedPayloadTypesKey(key)
+			)
+		),
+		[payloadTypes.join('/')]: '',
+	};
 }
 
 function matchCodecs(

@@ -13,11 +13,13 @@ use crate::rtc::keys::{ConsumerKey, RtpObserverKey, TransportKey};
 use crate::rtc::producer_stream_manager::{ProducerStream, ProducerStreams};
 use crate::rtc::remote_capture_time_estimator::{CaptureTimeSource, RemoteCaptureTimeEstimator};
 use crate::rtc::rtcp;
+use crate::rtc::rtp::codecs::{CodecKind, PayloadDescriptorHandlers};
 use crate::rtc::rtp::packet::{Extension, Packet, VideoOrientation};
 use crate::rtc::rtp::parameters::{
     ExtensionMapping, MediaKind, RtpCodecParameters, RtpHeaderExtensionUriType, RtpParameters,
     RtpParametersType,
 };
+use crate::rtc::rtp::red;
 use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_recv::{RtpStreamRecv, RtpStreamRecvEvent};
 use crate::rtc::stats::Stats;
@@ -94,6 +96,8 @@ pub(crate) struct Producer {
     transport_stats_id: String,
     /// Mapped payload types.
     codecs_mapping: HashMap<u8, u8>,
+    /// Those of audio RED, as received.
+    red_payload_types: Vec<u8>,
     streams: Streams,
     /// Index of the stream of each media SSRC.
     ssrcs: HashMap<u32, usize>,
@@ -200,6 +204,12 @@ impl Producer {
                 Ok((codec.payload_type()?, codec.mapped_payload_type()?))
             })
             .collect::<planus::Result<_>>()?;
+        let red_payload_types = rtp_parameters
+            .codecs
+            .iter()
+            .filter(|codec| codec.mime_type.is_audio_red())
+            .map(|codec| codec.payload_type)
+            .collect();
         let key_frame_request_manager = if kind == MediaKind::Video {
             Some(KeyFrameRequestManager::new(
                 i64::from(data.key_frame_request_delay()?) * 1000,
@@ -221,6 +231,7 @@ impl Producer {
             shared: Rc::clone(shared),
             transport_stats_id,
             codecs_mapping,
+            red_payload_types,
             streams: Streams {
                 encodings,
                 streams: (0..num_encodings).map(|_| None).collect(),
@@ -256,6 +267,13 @@ impl Producer {
 
     pub(crate) fn streams(&self) -> &impl ProducerStreams<Stream = RtpStreamRecv> {
         &self.streams
+    }
+
+    /// Whether packets with the given mapped payload type carry audio RED.
+    pub(crate) fn is_mapped_red(&self, mapped_payload_type: u8) -> bool {
+        self.red_payload_types
+            .iter()
+            .any(|payload_type| self.codecs_mapping.get(payload_type) == Some(&mapped_payload_type))
     }
 
     pub(crate) fn mapped_ssrcs(&self) -> impl Iterator<Item = u32> + '_ {
@@ -840,11 +858,15 @@ impl Producer {
         }
 
         let encodings = &self.rtp_parameters.encodings;
+        // NOTE: The codec of an encoding is never RED, but the stream carries it too.
+        let is_red = self.red_payload_types.contains(&packet.payload_type());
         let is_media = |index: usize| {
-            self.rtp_parameters
-                .codec_for_encoding(&encodings[index])
-                .payload_type
-                == packet.payload_type()
+            is_red
+                || self
+                    .rtp_parameters
+                    .codec_for_encoding(&encodings[index])
+                    .payload_type
+                    == packet.payload_type()
         };
         let is_rtx = |index: usize| {
             self.rtp_parameters
@@ -955,6 +977,39 @@ impl Producer {
         self.notify_score();
     }
 
+    /// Maps the payload types of the blocks of a RED packet, and parses the primary one. Returns `false`
+    /// if the packet must be discarded.
+    fn mangle_red_payload(&self, packet: &mut Packet) -> bool {
+        // It just has padding.
+        if !packet.has_payload() {
+            return true;
+        }
+
+        let is_opus = red::primary_block(packet.payload()).is_some_and(|(payload_type, _)| {
+            self.rtp_parameters.codecs.iter().any(|codec| {
+                codec.payload_type == payload_type
+                    && CodecKind::new(codec.mime_type) == Some(CodecKind::Opus)
+            })
+        });
+
+        if !red::map_payload_types(packet.payload_mut(), |payload_type| {
+            self.codecs_mapping
+                .get(&payload_type)
+                .copied()
+                .filter(|_| !self.red_payload_types.contains(&payload_type))
+        }) {
+            return false;
+        }
+
+        if let Some((_, primary)) = red::primary_block(packet.payload()).filter(|_| is_opus) {
+            let handlers = PayloadDescriptorHandlers::opus(primary);
+
+            packet.set_payload_descriptors(handlers);
+        }
+
+        true
+    }
+
     /// Makes the packet the one that Consumers expect: with mapped payload type and SSRC, and with the
     /// RTP header extensions of the Router. Returns `false` if it must be discarded.
     fn mangle_packet(
@@ -978,6 +1033,21 @@ impl Producer {
 
             return false;
         };
+
+        if self.red_payload_types.contains(&packet.payload_type())
+            && !self.mangle_red_payload(packet)
+        {
+            ms_warn_tag!(
+                Rtp,
+                FUNC,
+                "invalid RED payload, discarding packet [ssrc:{}, seq:{}]",
+                packet.ssrc(),
+                packet.sequence_number()
+            );
+
+            return false;
+        }
+
         let received = |uri| {
             packet
                 .extension(self.extension_mapping.id(uri))

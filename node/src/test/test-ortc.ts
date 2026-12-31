@@ -732,3 +732,89 @@ test('validateAndNormalizeRtpParameters() and validateAndNormalizeRtpCapabilitie
 		ortc.validateAndNormalizeRtpCapabilities(createRtpCapabilities(2 ** 31))
 	).toThrow(TypeError);
 });
+
+test('RED codecs reference the payload types of the codec they carry', () => {
+	const opus = { mimeType: 'audio/opus', clockRate: 48000, channels: 2 };
+	const red = { mimeType: 'audio/red', clockRate: 48000, channels: 2 };
+
+	// RED is given before Opus, and its payload types are ignored.
+	const caps = ortc.generateRouterRtpCapabilities([
+		{ kind: 'audio', ...red, parameters: { '111/111': '' } },
+		{ kind: 'audio', ...opus },
+	]);
+
+	expect(caps.codecs!.map(codec => [codec.mimeType, codec.parameters])).toEqual(
+		[
+			['audio/red', { '101/101': '' }],
+			['audio/opus', {}],
+		]
+	);
+
+	// Payload types may not be given.
+	for (const [parameters, consumableParameters] of [
+		[{ '111/111/111': '' }, { '101/101/101': '' }],
+		[{}, { '101/101': '' }],
+	]) {
+		const rtpParameters: mediasoup.types.RtpParameters = {
+			codecs: [
+				{ ...red, payloadType: 63, parameters },
+				{ ...opus, payloadType: 111 },
+			],
+			encodings: [{ ssrc: 11111111 }],
+		};
+
+		ortc.validateAndNormalizeRtpParameters(rtpParameters);
+
+		const rtpMapping = ortc.getProducerRtpParametersMapping(
+			rtpParameters,
+			caps
+		);
+		const consumableRtpParameters = ortc.getConsumableRtpParameters(
+			'audio',
+			rtpParameters,
+			caps,
+			rtpMapping
+		);
+
+		expect(
+			consumableRtpParameters.codecs.map(codec => [
+				codec.mimeType,
+				codec.payloadType,
+				codec.parameters,
+			])
+		).toEqual([
+			['audio/opus', 101, {}],
+			['audio/red', 100, consumableParameters],
+		]);
+	}
+});
+
+test('RED codecs without the codec they carry throw', () => {
+	const opus = { mimeType: 'audio/opus', clockRate: 48000, channels: 2 };
+	const red = { mimeType: 'audio/red', clockRate: 48000, channels: 2 };
+
+	expect(() =>
+		ortc.generateRouterRtpCapabilities([{ kind: 'audio', ...red }])
+	).toThrow(UnsupportedError);
+
+	const caps = ortc.generateRouterRtpCapabilities([
+		{ kind: 'audio', ...opus },
+		{ kind: 'audio', ...red },
+	]);
+
+	for (const codecs of [
+		[{ ...red, payloadType: 63 }],
+		[
+			{ ...opus, payloadType: 111 },
+			{ ...red, payloadType: 63, parameters: { '112/112': '' } },
+		],
+	]) {
+		const rtpParameters = { codecs, encodings: [{ ssrc: 11111111 }] };
+
+		ortc.validateAndNormalizeRtpParameters(rtpParameters);
+
+		expect(() =>
+			ortc.getProducerRtpParametersMapping(rtpParameters, caps)
+		).toThrow(TypeError);
+	}
+});
