@@ -1,5 +1,6 @@
 use super::*;
 use mediasoup_worker::types::{RtpHeaderExtension, RtpHeaderExtensionDirection};
+use std::borrow::Cow;
 
 #[test]
 fn generate_router_rtp_capabilities_succeeds() {
@@ -604,6 +605,83 @@ fn get_producer_rtp_parameters_mapping_writes_the_selected_h264_profile_level_id
             ("profile-level-id", "42e01f".into()),
         ])
     );
+}
+
+#[test]
+fn h265_codecs_match_if_they_have_the_same_profile_tier_and_transmission_mode() {
+    type Parameters<'a> = &'a [(&'static str, RtpCodecParametersParametersValue)];
+
+    let to_parameters = |parameters: Parameters<'_>| {
+        parameters
+            .iter()
+            .map(|(key, value)| (Cow::Borrowed(*key), value.clone()))
+            .collect::<RtpCodecParametersParameters>()
+    };
+    let get_producer_parameters =
+        |router_parameters: Parameters<'_>, producer_parameters: Parameters<'_>| {
+            let router_rtp_capabilities =
+                generate_router_rtp_capabilities(vec![RouterRtpCodecCapability::Video {
+                    mime_type: MimeTypeVideo::H265,
+                    preferred_payload_type: None,
+                    clock_rate: NonZeroU32::new(90000).unwrap(),
+                    parameters: to_parameters(router_parameters),
+                    rtcp_feedback: vec![],
+                }])
+                .expect("Failed to generate router RTP capabilities");
+            let mut rtp_parameters = RtpParameters {
+                codecs: vec![RtpCodecParameters::Video {
+                    mime_type: "video/h265".parse().unwrap(),
+                    payload_type: 111,
+                    clock_rate: NonZeroU32::new(90000).unwrap(),
+                    parameters: to_parameters(producer_parameters),
+                    rtcp_feedback: vec![],
+                }],
+                encodings: vec![RtpEncodingParameters {
+                    ssrc: Some(11111111),
+                    ..RtpEncodingParameters::default()
+                }],
+                ..RtpParameters::default()
+            };
+
+            get_producer_rtp_parameters_mapping(&mut rtp_parameters, &router_rtp_capabilities)
+                .map(|_| rtp_parameters.codecs[0].parameters().clone())
+        };
+
+    let main = [
+        ("profile-id", 1_u32.into()),
+        ("tier-flag", 0_u32.into()),
+        ("tx-mode", "SRST".into()),
+    ];
+    let with_level = |level_id: u32| [&main[..], &[("level-id", level_id.into())]].concat();
+    let main_10 = [("profile-id", 2_u32.into())];
+
+    for (router_parameters, producer_parameters) in [
+        (&[][..], &[][..]),
+        // Values by default.
+        (&[], &main),
+        (&main, &[]),
+        // The level of the Producer is kept.
+        (&with_level(93), &with_level(153)),
+        (&main_10, &main_10),
+    ] {
+        assert_eq!(
+            get_producer_parameters(router_parameters, producer_parameters)
+                .expect("Failed to get producer RTP parameters mapping"),
+            to_parameters(producer_parameters)
+        );
+    }
+
+    for (router_parameters, producer_parameters) in [
+        (&[][..], &main_10[..]),
+        (&main_10, &main),
+        (&main, &[("tier-flag", 1_u32.into())]),
+        (&main, &[("tx-mode", "MRST".into())]),
+    ] {
+        assert!(matches!(
+            get_producer_parameters(router_parameters, producer_parameters),
+            Err(RtpParametersMappingError::UnsupportedCodec { .. })
+        ));
+    }
 }
 
 #[test]

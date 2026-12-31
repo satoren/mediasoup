@@ -258,6 +258,20 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 		},
 		{
 			kind: 'video',
+			mimeType: 'video/H265',
+			clockRate: 90000,
+			parameters: {},
+			rtcpFeedback: [
+				{ type: 'nack' },
+				{ type: 'nack', parameter: 'pli' },
+				{ type: 'ccm', parameter: 'fir' },
+				{ type: 'goog-remb' },
+				{ type: 'transport-cc' },
+				{ type: 'ack', parameter: 'ccfb' },
+			],
+		},
+		{
+			kind: 'video',
 			mimeType: 'video/AV1',
 			clockRate: 90000,
 			parameters: {},

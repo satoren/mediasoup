@@ -284,11 +284,12 @@ pub fn sctp(data: &[u8]) {
     }
 }
 
-const CODECS: [(&str, u8, u32); 5] = [
+const CODECS: [(&str, u8, u32); 6] = [
     ("video/VP8", 101, 90000),
     ("video/VP9", 103, 90000),
     ("video/H264", 105, 90000),
     ("video/AV1", 107, 90000),
+    ("video/H265", 109, 90000),
     ("audio/opus", 111, 48000),
 ];
 /// Encodings of the video Producers.
@@ -336,7 +337,7 @@ fn rtp_parameters(
     supports_ccfb: bool,
 ) -> rtp::RtpParameters {
     let (mime_type, payload_type, clock_rate) = CODECS[codec];
-    let is_video = codec < 4;
+    let is_video = codec < 5;
     let feedback = |type_: &str, parameter: &str| rtp::RtcpFeedback {
         type_: type_.to_owned(),
         parameter: Some(parameter.to_owned()),
@@ -409,14 +410,14 @@ fn rtp_parameters(
 /// VP9 and AV1 have a single SVC stream.
 fn scalability_mode(codec: usize) -> Option<String> {
     match codec {
-        0 | 2 => Some("L1T3".to_owned()),
+        0 | 2 | 4 => Some("L1T3".to_owned()),
         1 | 3 => Some("L3T3".to_owned()),
         _ => None,
     }
 }
 
 fn num_encodings(codec: usize) -> usize {
-    if matches!(codec, 0 | 2) {
+    if matches!(codec, 0 | 2 | 4) {
         NUM_LAYERS
     } else {
         1
@@ -554,7 +555,7 @@ impl Session {
     fn produce_and_consume(&mut self, codec: usize, supports_ccfb: bool) {
         let encodings = num_encodings(codec);
         let payload_type = CODECS[codec].1;
-        let kind = if codec < 4 {
+        let kind = if codec < 5 {
             rtp::MediaKind::Video
         } else {
             rtp::MediaKind::Audio
@@ -653,7 +654,7 @@ impl Session {
         let index = codec * NUM_LAYERS + layer;
         let flags = input.u8();
         let seq_delta = input.u8() as i8;
-        let is_rtx = flags & 1 != 0 && codec < 4;
+        let is_rtx = flags & 1 != 0 && codec < 5;
 
         self.seqs[index] = self.seqs[index].wrapping_add_signed(if flags & 2 != 0 {
             i16::from(seq_delta)

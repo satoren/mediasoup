@@ -1,4 +1,5 @@
-//! H264 payload. The layers of the frame are only told by the Dependency Descriptor.
+//! H264 payload. The layers of the frame are only told by the Dependency Descriptor, as in H265, which
+//! also uses the [`PayloadDescriptor`] of this module.
 
 use super::dependency_descriptor::DependencyDescriptor;
 use super::{EncodingContext, Processed};
@@ -28,9 +29,12 @@ struct FrameInfo {
 }
 
 impl PayloadDescriptor {
-    pub(crate) fn parse(data: &[u8], dependency_descriptor: Option<&DependencyDescriptor>) -> Self {
+    pub(super) fn new(
+        is_key_frame: bool,
+        dependency_descriptor: Option<&DependencyDescriptor>,
+    ) -> Self {
         Self {
-            is_key_frame: is_key_frame(data),
+            is_key_frame,
             frame: dependency_descriptor.map(|descriptor| FrameInfo {
                 frame_number: descriptor.frame_number,
                 temporal_layer: descriptor.temporal_layer,
@@ -100,7 +104,7 @@ impl FrameInfo {
 }
 
 /// Whether the packet has a SPS (sequence parameter set).
-fn is_key_frame(data: &[u8]) -> bool {
+pub(super) fn is_key_frame(data: &[u8]) -> bool {
     let [header, second, ..] = *data else {
         return false;
     };
