@@ -1504,6 +1504,23 @@ mod tests {
         }
     }
 
+    /// The capacity estimated during the limit does not hold the target back for too long.
+    #[test]
+    fn the_highest_layer_comes_back_in_time() {
+        for seed in 1..=16 {
+            let mut relay = Relay::new(&[190_000, 440_000, 1_540_000], seed);
+
+            relay.next_audio_us = Some(START_US);
+            relay.capacity = Some(2_500_000);
+            relay.run(20_000_000);
+            relay.capacity = Some(700_000);
+            relay.run(40_000_000);
+            relay.capacity = None;
+            relay.run(40_000_000);
+            assert_eq!(relay.sent_bitrate(), 1_540_000, "{seed}");
+        }
+    }
+
     /// Jitter is not congestion.
     ///
     /// https://github.com/versatica/mediasoup/issues/2045
