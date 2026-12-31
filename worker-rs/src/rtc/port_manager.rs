@@ -2,11 +2,11 @@
 
 use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::utils::crypto::random_index;
+use crate::utils::ip::ScopedIp;
 use socket2::{Domain, Socket, Type};
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
 
 const MS_CLASS: &str = "RTC::PortManager";
 
@@ -38,7 +38,7 @@ pub(crate) struct SocketFlags {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PortRangeKey {
     protocol: Protocol,
-    ip: IpAddr,
+    ip: ScopedIp,
     min_port: u16,
     max_port: u16,
 }
@@ -60,7 +60,7 @@ impl PortManager {
     /// Binds on the given port. If it is 0 the operating system chooses it.
     pub(crate) fn bind(
         protocol: Protocol,
-        ip: IpAddr,
+        ip: ScopedIp,
         port: u16,
         flags: SocketFlags,
     ) -> Result<Socket> {
@@ -77,7 +77,7 @@ impl PortManager {
     pub(crate) fn bind_in_range(
         &mut self,
         protocol: Protocol,
-        ip: IpAddr,
+        ip: ScopedIp,
         (min_port, max_port): (u16, u16),
         flags: SocketFlags,
     ) -> Result<(Socket, PortRangeKey, u16)> {
@@ -170,11 +170,11 @@ impl PortManager {
 
 fn bind_socket(
     protocol: Protocol,
-    ip: IpAddr,
+    ip: ScopedIp,
     port: u16,
     flags: SocketFlags,
 ) -> io::Result<Socket> {
-    let address = SocketAddr::new(ip, port);
+    let address = ip.with_port(port);
     let socket = Socket::new(
         Domain::for_address(address),
         match protocol {
@@ -186,7 +186,7 @@ fn bind_socket(
 
     socket.set_nonblocking(true)?;
 
-    if ip.is_ipv6() && (flags.ipv6_only || protocol == Protocol::Tcp) {
+    if address.is_ipv6() && (flags.ipv6_only || protocol == Protocol::Tcp) {
         socket.set_only_v6(flags.ipv6_only)?;
     }
 
@@ -226,12 +226,13 @@ fn set_udp_reuse(socket: &Socket) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::error::ErrorKind;
-    use std::net::Ipv4Addr;
+    use crate::utils::ip::parse_ip;
+    use std::net::{IpAddr, Ipv4Addr};
 
     // NOTE: Another process could be using any port, so take a block of them that is known to be
     // free by binding on all of them first. Each test starts at its own port, since 127.0.0.1 is the
     // only loopback address in macOS.
-    fn free_range(ip: IpAddr, first: u16, len: u16) -> (u16, u16) {
+    fn free_range(ip: ScopedIp, first: u16, len: u16) -> (u16, u16) {
         (first..first + 10000)
             .step_by(usize::from(len))
             .find(|min| {
@@ -247,7 +248,7 @@ mod tests {
 
     #[test]
     fn all_ports_of_a_range_are_used_and_released() {
-        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let ip = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
         let range = free_range(ip, 20000, 4);
         let mut manager = PortManager::default();
         let bind = |manager: &mut PortManager| {
@@ -279,7 +280,7 @@ mod tests {
 
     #[test]
     fn ports_used_by_others_are_skipped() {
-        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let ip = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
         let range = free_range(ip, 30000, 2);
         let _other = PortManager::bind(Protocol::Udp, ip, range.0, SocketFlags::default()).unwrap();
         let mut manager = PortManager::default();
@@ -293,12 +294,12 @@ mod tests {
     #[test]
     fn failures_leave_nothing_behind() {
         let mut manager = PortManager::default();
-        let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let localhost = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
 
         for (ip, range, kind) in [
             // Not an address of this host (TEST-NET-1).
             (
-                Ipv4Addr::new(192, 0, 2, 1).into(),
+                IpAddr::from([192, 0, 2, 1]).into(),
                 (1000, 2000),
                 ErrorKind::Generic,
             ),
@@ -319,7 +320,7 @@ mod tests {
 
     #[test]
     fn udp_reuse_port_allows_binding_twice() {
-        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let ip = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
         let (port, _) = free_range(ip, 40000, 1);
         let flags = SocketFlags {
             udp_reuse_port: true,
@@ -335,7 +336,7 @@ mod tests {
     fn port_ranges_are_told_apart() {
         let key = |protocol, ip: &str, min_port, max_port| PortRangeKey {
             protocol,
-            ip: ip.parse().unwrap(),
+            ip: parse_ip(ip).unwrap(),
             min_port,
             max_port,
         };

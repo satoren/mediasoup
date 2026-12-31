@@ -13,13 +13,13 @@ The last column tells whether the Rust worker has the same problem.
 | --- | --- | --- | --- | --- |
 | 1 | Buffered packets are sent with the MID of another Consumer | `RTC/Consumer.cpp` | Reproduced | Fixed |
 | 2 | Nagle's algorithm is not disabled in TCP connections, so the available bitrate is too low | `handles/TcpConnectionHandle.cpp` | Reproduced | Fixed |
-| 3 | The available bitrate stays low once the limit is gone | BWE | Reproduced | Same |
-| 4 | An unnegotiated FORWARD-TSN aborts the peer but does not close the association | `RTC/SCTP/association/Association.cpp` | Reproduced | Same |
-| 5 | `Shutdown()` during the SCTP handshake stalls if COOKIE-ECHO is lost | `RTC/SCTP/association/Association.cpp` | Reproduced, unused by the worker | Same |
+| 3 | The available bitrate stays low once the limit is gone | BWE | Reproduced | Partially fixed |
+| 4 | An unnegotiated FORWARD-TSN aborts the peer but does not close the association | `RTC/SCTP/association/Association.cpp` | Reproduced | Fixed |
+| 5 | `Shutdown()` during the SCTP handshake stalls if COOKIE-ECHO is lost | `RTC/SCTP/association/Association.cpp` | Reproduced, unused by the worker | Fixed |
 | 6 | Late packets are not stored around a timestamp wrap | `RTC/RTP/RetransmissionBuffer.cpp` | By reading, reproduced in Rust | Fixed |
 | 7 | Closing a Consumer breaks another one with the same SSRC | `RTC/Transport.cpp` | By reading | Fixed |
-| 8 | DataConsumer statistics count messages that were never sent | `RTC/DataConsumer.cpp` | By reading | Same |
-| 9 | Transport statistics count RTP packets that were never sent | `RTC/Transport.cpp` | By reading | Same |
+| 8 | DataConsumer statistics count messages that were never sent | `RTC/DataConsumer.cpp` | By reading | Fixed |
+| 9 | Transport statistics count RTP packets that were never sent | `RTC/Transport.cpp` | By reading | Fixed |
 | 10 | 'connected' is notified although the sending SRTP session could not be created | `RTC/WebRtcTransport.cpp` | By reading | Fixed |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
@@ -42,6 +42,10 @@ The last column tells whether the Rust worker has the same problem.
 - **What**: already reported as [versatica/mediasoup#2045](https://github.com/versatica/mediasoup/issues/2045). After a congestion, the estimation may remain far below what the network allows.
 - **Trigger**: seen with Chromium behind a relay limited to 900 kbps. In some of the runs it stayed at around 300 kbps, with both workers alike.
 - **Consequence**: Consumers get lower layers than they could.
+- **Cause 1, fixed in Rust**: `SenderTransportCongestionController::MayNotifyTargetBitrate()` tells `ProbeController` why the bandwidth is limited only if the target bitrate, or something else that is notified, has changed. If the last change happened during the congestion, `ProbeController` keeps on believing that there is congestion and refuses to probe. Without probing the estimation cannot grow beyond 1.5 times what is being sent, so nothing changes any more and it remains there forever. Reproduced in Rust with a simulated link.
+- **Cause 2, same in Rust**: periodic probing needs the sender to be in ALR, that is, to use less than 65% of the estimation. The estimation stops growing at around 1.5 times what is being sent, which is about the same point, so with some layer bitrates it takes tens of seconds to probe, or it never happens.
+- **Evidence**: in simulations with 5 sets of layers, 3 limits and 20 seeds each, the highest layer was not back 2 minutes after removing the limit in 117 of 300 runs, and in 66 once the cause 1 is fixed.
+- **Discarded fix for the cause 2**: probing every 5 seconds while the estimation is lower than the desired bitrate, in ALR or not. It recovers in a few seconds, but while the limit exists the bursts congest the link and the sent bitrate gets much lower (from 700 to 237 kbps with a layer of 700 kbps and a limit of 900 kbps).
 
 ### 4. An unnegotiated FORWARD-TSN aborts the peer but does not close the association
 
@@ -84,10 +88,10 @@ The last column tells whether the Rust worker has the same problem.
 By reading unless told otherwise.
 
 - `RTC/Router.cpp`: a Consumer without MID (such as a pipe one) sends the MID of the previous Consumer. Reproduced, harmless if SSRCs are signaled. The Rust worker sends zeros.
-- `RTC/ActiveSpeakerObserver.cpp`, `TimeoutIdleLevels()`: a speaker idle for more than an hour becomes `paused` and new audio does not clear it. Same in Rust.
-- `RTC/ActiveSpeakerObserver.cpp`, `RemoveProducer()`: the dominant speaker may be notified while the observer is paused. Same in Rust.
-- `RTC/RTP/Codecs/VP9.cpp`: a temporal layer upgrade may exceed the target one for a few frames. Same in Rust.
-- `RTC/Consumer.cpp`, `GetWorstRemoteFractionLost()`: it ignores the given SSRC, so in simulcast the loss in a layer is reported for all of them. Same in Rust.
-- `RTC/SCTP/association/Association.cpp`: an INIT-ACK chunk with Initiate Tag 0 is accepted, against RFC 9260 section 3.3.3. Same in Rust.
-- `Utils/IP.cpp`, `NormalizeIp()`: it drops the zone of a link-local IPv6 address, so listening on it probably fails. Same in Rust.
+- `RTC/ActiveSpeakerObserver.cpp`, `TimeoutIdleLevels()`: a speaker idle for more than an hour becomes `paused` and new audio does not clear it. Fixed in Rust.
+- `RTC/ActiveSpeakerObserver.cpp`, `RemoveProducer()`: the dominant speaker may be notified while the observer is paused. Fixed in Rust, it is notified once resumed.
+- `RTC/RTP/Codecs/VP9.cpp`: a temporal layer upgrade may exceed the target one for a few frames. Fixed in Rust.
+- `RTC/Consumer.cpp`, `GetWorstRemoteFractionLost()`: it ignores the given SSRC, so in simulcast the loss in a layer is reported for all of them. Fixed in Rust.
+- `RTC/SCTP/association/Association.cpp`: an INIT-ACK chunk with Initiate Tag 0 is accepted, against RFC 9260 section 3.3.3. Fixed in Rust.
+- `Utils/IP.cpp`, `NormalizeIp()`: it drops the zone of a link-local IPv6 address, so listening on it probably fails. Fixed in Rust.
 - `Utils/String.cpp`: Base64 decoding accepts some malformed inputs. Harmless, same in Rust.

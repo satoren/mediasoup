@@ -457,6 +457,13 @@ impl SenderTransportCongestionController {
             is_bandwidth_limited: self.alr_detector.start_time_us().is_none(),
         };
 
+        let bandwidth_limited_cause = self.bandwidth_limited_cause();
+
+        // NOTE: Do it even if there is nothing to notify. If the link recovers while the sender does not
+        // fill it, the estimate cannot change without probing, which the old cause would prevent.
+        self.probe_controller
+            .set_bandwidth_limited_cause(bandwidth_limited_cause);
+
         if self.last_notified.replace(current) == Some(current) {
             return;
         }
@@ -466,7 +473,7 @@ impl SenderTransportCongestionController {
 
         let configs = self.probe_controller.set_estimated_bitrate(
             current.target_bitrate,
-            self.bandwidth_limited_cause(),
+            bandwidth_limited_cause,
             now_us,
         );
 
@@ -922,5 +929,161 @@ mod tests {
 
         assert!(num_parsed > 100);
         assert!(simulation.controller.available_bitrate() >= BWE_MIN_BITRATE);
+    }
+
+    /// Relay with a queue between the SFU and a receiver that reports every 50 milliseconds.
+    struct Relay {
+        simulation: Simulation,
+        capacity: Option<i64>,
+        /// When the relay ends sending what it has.
+        busy_until_us: i64,
+        /// Arrival time and sequence number of the packets which are not reported yet.
+        arrivals: VecDeque<(i64, u16)>,
+        /// Bitrates of the layers, of which only one is sent.
+        layers: Vec<i64>,
+        next_feedback_us: i64,
+        next_frame_us: i64,
+        random: u32,
+    }
+
+    impl Relay {
+        const DELAY_US: i64 = 20_000;
+        const MAX_QUEUE_US: i64 = 300_000;
+        const FRAME_US: i64 = 33_333;
+
+        fn new(layers: &[i64], seed: u32) -> Self {
+            let mut simulation = Simulation::new();
+
+            simulation.enable_probing();
+            simulation
+                .controller
+                .set_desired_bitrate(*layers.last().unwrap(), START_US);
+
+            Self {
+                simulation,
+                capacity: None,
+                busy_until_us: 0,
+                arrivals: VecDeque::new(),
+                layers: layers.to_vec(),
+                next_feedback_us: START_US,
+                next_frame_us: START_US,
+                random: seed,
+            }
+        }
+
+        fn deliver(&mut self, sequence_number: i64, len: usize) {
+            let now_us = self.simulation.now_us;
+
+            if let Some(capacity) = self.capacity {
+                if self.busy_until_us - now_us > Self::MAX_QUEUE_US {
+                    return;
+                }
+
+                self.busy_until_us =
+                    self.busy_until_us.max(now_us) + len as i64 * 8_000_000 / capacity;
+            } else {
+                self.busy_until_us = self.busy_until_us.max(now_us) + 20;
+            }
+
+            self.arrivals
+                .push_back((self.busy_until_us + Self::DELAY_US, sequence_number as u16));
+        }
+
+        /// Bitrate of the highest layer that fits.
+        fn sent_bitrate(&self) -> i64 {
+            let available = self.simulation.controller.available_bitrate();
+
+            self.layers
+                .iter()
+                .copied()
+                .rfind(|bitrate| *bitrate <= available)
+                .unwrap_or(0)
+        }
+
+        /// Returns the available bitrate.
+        fn run(&mut self, duration_us: i64) -> i64 {
+            let end_us = self.simulation.now_us + duration_us;
+
+            while self.simulation.now_us < end_us {
+                self.simulation.run(1000);
+
+                for (packet, extensions) in std::mem::take(&mut self.simulation.probes) {
+                    self.deliver(extensions.sequence_number.unwrap(), packet.len);
+                }
+
+                if self.simulation.now_us >= self.next_frame_us {
+                    self.next_frame_us += Self::FRAME_US;
+                    self.random = self
+                        .random
+                        .wrapping_mul(1_664_525)
+                        .wrapping_add(1_013_904_223);
+
+                    // Sizes of the frames vary up to 30%.
+                    let percentage = 70 + i64::from(self.random >> 16) % 61;
+                    let mut len =
+                        self.sent_bitrate() * Self::FRAME_US / 8_000_000 * percentage / 100;
+
+                    while len > 0 {
+                        let packet_len = len.min(1200) as usize;
+                        let now_us = self.simulation.now_us;
+                        let controller = &mut self.simulation.controller;
+                        let sequence_number = controller
+                            .on_packet_to_be_sent(packet_len, false, true, now_us)
+                            .sequence_number;
+
+                        controller.on_packet_sent(sequence_number, packet_len, now_us);
+                        self.deliver(sequence_number.unwrap(), packet_len);
+                        len -= 1200;
+                    }
+                }
+
+                if self.simulation.now_us >= self.next_feedback_us {
+                    self.next_feedback_us += 50_000;
+                    self.report();
+                }
+            }
+
+            self.simulation.controller.available_bitrate()
+        }
+
+        fn report(&mut self) {
+            let now_us = self.simulation.now_us;
+            let count = self
+                .arrivals
+                .iter()
+                .take_while(|(arrival_us, _)| *arrival_us + Self::DELAY_US <= now_us)
+                .count();
+            let mut arrivals = self.arrivals.drain(..count);
+            let Some((arrival_us, sequence_number)) = arrivals.next() else {
+                return;
+            };
+            let remote_us = |arrival_us: i64| REMOTE_US + arrival_us - START_US;
+            let mut builder = TransportWideCcBuilder::new(1200, true);
+
+            builder.set_base(sequence_number, remote_us(arrival_us));
+            assert!(builder.add_received_packet(sequence_number, remote_us(arrival_us)));
+
+            for (arrival_us, sequence_number) in arrivals {
+                assert!(builder.add_received_packet(sequence_number, remote_us(arrival_us)));
+            }
+
+            self.simulation
+                .controller
+                .handle_transport_wide_cc_feedback(&builder.build(), now_us);
+        }
+    }
+
+    /// Once in ALR the estimate does not change by itself, so it depends on the bursts.
+    #[test]
+    fn the_target_recovers_once_the_link_does() {
+        for seed in 1..=8 {
+            let mut relay = Relay::new(&[250_000, 900_000, 2_000_000], seed);
+
+            assert!(relay.run(10_000_000) >= 2_000_000);
+            relay.capacity = Some(900_000);
+            assert!(relay.run(20_000_000) < 1_200_000);
+            relay.capacity = None;
+            assert!(relay.run(15_000_000) >= 2_000_000, "{seed}");
+        }
     }
 }

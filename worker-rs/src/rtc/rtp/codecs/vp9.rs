@@ -200,7 +200,9 @@ impl PayloadDescriptor {
                 let is_switching_up_point = current.temporal.is_none()
                     || self.layers.is_some_and(|layers| layers.switching_up_point);
 
+                // NOTE: The packet may belong to a layer above the target one.
                 if packet_temporal > current.temporal
+                    && packet_temporal <= target.temporal
                     && is_switching_up_point
                     && self.start_of_frame
                 {
@@ -367,6 +369,20 @@ mod tests {
                 sent,
                 "{picture_id}"
             );
+        }
+    }
+
+    #[test]
+    fn upgrades_do_not_exceed_the_target_temporal_layer() {
+        for current in [None, Some(0)] {
+            let mut context = context(params(3), true, current);
+
+            context.set_target_temporal_layer(Some(1));
+            assert!(!process(&mut context, 1, 2));
+            assert_eq!(context.current_layers().temporal, current);
+            assert!(process(&mut context, 2, 1));
+            assert_eq!(context.current_layers().temporal, Some(1));
+            assert!(!process(&mut context, 3, 2));
         }
     }
 

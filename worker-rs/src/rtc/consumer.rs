@@ -921,17 +921,25 @@ impl Consumer {
             .packet_discarded_on_send(payload_len);
     }
 
-    /// Worst fraction lost reported by the remote side.
-    pub(crate) fn worst_remote_fraction_lost(&self) -> u8 {
+    /// Fraction lost reported by the remote side about the given stream of the Producer. 0 if it is
+    /// not being sent.
+    pub(crate) fn remote_fraction_lost(&self, mapped_ssrc: u32) -> u8 {
         if !self.is_active() {
             return 0;
         }
 
-        self.streams
-            .iter()
-            .map(|stream| stream.stream.fraction_lost())
-            .max()
-            .unwrap_or(0)
+        let stream = if self.type_ == RtpParametersType::Simulcast {
+            // The only stream carries the current one of the Producer.
+            self.streams
+                .first()
+                .filter(|_| self.manager.current_mapped_ssrc() == Some(mapped_ssrc))
+        } else {
+            self.streams
+                .iter()
+                .find(|stream| stream.mapped_ssrc == mapped_ssrc)
+        };
+
+        stream.map_or(0, |stream| stream.stream.fraction_lost())
     }
 
     fn stream_index(&self, ssrc: u32) -> Option<usize> {

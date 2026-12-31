@@ -1048,16 +1048,13 @@ impl Router {
                 continue;
             }
 
-            let worst_remote_fraction_lost = producer
-                .consumers
-                .iter()
-                .map(|key| self.consumers[*key].worst_remote_fraction_lost())
-                .max()
-                .unwrap_or(0);
+            let consumers = &self.consumers;
 
             due = true;
 
-            for block in producer.report_blocks(now_us, worst_remote_fraction_lost) {
+            for block in producer.report_blocks(now_us, |key, mapped_ssrc| {
+                consumers[key].remote_fraction_lost(mapped_ssrc)
+            }) {
                 builder.add_report_block(block);
                 empty = false;
             }

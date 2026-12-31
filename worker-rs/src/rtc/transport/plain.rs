@@ -283,10 +283,7 @@ impl PlainTransport {
                 _ => {}
             }
 
-            Some((
-                SocketAddr::new(ip, port),
-                rtcp_port.map(|port| SocketAddr::new(ip, port)),
-            ))
+            Some((ip.with_port(port), rtcp_port.map(|port| ip.with_port(port))))
         };
 
         self.connect_srtp(body.srtp_parameters()?)?;
@@ -361,7 +358,7 @@ impl PlainTransport {
 
         self.connect_srtp(srtp_parameters)?;
 
-        let tuple = set_tuple(&mut self.rtp, SocketAddr::new(ip, port), "tuple-rtp");
+        let tuple = set_tuple(&mut self.rtp, ip.with_port(port), "tuple-rtp");
 
         events.push(TransportEvent::Connected);
 

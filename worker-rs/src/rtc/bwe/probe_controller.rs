@@ -346,6 +346,11 @@ impl ProbeController {
         self.repeated_initial_probing_enabled = enable;
     }
 
+    /// It must be up to date even if the estimate does not change, since it may prevent the bursts.
+    pub(crate) fn set_bandwidth_limited_cause(&mut self, cause: BandwidthLimitedCause) {
+        self.bandwidth_limited_cause = cause;
+    }
+
     pub(crate) fn set_alr_start_us(&mut self, alr_start_us: Option<i64>) {
         self.alr_start_us = alr_start_us;
     }

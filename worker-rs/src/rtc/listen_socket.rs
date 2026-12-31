@@ -5,7 +5,7 @@ use crate::net::SocketId;
 use crate::rtc::port_manager::{PortManager, PortRangeKey, Protocol, SocketFlags};
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
-use crate::utils::ip::parse_ip;
+use crate::utils::ip::{parse_ip, ScopedIp};
 use std::io;
 use std::net::IpAddr;
 use std::rc::Rc;
@@ -16,7 +16,7 @@ const MS_CLASS: &str = "RTC::ListenSocket";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ListenInfo {
     protocol: Protocol,
-    ip: IpAddr,
+    ip: ScopedIp,
     port: u16,
     port_range: (u16, u16),
     flags: SocketFlags,
@@ -104,7 +104,7 @@ impl ListenSocket {
         let mut this = Self {
             socket_id: None,
             protocol,
-            local_ip: ip,
+            local_ip: ip.ip,
             local_port,
             port_range_key,
             shared: Rc::clone(shared),

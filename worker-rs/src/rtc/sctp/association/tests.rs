@@ -689,6 +689,21 @@ fn wrong_cookies_in_init_ack() {
 }
 
 #[test]
+fn init_ack_without_initiate_tag() {
+    let mut test = Test::new();
+
+    test.a.call(|a| a.connect(test.now_us));
+    test.a.packets.clear();
+
+    let mut chunk = init_chunk(0, 10);
+
+    chunk.parameters.push(Parameter::StateCookie(&[1]));
+    test.inject_with_tag(test.a.association.local_init.0, &[Chunk::InitAck(chunk)]);
+    assert_eq!(test.a.closure(), Some((ErrorKind::ProtocolViolation, true)));
+    assert_eq!(test.a.sent_chunk_types(), ["Abort"]);
+}
+
+#[test]
 fn sack_that_does_not_fit_with_cookie_echo() {
     let mut test = reply_to_init(Some(&[1; 1172]));
 
@@ -902,12 +917,58 @@ fn shutdown_without_being_connected() {
     test.a_to_z();
     test.z.packets.clear();
     test.a.call(|a| a.shutdown(test.now_us));
-    test.exchange();
+    // Nothing else can be sent until the peer replies to the COOKIE-ECHO.
+    assert!(test.a.packets.is_empty());
+    test.exchange_during(2000 * MS);
     for peer in [&test.a, &test.z] {
         assert_eq!(peer.state(), AssociationState::Closed);
         assert_eq!(peer.closure(), Some((ErrorKind::Success, false)));
     }
     assert!(!test.a.events.contains(&AssociationEvent::Connected));
+}
+
+#[test]
+fn shutdown_with_lost_cookie_echo() {
+    // Data to be sent, all of it before the shutdown. The biggest one takes several packets.
+    for len in [0, 10, 20_000] {
+        let mut test = Test::new();
+
+        test.a.call(|a| a.connect(test.now_us));
+        if len > 0 {
+            test.send(1, PPID, len);
+        }
+        test.a_to_z();
+        test.z_to_a();
+        assert_eq!(test.a.packets.len(), 1);
+        test.a.packets.clear();
+        test.a.call(|a| a.shutdown(test.now_us));
+        assert_eq!(test.a.state(), AssociationState::ShuttingDown);
+        assert!(test.a.packets.is_empty());
+        test.exchange_during(10_000 * MS);
+        for peer in [&test.a, &test.z] {
+            assert_eq!(peer.closure(), Some((ErrorKind::Success, false)), "{len}");
+            assert_eq!(peer.association.next_timeout(), None);
+        }
+        assert_eq!(test.z.take_ppids().len(), usize::from(len > 0));
+    }
+
+    // The peer is gone.
+    let mut test = reply_to_init(Some(&[1]));
+
+    test.a.call(|a| a.shutdown(test.now_us));
+    for _ in 0..100 {
+        let Some(time_us) = test.a.association.next_timeout() else {
+            break;
+        };
+
+        test.advance(time_us - test.now_us);
+    }
+    assert_eq!(test.a.closure(), Some((ErrorKind::TooManyRetries, false)));
+    assert!(test
+        .a
+        .sent_chunk_types()
+        .iter()
+        .all(|chunks| chunks == "CookieEcho"));
 }
 
 #[test]
@@ -1644,10 +1705,14 @@ fn unnegotiated_forward_tsn() {
         new_cumulative_tsn: 1,
         skipped_streams: vec![],
     })]);
-    assert!(test.a.has_error(ErrorKind::ProtocolViolation));
-    assert_eq!(test.a.sent_chunk_types(), ["Abort"]);
-    // NOTE: Same as in C++, only the peer closes it.
-    assert_eq!(test.a.state(), AssociationState::Connected);
+    assert_eq!(
+        test.a.closure(),
+        Some((ErrorKind::ProtocolViolation, false))
+    );
+    assert_eq!(test.a.state(), AssociationState::Closed);
+    assert_eq!(test.a.association.next_timeout(), None);
+    test.exchange();
+    assert_eq!(test.z.closure(), Some((ErrorKind::PeerReported, false)));
 }
 
 /// Xorshift generator, so that tests are reproducible.

@@ -662,18 +662,32 @@ impl Producer {
         is_rtcp_due(self.kind, self.last_rtcp_sent_at_us, now_us)
     }
 
-    /// Report blocks about its streams. `worst_remote_fraction_lost` is the worst one of its Consumers.
+    /// Report blocks about its streams. `remote_fraction_lost` gives the fraction lost of a Consumer in
+    /// the stream with the given mapped SSRC.
     pub(crate) fn report_blocks(
         &mut self,
         now_us: i64,
-        worst_remote_fraction_lost: u8,
+        remote_fraction_lost: impl Fn(ConsumerKey, u32) -> u8,
     ) -> Vec<rtcp::ReportBlock> {
         self.last_rtcp_sent_at_us = now_us;
 
         let mut blocks = Vec::new();
 
-        for stream in self.active_streams_mut() {
+        let Streams { encodings, streams } = &mut self.streams;
+
+        for (encoding, stream) in encodings.iter().zip(streams) {
+            let Some(stream) = stream else {
+                continue;
+            };
+
             if stream.has_report_block(now_us) {
+                let worst_remote_fraction_lost = self
+                    .consumers
+                    .iter()
+                    .map(|key| remote_fraction_lost(*key, encoding.mapped_ssrc))
+                    .max()
+                    .unwrap_or(0);
+
                 blocks.extend(stream.report_block(worst_remote_fraction_lost, now_us));
             }
 
