@@ -2,12 +2,12 @@
 // `process` namespace and it doesn't have `removeListener()`.
 import process from 'node:process';
 import * as path from 'node:path';
-import type { Duplex } from 'node:stream';
-import { spawn, ChildProcess } from 'node:child_process';
+import type { Buffer } from 'node:buffer';
 import { version } from './';
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
 import { Channel } from './Channel';
+import { loadNativeAddon } from './nativeWorker';
 import type {
 	WorkerSettings,
 	WorkerUpdateableSettings,
@@ -40,7 +40,9 @@ import { WorkerGetResourceUsageResponse as FbsWorkerGetResourceUsageResponse } f
 import { WorkerUpdateSettingsRequest as FbsWorkerUpdateSettingsRequest } from './fbs/worker-update-settings-request';
 
 const logger = new Logger('Worker');
-const workerLogger = new Logger('Worker');
+
+// Exit code of the worker if the given settings are wrong.
+const EXIT_SETTINGS_ERROR = 42;
 
 export const defaultWorkerBin: string = getDefaultWorkerBin();
 
@@ -48,11 +50,8 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	extends EnhancedEventEmitter<WorkerEvents>
 	implements Worker
 {
-	// mediasoup-worker child process.
-	#child: ChildProcess;
-
-	// Worker process PID.
-	readonly #pid: number;
+	// PID of this process, in which the worker thread runs.
+	readonly #pid: number = process.pid;
 
 	// Channel instance.
 	readonly #channel: Channel;
@@ -60,10 +59,13 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	// Closed flag.
 	#closed = false;
 
-	// Died dlag.
+	// Whether the worker thread is running.
+	#running = false;
+
+	// Died flag.
 	#died = false;
 
-	// Worker process closed flag.
+	// Worker thread terminated flag.
 	#subprocessClosed = false;
 
 	// Custom app data.
@@ -93,200 +95,60 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 
 		logger.debug('constructor()');
 
-		workerBin = workerBin ?? defaultWorkerBin;
-
-		let spawnBin = workerBin;
-		let spawnArgs: string[] = [];
-
-		if (process.env['MEDIASOUP_USE_VALGRIND'] === 'true') {
-			spawnBin = process.env['MEDIASOUP_VALGRIND_BIN'] ?? 'valgrind';
-
-			if (process.env['MEDIASOUP_VALGRIND_OPTIONS']) {
-				spawnArgs = spawnArgs.concat(
-					process.env['MEDIASOUP_VALGRIND_OPTIONS'].split(/\s+/)
-				);
-			}
-
-			spawnArgs.push(workerBin);
-		}
+		const args: string[] = [];
 
 		if (typeof logLevel === 'string' && logLevel) {
-			spawnArgs.push(`--logLevel=${logLevel}`);
+			args.push(`--logLevel=${logLevel}`);
 		}
 
 		for (const logTag of Array.isArray(logTags) ? logTags : []) {
 			if (typeof logTag === 'string' && logTag) {
-				spawnArgs.push(`--logTag=${logTag}`);
+				args.push(`--logTag=${logTag}`);
 			}
 		}
 
 		if (typeof rtcMinPort === 'number' && !Number.isNaN(rtcMinPort)) {
-			spawnArgs.push(`--rtcMinPort=${rtcMinPort}`);
+			args.push(`--rtcMinPort=${rtcMinPort}`);
 		}
 
 		if (typeof rtcMaxPort === 'number' && !Number.isNaN(rtcMaxPort)) {
-			spawnArgs.push(`--rtcMaxPort=${rtcMaxPort}`);
+			args.push(`--rtcMaxPort=${rtcMaxPort}`);
 		}
 
 		if (typeof dtlsCertificateFile === 'string' && dtlsCertificateFile) {
-			spawnArgs.push(`--dtlsCertificateFile=${dtlsCertificateFile}`);
+			args.push(`--dtlsCertificateFile=${dtlsCertificateFile}`);
 		}
 
 		if (typeof dtlsPrivateKeyFile === 'string' && dtlsPrivateKeyFile) {
-			spawnArgs.push(`--dtlsPrivateKeyFile=${dtlsPrivateKeyFile}`);
+			args.push(`--dtlsPrivateKeyFile=${dtlsPrivateKeyFile}`);
 		}
 
-		logger.debug(`spawning worker process: ${spawnBin} ${spawnArgs.join(' ')}`);
+		logger.debug(`starting worker thread: ${args.join(' ')}`);
 
-		this.#child = spawn(
-			// command
-			spawnBin,
-			// args
-			spawnArgs,
-			// options
-			{
-				env: {
-					MEDIASOUP_VERSION: version,
-					// Let the worker process inherit all environment variables, useful
-					// if a custom and not in the path GCC is used so the user can set
-					// LD_LIBRARY_PATH environment variable for runtime.
-					...process.env,
-				},
+		// This may throw.
+		const { NativeWorker } = loadNativeAddon(workerBin ?? defaultWorkerBin);
+		const nativeWorker = new NativeWorker(args, version, this.onOutput);
 
-				detached: false,
-
-				// fd 0 (stdin)   : Just ignore it.
-				// fd 1 (stdout)  : Pipe it for 3rd libraries that log their own stuff.
-				// fd 2 (stderr)  : Same as stdout.
-				// fd 3 (channel) : Producer Channel fd.
-				// fd 4 (channel) : Consumer Channel fd.
-				stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
-				windowsHide: true,
-			}
-		);
-
-		this.#pid = this.#child.pid!;
-
-		this.#channel = new Channel({
-			producerSocket: this.#child.stdio[3] as Duplex,
-			consumerSocket: this.#child.stdio[4] as Duplex,
-			pid: this.#pid,
-		});
+		this.#channel = new Channel({ nativeWorker, pid: this.#pid });
 
 		this.#appData = appData ?? ({} as WorkerAppData);
-
-		let spawnDone = false;
 
 		// Listen for 'running' notification.
 		this.#channel.once(
 			String(this.#pid),
 			(notification: FbsChannelNotification) => {
 				if (
-					!spawnDone &&
+					!this.#running &&
 					notification.bodyType() === FbsChannelNotificationBody.WorkerRunning
 				) {
-					spawnDone = true;
+					this.#running = true;
 
-					logger.debug(`worker process running [pid:${this.#pid}]`);
+					logger.debug(`worker thread running [pid:${this.#pid}]`);
 
 					this.emit('@success');
 				}
 			}
 		);
-
-		this.#child.on('exit', (code, signal) => {
-			// If closed by ourselves, do nothing.
-			if (this.#closed) {
-				return;
-			}
-
-			if (!spawnDone) {
-				spawnDone = true;
-
-				if (code === 42) {
-					logger.error(
-						`worker process failed due to wrong settings [pid:${this.#pid}]`
-					);
-
-					this.close();
-					this.emit('@failure', new TypeError('wrong settings'));
-				} else {
-					logger.error(
-						`worker process failed unexpectedly [pid:${this.#pid}, code:${code}, signal:${signal}]`
-					);
-
-					this.close();
-					this.emit(
-						'@failure',
-						new Error(`[pid:${this.#pid}, code:${code}, signal:${signal}]`)
-					);
-				}
-			} else {
-				logger.error(
-					`worker process died unexpectedly [pid:${this.#pid}, code:${code}, signal:${signal}]`
-				);
-
-				this.workerDied(
-					new Error(`[pid:${this.#pid}, code:${code}, signal:${signal}]`)
-				);
-			}
-		});
-
-		this.#child.on('error', error => {
-			// If closed by ourselves, do nothing.
-			if (this.#closed) {
-				return;
-			}
-
-			if (!spawnDone) {
-				spawnDone = true;
-
-				logger.error(
-					`worker process failed [pid:${this.#pid}]: ${error.message}`
-				);
-
-				this.close();
-				this.emit('@failure', new Error(error.message));
-			} else {
-				logger.error(
-					`worker process error [pid:${this.#pid}]: ${error.message}`
-				);
-
-				this.workerDied(error);
-			}
-		});
-
-		this.#child.on('close', (code, signal) => {
-			logger.debug(
-				`worker process closed [pid:${this.#pid}, code:${code}, signal:${signal}]`
-			);
-
-			if (!this.#subprocessClosed) {
-				this.#subprocessClosed = true;
-
-				logger.debug(`emitting 'subprocessclose' event`);
-
-				this.safeEmit('subprocessclose');
-			}
-		});
-
-		// Be ready for 3rd party worker libraries logging to stdout.
-		this.#child.stdout!.on('data', buffer => {
-			for (const line of buffer.toString('utf8').split('\n')) {
-				if (line) {
-					workerLogger.debug(`(stdout) ${line}`);
-				}
-			}
-		});
-
-		// In case of a worker bug, mediasoup will log to stderr.
-		this.#child.stderr!.on('data', buffer => {
-			for (const line of buffer.toString('utf8').split('\n')) {
-				if (line) {
-					workerLogger.error(`(stderr) ${line}`);
-				}
-			}
-		});
 
 		// NOTE: Avoid "Possible EventEmitter memory leak detected" Node warning.
 		const processListenerCount = process.getMaxListeners();
@@ -332,6 +194,13 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	/**
 	 * Just for testing purposes.
 	 */
+	get channelForTesting(): Channel {
+		return this.#channel;
+	}
+
+	/**
+	 * Just for testing purposes.
+	 */
 	get routersForTesting(): Set<Router> {
 		return this.#routers;
 	}
@@ -367,7 +236,7 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		}
 		this.#webRtcServers.clear();
 
-		// Send notification to worker process.
+		// Tell the worker thread to terminate.
 		this.#channel.notify(
 			FbsChannelNotificationBody.WorkerClose,
 			FbsWorkerCloseNotification.createWorkerCloseNotification(
@@ -551,6 +420,60 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		return webRtcServer;
 	}
 
+	// NOTE: Arrow method on purpose.
+	private onOutput = (data: Buffer | null, exitCode: number | null): void => {
+		if (data) {
+			this.#channel.receive(data);
+		}
+
+		if (exitCode !== null) {
+			// NOTE: The Channel emits notifications later (see
+			// Channel.processNotification()), so do the same here.
+			setImmediate(() => this.onExit(exitCode));
+		}
+	};
+
+	private onExit(exitCode: number): void {
+		logger.debug(
+			`worker thread terminated [pid:${this.#pid}, code:${exitCode}]`
+		);
+
+		if (!this.#closed) {
+			if (this.#running) {
+				logger.error(
+					`worker thread died unexpectedly [pid:${this.#pid}, code:${exitCode}]`
+				);
+
+				this.workerDied(new Error(`[pid:${this.#pid}, code:${exitCode}]`));
+			} else if (exitCode === EXIT_SETTINGS_ERROR) {
+				logger.error(
+					`worker thread failed due to wrong settings [pid:${this.#pid}]`
+				);
+
+				this.close();
+				this.emit('@failure', new TypeError('wrong settings'));
+			} else {
+				logger.error(
+					`worker thread failed unexpectedly [pid:${this.#pid}, code:${exitCode}]`
+				);
+
+				this.close();
+				this.emit(
+					'@failure',
+					new Error(`[pid:${this.#pid}, code:${exitCode}]`)
+				);
+			}
+		}
+
+		if (!this.#subprocessClosed) {
+			this.#subprocessClosed = true;
+
+			logger.debug(`emitting 'subprocessclose' event`);
+
+			this.safeEmit('subprocessclose');
+		}
+	}
+
 	private workerDied(error: Error): void {
 		if (this.#closed) {
 			return;
@@ -598,7 +521,7 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	// NOTE: Arrow method on purpose.
 	private onSignal = (signal: 'SIGINT' | 'SIGTERM'): void => {
 		logger.debug(
-			`signal received, closing the worker process [pid:${this.#pid}, signal:${signal}]`
+			`signal received, closing the worker [pid:${this.#pid}, signal:${signal}]`
 		);
 
 		this.close();
@@ -606,7 +529,7 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 }
 
 function getDefaultWorkerBin(): string {
-	// If MEDIASOUP_WORKER_BIN env is given, use it as worker binary.
+	// If MEDIASOUP_WORKER_BIN env is given, use it as worker native addon.
 	if (process.env['MEDIASOUP_WORKER_BIN']) {
 		logger.debug(
 			`getDefaultWorkerBin() | using MEDIASOUP_WORKER_BIN environment variable: ${process.env['MEDIASOUP_WORKER_BIN']}`
@@ -639,8 +562,8 @@ function getDefaultWorkerBin(): string {
 		mediasoupModulePath = path.join(__dirname, '..', '..');
 	}
 
-	// If env MEDIASOUP_BUILDTYPE is 'Debug' use the Debug binary. Otherwise use
-	// the Release binary.
+	// If env MEDIASOUP_BUILDTYPE is 'Debug' use the Debug addon. Otherwise use
+	// the Release addon.
 	const buildType: 'Release' | 'Debug' =
 		process.env['MEDIASOUP_BUILDTYPE'] === 'Debug' ? 'Debug' : 'Release';
 
@@ -649,11 +572,11 @@ function getDefaultWorkerBin(): string {
 		'worker',
 		'out',
 		buildType,
-		'mediasoup-worker'
+		'mediasoup-worker.node'
 	);
 
 	logger.debug(
-		`getDefaultWorkerBin() | detected worker binary path: ${defaultWorkerBinPath}`
+		`getDefaultWorkerBin() | detected worker native addon path: ${defaultWorkerBinPath}`
 	);
 
 	return defaultWorkerBinPath;

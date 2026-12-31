@@ -16,9 +16,9 @@ Compiles mediasoup TypeScript code (`node/src` folder) JavaScript, places it int
 
 ### `npm run worker:build`
 
-Builds the `mediasoup-worker` binary and places it at `worker/out/Release` (or at `worker/out/Debug` if the "MEDIASOUP_BUILDTYPE" environment variable is set to "Debug").
+Builds the `mediasoup-worker.node` native addon and places it at `worker/out/Release` (or at `worker/out/Debug` if the "MEDIASOUP_BUILDTYPE" environment variable is set to "Debug").
 
-It builds the Rust worker in the `worker-rs` folder, so it requires [Rust](https://rustup.rs). Windows is not supported.
+It builds the `worker-node` crate, which runs the Rust worker in the `worker-rs` folder in threads of the Node process, so it requires [Rust](https://rustup.rs). Windows is not supported.
 
 ### `npm run worker:prebuild-name`
 
@@ -26,7 +26,7 @@ Prints the name of the corresponding `mediasoup-worker` prebuild tar file.
 
 ### `npm run worker:prebuild`
 
-Creates a prebuilt of `mediasoup-worker` binary in the `worker/prebuild` folder.
+Creates a prebuilt of the `mediasoup-worker.node` native addon in the `worker/prebuild` folder.
 
 ### `npm run lint`
 
@@ -174,7 +174,7 @@ Cleans subprojects downloaded with Meson.
 
 ### `invoke clean-all`
 
-Cleans the `worker/out` folder (which includes the `mediasoup-worker` binary) and all subprojects downloaded with Meson.
+Cleans the `worker/out` folder (which includes the `mediasoup-worker.node` native addon) and all subprojects downloaded with Meson.
 
 ### `invoke check-wrap-status`
 

@@ -7,6 +7,11 @@
   - Building it requires Rust rather than Python and a C++ compiler.
   - **Breaking change:** Windows is not supported.
   - Remove the C++ worker.
+- Run Workers in threads of the Node process by means of a native addon, rather than in child processes.
+  - **Breaking change:** `workerBin` and `MEDIASOUP_WORKER_BIN` must be the path of the native addon (`mediasoup-worker.node`) rather than the one of an executable.
+  - **Breaking change:** `worker.pid` is the PID of the Node process, so Workers cannot be killed by sending signals to it.
+  - **Breaking change:** Remove `MEDIASOUP_USE_VALGRIND`, `MEDIASOUP_VALGRIND_BIN` and `MEDIASOUP_VALGRIND_OPTIONS` environment variables.
+  - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), and the one of the whole process in other platforms.
 
 ### 3.40.0
 

@@ -1,10 +1,10 @@
 import * as os from 'node:os';
-import type { Duplex } from 'node:stream';
 import { info, warn } from 'node:console';
 import * as flatbuffers from 'flatbuffers';
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
 import { WorkerClosedError, NotFoundError } from './errors';
+import type { NativeWorker } from './nativeWorker';
 import { ChannelRequest as FbsChannelRequest } from './fbs/channel/channel-request';
 import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
 import { ChannelRequestResponse as FbsChannelRequestResponse } from './fbs/channel/channel-request-response';
@@ -30,17 +30,18 @@ type Sent = {
 };
 
 const MESSAGE_MAX_LEN = 8388608;
+// Without the size prefix.
 const PAYLOAD_MAX_LEN = MESSAGE_MAX_LEN - 4;
 
 export class Channel extends EnhancedEventEmitter {
 	// Closed flag.
 	#closed = false;
 
-	// Unix Socket instance for sending messages to the worker process.
-	readonly #producerSocket: Duplex;
+	// Worker to which messages are sent.
+	readonly #nativeWorker: NativeWorker;
 
-	// Unix Socket instance for receiving messages to the worker process.
-	readonly #consumerSocket: Duplex;
+	// Process PID, just for logging purposes.
+	readonly #pid: number;
 
 	// Next id for messages sent to the worker process.
 	#nextId = 0;
@@ -48,148 +49,22 @@ export class Channel extends EnhancedEventEmitter {
 	// Map of pending sent requests.
 	readonly #sents: Map<number, Sent> = new Map();
 
-	// Buffer for reading messages from the worker.
-	#recvBuffer: Buffer = Buffer.alloc(0);
-
 	// flatbuffers builder.
 	#bufferBuilder: flatbuffers.Builder = new flatbuffers.Builder(1024);
 
 	constructor({
-		producerSocket,
-		consumerSocket,
+		nativeWorker,
 		pid,
 	}: {
-		producerSocket: Duplex;
-		consumerSocket: Duplex;
+		nativeWorker: NativeWorker;
 		pid: number;
 	}) {
 		super();
 
 		logger.debug('constructor()');
 
-		this.#producerSocket = producerSocket;
-		this.#consumerSocket = consumerSocket;
-
-		// Read Channel responses/notifications from the worker.
-		this.#consumerSocket.on('data', (buffer: Buffer) => {
-			if (!this.#recvBuffer.length) {
-				this.#recvBuffer = buffer;
-			} else {
-				this.#recvBuffer = Buffer.concat(
-					[this.#recvBuffer, buffer],
-					this.#recvBuffer.length + buffer.length
-				);
-			}
-
-			if (this.#recvBuffer.length > PAYLOAD_MAX_LEN) {
-				logger.error('receiving buffer is full, discarding all data in it');
-
-				// Reset the buffer and exit.
-				this.#recvBuffer = Buffer.alloc(0);
-
-				return;
-			}
-
-			let msgStart = 0;
-
-			while (true) {
-				const readLen = this.#recvBuffer.length - msgStart;
-
-				if (readLen < 4) {
-					// Incomplete data.
-					break;
-				}
-
-				const dataView = new DataView(
-					this.#recvBuffer.buffer,
-					this.#recvBuffer.byteOffset + msgStart
-				);
-				const msgLen = dataView.getUint32(0, IS_LITTLE_ENDIAN);
-
-				if (readLen < 4 + msgLen) {
-					// Incomplete data.
-					break;
-				}
-
-				const payload = this.#recvBuffer.subarray(
-					msgStart + 4,
-					msgStart + 4 + msgLen
-				);
-
-				msgStart += 4 + msgLen;
-
-				const buf = new flatbuffers.ByteBuffer(new Uint8Array(payload));
-				const message =
-					FbsChannelSocketMessage.getRootAsChannelSocketMessage(buf);
-
-				try {
-					switch (message.dataType()) {
-						case FbsChannelSocketMessageBody.ChannelRequestResponse: {
-							const response = new FbsChannelRequestResponse();
-
-							message.data(response);
-
-							this.processResponse(response);
-
-							break;
-						}
-
-						case FbsChannelSocketMessageBody.ChannelNotification: {
-							const notification = new FbsChannelNotification();
-
-							message.data(notification);
-
-							this.processNotification(notification);
-
-							break;
-						}
-
-						case FbsChannelSocketMessageBody.ChannelSocketLog: {
-							const log = new FbsChannelSocketLog();
-
-							message.data(log);
-
-							this.processLog(pid, log);
-
-							break;
-						}
-
-						default: {
-							warn(
-								`worker[pid:${pid}] unexpected data: ${payload.toString(
-									'utf8',
-									1
-								)}`
-							);
-						}
-					}
-				} catch (error) {
-					logger.error(
-						`received invalid message from the worker process: ${error}`
-					);
-				}
-			}
-
-			if (msgStart != 0) {
-				this.#recvBuffer = this.#recvBuffer.slice(msgStart);
-			}
-		});
-
-		this.#consumerSocket.on('end', () => {
-			logger.debug('Consumer Channel ended by the worker process');
-		});
-
-		this.#consumerSocket.on('error', error => {
-			logger.error(`Consumer Channel error: ${error}`);
-		});
-
-		this.#producerSocket.on('end', () => {
-			logger.debug('Producer Channel ended by the worker process');
-		});
-
-		this.#producerSocket.on('error', error => {
-			logger.error(`Producer Channel error: ${error}`);
-		});
+		this.#nativeWorker = nativeWorker;
+		this.#pid = pid;
 	}
 
 	/**
@@ -221,24 +96,31 @@ export class Channel extends EnhancedEventEmitter {
 		for (const sent of this.#sents.values()) {
 			sent.close();
 		}
+	}
 
-		// Remove event listeners but leave a fake 'error' hander to avoid
-		// propagation.
-		this.#consumerSocket.removeAllListeners('end');
-		this.#consumerSocket.removeAllListeners('error');
-		this.#consumerSocket.on('error', () => {});
+	/**
+	 * Processes messages (responses, notifications and logs) sent by the worker,
+	 * each one with its size prefix. Messages are never split.
+	 */
+	receive(data: Buffer): void {
+		const dataView = new DataView(
+			data.buffer,
+			data.byteOffset,
+			data.byteLength
+		);
+		let msgStart = 0;
 
-		this.#producerSocket.removeAllListeners('end');
-		this.#producerSocket.removeAllListeners('error');
-		this.#producerSocket.on('error', () => {});
+		// NOTE: The Channel may be closed while processing a message.
+		while (msgStart < data.byteLength && !this.#closed) {
+			const payloadStart = msgStart + 4;
+			const payloadEnd =
+				payloadStart + dataView.getUint32(msgStart, IS_LITTLE_ENDIAN);
+			const payload = data.subarray(payloadStart, payloadEnd);
 
-		// Destroy the sockets.
-		try {
-			this.#producerSocket.destroy();
-		} catch (error) {}
-		try {
-			this.#consumerSocket.destroy();
-		} catch (error) {}
+			msgStart = payloadEnd;
+
+			this.processMessage(payload);
+		}
 	}
 
 	notify(
@@ -267,14 +149,12 @@ export class Channel extends EnhancedEventEmitter {
 			notificationOffset
 		);
 
-		// Finalizes the buffer and adds a 4 byte prefix with the size of the buffer.
-		this.#bufferBuilder.finishSizePrefixed(messageOffset);
+		this.#bufferBuilder.finish(messageOffset);
 
-		// Create a new buffer with this data so multiple contiguous flatbuffers
-		// do not point to the builder buffer overriding others info.
-		const buffer = new Uint8Array(this.#bufferBuilder.asUint8Array());
+		// NOTE: It points to the buffer of the builder, but it's copied when sent.
+		const message = this.#bufferBuilder.asUint8Array();
 
-		if (buffer.byteLength > MESSAGE_MAX_LEN) {
+		if (message.byteLength > PAYLOAD_MAX_LEN) {
 			logger.error(
 				`notify() | notification too big [event:${FbsChannelNotificationBody[event]}]`
 			);
@@ -282,14 +162,7 @@ export class Channel extends EnhancedEventEmitter {
 			return;
 		}
 
-		try {
-			// This may throw if closed or remote side ended.
-			this.#producerSocket.write(buffer, 'binary');
-		} catch (error) {
-			logger.error(`notify() | sending notification failed: ${error}`);
-
-			return;
-		}
+		this.#nativeWorker.send(message);
 	}
 
 	async request(
@@ -326,21 +199,18 @@ export class Channel extends EnhancedEventEmitter {
 			requestOffset
 		);
 
-		// Finalizes the buffer and adds a 4 byte prefix with the size of the buffer.
-		this.#bufferBuilder.finishSizePrefixed(messageOffset);
+		this.#bufferBuilder.finish(messageOffset);
 
-		// Create a new buffer with this data so multiple contiguous flatbuffers
-		// do not point to the builder buffer overriding others info.
-		const buffer = new Uint8Array(this.#bufferBuilder.asUint8Array());
+		// NOTE: It points to the buffer of the builder, but it's copied when sent.
+		const message = this.#bufferBuilder.asUint8Array();
 
-		if (buffer.byteLength > MESSAGE_MAX_LEN) {
+		if (message.byteLength > PAYLOAD_MAX_LEN) {
 			throw new Error(
 				`request too big [method:${FbsChannelRequestBody[method]}]`
 			);
 		}
 
-		// This may throw if closed or remote side ended.
-		this.#producerSocket.write(buffer, 'binary');
+		this.#nativeWorker.send(message);
 
 		return new Promise((pResolve, pReject) => {
 			const sent: Sent = {
@@ -372,6 +242,60 @@ export class Channel extends EnhancedEventEmitter {
 			// Add sent stuff to the map.
 			this.#sents.set(id, sent);
 		});
+	}
+
+	private processMessage(payload: Buffer): void {
+		// NOTE: Copy it so whatever is kept from the message does not retain the
+		// others received with it.
+		const buf = new flatbuffers.ByteBuffer(new Uint8Array(payload));
+
+		try {
+			const message =
+				FbsChannelSocketMessage.getRootAsChannelSocketMessage(buf);
+
+			switch (message.dataType()) {
+				case FbsChannelSocketMessageBody.ChannelRequestResponse: {
+					const response = new FbsChannelRequestResponse();
+
+					message.data(response);
+
+					this.processResponse(response);
+
+					break;
+				}
+
+				case FbsChannelSocketMessageBody.ChannelNotification: {
+					const notification = new FbsChannelNotification();
+
+					message.data(notification);
+
+					this.processNotification(notification);
+
+					break;
+				}
+
+				case FbsChannelSocketMessageBody.ChannelSocketLog: {
+					const log = new FbsChannelSocketLog();
+
+					message.data(log);
+
+					this.processLog(log);
+
+					break;
+				}
+
+				default: {
+					warn(
+						`worker[pid:${this.#pid}] unexpected data: ${payload.toString(
+							'utf8',
+							1
+						)}`
+					);
+				}
+			}
+		} catch (error) {
+			logger.error(`received invalid message from the worker: ${error}`);
+		}
 	}
 
 	private processResponse(response: FbsChannelRequestResponse): void {
@@ -430,27 +354,27 @@ export class Channel extends EnhancedEventEmitter {
 		setImmediate(() => this.emit(notification.handlerId()!, notification));
 	}
 
-	private processLog(pid: number, log: FbsChannelSocketLog): void {
+	private processLog(log: FbsChannelSocketLog): void {
 		const logData = log.data()!;
 
 		switch (logData[0]) {
 			// 'D' (a debug log).
 			case 'D': {
-				logger.debug(`[pid:${pid}] ${logData.slice(1)}`);
+				logger.debug(`[pid:${this.#pid}] ${logData.slice(1)}`);
 
 				break;
 			}
 
 			// 'W' (a warn log).
 			case 'W': {
-				logger.warn(`[pid:${pid}] ${logData.slice(1)}`);
+				logger.warn(`[pid:${this.#pid}] ${logData.slice(1)}`);
 
 				break;
 			}
 
 			// 'E' (a error log).
 			case 'E': {
-				logger.error(`[pid:${pid}] ${logData.slice(1)}`);
+				logger.error(`[pid:${this.#pid}] ${logData.slice(1)}`);
 
 				break;
 			}

@@ -1,10 +1,17 @@
 import * as os from 'node:os';
 import * as process from 'node:process';
 import * as path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import { WorkerClosedError } from '../errors';
 import type { WorkerEvents } from '../types';
+import type { WorkerImpl } from '../Worker';
+import { ChannelNotificationBody as FbsChannelNotificationBody } from '../fbs/channel/channel-notification-body';
+import { WorkerCloseNotification as FbsWorkerCloseNotification } from '../fbs/worker-close-notification';
+
+const execFileAsync = promisify(execFile);
 
 test('mediasoup.workerBin matches mediasoup-worker absolute path', () => {
 	const workerBin = process.env['MEDIASOUP_WORKER_BIN']
@@ -18,7 +25,7 @@ test('mediasoup.workerBin matches mediasoup-worker absolute path', () => {
 					'worker',
 					'out',
 					'Debug',
-					'mediasoup-worker'
+					'mediasoup-worker.node'
 				)
 			: path.join(
 					__dirname,
@@ -28,7 +35,7 @@ test('mediasoup.workerBin matches mediasoup-worker absolute path', () => {
 					'worker',
 					'out',
 					'Release',
-					'mediasoup-worker'
+					'mediasoup-worker.node'
 				);
 
 	expect(mediasoup.workerBin).toBe(workerBin);
@@ -114,7 +121,7 @@ test('mediasoup.createWorker() with wrong settings rejects with TypeError', asyn
 
 test('mediasoup.createWorker() with wrong `workerBin` rejects with Error', async () => {
 	await expect(
-		mediasoup.createWorker({ workerBin: '/tmp/foo/mediasoup-worker' })
+		mediasoup.createWorker({ workerBin: '/tmp/foo/mediasoup-worker.node' })
 	).rejects.toBeInstanceOf(Error);
 }, 2000);
 
@@ -210,127 +217,124 @@ test('worker.close() succeeds', async () => {
 	expect(worker.died).toBe(false);
 }, 2000);
 
-test('Worker emits "died" if mediasoup-worker process died unexpectedly', async () => {
-	let onDied: ReturnType<typeof jest.fn>;
-	let onObserverClose: ReturnType<typeof jest.fn>;
+test('worker.getResourceUsage() does not include the usage of other threads', async () => {
+	// Other platforms do not provide it.
+	if (os.platform() !== 'linux') {
+		return;
+	}
 
+	const worker = await mediasoup.createWorker();
+	const { ru_utime: before } = await worker.getResourceUsage();
+	const end = Date.now() + 500;
+
+	while (Date.now() < end) {
+		// Keep the main thread busy.
+	}
+
+	const { ru_utime: after } = await worker.getResourceUsage();
+
+	expect(after - before).toBeLessThan(250);
+
+	worker.close();
+
+	await enhancedOnce<WorkerEvents>(worker, 'subprocessclose');
+}, 2000);
+
+test('many concurrent requests get their responses, even if big', async () => {
+	const worker = await mediasoup.createWorker();
+	const routers = await Promise.all(
+		Array.from({ length: 1000 }, () => worker.createRouter())
+	);
+	// More than 8 MiB in total.
+	const dumps = await Promise.all(
+		Array.from({ length: 300 }, () => worker.dump())
+	);
+	const routerIds = routers.map(router => router.id).sort();
+
+	for (const dump of dumps) {
+		expect(dump.routerIds.sort()).toEqual(routerIds);
+	}
+
+	worker.close();
+
+	await enhancedOnce<WorkerEvents>(worker, 'subprocessclose');
+}, 20000);
+
+test('Worker emits "died" if the worker thread terminated unexpectedly', async () => {
 	const worker1 = await mediasoup.createWorker({ logLevel: 'warn' });
-
-	onDied = jest.fn();
-	onObserverClose = jest.fn();
-
-	worker1.observer.once('close', onObserverClose);
-
-	await new Promise<void>((resolve, reject) => {
-		worker1.on('died', () => {
-			onDied();
-
-			if (onObserverClose.mock.calls.length > 0) {
-				reject(
-					new Error('observer "close" event emitted before worker "died" event')
-				);
-			} else if (worker1.closed) {
-				resolve();
-			} else {
-				reject(new Error('worker.closed is false'));
-			}
-		});
-
-		process.kill(worker1.pid, 'SIGINT');
+	const worker2 = await mediasoup.createWorker({ logLevel: 'warn' });
+	const router = await worker1.createRouter();
+	const onObserverClose = jest.fn();
+	const onDied = jest.fn(() => {
+		expect(worker1.closed).toBe(true);
+		// It must be emitted after 'died'.
+		expect(onObserverClose).not.toHaveBeenCalled();
 	});
+	const onRouterWorkerClose = jest.fn();
+
+	worker1.on('died', onDied);
+	worker1.observer.once('close', onObserverClose);
+	router.on('workerclose', onRouterWorkerClose);
+
+	// Make the thread terminate without the Worker knowing it.
+	const channel = (worker1 as WorkerImpl).channelForTesting;
+
+	channel.notify(
+		FbsChannelNotificationBody.WorkerClose,
+		FbsWorkerCloseNotification.createWorkerCloseNotification(
+			channel.bufferBuilder
+		)
+	);
+
+	const pendingRequest = worker1.dump();
+
+	await Promise.all([
+		enhancedOnce<WorkerEvents>(worker1, 'subprocessclose'),
+		expect(pendingRequest).rejects.toThrow(WorkerClosedError),
+	]);
 
 	expect(onDied).toHaveBeenCalledTimes(1);
 	expect(onObserverClose).toHaveBeenCalledTimes(1);
+	expect(onRouterWorkerClose).toHaveBeenCalledTimes(1);
 	expect(worker1.closed).toBe(true);
 	expect(worker1.subprocessClosed).toBe(true);
 	expect(worker1.died).toBe(true);
 
-	const worker2 = await mediasoup.createWorker({ logLevel: 'warn' });
+	// Others are not affected.
+	await expect(worker2.dump()).resolves.toMatchObject({ pid: process.pid });
 
-	onDied = jest.fn();
-	onObserverClose = jest.fn();
+	worker2.close();
 
-	worker2.observer.once('close', onObserverClose);
-
-	await new Promise<void>((resolve, reject) => {
-		worker2.on('died', () => {
-			onDied();
-
-			if (onObserverClose.mock.calls.length > 0) {
-				reject(
-					new Error('observer "close" event emitted before worker "died" event')
-				);
-			} else if (worker2.closed) {
-				resolve();
-			} else {
-				reject(new Error('worker.closed is false'));
-			}
-		});
-
-		process.kill(worker2.pid, 'SIGTERM');
-	});
-
-	expect(onDied).toHaveBeenCalledTimes(1);
-	expect(onObserverClose).toHaveBeenCalledTimes(1);
-	expect(worker2.closed).toBe(true);
-	expect(worker2.subprocessClosed).toBe(true);
-	expect(worker2.died).toBe(true);
-
-	const worker3 = await mediasoup.createWorker({ logLevel: 'warn' });
-
-	onDied = jest.fn();
-	onObserverClose = jest.fn();
-
-	worker3.observer.once('close', onObserverClose);
-
-	await new Promise<void>((resolve, reject) => {
-		worker3.on('died', () => {
-			onDied();
-
-			if (onObserverClose.mock.calls.length > 0) {
-				reject(
-					new Error('observer "close" event emitted before worker "died" event')
-				);
-			} else if (worker3.closed) {
-				resolve();
-			} else {
-				reject(new Error('worker.closed is false'));
-			}
-		});
-
-		process.kill(worker3.pid, 'SIGKILL');
-	});
-
-	expect(onDied).toHaveBeenCalledTimes(1);
-	expect(onObserverClose).toHaveBeenCalledTimes(1);
-	expect(worker3.closed).toBe(true);
-	expect(worker3.subprocessClosed).toBe(true);
-	expect(worker3.died).toBe(true);
+	await enhancedOnce<WorkerEvents>(worker2, 'subprocessclose');
 }, 5000);
 
-// Windows doesn't have some signals such as SIGPIPE, SIGALRM, SIGUSR1, SIGUSR2
-// so we just skip this test in Windows.
-if (os.platform() !== 'win32') {
-	test('mediasoup-worker process ignores PIPE, HUP, ALRM, USR1 and USR2 signals', async () => {
-		const worker = await mediasoup.createWorker({ logLevel: 'warn' });
+test('process.exit() and worker_threads termination do not hang nor crash with running Workers', async () => {
+	const script = (end: string): string => `
+		const { NativeWorker } = require(${JSON.stringify(mediasoup.workerBin)});
+		let running = 0;
 
-		await new Promise<void>((resolve, reject) => {
-			worker.on('died', reject);
+		for (let i = 0; i < 4; ++i) {
+			const worker = new NativeWorker([], 'test', data => {
+				if (data && ++running === 4) { ${end} }
+			});
+		}
+	`;
+	const mainScript = `
+		const { Worker } = require('node:worker_threads');
+		const script = ${JSON.stringify(script("require('node:worker_threads').parentPort.postMessage('running');"))};
+		const thread = new Worker(script, { eval: true });
 
-			process.kill(worker.pid, 'SIGPIPE');
-			process.kill(worker.pid, 'SIGHUP');
-			process.kill(worker.pid, 'SIGALRM');
-			process.kill(worker.pid, 'SIGUSR1');
-			process.kill(worker.pid, 'SIGUSR2');
-
-			setTimeout(() => {
-				expect(worker.closed).toBe(false);
-				expect(worker.subprocessClosed).toBe(false);
-				expect(worker.died).toBe(false);
-
-				worker.on('subprocessclose', resolve);
-				worker.close();
-			}, 2000);
+		thread.on('message', async () => {
+			await thread.terminate();
+			console.log('terminated');
 		});
-	}, 4000);
-}
+	`;
+
+	await expect(
+		execFileAsync(process.execPath, ['-e', script('process.exit(7);')])
+	).rejects.toMatchObject({ code: 7, signal: null, stderr: '' });
+
+	await expect(
+		execFileAsync(process.execPath, ['-e', mainScript])
+	).resolves.toMatchObject({ stdout: 'terminated\n', stderr: '' });
+}, 10000);

@@ -454,6 +454,13 @@ impl Worker {
     }
 }
 
+/// The one of the thread of the Worker, since others may run in the same process.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+const RUSAGE_WHO: libc::c_int = libc::RUSAGE_THREAD;
+/// There is nothing else.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+const RUSAGE_WHO: libc::c_int = libc::RUSAGE_SELF;
+
 // The type of the fields of `rusage` depends on the platform.
 #[allow(clippy::unnecessary_cast)]
 fn resource_usage() -> Result<fbs::WorkerGetResourceUsageResponse> {
@@ -461,7 +468,7 @@ fn resource_usage() -> Result<fbs::WorkerGetResourceUsageResponse> {
     let mut usage = unsafe { mem::zeroed::<libc::rusage>() };
 
     // SAFETY: `usage` is valid to be written.
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+    if unsafe { libc::getrusage(RUSAGE_WHO, &mut usage) } != 0 {
         return Err(ms_new_error!(
             "resource_usage",
             "getrusage() failed: {}",
