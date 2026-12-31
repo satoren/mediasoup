@@ -173,18 +173,21 @@ const supportedRtpCapabilities: RouterRtpCapabilities = {
 			mimeType: 'audio/CN',
 			preferredPayloadType: 13,
 			clockRate: 32000,
+			rtcpFeedback: [{ type: 'ack', parameter: 'ccfb' }],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/CN',
 			preferredPayloadType: 13,
 			clockRate: 16000,
+			rtcpFeedback: [{ type: 'ack', parameter: 'ccfb' }],
 		},
 		{
 			kind: 'audio',
 			mimeType: 'audio/CN',
 			preferredPayloadType: 13,
 			clockRate: 8000,
+			rtcpFeedback: [{ type: 'ack', parameter: 'ccfb' }],
 		},
 		{
 			kind: 'audio',

@@ -48,9 +48,9 @@ pub struct PlainTransportOptions {
     /// endpoint supports congestion control feedback (RFC 8888), and as long as the path preserves
     /// the marks.
     ///
-    /// Packets are not paced by mediasoup, so enable it only if the received media is. Otherwise such
-    /// routers mark each burst, which lowers the available outgoing bitrate more than needed. It has
-    /// no effect in macOS.
+    /// Packets of video are paced instead of being sent as they arrive, since otherwise such routers
+    /// would mark each burst. So they may be delayed for some tens of milliseconds. It has no effect in
+    /// macOS.
     /// Default false.
     pub enable_l4s: bool,
     /// Create a SCTP association.

@@ -5,7 +5,6 @@ use super::receiver_transport_congestion_controller::ReceivedRtpPacket;
 use crate::logger::ms_debug_tag;
 use crate::rtc::consts::{IPV4_HEADER_SIZE, UDP_HEADER_SIZE};
 use crate::rtc::ecn::Ecn;
-use crate::rtc::rtcp::ccfb::MAX_PACKETS_PER_STREAM;
 use crate::rtc::rtcp::{Ccfb, CcfbArrival, CcfbStream};
 use crate::utils::time::Ntp;
 use std::collections::BTreeMap;
@@ -19,13 +18,16 @@ const MAX_SEND_INTERVAL_US: i64 = 250_000;
 const MAX_WAIT_FOR_MARKER_US: i64 = 25_000;
 /// Maximum bitrate used by the feedback.
 const MAX_FEEDBACK_BITRATE: i64 = 500_000;
+/// Bytes that can be sent over that bitrate before being strictly limited to it.
+const MAX_DEBT: i64 = MAX_FEEDBACK_BITRATE * MAX_SEND_INTERVAL_US / 8_000_000;
 /// IPv4, UDP and SRTCP (authentication tag and index).
 const FEEDBACK_PACKET_OVERHEAD: usize = IPV4_HEADER_SIZE + UDP_HEADER_SIZE + 14;
 
 /// Number of sequence numbers before the highest one that may still be reported.
 const REORDERING_WINDOW: i64 = 64;
-/// Maximum distance between consecutive packets, beyond which they are not taken as lost.
-const MAX_JUMP: i64 = MAX_PACKETS_PER_STREAM as i64;
+/// Maximum distance between consecutive packets, beyond which they are not taken as lost. Sequence
+/// numbers are up to the remote endpoint, and reporting lost packets takes as much as received ones.
+const MAX_JUMP: i64 = 1024;
 /// Streams are forgotten if nothing is received for this time.
 const STREAM_TIMEOUT_US: i64 = 60_000_000;
 /// Packets of others are not reported. SSRCs are up to the remote endpoint so they must be limited.
@@ -189,7 +191,8 @@ impl CcfbGenerator {
         }
     }
 
-    /// Returns feedback about the previous packets if there is no room for this one.
+    /// Returns feedback about the previous packets if there is no room for this one. If too much feedback
+    /// was already sent, they are not reported.
     pub(crate) fn receive_packet(
         &mut self,
         packet: &ReceivedRtpPacket,
@@ -198,7 +201,13 @@ impl CcfbGenerator {
     ) -> Vec<Ccfb> {
         // The most that any packet needs, not taking lost packets into account.
         let feedback = if self.pending_len + CcfbStream::len_with(1) > self.max_streams_len() {
-            self.generate_feedback(now_us)
+            if self.debt_at(now_us) + self.pending_len as i64 <= MAX_DEBT {
+                self.generate_feedback(now_us)
+            } else {
+                self.discard_pending_packets();
+
+                Vec::new()
+            }
         } else {
             Vec::new()
         };
@@ -249,12 +258,11 @@ impl CcfbGenerator {
     pub(crate) fn next_timeout(&self) -> Option<i64> {
         let first_received_us = self.first_received_us?;
 
-        Some(if self.marker_received {
-            self.next_allowed_us
+        Some(self.next_allowed_us.max(if self.marker_received {
+            first_received_us
         } else {
-            self.next_allowed_us
-                .max(first_received_us + MAX_WAIT_FOR_MARKER_US)
-        })
+            first_received_us + MAX_WAIT_FOR_MARKER_US
+        }))
     }
 
     /// Returns the feedback packets to be sent.
@@ -316,25 +324,38 @@ impl CcfbGenerator {
         packets
     }
 
+    fn discard_pending_packets(&mut self) {
+        for stream in self.streams.values_mut() {
+            stream.next_sequence_number = stream.highest_sequence_number + 1;
+        }
+
+        self.pending_len = 0;
+    }
+
+    /// Bytes sent over the maximum bitrate once the elapsed time is taken into account.
+    fn debt_at(&self, now_us: i64) -> i64 {
+        let elapsed_us = self.last_sent_us.map_or(0, |last_us| {
+            (now_us - last_us).clamp(0, MAX_SEND_INTERVAL_US)
+        });
+
+        (self.debt - elapsed_us * MAX_FEEDBACK_BITRATE / 8_000_000).max(0)
+    }
+
     /// Decides when feedback can be sent again.
     fn feedback_sent(&mut self, packets: &[Ccfb], now_us: i64) {
-        const MAX_DEBT: i64 = MAX_FEEDBACK_BITRATE * MAX_SEND_INTERVAL_US / 8_000_000;
-
         use crate::rtc::rtcp::RtcpPacket;
 
         if packets.is_empty() {
             return;
         }
 
-        let elapsed_us = self.last_sent_us.replace(now_us).map_or(0, |last_us| {
-            (now_us - last_us).clamp(0, MAX_SEND_INTERVAL_US)
-        });
         let len: usize = packets
             .iter()
             .map(|packet| packet.len() + FEEDBACK_PACKET_OVERHEAD)
             .sum();
 
-        self.debt = (self.debt - elapsed_us * MAX_FEEDBACK_BITRATE / 8_000_000).max(0) + len as i64;
+        self.debt = self.debt_at(now_us) + len as i64;
+        self.last_sent_us = Some(now_us);
         self.next_allowed_us = now_us
             + (self.debt * 8_000_000 / MAX_FEEDBACK_BITRATE)
                 .clamp(MIN_SEND_INTERVAL_US, MAX_SEND_INTERVAL_US);
@@ -573,7 +594,7 @@ mod tests {
 
         generator.receive(1, 0, START_US);
         generator.receive(2, 0, START_US);
-        generator.receive(1, 16384, START_US);
+        generator.receive(1, 1024, START_US);
 
         let packets = generator.generate_feedback(START_US);
 
@@ -587,10 +608,52 @@ mod tests {
             .flat_map(|stream| stream.packets().map(|(sequence_number, _)| sequence_number))
             .collect();
 
-        assert_eq!(sequence_numbers, (0..=16384).collect::<Vec<_>>());
+        assert_eq!(sequence_numbers, (0..=1024).collect::<Vec<_>>());
         // It takes a while to compensate them.
-        generator.receive(1, 16385, START_US);
-        assert_eq!(generator.next_timeout(), Some(START_US + 250 * MS));
+        generator.receive(1, 1025, START_US);
+        assert_eq!(
+            generator.next_timeout(),
+            Some(START_US + generator.debt * 8 * MS / 500)
+        );
+    }
+
+    /// The remote endpoint cannot make us send much more than what it sends.
+    #[test]
+    fn feedback_is_limited() {
+        let mut generator = generator();
+        let mut len = 0;
+
+        // A packet per millisecond.
+        for index in 0..10_000 {
+            let now_us = START_US + i64::from(index) * MS;
+            let packet = packet(1, (index as u16).wrapping_mul(1024), Ecn::Ect1);
+
+            len += generator
+                .receive_packet(&packet, now_us, now_us)
+                .into_iter()
+                .chain(generator.handle_timeout(now_us))
+                .map(|packet| packet.len())
+                .sum::<usize>();
+        }
+
+        assert!(len < 11 * 500_000 / 8, "{len}");
+    }
+
+    /// The deadline is always close to the current time.
+    #[test]
+    fn first_packet_with_marker() {
+        let mut generator = generator();
+
+        generator.receive_packet(
+            &ReceivedRtpPacket {
+                marker: true,
+                ..packet(1, 1, Ecn::Ect1)
+            },
+            START_US,
+            START_US,
+        );
+        assert_eq!(generator.next_timeout(), Some(START_US));
+        assert_eq!(generator.handle_timeout(START_US).len(), 1);
     }
 
     /// Nothing waits if it does not fit.

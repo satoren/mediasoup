@@ -226,6 +226,11 @@ impl SenderTransportCongestionController {
         }
     }
 
+    /// Whether packets must be spread over the time by means of a [`super::pacer::Pacer`].
+    pub(crate) fn must_pace(&self) -> bool {
+        self.transport_feedback == TransportFeedback::Ccfb && self.must_mark()
+    }
+
     fn must_mark(&self) -> bool {
         self.ect1_policy.as_ref().is_some_and(Ect1Policy::must_mark)
     }
@@ -712,6 +717,7 @@ mod tests {
     use super::SenderTransportCongestionControllerEvent::{SendProbePacket, TargetBitrate};
     use super::*;
     use crate::rtc::bwe::ccfb_generator::CcfbGenerator;
+    use crate::rtc::bwe::pacer::{Pacer, PacketPriority};
     use crate::rtc::bwe::receiver_transport_congestion_controller::ReceivedRtpPacket;
     use crate::rtc::rtcp::{CcfbArrival, CcfbStream, Packet, TransportWideCcBuilder};
 
@@ -1172,11 +1178,8 @@ mod tests {
         marking_threshold_us: Option<i64>,
         /// Whether the path removes the marks.
         is_bleaching: bool,
-        /// Whether the packets of each frame are spread over the time rather than sent all at once.
-        is_paced: bool,
-        /// Bytes of the frames that were not sent yet, and those that can already be.
-        pending_bytes: i64,
-        allowed_bytes: i64,
+        /// Lengths of the packets of the frames that were not sent yet.
+        pacer: Pacer<usize>,
         num_marked: usize,
         /// Longest time waited by a packet.
         max_queue_us: i64,
@@ -1212,9 +1215,7 @@ mod tests {
                 next_rtp_sequence_number: 0,
                 marking_threshold_us: None,
                 is_bleaching: false,
-                is_paced: false,
-                pending_bytes: 0,
-                allowed_bytes: 0,
+                pacer: Pacer::default(),
                 num_marked: 0,
                 max_queue_us: 0,
                 arrivals: VecDeque::new(),
@@ -1331,11 +1332,17 @@ mod tests {
                     // Sizes of the frames vary up to 30%.
                     let percentage = 70 + i64::from(self.random >> 16) % 61;
 
-                    self.pending_bytes +=
-                        self.sent_bitrate() * Self::FRAME_US / 8_000_000 * percentage / 100;
+                    self.send_frame(
+                        self.sent_bitrate() * Self::FRAME_US / 8_000_000 * percentage / 100,
+                    );
                 }
 
-                self.send_frames();
+                while let Some(len) = self.pacer.pop(
+                    self.simulation.controller.available_bitrate(),
+                    self.simulation.now_us,
+                ) {
+                    self.send(len);
+                }
 
                 if let Some(next_audio_us) = &mut self.next_audio_us {
                     if self.simulation.now_us >= *next_audio_us {
@@ -1355,22 +1362,19 @@ mod tests {
             self.simulation.controller.available_bitrate()
         }
 
-        fn send_frames(&mut self) {
-            self.allowed_bytes = if !self.is_paced {
-                i64::MAX
-            } else if self.pending_bytes > 0 {
-                // A bit faster than the media, during a millisecond.
-                (self.allowed_bytes + self.sent_bitrate() * 3 / 2 / 8000).min(1200)
-            } else {
-                0
-            };
+        /// All its packets arrive together.
+        fn send_frame(&mut self, mut len: i64) {
+            while len > 0 {
+                let packet_len = len.min(1200) as usize;
 
-            while self.pending_bytes > 0 && self.allowed_bytes >= 0 {
-                let len = self.pending_bytes.min(1200);
+                len -= packet_len as i64;
 
-                self.send(len as usize);
-                self.pending_bytes -= len;
-                self.allowed_bytes -= len;
+                if self.simulation.controller.must_pace() || !self.pacer.is_empty() {
+                    self.pacer
+                        .push(packet_len, packet_len, PacketPriority::Media);
+                } else {
+                    self.send(packet_len);
+                }
             }
         }
 
@@ -1489,9 +1493,13 @@ mod tests {
         let average = |marking_threshold_us, seed| {
             let mut relay = Relay::with_ccfb(&fine_layers(), seed);
 
-            relay.is_paced = true;
             relay.capacity = Some(CAPACITY);
             relay.marking_threshold_us = marking_threshold_us;
+
+            if marking_threshold_us.is_none() {
+                relay.simulation.controller.ect1_policy = None;
+            }
+
             relay.run(20_000_000);
             relay.num_marked = 0;
 
@@ -1522,6 +1530,40 @@ mod tests {
                 (CAPACITY * 6 / 10..CAPACITY).contains(&with_l4s.1),
                 "{with_l4s:?} {without_l4s:?}"
             );
+        }
+    }
+
+    /// The bursts of the frames are not taken as congestion.
+    #[test]
+    fn l4s_does_not_limit_media_that_fits() {
+        for (capacity, bitrate) in [
+            (1_500_000, 600_000),
+            (3_000_000, 1_500_000),
+            (5_000_000, 3_000_000),
+            (20_000_000, 3_000_000),
+        ] {
+            for seed in 1..=4 {
+                let mut relay =
+                    Relay::with_ccfb(&fine_layers()[..(bitrate / 50_000) as usize], seed);
+
+                relay.capacity = Some(capacity);
+                relay.marking_threshold_us = Some(1000);
+                relay.run(20_000_000);
+
+                let average = (0..100)
+                    .map(|_| {
+                        relay.run(200_000);
+                        relay.sent_bitrate()
+                    })
+                    .sum::<i64>()
+                    / 100;
+
+                assert!(relay.simulation.controller.must_pace());
+                assert!(
+                    average > bitrate * 95 / 100,
+                    "{capacity} {bitrate} {average}"
+                );
+            }
         }
     }
 

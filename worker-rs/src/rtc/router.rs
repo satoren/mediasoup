@@ -555,6 +555,7 @@ impl Router {
 
     fn flush_transport(&mut self, key: TransportKey, now_us: i64) {
         self.flush_bwe(key, now_us);
+        self.flush_pacer(key, now_us);
         self.schedule_transport(key);
     }
 

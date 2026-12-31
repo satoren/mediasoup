@@ -15,10 +15,11 @@ use crate::rtc::keys::{ConsumerKey, ProducerKey, TransportKey};
 use crate::rtc::producer::{Producer, ProducerEvent, ReceiveResult};
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
-use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
+use crate::rtc::rtp::packet_pool::PacketPool;
+use crate::rtc::rtp::parameters::{MediaKind, RtpHeaderExtensionUriType};
 use crate::rtc::rtp::rtp_stream_send::Loss;
 use crate::rtc::stats::stats_response;
-use crate::rtc::transport::{entity_not_found, SendOutcome};
+use crate::rtc::transport::{entity_not_found, PacedPacket, SendOutcome, Transport};
 use crate::utils::time::Ntp;
 use std::rc::Rc;
 
@@ -150,6 +151,12 @@ impl Router {
         transport.producers.retain(|other| *other != key);
         transport.rtp_listener.remove_producer(key);
 
+        let state = transport.state_for_bwe();
+
+        transport
+            .bwe
+            .producer_removed(producer.bwe_support(), state);
+
         for ssrc in producer.received_ssrcs() {
             transport.recv_stream_closed(ssrc);
 
@@ -262,6 +269,7 @@ impl Router {
         let transport = &mut self.transports[consumer.transport];
 
         transport.consumers.retain(|other| *other != key);
+        transport.bwe.consumer_removed(consumer.bwe_support());
 
         // NOTE: Another Consumer may be using the same SSRC.
         for ssrc in consumer.media_ssrcs() {
@@ -514,27 +522,38 @@ impl Router {
     /// Same with a Consumer. What it asks for to others is left as pending work.
     pub(super) fn flush_consumer(&mut self, key: ConsumerKey, now_us: i64) {
         let consumer = &mut self.consumers[key];
-        let transport = &mut self.transports[consumer.transport];
+        let transport_key = consumer.transport;
+        let transport = &mut self.transports[transport_key];
+        let packet_overhead = transport.packet_overhead();
+        let mut has_paced_packets = false;
 
         while let Some(event) = consumer.poll_event() {
             match event {
                 ConsumerEvent::SendRtpPacket {
-                    mut packet,
+                    packet,
                     stream_index,
                     is_retransmission,
                 } => {
-                    let payload_len = packet.payload_len();
-                    let outcome = transport.send_consumer_packet(
-                        consumer,
-                        &mut packet,
+                    let paced = PacedPacket {
+                        consumer: key,
+                        packet,
+                        stream_index,
                         is_retransmission,
-                        now_us,
-                    );
+                    };
 
-                    self.packet_pool.recycle(packet);
-
-                    if matches!(outcome, SendOutcome::SocketFailed(_)) {
-                        consumer.packet_discarded_on_send(stream_index, payload_len);
+                    match transport.bwe.pace(
+                        paced,
+                        consumer.kind == MediaKind::Audio,
+                        packet_overhead,
+                    ) {
+                        Some(packet) => send_consumer_packet(
+                            transport,
+                            consumer,
+                            packet,
+                            &mut self.packet_pool,
+                            now_us,
+                        ),
+                        None => has_paced_packets = true,
                     }
                 }
                 ConsumerEvent::KeyFrameRequested { mapped_ssrc } => {
@@ -561,6 +580,26 @@ impl Router {
             RouterEntity::Consumer(key),
             self.consumers[key].next_timeout(),
         );
+
+        if has_paced_packets {
+            self.flush_pacer(transport_key, now_us);
+            self.schedule_transport(transport_key);
+        }
+    }
+
+    /// Sends the packets that were waiting for their time.
+    pub(super) fn flush_pacer(&mut self, key: TransportKey, now_us: i64) {
+        let transport = &mut self.transports[key];
+
+        while let Some(paced) = transport.bwe.poll_paced_packet(now_us) {
+            // It may be already closed.
+            match self.consumers.get_mut(paced.consumer) {
+                Some(consumer) => {
+                    send_consumer_packet(transport, consumer, paced, &mut self.packet_pool, now_us)
+                }
+                None => self.packet_pool.recycle(paced.packet),
+            }
+        }
     }
 
     pub(super) fn transport_connected_changed(
@@ -1216,6 +1255,28 @@ impl Router {
                 .controller
                 .set_desired_bitrate(desired_bitrate, now_us);
         }
+    }
+}
+
+fn send_consumer_packet(
+    transport: &mut Transport,
+    consumer: &mut Consumer,
+    mut paced: PacedPacket,
+    pool: &mut PacketPool,
+    now_us: i64,
+) {
+    let payload_len = paced.packet.payload_len();
+    let outcome = transport.send_consumer_packet(
+        consumer,
+        &mut paced.packet,
+        paced.is_retransmission,
+        now_us,
+    );
+
+    pool.recycle(paced.packet);
+
+    if matches!(outcome, SendOutcome::SocketFailed(_)) {
+        consumer.packet_discarded_on_send(paced.stream_index, payload_len);
     }
 }
 

@@ -51,14 +51,17 @@ function useCcfbWhenSending() {
 	};
 }
 
-function removeTransportCc({ codecs, headerExtensions, ...rest }) {
+function useJustCcfb({ codecs, headerExtensions, ...rest }) {
 	return {
 		...rest,
 		codecs: codecs.map(codec => ({
 			...codec,
-			rtcpFeedback: codec.rtcpFeedback.filter(
-				({ type }) => type !== 'transport-cc'
-			),
+			rtcpFeedback: [
+				...codec.rtcpFeedback.filter(
+					({ type }) => type !== 'transport-cc' && type !== 'ack'
+				),
+				{ type: 'ack', parameter: 'ccfb' },
+			],
 		})),
 		headerExtensions: headerExtensions.filter(
 			({ uri }) => !uri.includes('transport-wide-cc')
@@ -82,9 +85,7 @@ async function createTransport(direction) {
 			forward('produce')(
 				{
 					...data,
-					rtpParameters: withCcfb
-						? removeTransportCc(rtpParameters)
-						: rtpParameters,
+					rtpParameters: withCcfb ? useJustCcfb(rtpParameters) : rtpParameters,
 				},
 				...callbacks
 			)

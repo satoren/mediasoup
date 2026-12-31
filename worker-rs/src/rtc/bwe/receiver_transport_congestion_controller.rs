@@ -57,9 +57,15 @@ impl ReceiverTransportCongestionController {
         }
     }
 
-    /// RFC 8888 was negotiated. `ntp_offset_us` is the difference between NTP time and the local
-    /// clock.
-    pub(crate) fn enable_ccfb(&mut self, ntp_offset_us: i64) {
+    /// Whether RFC 8888 is in use, which replaces the other mechanisms. `ntp_offset_us` is the
+    /// difference between NTP time and the local clock.
+    pub(crate) fn set_ccfb(&mut self, enabled: bool, ntp_offset_us: i64) {
+        if !enabled {
+            self.ccfb_generator = None;
+
+            return;
+        }
+
         self.ccfb_generator.get_or_insert_with(|| {
             CcfbGenerator::new(
                 self.max_rtcp_packet_len,
@@ -75,22 +81,20 @@ impl ReceiverTransportCongestionController {
         received_at_us: i64,
         now_us: i64,
     ) {
-        // NOTE: Only one mechanism can be in use, and a sender that follows RFC 8888 does not add this
-        // extension. If it is there, the sender did not agree with using RFC 8888.
-        if let Some(wide_sequence_number) = packet.wide_sequence_number {
+        if let Some(ccfb_generator) = &mut self.ccfb_generator {
+            self.packets.extend(
+                ccfb_generator
+                    .receive_packet(packet, received_at_us, now_us)
+                    .into_iter()
+                    .map(rtcp::Packet::from),
+            );
+        } else if let Some(wide_sequence_number) = packet.wide_sequence_number {
             self.transport_wide_cc_feedback_generator.receive_packet(
                 wide_sequence_number,
                 packet.ssrc,
                 packet.len,
                 received_at_us,
                 now_us,
-            );
-        } else if let Some(ccfb_generator) = &mut self.ccfb_generator {
-            self.packets.extend(
-                ccfb_generator
-                    .receive_packet(packet, received_at_us, now_us)
-                    .into_iter()
-                    .map(rtcp::Packet::from),
             );
         } else if let Some(abs_send_time) = packet.abs_send_time.filter(|_| packet.is_video) {
             let remb = self
@@ -252,13 +256,13 @@ mod tests {
     fn ccfb() {
         let mut controller = controller();
         let packet = ReceivedRtpPacket {
-            wide_sequence_number: None,
+            // It prevails even if the packet has the extensions of the others.
             abs_send_time: Some(1),
             ecn: Ecn::Ce,
             ..transport_cc_packet(7, true)
         };
 
-        controller.enable_ccfb(0);
+        controller.set_ccfb(true, 0);
         controller.receive_rtp_packet(&packet, START_US, START_US);
         controller.handle_timeout(controller.next_timeout().unwrap());
 
@@ -269,7 +273,7 @@ mod tests {
         assert_eq!(feedback.streams[0].packets().count(), 1);
         assert_eq!(controller.available_bitrate(), None);
         // It is not forgotten.
-        controller.enable_ccfb(0);
+        controller.set_ccfb(true, 0);
         controller.receive_rtp_packet(
             &ReceivedRtpPacket {
                 sequence_number: 9,
@@ -284,7 +288,7 @@ mod tests {
             Some(rtcp::Packet::Ccfb(feedback)) if feedback.streams[0].packets().count() == 2
         ));
 
-        // The sender did not agree.
+        controller.set_ccfb(false, 0);
         controller.receive_rtp_packet(&transport_cc_packet(10, true), START_US, START_US);
         controller.handle_timeout(START_US + 2_000_000);
         assert_eq!(sent(&mut controller), [None]);

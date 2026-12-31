@@ -371,6 +371,7 @@ fn rtp_parameters(
                     },
                 )),
             }]),
+            rtcp_feedback: supports_ccfb.then(|| vec![feedback("ack", "ccfb")]),
             ..Default::default()
         });
     }

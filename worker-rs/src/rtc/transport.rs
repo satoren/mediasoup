@@ -36,6 +36,7 @@ use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
 
+pub(crate) use bwe::PacedPacket;
 pub(crate) use bwe::{Bwe, BweSupport, TransportState};
 pub(crate) use media::Media;
 pub(crate) use plain::PlainTransport;

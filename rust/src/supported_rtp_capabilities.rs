@@ -181,7 +181,7 @@ pub fn get_supported_rtp_capabilities() -> RouterRtpCapabilities {
                 clock_rate: NonZeroU32::new(32000).unwrap(),
                 channels: NonZeroU8::new(1).unwrap(),
                 parameters: RtpCodecParametersParameters::default(),
-                rtcp_feedback: vec![],
+                rtcp_feedback: vec![RtcpFeedback::AckCcfb],
             },
             RouterRtpCodecCapability::Audio {
                 mime_type: MimeTypeAudio::Cn,
@@ -189,7 +189,7 @@ pub fn get_supported_rtp_capabilities() -> RouterRtpCapabilities {
                 clock_rate: NonZeroU32::new(16000).unwrap(),
                 channels: NonZeroU8::new(1).unwrap(),
                 parameters: RtpCodecParametersParameters::default(),
-                rtcp_feedback: vec![],
+                rtcp_feedback: vec![RtcpFeedback::AckCcfb],
             },
             RouterRtpCodecCapability::Audio {
                 mime_type: MimeTypeAudio::Cn,
@@ -197,7 +197,7 @@ pub fn get_supported_rtp_capabilities() -> RouterRtpCapabilities {
                 clock_rate: NonZeroU32::new(8000).unwrap(),
                 channels: NonZeroU8::new(1).unwrap(),
                 parameters: RtpCodecParametersParameters::default(),
-                rtcp_feedback: vec![],
+                rtcp_feedback: vec![RtcpFeedback::AckCcfb],
             },
             RouterRtpCodecCapability::Audio {
                 mime_type: MimeTypeAudio::TelephoneEvent,

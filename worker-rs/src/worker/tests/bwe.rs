@@ -107,7 +107,7 @@ impl Sender {
         let mut feedback = ReceiverTransportCongestionController::new(1200, 1);
 
         if bwe_feedback == CCFB {
-            feedback.enable_ccfb(0);
+            feedback.set_ccfb(true, 0);
         }
 
         Self {
@@ -403,6 +403,65 @@ fn marks_of_the_sent_packets() {
             .iter()
             .all(|mark| *mark == Ecn::NotEct));
     }
+}
+
+/// L4S routers would mark the bursts.
+#[test]
+fn bursts_are_paced() {
+    const NUM_PACKETS: usize = 50;
+
+    let mut sender = Sender::new(RemoteKind::Plain { rtcp_mux: true }, CCFB);
+    let burst = |sender: &mut Sender| {
+        sender.remote.srtp().rtp.clear();
+
+        for _ in 0..NUM_PACKETS {
+            sender.seq += 1;
+            sender
+                .tester
+                .send_through_direct(&key_frame(sender.seq, PACKET_LEN));
+        }
+
+        sender.tester.take_sent();
+    };
+
+    sender.run_until(|tester| {
+        tester
+            .transport_stats("t")
+            .available_outgoing_bitrate
+            .unwrap()
+            > 600_000
+    });
+    burst(&mut sender);
+
+    let started_at = Instant::now();
+    let mut sequence_numbers = Vec::new();
+    let Sender { tester, remote, .. } = &mut sender;
+
+    tester.run_until(|_| {
+        remote.process();
+        sequence_numbers.extend(
+            std::mem::take(&mut remote.srtp().rtp)
+                .iter()
+                .filter(|packet| packet.ssrc() == CONSUMER_SSRC)
+                .map(Packet::sequence_number),
+        );
+
+        (sequence_numbers.len() >= NUM_PACKETS).then_some(())
+    });
+
+    // They do not wait for longer than 250 ms or so, no matter the bitrate.
+    assert!(started_at.elapsed() > Duration::from_millis(50));
+    assert!(sequence_numbers.is_sorted());
+
+    // Those of a Consumer that is closed in the meantime are forgotten.
+    burst(&mut sender);
+    sender.tester.ok(
+        "t",
+        Request::TransportCloseConsumer(Box::new(rtc::TransportCloseConsumerRequest {
+            consumer_id: "ct".to_owned(),
+        })),
+    );
+    sender.tester.run_for_a_while();
 }
 
 #[test]

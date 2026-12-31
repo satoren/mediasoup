@@ -1348,8 +1348,13 @@ pub(crate) fn bwe_support(parameters: &RtpParameters, mapping: &ExtensionMapping
     BweSupport {
         transport_cc: mapping.id(Uri::TransportWideCc01) != 0 && has_feedback("transport-cc", None),
         remb: mapping.id(Uri::AbsSendTime) != 0 && has_feedback("goog-remb", None),
-        // NOTE: It does not need any header extension.
-        ccfb: has_feedback("ack", Some("ccfb")),
+        // NOTE: It does not need any header extension, but browsers ignore it unless all the codecs have
+        // it, including RTX.
+        ccfb: !parameters.codecs.is_empty()
+            && parameters
+                .codecs
+                .iter()
+                .all(|codec| codec.has_rtcp_feedback("ack", Some("ccfb"))),
     }
 }
 

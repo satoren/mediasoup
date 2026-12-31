@@ -146,8 +146,15 @@ fn rtp_parameters(ssrc: u32, bwe_feedback: &str) -> Box<RtpParameters> {
         feedback(type_, parameter),
     ]);
 
+    let mut rtx_codec = rtx_codec(PAYLOAD_TYPE + 1, PAYLOAD_TYPE.into());
+
+    if type_ == "ack" {
+        // It must be in all of them.
+        rtx_codec.rtcp_feedback = Some(vec![feedback(type_, parameter)]);
+    }
+
     Box::new(RtpParameters {
-        codecs: vec![codec, rtx_codec(PAYLOAD_TYPE + 1, PAYLOAD_TYPE.into())],
+        codecs: vec![codec, rtx_codec],
         header_extensions: EXTENSIONS
             .iter()
             // Those that need the other one are not used.

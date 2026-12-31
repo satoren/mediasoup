@@ -12,7 +12,7 @@
 - Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
   - `RtcpFeedback`: Add `AckCcfb`.
   - `TransportStats`: Add `ccfb_messages_sent` and `ccfb_messages_received`.
-- `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enable_l4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). It requires congestion control feedback (RFC 8888), and it has no effect in macOS.
+- `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enable_l4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). Video is paced in that case. It requires congestion control feedback (RFC 8888), and it has no effect in macOS.
 
 ### 1.0.0
 

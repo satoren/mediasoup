@@ -19,6 +19,7 @@ mod link_simulator;
 pub(crate) mod loss_based_controller;
 pub(crate) mod overuse_detector;
 pub(crate) mod overuse_estimator;
+pub(crate) mod pacer;
 pub(crate) mod probe_bitrate_estimator;
 pub(crate) mod probe_controller;
 pub(crate) mod probe_packet_generator;
