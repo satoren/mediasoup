@@ -15,9 +15,9 @@ const TIMESTAMPS_PER_FRAME: usize = 3000;
 #[ignore = "benchmark"]
 fn bench_forward_rtp() {
     for (consumers, payload_len, enable_bwe) in [
-        (20, 1100, false),
-        (20, 1100, true),
-        (20, 100, false),
+        (50, 1100, false),
+        (50, 1100, true),
+        (50, 100, false),
         (1, 1100, false),
     ] {
         let time = forward_rtp(consumers, payload_len, enable_bwe);

@@ -615,16 +615,16 @@ impl WebRtcTransport {
         }
     }
 
-    pub(crate) fn send_rtp(&mut self, mut data: Vec<u8>) -> SendOutcome {
+    pub(crate) fn send_rtp(&mut self, data: &mut Vec<u8>) -> SendOutcome {
         let Some((srtp, tuple)) = self.sending_path() else {
             return SendOutcome::NotConnected;
         };
 
-        if !encrypt_rtp(srtp, &mut data) {
+        if !encrypt_rtp(srtp, data) {
             return SendOutcome::EncryptionFailed;
         }
 
-        super::send(&self.shared, &tuple, &data)
+        super::send(&self.shared, &tuple, data)
     }
 
     pub(crate) fn send_rtcp(&mut self, mut data: Vec<u8>) -> SendOutcome {

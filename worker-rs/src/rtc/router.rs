@@ -20,6 +20,7 @@ use crate::rtc::keys::{
 };
 use crate::rtc::producer::Producer;
 use crate::rtc::rtcp;
+use crate::rtc::rtp::packet_pool::PacketPool;
 use crate::rtc::rtp_observer::RtpObserver;
 use crate::rtc::stats::stats_response;
 use crate::rtc::transport::{
@@ -62,6 +63,7 @@ pub(crate) struct Router {
     data_consumers: SlotMap<DataConsumerKey, DataConsumer>,
     rtp_observers: SlotMap<RtpObserverKey, RegisteredRtpObserver>,
     pending_work: VecDeque<Work>,
+    packet_pool: PacketPool,
 }
 
 impl Router {
@@ -77,6 +79,7 @@ impl Router {
             data_consumers: SlotMap::default(),
             rtp_observers: SlotMap::default(),
             pending_work: VecDeque::new(),
+            packet_pool: PacketPool::default(),
         })
     }
 

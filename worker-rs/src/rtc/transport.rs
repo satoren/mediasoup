@@ -489,11 +489,11 @@ impl Transport {
 
         let len = packet.len();
         let payload_len = packet.payload_len();
-        let data = packet.data().to_vec();
+        let mut data = packet.data().to_vec();
         let outcome = match &mut self.kind {
             TransportKind::Direct => SendOutcome::NotConnected,
-            TransportKind::Plain(plain) => plain.send_rtp(data),
-            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(data),
+            TransportKind::Plain(plain) => plain.send_rtp(&mut data),
+            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(&mut data),
         };
 
         self.account_outcome(outcome, now_us);
@@ -629,19 +629,19 @@ impl Transport {
         self.account_outcome(outcome, now_us);
     }
 
-    /// Sends a packet of a Consumer.
+    /// Sends a packet of a Consumer, which must not be used afterwards since it is encrypted in place.
     pub(crate) fn send_consumer_packet(
         &mut self,
         consumer: &Consumer,
-        mut packet: Packet,
+        packet: &mut Packet,
         is_retransmission: bool,
         now_us: i64,
     ) -> SendOutcome {
         let sequence_number =
             self.bwe
-                .prepare_packet(&mut packet, consumer.kind == MediaKind::Audio, now_us);
+                .prepare_packet(packet, consumer.kind == MediaKind::Audio, now_us);
 
-        consumer.trace_packet(&packet);
+        consumer.trace_packet(packet);
 
         let packet_len = packet.len();
         let len = packet_len + self.rtp_trailer_len();
@@ -651,14 +651,14 @@ impl Transport {
                 self.shared.channel.notify(
                     consumer.id().to_owned(),
                     ChannelNotificationBody::ConsumerRtp(Box::new(fbs::ConsumerRtpNotification {
-                        data: packet.into_data(),
+                        data: mem::take(packet.buffer_mut()),
                     })),
                 );
 
                 SendOutcome::Sent(len)
             }
-            TransportKind::Plain(plain) => plain.send_rtp(packet.into_data()),
-            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(packet.into_data()),
+            TransportKind::Plain(plain) => plain.send_rtp(packet.buffer_mut()),
+            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(packet.buffer_mut()),
         };
 
         self.account_outcome(outcome, now_us);

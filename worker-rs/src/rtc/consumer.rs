@@ -16,6 +16,7 @@ use crate::rtc::producer_stream_manager::{
 use crate::rtc::rtcp;
 use crate::rtc::rtp::codecs::{CodecKind, EncodingContext, EncodingContextParams};
 use crate::rtc::rtp::packet::Packet;
+use crate::rtc::rtp::packet_pool::PacketPool;
 use crate::rtc::rtp::parameters::{
     ExtensionMapping, MediaKind, RtpEncodingParameters, RtpHeaderExtensionUriType, RtpParameters,
     RtpParametersType,
@@ -39,7 +40,7 @@ const TARGET_LAYER_RETRANSMISSION_BUFFER_SIZE: usize = 30;
 #[derive(Debug)]
 pub(crate) enum ConsumerEvent {
     SendRtpPacket {
-        packet: Packet,
+        packet: Box<Packet>,
         /// Index of the stream to be told if it could not be sent.
         stream_index: usize,
         is_retransmission: bool,
@@ -783,6 +784,7 @@ impl Consumer {
         &mut self,
         producer: &Producer,
         original: &Rc<Packet>,
+        pool: &mut PacketPool,
         now_us: i64,
     ) {
         const FUNC: &str = "SendRtpPacket";
@@ -821,12 +823,17 @@ impl Consumer {
             return;
         }
 
+        // Do not copy it in vain, which happens to most of the packets of simulcast.
+        if self.manager.ignores_stream(original.ssrc()) {
+            return;
+        }
+
         let sent = SentState {
             last_packet_has_marker: self.last_sent_packet_has_marker,
             clock_rate: self.streams[index].stream.clock_rate(),
             max_packet_ts: self.streams[index].stream.max_packet_ts(),
         };
-        let mut packet = Packet::clone(original);
+        let mut packet = pool.copy(original);
         let result = self.with_manager(producer, now_us, |manager, state| {
             manager.process_rtp_packet(state, &mut packet, original.payload_descriptors(), sent)
         });
@@ -847,11 +854,18 @@ impl Consumer {
                     self.notify_layers_change();
                 }
 
+                pool.recycle(packet);
+
                 return;
             }
-            ProcessResult::SilentDrop => return,
+            ProcessResult::SilentDrop => {
+                pool.recycle(packet);
+
+                return;
+            }
             ProcessResult::Buffer => {
                 send_stream.store_pending_packet(original);
+                pool.recycle(packet);
 
                 return;
             }
@@ -875,6 +889,8 @@ impl Consumer {
 
         // It was already dropped, so it is a duplicate or a retransmission of a dropped one.
         let Some(seq) = send_stream.seq_manager.input(original_seq) else {
+            pool.recycle(packet);
+
             return;
         };
 
@@ -916,6 +932,7 @@ impl Consumer {
                 original.ssrc(),
                 original.timestamp()
             );
+            pool.recycle(packet);
 
             // They cannot be sent without the first one.
             if forward.send_buffered_packets {
@@ -939,7 +956,7 @@ impl Consumer {
         if forward.send_buffered_packets {
             for pending in self.streams[index].pending_packets.clone() {
                 if SeqManager::<16>::is_higher(pending.sequence_number(), original_seq) {
-                    self.send_rtp_packet(producer, &pending, now_us);
+                    self.send_rtp_packet(producer, &pending, pool, now_us);
                 }
 
                 // Sending it made the others useless.
@@ -955,7 +972,7 @@ impl Consumer {
     fn retransmit_packets(&mut self, stream_index: usize, packets: Vec<Packet>) {
         for packet in packets {
             self.events.push_back(ConsumerEvent::SendRtpPacket {
-                packet,
+                packet: Box::new(packet),
                 stream_index,
                 is_retransmission: true,
             });
