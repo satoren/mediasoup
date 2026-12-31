@@ -787,3 +787,140 @@ fn validate_rtp_parameters_and_validate_rtp_capabilities_with_an_integer_paramet
         Err(RtpCapabilitiesError::IntegerParameterOutOfRange { .. })
     ));
 }
+
+fn red_capability(
+    mime_type: MimeTypeAudio,
+    parameters: RtpCodecParametersParameters,
+) -> RouterRtpCodecCapability {
+    RouterRtpCodecCapability::Audio {
+        mime_type,
+        preferred_payload_type: None,
+        clock_rate: NonZeroU32::new(48000).unwrap(),
+        channels: NonZeroU8::new(2).unwrap(),
+        parameters,
+        rtcp_feedback: vec![],
+    }
+}
+
+fn red_parameters(codecs: &[(MimeTypeAudio, u8, &RtpCodecParametersParameters)]) -> RtpParameters {
+    RtpParameters {
+        codecs: codecs
+            .iter()
+            .map(
+                |&(mime_type, payload_type, parameters)| RtpCodecParameters::Audio {
+                    mime_type,
+                    payload_type,
+                    clock_rate: NonZeroU32::new(48000).unwrap(),
+                    channels: NonZeroU8::new(2).unwrap(),
+                    parameters: parameters.clone(),
+                    rtcp_feedback: vec![],
+                },
+            )
+            .collect(),
+        encodings: vec![RtpEncodingParameters {
+            ssrc: Some(11111111),
+            ..RtpEncodingParameters::default()
+        }],
+        ..RtpParameters::default()
+    }
+}
+
+#[test]
+fn red_codecs_reference_the_payload_types_of_the_codec_they_carry() {
+    let none = RtpCodecParametersParameters::default();
+    let payload_types = |key: &'static str| RtpCodecParametersParameters::from([(key, "".into())]);
+
+    // RED is given before Opus, and its payload types are ignored.
+    let caps = generate_router_rtp_capabilities(vec![
+        red_capability(MimeTypeAudio::Red, payload_types("111/111")),
+        red_capability(MimeTypeAudio::Opus, none.clone()),
+    ])
+    .expect("Failed to generate router RTP capabilities");
+
+    assert_eq!(
+        caps.codecs
+            .iter()
+            .map(|codec| (
+                CodecToMatch::from(codec).mime_type,
+                codec.parameters().clone()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                MimeType::Audio(MimeTypeAudio::Red),
+                payload_types("101/101")
+            ),
+            (MimeType::Audio(MimeTypeAudio::Opus), none.clone()),
+        ]
+    );
+
+    // Payload types may not be given.
+    for (parameters, consumable_parameters) in [
+        (payload_types("111/111/111"), payload_types("101/101/101")),
+        (none.clone(), payload_types("101/101")),
+    ] {
+        let mut rtp_parameters = red_parameters(&[
+            (MimeTypeAudio::Red, 63, &parameters),
+            (MimeTypeAudio::Opus, 111, &none),
+        ]);
+        let rtp_mapping = get_producer_rtp_parameters_mapping(&mut rtp_parameters, &caps)
+            .expect("Failed to get producer RTP parameters mapping");
+        let consumable_rtp_parameters =
+            get_consumable_rtp_parameters(MediaKind::Audio, &rtp_parameters, &caps, &rtp_mapping);
+
+        assert_eq!(
+            consumable_rtp_parameters
+                .codecs
+                .iter()
+                .map(|codec| (
+                    codec.mime_type(),
+                    codec.payload_type(),
+                    codec.parameters().clone()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (MimeType::Audio(MimeTypeAudio::Opus), 101, none.clone()),
+                (
+                    MimeType::Audio(MimeTypeAudio::Red),
+                    100,
+                    consumable_parameters
+                ),
+            ]
+        );
+    }
+}
+
+#[test]
+fn red_codecs_without_the_codec_they_carry_fail() {
+    let none = RtpCodecParametersParameters::default();
+
+    assert_eq!(
+        generate_router_rtp_capabilities(vec![red_capability(MimeTypeAudio::Red, none.clone())]),
+        Err(RtpCapabilitiesError::MissingMediaCodecForRed {
+            preferred_payload_type: 100
+        })
+    );
+
+    let caps = generate_router_rtp_capabilities(vec![
+        red_capability(MimeTypeAudio::Opus, none.clone()),
+        red_capability(MimeTypeAudio::Red, none.clone()),
+    ])
+    .expect("Failed to generate router RTP capabilities");
+
+    for mut rtp_parameters in [
+        red_parameters(&[(MimeTypeAudio::Red, 63, &none)]),
+        red_parameters(&[
+            (MimeTypeAudio::Opus, 111, &none),
+            (
+                MimeTypeAudio::Red,
+                63,
+                &RtpCodecParametersParameters::from([("112/112", "".into())]),
+            ),
+        ]),
+    ] {
+        assert_eq!(
+            get_producer_rtp_parameters_mapping(&mut rtp_parameters, &caps),
+            Err(RtpParametersMappingError::MissingMediaCodecForRed { payload_type: 63 })
+        );
+    }
+}

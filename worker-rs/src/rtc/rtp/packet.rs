@@ -889,6 +889,11 @@ impl Packet {
         }
     }
 
+    /// For payloads that [`Self::parse_payload()`] does not know.
+    pub(crate) fn set_payload_descriptors(&mut self, handlers: PayloadDescriptorHandlers) {
+        self.payload_descriptors = handlers;
+    }
+
     /// Decides whether the packet is sent to a Consumer and rewrites its payload for it. `None` if it
     /// must be dropped.
     #[cfg(test)]

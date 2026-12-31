@@ -197,6 +197,28 @@ pub(crate) fn generate_router_rtp_capabilities(
         }
     }
 
+    // Make RED codecs point to the media codec they carry, which may have been given after them.
+    for idx in 0..caps.codecs.len() {
+        let codec = &caps.codecs[idx];
+
+        if !is_red(codec.into()) {
+            continue;
+        }
+
+        let payload_type = caps
+            .codecs
+            .iter()
+            .find(|media_codec| is_media_codec_for_red((*media_codec).into(), codec.into()))
+            .map(RtpCodecCapability::preferred_payload_type)
+            .ok_or(RtpCapabilitiesError::MissingMediaCodecForRed {
+                preferred_payload_type: codec.preferred_payload_type(),
+            })?;
+        let codec = &mut caps.codecs[idx];
+
+        *codec.parameters_mut() =
+            replace_red_payload_types(codec.parameters(), &[payload_type, payload_type]);
+    }
+
     Ok(caps)
 }
 
@@ -308,6 +330,15 @@ pub(crate) fn get_producer_rtp_parameters_mapping(
         }
     }
 
+    // Ensure that the codecs carried by RED codecs are present.
+    for codec in &rtp_parameters.codecs {
+        if is_red(codec.into()) && get_red_payload_types(codec, &rtp_parameters.codecs).is_none() {
+            return Err(RtpParametersMappingError::MissingMediaCodecForRed {
+                payload_type: codec.payload_type(),
+            });
+        }
+    }
+
     // Generate codecs mapping.
     for (idx, cap_codec) in codec_to_cap_codec {
         rtp_mapping.codecs.push(RtpCodecsEncodingsMappingCodec {
@@ -339,20 +370,23 @@ pub(crate) fn get_consumable_rtp_parameters(
     rtp_mapping: &RtpCodecsEncodingsMapping,
 ) -> RtpParameters {
     let mut consumable_params = RtpParameters::default();
+    let map_payload_type = |payload_type: u8| {
+        rtp_mapping
+            .codecs
+            .iter()
+            .find(|entry| entry.payload_type == payload_type)
+            .unwrap()
+            .mapped_payload_type
+    };
 
     for codec in &params.codecs {
         if codec.is_rtx() {
             continue;
         }
 
-        let consumable_codec_pt = rtp_mapping
-            .codecs
-            .iter()
-            .find(|entry| entry.payload_type == codec.payload_type())
-            .unwrap()
-            .mapped_payload_type;
+        let consumable_codec_pt = map_payload_type(codec.payload_type());
 
-        let consumable_codec = match caps
+        let mut consumable_codec = match caps
             .codecs
             .iter()
             .find(|cap_codec| cap_codec.preferred_payload_type() == consumable_codec_pt)
@@ -393,6 +427,20 @@ pub(crate) fn get_consumable_rtp_parameters(
                 }
             }
         };
+
+        // The parameters of a RED codec are the payload types it carries, so they must be mapped as
+        // the worker does with the ones within the packets.
+        if is_red(codec.into()) {
+            // They were validated by `get_producer_rtp_parameters_mapping()`.
+            let payload_types = get_red_payload_types(codec, &params.codecs)
+                .unwrap()
+                .into_iter()
+                .map(map_payload_type)
+                .collect::<Vec<_>>();
+
+            *consumable_codec.parameters_mut() =
+                replace_red_payload_types(codec.parameters(), &payload_types);
+        }
 
         let consumable_cap_rtx_codec = caps.codecs.iter().find(|cap_rtx_codec| {
             if !cap_rtx_codec.is_rtx() {
@@ -446,6 +494,12 @@ pub(crate) fn get_consumable_rtp_parameters(
             consumable_params.codecs.push(consumable_rtx_codec);
         }
     }
+
+    // Put RED codecs at the end so the first codec is always a media codec, no matter the order of
+    // codecs in the Producer.
+    consumable_params
+        .codecs
+        .sort_by_key(|codec| is_red(codec.into()));
 
     for cap_ext in &caps.header_extensions {
         // Just take RTP header extension that can be used in Consumers.
@@ -534,6 +588,11 @@ pub(crate) fn can_consume(
     let mut matching_codecs = Vec::<&RtpCodecParameters>::new();
 
     for codec in &consumable_params.codecs {
+        // RED is useless without the codec it carries.
+        if is_red(codec.into()) {
+            continue;
+        }
+
         if caps
             .codecs
             .iter()
@@ -618,6 +677,13 @@ pub(crate) fn get_consumer_rtp_parameters(
             }
         }
     }
+    // Same for RED codecs if any of the codecs they carry is not supported.
+    for (idx, codec) in consumer_params.codecs.iter().enumerate() {
+        if is_red(codec.into()) && get_red_payload_types(codec, &consumer_params.codecs).is_none() {
+            remove_codecs.push(idx);
+        }
+    }
+    remove_codecs.sort_unstable();
     for idx in remove_codecs.into_iter().rev() {
         consumer_params.codecs.remove(idx);
     }
@@ -938,6 +1004,74 @@ impl<'a> From<&'a RtpCodecParameters> for CodecToMatch<'a> {
             },
         }
     }
+}
+
+fn is_red(codec: CodecToMatch<'_>) -> bool {
+    codec.mime_type == MimeType::Audio(MimeTypeAudio::Red)
+}
+
+/// Whether the codec is the one that a RED codec without parameters carries.
+fn is_media_codec_for_red(codec: CodecToMatch<'_>, red_codec: CodecToMatch<'_>) -> bool {
+    codec.clock_rate == red_codec.clock_rate
+        && codec.channels == red_codec.channels
+        && !matches!(
+            codec.mime_type,
+            MimeType::Audio(MimeTypeAudio::Red | MimeTypeAudio::Rtx)
+        )
+}
+
+/// The `fmtp` line of RED is not a list of key-value pairs but the payload types of its blocks (e.g.
+/// `111/111`), so it becomes a key without value in the codec parameters.
+fn parse_red_payload_types(key: &str) -> Option<Vec<u8>> {
+    key.split('/')
+        .map(|payload_type| payload_type.parse().ok())
+        .collect()
+}
+
+/// Payload types that a RED codec carries. If not given in its parameters they are deduced from the
+/// other codecs. `None` if any of them is missing in the given codecs.
+fn get_red_payload_types(
+    red_codec: &RtpCodecParameters,
+    codecs: &[RtpCodecParameters],
+) -> Option<Vec<u8>> {
+    let Some(payload_types) = red_codec
+        .parameters()
+        .iter()
+        .find_map(|(key, _)| parse_red_payload_types(key))
+    else {
+        return codecs
+            .iter()
+            .find(|codec| is_media_codec_for_red((*codec).into(), red_codec.into()))
+            .map(|codec| vec![codec.payload_type(); 2]);
+    };
+
+    payload_types
+        .iter()
+        .all(|payload_type| {
+            codecs.iter().any(|codec| {
+                codec.payload_type() == *payload_type && !is_red(codec.into()) && !codec.is_rtx()
+            })
+        })
+        .then_some(payload_types)
+}
+
+/// Copy of the parameters of a RED codec with the given payload types.
+fn replace_red_payload_types(
+    parameters: &RtpCodecParametersParameters,
+    payload_types: &[u8],
+) -> RtpCodecParametersParameters {
+    let key = payload_types
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join("/");
+
+    parameters
+        .iter()
+        .filter(|(key, _)| parse_red_payload_types(key).is_none())
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .chain([(key.into(), "".into())])
+        .collect()
 }
 
 /// Returns selected `Ok(Some(profile-level-id))` for H264 codec and `Ok(None)` for others

@@ -261,6 +261,14 @@ pub(crate) struct PayloadDescriptorHandlers {
 }
 
 impl PayloadDescriptorHandlers {
+    /// The ones of an Opus payload.
+    pub(crate) fn opus(payload: &[u8]) -> Self {
+        Self {
+            payload: opus::PayloadDescriptor::parse(payload).map(PayloadDescriptorHandler::Opus),
+            dependency_descriptor: None,
+        }
+    }
+
     pub(crate) fn get(
         &self,
         prefer_dependency_descriptor: bool,
@@ -329,10 +337,7 @@ pub(crate) fn process_rtp_packet(
     use PayloadDescriptorHandler as Handler;
 
     if codec == CodecKind::Opus {
-        return Some(PayloadDescriptorHandlers {
-            payload: opus::PayloadDescriptor::parse(packet.payload()).map(Handler::Opus),
-            dependency_descriptor: None,
-        });
+        return Some(PayloadDescriptorHandlers::opus(packet.payload()));
     }
 
     let dependency_descriptor = match packet.dependency_descriptor() {

@@ -20,6 +20,7 @@ use crate::rtc::rtp::parameters::{
     ExtensionMapping, MediaKind, RtpEncodingParameters, RtpHeaderExtensionUriType, RtpParameters,
     RtpParametersType,
 };
+use crate::rtc::rtp::red;
 use crate::rtc::rtp::rtp_stream_send::{Loss, ReceiverReportResult, RtpStreamSend};
 use crate::rtc::seq_manager::SeqManager;
 use crate::rtc::stats::Stats;
@@ -95,7 +96,7 @@ pub(crate) struct Consumer {
     rtp_parameters: RtpParameters,
     consumable_encodings: Vec<RtpEncodingParameters>,
     extension_mapping: ExtensionMapping,
-    /// Payload types of the media codecs.
+    /// Payload types of the media codecs and of audio RED.
     supported_payload_types: Vec<u8>,
     /// Just one unless it is a pipe.
     streams: Vec<SendStream>,
@@ -209,7 +210,7 @@ impl Consumer {
         let supported_payload_types = rtp_parameters
             .codecs
             .iter()
-            .filter(|codec| codec.mime_type.is_media_codec())
+            .filter(|codec| codec.mime_type.is_media_codec() || codec.mime_type.is_audio_red())
             .map(|codec| codec.payload_type)
             .collect();
         let mut consumer = Self {
@@ -753,6 +754,30 @@ impl Consumer {
         }
     }
 
+    /// Packet with just the primary block of the given RED one, if this Consumer supports the former but
+    /// not the latter.
+    fn without_red(&self, producer: &Producer, packet: &Packet) -> Option<Rc<Packet>> {
+        if self
+            .supported_payload_types
+            .contains(&packet.payload_type())
+            || !producer.is_mapped_red(packet.payload_type())
+        {
+            return None;
+        }
+
+        let (payload_type, primary) = red::primary_block(packet.payload())?;
+
+        if !self.supported_payload_types.contains(&payload_type) {
+            return None;
+        }
+
+        let mut stripped = packet.clone();
+
+        stripped.set_payload_type(payload_type);
+
+        stripped.set_payload(primary).then(|| Rc::new(stripped))
+    }
+
     /// Takes a packet of the Producer.
     pub(crate) fn send_rtp_packet(
         &mut self,
@@ -762,6 +787,12 @@ impl Consumer {
     ) {
         const FUNC: &str = "SendRtpPacket";
 
+        // NOTE: It is also the one to be retransmitted.
+        let stripped = self
+            .is_active()
+            .then(|| self.without_red(producer, original))
+            .flatten();
+        let original = stripped.as_ref().unwrap_or(original);
         let index = if self.is_pipe() {
             match self
                 .streams
