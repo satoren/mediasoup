@@ -1188,6 +1188,24 @@ fn match_codecs(
                 };
             }
         }
+        MimeType::Video(MimeTypeVideo::H265) => {
+            if strict {
+                // These must be the same in both endpoints, unlike level-id. The values by default are
+                // the ones of RFC 7798.
+                for (key, default_value) in [
+                    ("profile-id", 1_u32.into()),
+                    ("tier-flag", 0_u32.into()),
+                    ("tx-mode", "SRST".into()),
+                ] {
+                    let value_a = codec_a.parameters.get(key).unwrap_or(&default_value);
+                    let value_b = codec_b.parameters.get(key).unwrap_or(&default_value);
+
+                    if value_a != value_b {
+                        return Err(());
+                    }
+                }
+            }
+        }
         MimeType::Video(MimeTypeVideo::Vp9) => {
             // If strict matching check profile-id.
             if strict {

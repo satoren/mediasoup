@@ -580,6 +580,71 @@ test('getProducerRtpParametersMapping() writes the selected H264 profile-level-i
 	});
 });
 
+test('H265 codecs match if they have the same profile, tier and transmission mode', () => {
+	type Parameters = Record<string, string | number>;
+
+	const getProducerParameters = (
+		routerParameters: Parameters,
+		producerParameters: Parameters
+	): unknown => {
+		const routerRtpCapabilities = ortc.generateRouterRtpCapabilities([
+			{
+				kind: 'video',
+				mimeType: 'video/H265',
+				clockRate: 90000,
+				parameters: routerParameters,
+			},
+		]);
+		const rtpParameters: mediasoup.types.RtpParameters = {
+			codecs: [
+				{
+					mimeType: 'video/h265',
+					payloadType: 111,
+					clockRate: 90000,
+					parameters: producerParameters,
+				},
+			],
+			headerExtensions: [],
+			encodings: [{ ssrc: 11111111 }],
+			rtcp: { cname: 'qwerty1234' },
+		};
+
+		ortc.getProducerRtpParametersMapping(rtpParameters, routerRtpCapabilities);
+
+		return rtpParameters.codecs[0]!.parameters;
+	};
+
+	const main = { 'profile-id': 1, 'tier-flag': 0, 'tx-mode': 'SRST' };
+
+	for (const [routerParameters, producerParameters] of [
+		[{}, {}],
+		// Values by default.
+		[{}, main],
+		[main, {}],
+		// The level of the Producer is kept.
+		[
+			{ ...main, 'level-id': 93 },
+			{ ...main, 'level-id': 153 },
+		],
+		[{ 'profile-id': 2 }, { 'profile-id': 2 }],
+	] as [Parameters, Parameters][]) {
+		expect(getProducerParameters(routerParameters, producerParameters)).toEqual(
+			producerParameters
+		);
+	}
+
+	for (const [routerParameters, producerParameters] of [
+		[{}, { 'profile-id': 2 }],
+		[{ 'profile-id': 2 }, main],
+		[main, { 'tier-flag': 1 }],
+		[main, { 'tx-mode': 'MRST' }],
+	] as [Parameters, Parameters][]) {
+		expect(() =>
+			getProducerParameters(routerParameters, producerParameters)
+		).toThrow(UnsupportedError);
+	}
+});
+
 test('getProducerRtpParametersMapping() with incompatible params throws UnsupportedError', () => {
 	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
 		{

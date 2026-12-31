@@ -1124,6 +1124,27 @@ function matchCodecs(
 			break;
 		}
 
+		case 'video/h265': {
+			if (strict) {
+				// These must be the same in both endpoints, unlike level-id. The values
+				// by default are the ones of RFC 7798.
+				for (const [key, defaultValue] of [
+					['profile-id', 1],
+					['tier-flag', 0],
+					['tx-mode', 'SRST'],
+				] as const) {
+					const aValue = aCodec.parameters![key] ?? defaultValue;
+					const bValue = bCodec.parameters![key] ?? defaultValue;
+
+					if (aValue !== bValue) {
+						return false;
+					}
+				}
+			}
+
+			break;
+		}
+
 		case 'video/vp9': {
 			if (strict) {
 				const aProfileId = aCodec.parameters!['profile-id'] || 0;
