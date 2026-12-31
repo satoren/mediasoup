@@ -87,7 +87,6 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
             tester.worker.handle_net_event(event);
         }
 
-        tester.worker.shared.net.flush();
         time += start.elapsed();
         tester.received.borrow_mut().clear();
     }

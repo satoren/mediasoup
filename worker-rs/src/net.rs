@@ -9,21 +9,18 @@ use crate::logger::ms_warn_tag;
 use crate::rtc::consts::TCP_FRAMING_SIZE;
 use crate::rtc::ecn::Ecn;
 use crate::rtc::port_manager::Protocol;
-use crate::sys::datagrams::{self, Datagram, Receiver};
+use crate::sys::datagrams::Receiver;
 use crate::sys::udp_ecn;
 use crate::timers::Timers;
-use buffer_pool::BufferPool;
 use mio::event::{Event, Source};
 use mio::net::{TcpListener, TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
 use socket2::Socket;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::SocketAddr;
 use std::rc::Rc;
-
-mod buffer_pool;
 
 const MS_CLASS: &str = "Net";
 
@@ -33,13 +30,6 @@ const FIRST_TOKEN: usize = 16;
 /// Connections or reads of a connection handled before giving a chance to other sockets.
 const MAX_READS_AT_ONCE: usize = 32;
 const READ_BUFFER_LEN: usize = 65536;
-/// Packets that wait for [`Net::flush()`] at most, since the first ones must not be delayed much.
-const MAX_UNSENT_PACKETS: usize = 256;
-/// Same for their total length. Otherwise big ones could fill the queue of a socket, and hence be
-/// dropped, without having tried to send them. It is enough for [`MAX_UNSENT_PACKETS`] usual ones.
-const MAX_UNSENT_LEN: usize = 512 * 1024;
-/// Addresses remembered by each UDP socket. Anybody can make us reply to many of them.
-const MAX_REACHABLE_ADDRESSES: usize = 4096;
 /// Data waiting to be sent is dropped beyond it.
 const MAX_QUEUED_LEN: usize = 4 * 1024 * 1024;
 /// Time given to a closed TCP connection to send what it has pending.
@@ -77,13 +67,18 @@ pub(crate) struct PacketSource {
     pub(crate) remote_address: SocketAddr,
 }
 
+/// Datagram waiting to be sent.
+struct Datagram {
+    remote_address: SocketAddr,
+    ecn: Ecn,
+    data: Vec<u8>,
+}
+
 struct Udp {
     socket: RefCell<UdpSocket>,
+    /// Those that the operating system did not take because the socket is blocked.
     queue: RefCell<VecDeque<Datagram>>,
     queued_len: Cell<usize>,
-    /// Those for which the operating system took the last packet. Only packets for them wait for
-    /// [`Net::flush()`], so that senders are told when it does not take the others.
-    reachable: RefCell<HashSet<SocketAddr>>,
 }
 
 struct TcpServer {
@@ -112,8 +107,6 @@ struct Entry<O> {
     owner: O,
     local_address: SocketAddr,
     kind: Kind,
-    /// It is in [`Net::unsent`].
-    is_unsent: Cell<bool>,
     /// The operating system does not take more data, and will tell once it does.
     blocked: Cell<bool>,
 }
@@ -124,7 +117,6 @@ impl<O> Entry<O> {
             owner,
             local_address,
             kind,
-            is_unsent: Cell::new(false),
             blocked: Cell::new(false),
         }
     }
@@ -143,12 +135,6 @@ pub(crate) struct Net<O> {
     deadlines: RefCell<Timers<SocketId>>,
     read_buffer: RefCell<Vec<u8>>,
     receiver: RefCell<Receiver>,
-    /// Memory of what is in the queues of the UDP sockets.
-    buffer_pool: RefCell<BufferPool>,
-    /// Sockets with packets that wait for [`Net::flush()`].
-    unsent: RefCell<Vec<SocketId>>,
-    num_unsent_packets: Cell<usize>,
-    unsent_len: Cell<usize>,
 }
 
 impl<O: Copy> Net<O> {
@@ -161,11 +147,6 @@ impl<O: Copy> Net<O> {
             deadlines: RefCell::default(),
             read_buffer: RefCell::new(vec![0; READ_BUFFER_LEN]),
             receiver: RefCell::new(Receiver::new()),
-            // Not more than those are usually needed.
-            buffer_pool: RefCell::new(BufferPool::new(MAX_UNSENT_PACKETS)),
-            unsent: RefCell::default(),
-            num_unsent_packets: Cell::new(0),
-            unsent_len: Cell::new(0),
         }
     }
 
@@ -195,7 +176,6 @@ impl<O: Copy> Net<O> {
                     socket: RefCell::new(socket),
                     queue: RefCell::default(),
                     queued_len: Cell::new(0),
-                    reachable: RefCell::default(),
                 }),
             ),
         );
@@ -245,7 +225,7 @@ impl<O: Copy> Net<O> {
 
         match &entry.kind {
             Kind::Udp(udp) => {
-                udp.flush(&mut self.buffer_pool.borrow_mut());
+                udp.flush();
             }
             Kind::TcpServer(_) => {
                 let connections: Vec<_> = self
@@ -285,11 +265,7 @@ impl<O: Copy> Net<O> {
         }
     }
 
-    /// Sends a packet through an UDP socket or TCP connection, not later than in the next call to
-    /// [`Self::flush()`]. Returns `false` if it was dropped.
-    ///
-    /// NOTE: The first packets that the operating system does not take after having taken others for
-    /// the same address may not be reported as dropped.
+    /// Sends a packet through an UDP socket or TCP connection. Returns `false` if it was dropped.
     ///
     /// The ECN mark only applies to UDP.
     pub(crate) fn send(
@@ -309,71 +285,25 @@ impl<O: Copy> Net<O> {
 
         let queued = match &entry.kind {
             Kind::Udp(udp) => {
-                if !entry.blocked.get() && !udp.reachable.borrow().contains(&remote_address) {
-                    // Keep the order.
-                    self.flush_entry(id, &entry);
-
-                    if !entry.blocked.get() {
-                        if let Some(sent) = udp.send_now(remote_address, ecn, data) {
-                            return sent;
-                        }
+                // Keep the order.
+                if !entry.blocked.get() && udp.queue.borrow().is_empty() {
+                    if let Some(sent) = udp.send_now(remote_address, ecn, data) {
+                        return sent;
                     }
                 }
 
-                // NOTE: Many packets may accumulate while blocked, so they must not take more memory
-                // than their length, which is what is limited.
-                let data = if entry.blocked.get() {
-                    data.to_vec()
-                } else {
-                    self.buffer_pool.borrow_mut().copy(data)
-                };
-
-                udp.enqueue(Datagram {
-                    remote_address,
-                    ecn,
-                    data,
-                })
+                udp.enqueue(remote_address, ecn, data)
             }
+            // NOTE: If it cannot be written, that is reported when reading.
             Kind::TcpConnection(connection) => connection.enqueue(data),
             Kind::TcpServer(_) => false,
         };
 
         if queued && !entry.blocked.get() {
-            if !entry.is_unsent.replace(true) {
-                self.unsent.borrow_mut().push(id);
-            }
-
-            self.num_unsent_packets
-                .set(self.num_unsent_packets.get() + 1);
-            self.unsent_len.set(self.unsent_len.get() + data.len());
-
-            if self.num_unsent_packets.get() >= MAX_UNSENT_PACKETS
-                || self.unsent_len.get() >= MAX_UNSENT_LEN
-            {
-                self.flush();
-            }
+            self.flush_entry(id, &entry);
         }
 
         queued
-    }
-
-    /// Really sends the packets, so it must be called before waiting for events. Doing it with many
-    /// of them at once takes less system calls.
-    pub(crate) fn flush(&self) {
-        let mut unsent = self.unsent.take();
-
-        self.num_unsent_packets.set(0);
-        self.unsent_len.set(0);
-
-        for id in unsent.drain(..) {
-            if let Some(entry) = self.entry(id) {
-                entry.is_unsent.set(false);
-                self.flush_entry(id, &entry);
-            }
-        }
-
-        // Reuse its memory.
-        self.unsent.replace(unsent);
     }
 
     pub(crate) fn has_pending_reads(&self) -> bool {
@@ -441,7 +371,7 @@ impl<O: Copy> Net<O> {
     fn flush_entry(&self, id: SocketId, entry: &Entry<O>) {
         match &entry.kind {
             Kind::Udp(udp) => {
-                let blocked = !udp.flush(&mut self.buffer_pool.borrow_mut());
+                let blocked = !udp.flush();
 
                 if blocked != entry.blocked.get() {
                     let interest = if blocked {
@@ -710,59 +640,46 @@ impl Udp {
     /// Returns whether the packet was sent, or `None` if the socket is blocked.
     fn send_now(&self, remote_address: SocketAddr, ecn: Ecn, data: &[u8]) -> Option<bool> {
         match udp_ecn::send_to(&self.socket.borrow(), data, remote_address, ecn) {
-            Ok(_) => {
-                let mut reachable = self.reachable.borrow_mut();
-
-                // It just takes some more system calls to know them again.
-                if reachable.len() >= MAX_REACHABLE_ADDRESSES {
-                    reachable.clear();
-                }
-
-                reachable.insert(remote_address);
-
-                Some(true)
-            }
+            Ok(_) => Some(true),
             Err(error) if error.kind() == ErrorKind::WouldBlock => None,
             // For instance, because of an IPv6 destination in an IPv4 socket.
             Err(_) => Some(false),
         }
     }
 
-    fn enqueue(&self, datagram: Datagram) -> bool {
-        let queued_len = self.queued_len.get() + datagram.data.len();
+    fn enqueue(&self, remote_address: SocketAddr, ecn: Ecn, data: &[u8]) -> bool {
+        let queued_len = self.queued_len.get() + data.len();
 
         if queued_len > MAX_QUEUED_LEN {
             return false;
         }
 
         self.queued_len.set(queued_len);
-        self.queue.borrow_mut().push_back(datagram);
+        self.queue.borrow_mut().push_back(Datagram {
+            remote_address,
+            ecn,
+            data: data.to_vec(),
+        });
 
         true
     }
 
     /// Returns whether there is nothing else to send, same as the one below.
-    fn flush(&self, pool: &mut BufferPool) -> bool {
+    fn flush(&self) -> bool {
         let mut queue = self.queue.borrow_mut();
 
-        while !queue.is_empty() {
-            let sent = match datagrams::send(&self.socket.borrow(), &queue) {
-                Ok(sent) => sent,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return false,
-                // Drop just the one that cannot be sent.
-                Err(_) => {
-                    if let Some(datagram) = queue.front() {
-                        self.reachable.borrow_mut().remove(&datagram.remote_address);
-                    }
-
-                    1
-                }
-            };
-
-            for Datagram { data, .. } in queue.drain(..sent) {
-                self.queued_len.set(self.queued_len.get() - data.len());
-                pool.recycle(data);
+        while let Some(datagram) = queue.front() {
+            // Those that cannot be sent are dropped.
+            if self
+                .send_now(datagram.remote_address, datagram.ecn, &datagram.data)
+                .is_none()
+            {
+                return false;
             }
+
+            self.queued_len
+                .set(self.queued_len.get() - datagram.data.len());
+            queue.pop_front();
         }
 
         true
@@ -869,8 +786,6 @@ mod tests {
                 for event in &events {
                     self.net.handle_event(event, 0, &mut callback);
                 }
-
-                self.net.flush();
             }
         }
     }
@@ -917,7 +832,6 @@ mod tests {
         assert!(event_loop
             .net
             .send(id, peer.local_addr().unwrap(), Ecn::NotEct, b"hello"));
-        event_loop.net.flush();
 
         let mut buffer = [0; 10];
         let (len, from) = peer.recv_from(&mut buffer).unwrap();
@@ -974,7 +888,6 @@ mod tests {
             Ecn::NotEct,
             b"hello"
         ));
-        event_loop.net.flush();
 
         let mut buffer = [0; 7];
 
@@ -1332,12 +1245,6 @@ mod tests {
         assert!(event_loop.net.send(id, address, Ecn::NotEct, &[1; 65536]));
         assert!(event_loop.net.send(id, address, Ecn::NotEct, b"2"));
         assert_eq!(udp.queued_len.get(), 65538);
-        // They do not take more memory than what is counted.
-        assert!(udp
-            .queue
-            .borrow()
-            .iter()
-            .all(|Datagram { data, .. }| data.capacity() == data.len()));
 
         // It has a limit.
         udp.queued_len.set(MAX_QUEUED_LEN - 1);
@@ -1346,7 +1253,6 @@ mod tests {
         udp.queued_len.set(65539);
 
         // Nothing is sent until the socket is writable.
-        event_loop.net.flush();
         assert_eq!(udp.queue.borrow().len(), 4);
 
         event_loop
@@ -1374,31 +1280,6 @@ mod tests {
     }
 
     #[test]
-    fn big_packets_do_not_wait_until_the_queue_is_full() {
-        const LEN: usize = 60000;
-
-        let mut event_loop = Loop::new();
-        let (_peer, source) = connect(&mut event_loop);
-        let net = &event_loop.net;
-        let send = || {
-            net.send(
-                source.socket_id,
-                source.remote_address,
-                Ecn::NotEct,
-                &[1; LEN],
-            )
-        };
-
-        for _ in 0..MAX_UNSENT_LEN / LEN {
-            assert!(send());
-        }
-
-        assert_eq!(*net.unsent.borrow(), [source.socket_id]);
-        assert!(send());
-        assert!(net.unsent.borrow().is_empty());
-    }
-
-    #[test]
     fn unreachable_addresses() {
         let event_loop = Loop::new();
         let net = &event_loop.net;
@@ -1416,21 +1297,10 @@ mod tests {
 
         assert!(!net.send(id, address, Ecn::NotEct, &too_big));
         assert!(net.send(id, address, Ecn::NotEct, b"1"));
-        // It is not known until it is really sent. Then others are told again.
-        assert!(net.send(id, address, Ecn::NotEct, &too_big));
-        assert!(net.send(id, address, Ecn::NotEct, b"2"));
-        net.flush();
         assert!(!net.send(id, address, Ecn::NotEct, &too_big));
-        assert!(net.send(id, address, Ecn::NotEct, b"3"));
+        assert!(net.send(id, address, Ecn::NotEct, b"2"));
 
-        // The order is kept when others do not wait.
-        assert!(net.send(id, address, Ecn::NotEct, b"4"));
-
-        let other_peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-
-        assert!(net.send(id, other_peer.local_addr().unwrap(), Ecn::NotEct, b"a"));
-
-        for expected in [b"1", b"2", b"3", b"4"] {
+        for expected in [b"1", b"2"] {
             assert_eq!(peer.recv(&mut buffer).unwrap(), 1);
             assert_eq!(&buffer[..1], expected);
         }
@@ -1450,7 +1320,6 @@ mod tests {
             assert!(event_loop
                 .net
                 .send(id, peer.local_addr().unwrap(), Ecn::NotEct, b"a"));
-            event_loop.net.flush();
             assert_eq!(peer.recv(&mut [0; 10]).unwrap(), 1);
             event_loop
                 .poll
@@ -1458,65 +1327,6 @@ mod tests {
                 .unwrap();
             assert!(events.is_empty());
         }
-    }
-
-    #[test]
-    fn packets_wait_to_be_sent_together() {
-        let mut event_loop = Loop::new();
-        let (mut tcp_peer, source) = connect(&mut event_loop);
-        let net = &event_loop.net;
-        let udp_ids = [(); 2].map(|()| net.add_udp_socket(bind(Protocol::Udp), 7).unwrap());
-        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let address = peer.local_addr().unwrap();
-        let mut buffer = [0; 10];
-
-        // The first one for each address does not wait.
-        for id in udp_ids {
-            assert!(net.send(id, address, Ecn::NotEct, b"0"));
-            assert_eq!(peer.recv(&mut buffer).unwrap(), 1);
-        }
-
-        peer.set_nonblocking(true).unwrap();
-        tcp_peer.set_nonblocking(true).unwrap();
-
-        for id in udp_ids {
-            for data in [b"1", b"2"] {
-                assert!(net.send(id, address, Ecn::NotEct, data));
-                assert!(net.send(source.socket_id, source.remote_address, Ecn::NotEct, data));
-            }
-        }
-
-        assert!(peer.recv(&mut buffer).is_err());
-        assert!(tcp_peer.read(&mut buffer).is_err());
-        net.flush();
-        peer.set_nonblocking(false).unwrap();
-
-        for id in udp_ids {
-            for data in [b"1", b"2"] {
-                let (len, from) = peer.recv_from(&mut buffer).unwrap();
-
-                assert_eq!(&buffer[..len], data);
-                assert_eq!(Some(from), net.local_address(id));
-            }
-        }
-
-        let mut received = [0; 12];
-
-        tcp_peer.set_nonblocking(false).unwrap();
-        tcp_peer.read_exact(&mut received).unwrap();
-        assert_eq!(received[..], [frame(b"1"), frame(b"2")].concat().repeat(2));
-
-        peer.set_nonblocking(true).unwrap();
-
-        // They do not wait if there are too many.
-        for _ in 0..MAX_UNSENT_PACKETS - 1 {
-            assert!(net.send(udp_ids[0], address, Ecn::NotEct, b"a"));
-        }
-
-        assert!(peer.recv(&mut buffer).is_err());
-        assert!(net.send(udp_ids[0], address, Ecn::NotEct, b"a"));
-        peer.set_nonblocking(false).unwrap();
-        assert!(peer.recv(&mut buffer).is_ok());
     }
 
     #[test]
@@ -1613,18 +1423,18 @@ mod tests {
             Ecn::Ect1,
         ];
 
-        // The first one is sent right now, and the others all together.
-        for ecn in ecns {
-            assert!(event_loop.net.send(sender, address, ecn, b"a"));
-        }
-
         let entry = event_loop.net.entry(sender).unwrap();
         let Kind::Udp(udp) = &entry.kind else {
             panic!();
         };
 
-        assert_eq!(udp.queue.borrow().len(), ecns.len() - 1);
-        event_loop.net.flush();
+        // As if the socket were blocked.
+        for ecn in ecns {
+            assert!(udp.enqueue(address, ecn, b"a"));
+        }
+
+        event_loop.net.flush_entry(sender, &entry);
+        assert!(udp.queue.borrow().is_empty());
         event_loop.run_until(|this| this.packets.len() == ecns.len());
         assert_eq!(event_loop.ecns, ecns);
     }

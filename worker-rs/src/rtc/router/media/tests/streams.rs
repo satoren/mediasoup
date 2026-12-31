@@ -564,8 +564,6 @@ fn feedback_about_received_bitrate() {
             tester.advance(20);
         }
 
-        tester.router.shared.net.flush();
-
         let mut buffer = [0; 1500];
         let found = std::iter::from_fn(|| {
             let len = socket.recv(&mut buffer).ok()?;
