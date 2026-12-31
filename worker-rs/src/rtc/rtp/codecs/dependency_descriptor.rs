@@ -780,6 +780,8 @@ mod tests {
 
         assert!(DependencyDescriptor::parse(&DELTA_FRAME, &mut context).is_none());
         parse_l1t2(&mut context);
+        // It only has 3 templates.
+        assert!(DependencyDescriptor::parse(&[0x03, 0x00, 0xE8], &mut context).is_none());
 
         let descriptor = DependencyDescriptor::parse(&DELTA_FRAME, &mut context).unwrap();
 

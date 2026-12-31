@@ -490,6 +490,48 @@ mod tests {
         assert!(generator.is_nacked(3500));
     }
 
+    /// Packets that are too old are forgotten.
+    #[test]
+    fn max_age() {
+        const MAX_AGE: u16 = MAX_PACKET_AGE as u16;
+
+        let mut generator = NackGenerator::new(0);
+
+        // Packet 2 is lost, 4 is recovered by RTX and 6 was requested before arriving.
+        for (seq, is_key_frame, is_recovered) in [
+            (1, true, false),
+            (3, false, false),
+            (4, false, true),
+            (5, false, false),
+            (7, false, false),
+            (6, false, false),
+        ] {
+            generator.receive_packet(seq, is_key_frame, is_recovered, 0);
+        }
+
+        for seq in 8..=MAX_AGE + 2 {
+            generator.receive_packet(seq, false, false, 0);
+        }
+
+        assert_eq!(generator.nack_list_len(), 1);
+        assert!(generator.is_nacked(2) && generator.is_requested_and_received(6));
+        generator.receive_packet(MAX_AGE + 3, false, false, 0);
+        assert_eq!(generator.nack_list_len(), 0);
+        assert!(!generator.is_nacked(2));
+
+        for seq in MAX_AGE + 4..=MAX_AGE + 7 {
+            assert!(generator.is_nacked(6));
+            generator.receive_packet(seq, false, true, 0);
+        }
+
+        assert!(!generator.is_nacked(6));
+        assert_eq!(
+            generator.recovered_list.first(),
+            Some(&(MAX_PACKET_AGE + 4))
+        );
+        assert!(generator.key_frame_list.is_empty());
+    }
+
     #[test]
     fn retransmitted_packets() {
         let mut generator = NackGenerator::new(0);

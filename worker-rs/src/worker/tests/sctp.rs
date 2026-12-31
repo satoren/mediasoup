@@ -1,0 +1,607 @@
+//! Data channels whose remote side is an association that is not in a Transport.
+
+use super::data::{consume_data, produce_data, sctp_options, send_message};
+use super::web_rtc::{individual, options, Client};
+use super::*;
+use crate::rtc::data_message::MessageFilter;
+use crate::rtc::ice::IceState;
+use crate::rtc::sctp::{
+    Association, AssociationEvent, Message, SctpOptions, SendMessageOptions, SendMessageStatus,
+};
+use crate::utils::crypto::crc32c;
+use rtc::sctp::types::SctpState;
+
+enum Path {
+    Plain(UdpSocket),
+    WebRtc(Box<Client>),
+}
+
+struct Peer {
+    path: Path,
+    association: Association,
+    events: Vec<AssociationEvent>,
+}
+
+fn new_association() -> Association {
+    Association::new(SctpOptions::default(), /*is_data_channel*/ true)
+}
+
+impl Peer {
+    fn new(path: Path) -> Self {
+        Self {
+            path,
+            association: new_association(),
+            events: Vec::new(),
+        }
+    }
+
+    fn receive(&mut self) -> Vec<Vec<u8>> {
+        match &mut self.path {
+            Path::Plain(socket) => {
+                let mut buffer = [0; 65536];
+
+                std::iter::from_fn(|| {
+                    let len = socket.recv(&mut buffer).ok()?;
+
+                    Some(buffer[..len].to_vec())
+                })
+                .collect()
+            }
+            Path::WebRtc(client) => {
+                client.process();
+
+                std::mem::take(&mut client.application_data)
+            }
+        }
+    }
+
+    fn send(&mut self, data: &[u8]) {
+        match &mut self.path {
+            Path::Plain(socket) => {
+                socket.send(data).unwrap();
+            }
+            Path::WebRtc(client) => {
+                assert!(client.dtls.send_application_data(data));
+                client.process();
+            }
+        }
+    }
+
+    fn process(&mut self, now_us: i64) {
+        for data in self.receive() {
+            self.association.receive(&data, now_us);
+        }
+
+        self.association.handle_timeout(now_us);
+
+        while let Some(data) = self.association.poll_transmit() {
+            self.send(&data);
+        }
+
+        self.events
+            .extend(std::iter::from_fn(|| self.association.poll_event()));
+    }
+
+    fn send_message(&mut self, tester: &Tester, stream_id: u16, payload: Vec<u8>) {
+        let status = self.association.send_message(
+            Message::new(stream_id, 51, payload),
+            &SendMessageOptions::default(),
+            tester.worker.shared.clock.now_us(),
+        );
+
+        assert_eq!(status, SendMessageStatus::Success);
+    }
+
+    /// Payloads of the messages received since the last call.
+    fn take_messages(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.events)
+            .into_iter()
+            .filter_map(|event| match event {
+                AssociationEvent::MessageReceived(message) => Some(message.payload),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the Worker reset the given stream.
+    fn is_reset(&self, stream_id: u16) -> bool {
+        self.events.iter().any(|event| {
+            matches!(event, AssociationEvent::InboundStreamsReset(streams)
+                if *streams == [stream_id])
+        })
+    }
+
+    fn is_connected(&self) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event, AssociationEvent::Connected))
+    }
+}
+
+fn sctp_state(sctp_state: SctpState) -> Notification {
+    Notification::TransportSctpStateChange(Box::new(rtc::TransportSctpStateChangeNotification {
+        sctp_state,
+    }))
+}
+
+impl Tester {
+    /// Runs both sides until the closure returns something.
+    fn run_with_peer<R>(
+        &mut self,
+        peer: &mut Peer,
+        mut f: impl FnMut(&mut Self, &mut Peer) -> Option<R>,
+    ) -> R {
+        self.run_until(|this| {
+            peer.process(this.worker.shared.clock.now_us());
+            f(this, peer)
+        })
+    }
+
+    fn direct_messages(&mut self) -> Vec<Vec<u8>> {
+        self.take_notifications("dcdirect")
+            .into_iter()
+            .map(|body| match body {
+                Notification::DataConsumerMessage(message) => message.data,
+                body => panic!("unexpected notification: {body:?}"),
+            })
+            .collect()
+    }
+
+    /// Those of the Transport 't' go to and come from a DirectTransport.
+    fn create_data_entities(&mut self) {
+        self.create_direct("direct");
+        self.produce_data("direct", produce_data("dpdirect", None));
+        self.produce_data("t", produce_data("dpt", Some(1)));
+        self.consume_data("direct", consume_data("dcdirect", "dpt", None));
+        self.consume_data("t", consume_data("dct", "dpdirect", Some(1)));
+    }
+
+    fn connect_plain_peer(&mut self, options: Box<rtc::TransportOptions>, is_pipe: bool) -> Peer {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = Some(socket.local_addr().unwrap().port());
+        let ip = "127.0.0.1".to_owned();
+        let listen_info = Box::new(listen_info(Protocol::Udp));
+        let transport_id = "t".to_owned();
+        let (create, connect) = if is_pipe {
+            (
+                Request::RouterCreatePipeTransport(Box::new(
+                    rtc::RouterCreatePipeTransportRequest {
+                        transport_id,
+                        options: Box::new(rtc::PipeTransportOptions {
+                            base: options,
+                            listen_info,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+                Request::PipeTransportConnect(Box::new(rtc::PipeTransportConnectRequest {
+                    ip,
+                    port,
+                    ..Default::default()
+                })),
+            )
+        } else {
+            (
+                Request::RouterCreatePlainTransport(Box::new(
+                    rtc::RouterCreatePlainTransportRequest {
+                        transport_id,
+                        options: Box::new(rtc::PlainTransportOptions {
+                            base: options,
+                            listen_info,
+                            ..Default::default()
+                        }),
+                    },
+                )),
+                Request::PlainTransportConnect(Box::new(rtc::PlainTransportConnectRequest {
+                    ip: Some(ip),
+                    port,
+                    ..Default::default()
+                })),
+            )
+        };
+        let local_port = match self.ok("router", create) {
+            Some(Response::PlainTransportDump(dump)) => dump.tuple.local_port,
+            Some(Response::PipeTransportDump(dump)) => dump.tuple.local_port,
+            other => panic!("not a dump: {other:?}"),
+        };
+
+        socket.connect(("127.0.0.1", local_port)).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        self.ok("t", connect);
+
+        Peer::new(Path::Plain(socket))
+    }
+}
+
+fn data_channel_options() -> Box<rtc::TransportOptions> {
+    let mut options = sctp_options();
+
+    options.is_data_channel = true;
+    options
+}
+
+#[test]
+fn data_channels_over_web_rtc() {
+    let mut tester = Tester::new();
+    let dump = tester
+        .try_web_rtc(
+            "t",
+            rtc::WebRtcTransportOptions {
+                base: data_channel_options(),
+                ..options(individual(vec![listen_info(Protocol::Tcp)]))
+            },
+        )
+        .unwrap();
+    let mut client = Client::new(&dump, Protocol::Tcp);
+
+    tester.create_data_entities();
+    // It must wait for DTLS.
+    tester.send_data("dpdirect", send_message(b"early"));
+    tester.connect_client("t", &mut client);
+
+    let mut peer = Peer::new(Path::WebRtc(Box::new(client)));
+
+    peer.association
+        .connect(tester.worker.shared.clock.now_us());
+
+    let early = tester.run_with_peer(&mut peer, |_, peer| {
+        Some(peer.take_messages()).filter(|messages| !messages.is_empty())
+    });
+
+    assert_eq!(early, [b"early"]);
+    peer.send_message(&tester, 1, b"hello".to_vec());
+    // Nobody handles it.
+    peer.send_message(&tester, 2, b"lost".to_vec());
+
+    let messages = tester.run_with_peer(&mut peer, |tester, _| {
+        Some(tester.direct_messages()).filter(|messages| !messages.is_empty())
+    });
+
+    assert_eq!(messages, [b"hello"]);
+    tester.run_with_peer(&mut peer, |tester, _| {
+        tester
+            .has_logged("no suitable DataProducer for received SCTP message [streamId:2]")
+            .then_some(())
+    });
+
+    // Unlike media, what is sent while ICE is disconnected is not lost.
+    let Path::WebRtc(client) = &mut peer.path else {
+        unreachable!()
+    };
+
+    client.change_socket(&dump, Protocol::Tcp);
+    tester.run_until(|tester| {
+        (tester.web_rtc_dump("t").ice_state == IceState::Disconnected).then_some(())
+    });
+    assert_eq!(tester.consumer_send("dct", 10), Ok(0));
+    assert!(tester.has_logged("not connected, cannot send SCTP data"));
+    client.bind();
+    assert_eq!(
+        tester.run_with_peer(&mut peer, |_, peer| {
+            Some(peer.take_messages()).filter(|messages| !messages.is_empty())
+        }),
+        [[1; 10]]
+    );
+
+    // What is known about them.
+    let Some(Response::DataProducerDump(dump)) =
+        tester.ok("dpt", Request::DataProducerDump(Box::default()))
+    else {
+        panic!("not a dump");
+    };
+
+    assert_eq!((dump.id.as_str(), dump.paused), ("dpt", false));
+    assert_eq!(dump.sctp_stream_parameters.unwrap().stream_id, 1);
+
+    let Some(Response::DataConsumerDump(dump)) =
+        tester.ok("dct", Request::DataConsumerDump(Box::default()))
+    else {
+        panic!("not a dump");
+    };
+
+    assert_eq!(
+        (dump.id.as_str(), dump.data_producer_id.as_str()),
+        ("dct", "dpdirect")
+    );
+    assert_eq!(dump.sctp_stream_parameters.unwrap().stream_id, 1);
+
+    for id in ["dpt", "dct"] {
+        assert_error(
+            tester.request(id, Request::RouterDump(Box::default())),
+            ErrorKind::Generic,
+            "unknown method 'router.dump'",
+        );
+    }
+
+    // Both sides are told to close the data channel.
+    let now_us = tester.worker.shared.clock.now_us();
+
+    // Closing just one DataConsumer tells it to the remote side.
+    tester.consume_data("t", consume_data("dcother", "dpdirect", Some(3)));
+    tester.ok(
+        "t",
+        Request::TransportCloseDataConsumer(Box::new(rtc::TransportCloseDataConsumerRequest {
+            data_consumer_id: "dcother".to_owned(),
+        })),
+    );
+    tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(3).then_some(()));
+
+    peer.association.reset_streams(&[1], now_us);
+    tester.run_with_peer(&mut peer, |tester, _| {
+        tester
+            .has_sent(|body| matches!(body, Notification::DataConsumerDataProducerClose(_)))
+            .or_else(|| {
+                let dump = tester.transport_base_dump("t");
+
+                dump.data_consumer_ids.is_empty().then_some(())
+            })
+    });
+    tester.ok(
+        "t",
+        Request::TransportCloseDataProducer(Box::new(rtc::TransportCloseDataProducerRequest {
+            data_producer_id: "dpt".to_owned(),
+        })),
+    );
+    tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(1).then_some(()));
+}
+
+#[test]
+fn restart_and_closure_by_the_remote_side() {
+    let mut tester = Tester::new();
+    let mut peer = tester.connect_plain_peer(sctp_options(), /*is_pipe*/ false);
+
+    tester.create_data_entities();
+    tester.run_with_peer(&mut peer, |_, peer| peer.is_connected().then_some(()));
+
+    // It crashes and starts again from the same address.
+    peer.association = new_association();
+    peer.events.clear();
+    peer.association
+        .connect(tester.worker.shared.clock.now_us());
+    tester.run_with_peer(&mut peer, |tester, peer| {
+        (peer.is_connected() && tester.has_logged("SCTP association restarted")).then_some(())
+    });
+    peer.send_message(&tester, 1, b"again".to_vec());
+    assert_eq!(
+        tester.run_with_peer(&mut peer, |tester, _| {
+            Some(tester.direct_messages()).filter(|messages| !messages.is_empty())
+        }),
+        [b"again"]
+    );
+
+    tester.take_sent();
+    peer.association.close();
+    tester.run_with_peer(&mut peer, |tester, _| {
+        tester.has_sent(|body| *body == sctp_state(SctpState::Closed))
+    });
+    // The DataConsumer cannot be used anymore.
+    assert_error(
+        tester.consumer_send("dct", 1),
+        ErrorKind::Generic,
+        "message send failed",
+    );
+    assert_eq!(
+        tester.transport_stats("t").sctp_state,
+        Some(SctpState::Closed)
+    );
+}
+
+#[test]
+fn failure_before_being_connected() {
+    let mut tester = Tester::new();
+    let mut peer = tester.connect_plain_peer(sctp_options(), /*is_pipe*/ false);
+
+    tester.create_data_entities();
+
+    let init = tester.run_until(|_| peer.receive().into_iter().next());
+    // Common header, with the ports swapped and the tag of the INIT, and an ABORT chunk.
+    let mut abort = [
+        &init[2..4],
+        &init[..2],
+        &init[16..20],
+        &[0; 4],
+        &[6, 0, 0, 4],
+    ]
+    .concat();
+    let checksum = crc32c(&abort).to_be_bytes();
+
+    abort[8..12].copy_from_slice(&checksum);
+
+    // As in C++, it is ignored until something else is known about the remote side.
+    peer.send(&abort);
+    tester.run_until_logged("invalid verification tag");
+
+    // Answer to the INIT, and abort once the COOKIE ECHO chunk is received.
+    peer.association
+        .receive(&init, tester.worker.shared.clock.now_us());
+
+    while let Some(packet) = peer.association.poll_transmit() {
+        // It also starts by its own, which would not be noticed.
+        if packet[12] == 2 {
+            peer.send(&packet);
+        }
+    }
+
+    tester.run_until(|_| {
+        peer.receive()
+            .iter()
+            .any(|packet| packet[12] == 10)
+            .then_some(())
+    });
+    peer.send(&abort);
+    tester.run_until(|this| this.has_sent(|body| *body == sctp_state(SctpState::Failed)));
+}
+
+#[test]
+fn sctp_that_is_not_expected() {
+    let mut tester = Tester::new();
+    let mut peer = tester.connect_plain_peer(Box::default(), /*is_pipe*/ false);
+
+    peer.association.connect(0);
+    tester.logs.clear();
+    tester.run_with_peer(&mut peer, |tester, _| {
+        tester
+            .has_logged("ignoring SCTP packet (SCTP not enabled)")
+            .then_some(())
+    });
+    tester.close_transport("t");
+
+    // The room for what a PipeTransport adds to the messages cannot be used by others.
+    let mut peer = tester.connect_plain_peer(sctp_options(), /*is_pipe*/ true);
+
+    tester.create_data_entities();
+    peer.send_message(&tester, 1, vec![1; 1001]);
+    peer.send_message(&tester, 1, vec![1; 1000]);
+    assert_eq!(
+        tester.run_with_peer(&mut peer, |tester, _| {
+            Some(tester.direct_messages()).filter(|messages| !messages.is_empty())
+        }),
+        [vec![1; 1000]]
+    );
+    assert!(tester.has_logged(
+        "dropping too large received message [messageByteLength:1001, maxReceiveMessageSize:1000]"
+    ));
+
+    // Subchannels that its DataConsumer does not carry are not told to the other side.
+    tester.ok(
+        "dct",
+        Request::DataConsumerSetSubchannels(Box::new(rtc::DataConsumerSetSubchannelsRequest {
+            subchannels: vec![4, 5],
+        })),
+    );
+    peer.take_messages();
+    tester.send_data(
+        "dpdirect",
+        rtc::DataProducerSendNotification {
+            subchannels: Some(vec![5, 6]),
+            ..send_message(b"hi")
+        },
+    );
+
+    let mut messages = tester.run_with_peer(&mut peer, |_, peer| {
+        Some(peer.take_messages()).filter(|messages| !messages.is_empty())
+    });
+    let filter = MessageFilter::decode(&mut messages[0]).unwrap();
+
+    assert_eq!(
+        (filter.subchannels, messages),
+        (vec![5], vec![b"hi".to_vec()])
+    );
+    // What is too long is not sent.
+    tester.logs.clear();
+    tester.send_data("dpdirect", send_message(&[1; 1001]));
+    assert!(
+        tester.has_logged("message exceeds maxMessageSize value [maxMessageSize:1000, len:1001]")
+    );
+}
+
+#[test]
+fn buffered_amount() {
+    let mut options = sctp_options();
+
+    options.sctp_send_buffer_size = 10_000;
+
+    let mut tester = Tester::new();
+    let mut peer = tester.connect_plain_peer(options, /*is_pipe*/ false);
+    let get = |tester: &mut Tester, id| match tester
+        .ok(id, Request::DataConsumerGetBufferedAmount(Box::default()))
+    {
+        Some(Response::DataConsumerGetBufferedAmountResponse(response)) => response.buffered_amount,
+        other => panic!("wrong response: {other:?}"),
+    };
+    let low = |buffered_amount| {
+        Notification::DataConsumerBufferedAmountLow(Box::new(
+            rtc::DataConsumerBufferedAmountLowNotification { buffered_amount },
+        ))
+    };
+
+    tester.create_data_entities();
+    tester.consume_data("t", consume_data("dcother", "dpdirect", Some(2)));
+    tester.set_threshold("dct", 3000).unwrap();
+    assert_eq!(get(&mut tester, "dct"), 0);
+
+    // The buffer is filled by one of them, so the other one cannot send either.
+    while tester.consumer_send("dct", 1000).is_ok() {}
+
+    let filled = get(&mut tester, "dct");
+
+    assert!(filled >= 10_000);
+    assert_eq!(
+        tester.consumer_send("dcother", 1000),
+        Err((ErrorKind::Generic, "sctpsendbufferfull".to_owned()))
+    );
+    tester.take_sent();
+
+    let mut notifications = Vec::new();
+
+    tester.run_with_peer(&mut peer, |tester, _| {
+        for sent in tester.take_sent() {
+            if let Sent::Notification(id, body) = sent {
+                if id.starts_with("dc") {
+                    notifications.push((id, body));
+                }
+            }
+        }
+
+        (notifications.len() == 2).then_some(())
+    });
+
+    // The one that has nothing buffered is told that it can send again.
+    assert_eq!(notifications[0], ("dcother".to_owned(), low(0)));
+
+    let (id, body) = &notifications[1];
+
+    assert_eq!(id, "dct");
+    assert!(
+        matches!(body, Notification::DataConsumerBufferedAmountLow(body)
+            if body.buffered_amount <= 3000),
+        "{body:?}"
+    );
+    assert!(tester.consumer_send("dcother", 1000).is_ok());
+}
+
+#[test]
+fn messages_expire() {
+    let mut tester = Tester::new();
+    let mut peer = tester.connect_plain_peer(sctp_options(), /*is_pipe*/ false);
+    let with_life_time = |id: &str, stream_id, life_time_ms| {
+        let mut request = consume_data(id, "dpdirect", Some(stream_id));
+
+        request.sctp_stream_parameters = Some(Box::new(rtc::sctp::types::SctpStreamParameters {
+            stream_id,
+            ordered: Some(false),
+            max_packet_life_time: Some(life_time_ms),
+            ..Default::default()
+        }));
+        request
+    };
+
+    tester.create_data_entities();
+    tester.consume_data("t", with_life_time("dcshort", 2, 20));
+    tester.consume_data("t", with_life_time("dclong", 3, 20_000));
+    // The remote side does not answer yet.
+    tester.consumer_send("dcshort", 10).unwrap();
+    tester.consumer_send("dclong", 20).unwrap();
+    tester.consumer_send("dct", 30).unwrap();
+
+    let start = Instant::now();
+
+    tester.run_until(|_| (start.elapsed() > Duration::from_millis(100)).then_some(()));
+
+    let mut messages = Vec::new();
+
+    tester.run_with_peer(&mut peer, |_, peer| {
+        messages.extend(peer.take_messages());
+        (messages.len() == 2).then_some(())
+    });
+    tester.consumer_send("dcshort", 40).unwrap();
+    tester.run_with_peer(&mut peer, |_, peer| {
+        messages.extend(peer.take_messages());
+        (messages.len() == 3).then_some(())
+    });
+
+    let mut lens: Vec<_> = messages.iter().map(Vec::len).collect();
+
+    lens.sort_unstable();
+    assert_eq!(lens, [20, 30, 40]);
+}

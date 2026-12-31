@@ -316,6 +316,12 @@ fn set_log_tags<'a>(tags: impl IntoIterator<Item = &'a str>) {
     LOG_TAGS_MASK.set(mask);
 }
 
+#[cfg(test)]
+pub(crate) fn enable_all_logs() {
+    LOG_LEVEL.set(LogLevel::Debug);
+    set_log_tags(LOG_TAGS.iter().map(|(_, name)| *name));
+}
+
 pub(crate) fn print_configuration() {
     const FUNC: &str = "PrintConfiguration";
 
@@ -450,5 +456,68 @@ mod tests {
         assert_eq!(parse_leading_int("-7"), Some(-7));
         assert_eq!(parse_leading_int("99999999999"), None);
         assert_eq!(parse_leading_int("-"), None);
+    }
+
+    #[test]
+    fn dtls_files() {
+        let certificate = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dtls-cert.pem");
+        let private_key = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dtls-key.pem");
+        let directory = env!("CARGO_MANIFEST_DIR");
+        let configure = |certificate: &str, private_key: &str| {
+            configure(&[
+                &format!("--dtlsCertificateFile={certificate}"),
+                &format!("--dtlsPrivateKeyFile={private_key}"),
+                // The rest are not options.
+                "--",
+                "--foo",
+            ])
+            .map_err(|error| error.to_string())
+        };
+
+        configure(certificate, private_key).unwrap();
+        assert_eq!(
+            super::dtls_files(),
+            Some((certificate.to_owned(), private_key.to_owned()))
+        );
+
+        for (certificate, private_key, expected) in [
+            (
+                directory,
+                private_key,
+                format!("dtlsCertificateFile: '{directory}' is not a regular file"),
+            ),
+            (
+                certificate,
+                directory,
+                format!("dtlsPrivateKeyFile: '{directory}' is not a regular file"),
+            ),
+            (certificate, "", "missing dtlsPrivateKeyFile".to_owned()),
+            ("", private_key, "missing dtlsCertificateFile".to_owned()),
+            (
+                "/notfound",
+                private_key,
+                "dtlsCertificateFile: cannot read file '/notfound'".to_owned(),
+            ),
+        ] {
+            let error = configure(certificate, private_key).unwrap_err();
+
+            assert!(error.contains(&expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn log_levels() {
+        for (name, has_warn, has_debug) in [
+            ("debug", true, true),
+            ("warn", true, false),
+            ("error", false, false),
+            ("none", false, false),
+        ] {
+            configure(&[&format!("--logLevel={name}"), "--logTag=ice"]).unwrap();
+            assert_eq!(log_level().as_str(), name);
+            assert_eq!(has_warn_tag(LogTag::Ice), has_warn);
+            assert_eq!(has_debug_tag(LogTag::Ice), has_debug);
+            assert!(!has_warn_tag(LogTag::Dtls));
+        }
     }
 }

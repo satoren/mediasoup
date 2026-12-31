@@ -713,38 +713,70 @@ mod tests {
     }
 
     #[test]
-    fn invalid_attributes() {
+    fn invalid_packets() {
         let packet = || StunPacketBuilder::request(METHOD_BINDING);
+        // Its length exceeds the packet.
+        let mut too_long = packet().username("abcd").build();
 
-        for (description, data) in [
-            ("duplicated", packet().priority(1).priority(2)),
-            ("PRIORITY length", packet().attribute(PRIORITY, &[0; 3])),
-            ("ERROR-CODE length", packet().attribute(ERROR_CODE, &[0; 3])),
+        set_u16(&mut too_long, 22, 5);
+
+        for (data, reason) in [
+            (vec![4; 20], "not a STUN packet"),
             (
-                "USE-CANDIDATE length",
-                packet().attribute(USE_CANDIDATE, &[0]),
-            ),
-            ("USERNAME length", packet().username(&"x".repeat(513))),
-            (
-                "after MESSAGE-INTEGRITY",
-                packet().attribute(MESSAGE_INTEGRITY, &[0; 20]).priority(1),
+                [packet().build(), vec![0; 4]].concat(),
+                "message length field (0) does not match",
             ),
             (
-                "unknown one after FINGERPRINT",
+                packet().priority(1).priority(2).build(),
+                "duplicated attribute with type 36",
+            ),
+            (
+                packet().attribute(PRIORITY, &[0; 3]).build(),
+                "wrong length of the attribute with type 36 (3 bytes)",
+            ),
+            (
+                packet().attribute(ERROR_CODE, &[0; 3]).build(),
+                "wrong length of the attribute with type 9 (3 bytes)",
+            ),
+            (
+                packet().attribute(USE_CANDIDATE, &[0]).build(),
+                "wrong length of the attribute with type 37 (1 bytes)",
+            ),
+            (
+                packet().username(&"x".repeat(513)).build(),
+                "wrong length of the attribute with type 6 (513 bytes)",
+            ),
+            (
+                packet()
+                    .attribute(MESSAGE_INTEGRITY, &[0; 20])
+                    .priority(1)
+                    .build(),
+                "attribute with type 36 is not allowed after MESSAGE-INTEGRITY",
+            ),
+            (
                 StunPacketBuilder {
                     data: packet().protect(None),
                 }
-                .attribute(0xC057, &[]),
+                .attribute(0xC057, &[])
+                .build(),
+                "attribute with type 49239 is not allowed after MESSAGE-INTEGRITY",
+            ),
+            (
+                too_long,
+                "not enough space for the announced value of the attribute with type 6",
+            ),
+            (
+                packet().attribute(FINGERPRINT, &[0; 4]).build(),
+                "computed fingerprint value does not match",
             ),
         ] {
-            assert!(StunPacket::parse(&data.build()).is_none(), "{description}");
+            let logs = crate::logger::capture_logs(|| assert!(StunPacket::parse(&data).is_none()));
+
+            assert!(
+                logs.len() == 1 && logs[0].contains(reason),
+                "{reason}: {logs:?}"
+            );
         }
-
-        // Its length exceeds the packet.
-        let mut data = packet().username("abcd").build();
-
-        set_u16(&mut data, 22, 5);
-        assert!(StunPacket::parse(&data).is_none());
     }
 
     #[test]

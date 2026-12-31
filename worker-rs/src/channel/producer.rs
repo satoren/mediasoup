@@ -253,4 +253,55 @@ mod tests {
 
         assert!(rest.is_empty());
     }
+
+    fn pair() -> (ChannelSocket, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+
+        ours.set_nonblocking(true).unwrap();
+
+        (
+            ChannelSocket::from_pipe(File::from(OwnedFd::from(ours))),
+            theirs,
+        )
+    }
+
+    fn num_pending(channel: &ChannelSocket) -> usize {
+        match &channel.inner.borrow().transport {
+            Transport::Pipe { pending, .. } => pending.len(),
+            Transport::Callback { .. } => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn too_big_messages_are_dropped() {
+        let (channel, mut theirs) = pair();
+
+        channel.send_log("x".repeat(MESSAGE_MAX_LEN));
+        assert_eq!(num_pending(&channel), 0);
+        channel.send_log("next".to_owned());
+        channel.close();
+        drop(channel);
+
+        let mut data = Vec::new();
+
+        theirs.read_to_end(&mut data).unwrap();
+        assert!(data.len() < 100 && data.windows(4).any(|window| window == b"next"));
+    }
+
+    #[test]
+    fn nothing_is_kept_once_the_other_side_is_gone() {
+        let (channel, theirs) = pair();
+
+        while num_pending(&channel) == 0 {
+            channel.send_log("x".repeat(100_000));
+        }
+
+        drop(theirs);
+        channel.flush();
+        assert_eq!(num_pending(&channel), 0);
+        channel.send_log("late".to_owned());
+        assert_eq!(num_pending(&channel), 0);
+        // It does not wait for anybody.
+        channel.close();
+    }
 }

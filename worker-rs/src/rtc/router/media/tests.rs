@@ -1,6 +1,13 @@
 //! Everything that goes through Producers and Consumers, from requests and received packets to
 //! notifications and sent packets. DirectTransports are used, so all of it goes through the channel.
 
+mod bitrate;
+mod observers;
+mod rtcp_packets;
+mod stats;
+mod streams;
+mod timers;
+
 use super::*;
 use crate::fbs::channel::{
     ChannelNotificationBody, ChannelRequest as FbsRequest, ChannelRequestBody as Body,
@@ -16,7 +23,9 @@ use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtp::packet::Extension;
 use crate::rtc::rtp::parameters::tests::{codec, integer_parameter, rtx_codec};
 use crate::rtc::rtp::red::tests::red;
+use crate::rtc::stats::Stats;
 use crate::shared::Shared;
+use crate::{logger, settings};
 use planus::ReadAsRoot;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -36,6 +45,21 @@ const MAPPED_SSRC: u32 = 5000;
 const CONSUMER_SSRC: u32 = 7000;
 const CONSUMER_RTX_SSRC: u32 = 7001;
 const NOTHING: [&str; 0] = [];
+const LOG_TAGS: [&str; 13] = [
+    "info",
+    "ice",
+    "dtls",
+    "rtp",
+    "srtp",
+    "rtcp",
+    "rtx",
+    "bwe",
+    "score",
+    "simulcast",
+    "svc",
+    "codec",
+    "sctp",
+];
 
 /// Whatever the Router told.
 #[derive(Default)]
@@ -47,6 +71,11 @@ struct Output {
     events: Vec<String>,
     /// Transport wide sequence numbers of the packets traced by Consumers.
     traced_wide_seqs: Vec<u16>,
+    /// SSRC and sequence number of the same ones.
+    traced_seqs: Vec<(u32, u16)>,
+    /// Sent RTCP packets.
+    rtcp: Vec<rtcp::Packet>,
+    logs: Vec<String>,
 }
 
 struct Tester {
@@ -54,6 +83,14 @@ struct Tester {
     shared: Rc<Shared>,
     pipe: UnixStream,
     now_us: i64,
+}
+
+impl Drop for Tester {
+    fn drop(&mut self) {
+        // NOTE: The thread may run other tests.
+        logger::set_channel(None);
+        settings::set_configuration(&[]).unwrap();
+    }
 }
 
 impl Tester {
@@ -65,6 +102,12 @@ impl Tester {
         theirs.set_nonblocking(true).unwrap();
 
         let shared = Rc::new(Shared::with_pipe_for_tests(File::from(OwnedFd::from(ours))));
+        let options = ["", "--logLevel=debug"].into_iter().map(str::to_owned);
+        let tags = LOG_TAGS.map(|tag| format!("--logTag={tag}"));
+
+        settings::set_configuration(&options.chain(tags).collect::<Vec<_>>()).unwrap();
+        logger::set_channel(Some(Rc::clone(&shared.channel)));
+
         let mut tester = Self {
             router: Router::new(&shared, RouterKey::default(), "router").unwrap(),
             now_us: shared.clock.now_us(),
@@ -150,12 +193,22 @@ impl Tester {
                 RouterEntity::Consumer(key) => {
                     router.handle_consumer_request(key, &request, now_us)
                 }
+                RouterEntity::RtpObserver(key) => {
+                    router.handle_rtp_observer_request(key, &request, now_us)
+                }
                 entity => panic!("unexpected entity: {entity:?}"),
             },
-            _ => router.handle_request(&request),
+            _ => {
+                let result = router.handle_request(&request);
+
+                // NOTE: It uses the real time.
+                self.now_us = now_us.max(self.shared.clock.now_us());
+
+                result
+            }
         };
 
-        router.settle(now_us);
+        self.router.settle(self.now_us);
 
         result
     }
@@ -234,8 +287,8 @@ impl Tester {
                 ChannelSocketMessageBody::ChannelRequestResponse(response) => {
                     output.responses.extend(response.body);
                 }
-                ChannelSocketMessageBody::ChannelRequest(_)
-                | ChannelSocketMessageBody::ChannelSocketLog(_) => {}
+                ChannelSocketMessageBody::ChannelSocketLog(log) => output.logs.push(log.data),
+                ChannelSocketMessageBody::ChannelRequest(_) => panic!("unexpected request"),
             }
 
             rest = tail;
@@ -246,6 +299,103 @@ impl Tester {
 
     fn events(&mut self) -> Vec<String> {
         self.take().events
+    }
+
+    /// Without the periodic RTCP.
+    fn media_events(&mut self) -> Vec<String> {
+        self.events()
+            .into_iter()
+            .filter(|event| {
+                !["SR", "RR", "SDES", "XR"]
+                    .iter()
+                    .any(|name| event.contains(&format!("rtcp {name}")))
+            })
+            .collect()
+    }
+
+    /// Text of the only warning or error.
+    fn warning(&mut self) -> String {
+        let logs: Vec<_> = self
+            .take()
+            .logs
+            .into_iter()
+            .filter(|log| !log.starts_with('D'))
+            .collect();
+
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        logs[0].split_once(" | ").unwrap().1.to_owned()
+    }
+
+    /// Lets the time go by, running whatever has to be run in the meantime.
+    fn advance(&mut self, ms: i64) {
+        let end_us = self.now_us + ms * 1000;
+
+        while self.run_next_timer(end_us) {}
+
+        self.now_us = end_us;
+    }
+
+    /// Lets the time go by until the next timer, unless it is later than the given time.
+    fn run_next_timer(&mut self, end_us: i64) -> bool {
+        let next = self.shared.timers.borrow_mut().next_deadline();
+        let Some(deadline_us) = next.filter(|next| *next <= end_us) else {
+            return false;
+        };
+
+        self.now_us = self.now_us.max(deadline_us);
+
+        let expired = self.shared.timers.borrow_mut().pop_expired(self.now_us);
+        let (_, entity) = expired.unwrap();
+
+        self.router.handle_entity_timeout(entity, self.now_us);
+
+        true
+    }
+
+    fn stats(&mut self, id: &str) -> Vec<Stats> {
+        let body = match self.entity(id).unwrap() {
+            RouterEntity::Transport(_) => Body::TransportGetStats(Box::default()),
+            RouterEntity::Producer(_) => Body::ProducerGetStats(Box::default()),
+            _ => Body::ConsumerGetStats(Box::default()),
+        };
+
+        self.request(id, body).unwrap();
+
+        match self.take().responses.pop() {
+            Some(ChannelRequestResponseBody::StatsCollectorGetStatsResponse(response)) => {
+                response.stats.into_iter().map(|stats| stats.data).collect()
+            }
+            response => panic!("not stats: {response:?}"),
+        }
+    }
+
+    /// Creates the Transport 'plain', connected to the given address. Unlike the other ones it estimates
+    /// the bitrate, but the channel does not tell what it sends.
+    fn create_plain_transport(&mut self, address: (&str, u16), base: fbs::TransportOptions) {
+        self.request(
+            "router",
+            Body::RouterCreatePlainTransport(Box::new(fbs::RouterCreatePlainTransportRequest {
+                transport_id: "plain".to_owned(),
+                options: Box::new(fbs::PlainTransportOptions {
+                    base: Box::new(base),
+                    listen_info: Box::new(fbs::transport_types::ListenInfo {
+                        ip: "127.0.0.1".to_owned(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            })),
+        )
+        .unwrap();
+        self.request(
+            "plain",
+            Body::PlainTransportConnect(Box::new(fbs::PlainTransportConnectRequest {
+                ip: Some(address.0.to_owned()),
+                port: Some(address.1),
+                ..Default::default()
+            })),
+        )
+        .unwrap();
     }
 
     /// Sequence numbers of the sent packets.
@@ -312,6 +462,7 @@ impl Output {
                         .iter()
                         .map(|packet| format!("{id} rtcp {}", describe_rtcp(packet))),
                 );
+                self.rtcp.extend(compound.packets);
 
                 return;
             }
@@ -340,6 +491,8 @@ impl Output {
                     Some(ConsumerRtpTraceInfo(info)) => {
                         self.traced_wide_seqs
                             .extend(info.rtp_packet.wide_sequence_number);
+                        self.traced_seqs
+                            .push((info.rtp_packet.ssrc, info.rtp_packet.sequence_number));
 
                         format!("{} rtx:{}", info.rtp_packet.ssrc, info.is_rtx)
                     }
@@ -387,6 +540,17 @@ impl Output {
 
                 format!("trace {:?} {:?} {info}", body.type_, body.direction)
             }
+            AudioLevelObserverSilence(_) => "silence".to_owned(),
+            AudioLevelObserverVolumes(body) => {
+                let volumes: Vec<_> = body
+                    .volumes
+                    .iter()
+                    .map(|volume| format!("{}:{}", volume.producer_id, volume.volume))
+                    .collect();
+
+                format!("volumes {}", volumes.join(" "))
+            }
+            ActiveSpeakerObserverDominantSpeaker(body) => format!("dominant {}", body.producer_id),
             body => panic!("unexpected notification: {body:?}"),
         };
 
@@ -470,7 +634,7 @@ fn header_extensions(
 fn codecs(mime_type: &str, payload_type: u8, rtx_payload_type: u8) -> Vec<RtpCodecParameters> {
     let feedback = |type_: &str, parameter: &str| RtcpFeedback {
         type_: type_.to_owned(),
-        parameter: Some(parameter.to_owned()),
+        parameter: Some(parameter.to_owned()).filter(|it| !it.is_empty()),
     };
     let media = RtpCodecParameters {
         rtcp_feedback: Some(vec![
@@ -646,11 +810,22 @@ fn rtx(packet: &Packet, seq: u16) -> Packet {
     packet
 }
 
+fn sender_report(ssrc: u32, ntp_ms: i64, rtp_timestamp: u32) -> rtcp::SenderReport {
+    rtcp::SenderReport {
+        ssrc,
+        ntp: Ntp::from_time_us(ntp_ms * 1000),
+        rtp_timestamp,
+        packet_count: 1,
+        octet_count: 4,
+        report_blocks: Vec::new(),
+    }
+}
+
 #[test]
 fn wrong_producers_are_rejected() {
     type Modify = fn(&mut fbs::TransportProduceRequest);
 
-    let cases: [(&str, usize, Modify, &str); 8] = [
+    let cases: [(&str, usize, Modify, &str); 12] = [
         (
             "audio/opus",
             2,
@@ -685,6 +860,30 @@ fn wrong_producers_are_rejected() {
             1,
             |request| request.rtp_mapping.encodings[0].mapped_ssrc = 0,
             "wrong entry in rtpMapping.encodings (missing mappedSsrc)",
+        ),
+        (
+            "video/VP8",
+            1,
+            |request| request.rtp_parameters.header_extensions[0].id = 0,
+            "invalid id 0",
+        ),
+        (
+            "video/VP8",
+            1,
+            |request| request.rtp_parameters.rtcp.cname = None,
+            "missing cname",
+        ),
+        (
+            "video/VP8",
+            1,
+            |request| request.rtp_parameters.rtcp.cname = Some(String::new()),
+            "empty cname",
+        ),
+        (
+            "video/VP8",
+            1,
+            |request| request.rtp_parameters.rtcp.cname = Some("c".repeat(256)),
+            "cname too long [len:256, max len:255]",
         ),
         (
             "video/VP8",
@@ -1075,7 +1274,7 @@ fn packets_that_cannot_be_forwarded_are_discarded() {
     tester.verify_sent(None, 0);
 
     // It would be longer than what receivers accept once RTX encoded and protected.
-    for (len, num_sent) in [(1900, 1), (2020, 0)] {
+    for (len, num_sent) in [(1900, 1), (2000, 0), (2020, 0)] {
         let mut payload = vec![0; len];
         let mut tester = Tester::with_consumer("video/VP8");
 
@@ -1581,32 +1780,7 @@ fn traced_packets_are_the_sent_ones() {
     let mut request = consume_request("video/VP8", 1);
 
     // There is no bandwidth estimation in DirectTransports.
-    tester
-        .request(
-            "router",
-            Body::RouterCreatePlainTransport(Box::new(fbs::RouterCreatePlainTransportRequest {
-                transport_id: "plain".to_owned(),
-                options: Box::new(fbs::PlainTransportOptions {
-                    listen_info: Box::new(fbs::transport_types::ListenInfo {
-                        ip: "127.0.0.1".to_owned(),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
-            })),
-        )
-        .unwrap();
-    tester
-        .request(
-            "plain",
-            Body::PlainTransportConnect(Box::new(fbs::PlainTransportConnectRequest {
-                ip: Some("127.0.0.1".to_owned()),
-                port: Some(9),
-                ..Default::default()
-            })),
-        )
-        .unwrap();
-
+    tester.create_plain_transport(("127.0.0.1", 9), fbs::TransportOptions::default());
     request.rtp_parameters.codecs[0]
         .rtcp_feedback
         .get_or_insert_default()
@@ -1867,6 +2041,91 @@ fn priority() {
             Box::new(fbs::ConsumerSetPriorityResponse { priority: 7 })
         )]
     );
+}
+
+#[test]
+fn wrong_requests_are_rejected() {
+    let mut tester = Tester::with_consumer("audio/opus");
+    let close_producer =
+        Body::TransportCloseProducer(Box::new(fbs::TransportCloseProducerRequest {
+            producer_id: "foo".to_owned(),
+        }));
+
+    for (id, body, error) in [
+        (
+            "producer",
+            Body::ConsumerPause(Box::default()),
+            "unknown method 'consumer.pause'",
+        ),
+        (
+            "consumer",
+            Body::ProducerPause(Box::default()),
+            "unknown method 'producer.pause'",
+        ),
+        (
+            "send",
+            close_producer,
+            "Producer not found [method:transport.closeProducer]",
+        ),
+    ] {
+        assert_eq!(tester.request_error(id, body), error);
+    }
+}
+
+#[test]
+fn consumers_without_layers() {
+    let mut tester = Tester::with_consumer("video/VP8");
+
+    tester
+        .request(
+            "consumer",
+            Body::ConsumerSetPreferredLayers(Box::new(fbs::ConsumerSetPreferredLayersRequest {
+                preferred_layers: Box::new(fbs::ConsumerLayers {
+                    spatial_layer: 1,
+                    temporal_layer: None,
+                }),
+            })),
+        )
+        .unwrap();
+
+    let output = tester.take();
+
+    assert_eq!(output.events, NOTHING);
+    assert_eq!(
+        output.responses,
+        [
+            ChannelRequestResponseBody::ConsumerSetPreferredLayersResponse(Box::new(
+                fbs::ConsumerSetPreferredLayersResponse {
+                    preferred_layers: None
+                }
+            ))
+        ]
+    );
+}
+
+#[test]
+fn wrong_svc_consumers_are_rejected() {
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request("video/VP9", encodings(1)));
+
+    for (codec, mode, error) in [
+        ("video/VP9", None, "invalid number of layers"),
+        (
+            "audio/opus",
+            Some("L1T3"),
+            "audio/opus codec not supported for svc",
+        ),
+    ] {
+        let mut request = consume_request(codec, 1);
+
+        request.consumable_rtp_encodings[0].scalability_mode = Some("L1T3".to_owned());
+        request.rtp_parameters.encodings[0].scalability_mode = mode.map(str::to_owned);
+        assert_eq!(
+            tester.request_error("recv", Body::TransportConsume(Box::new(request))),
+            error
+        );
+    }
 }
 
 #[test]

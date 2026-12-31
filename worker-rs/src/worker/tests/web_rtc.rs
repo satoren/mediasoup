@@ -1,7 +1,6 @@
 use super::*;
-use crate::rtc::dtls::{DtlsEvent, DtlsRole, DtlsState, DtlsTransport, SrtpKeys};
+use crate::rtc::dtls::{DtlsEvent, DtlsRole, DtlsState, DtlsTransport};
 use crate::rtc::ice::{IceState, StunClass, StunPacket, StunPacketBuilder};
-use crate::rtc::srtp::SrtpSession;
 use rtc::dtls::types::{DtlsFingerprint, DtlsParameters};
 use rtc::ice::types::IceParameters;
 use rtc::rtp::types::{
@@ -13,9 +12,8 @@ use std::net::TcpStream;
 use ErrorKind::{Generic, Type};
 
 const RTP: [u8; 14] = [0x80, 100, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9, 1, 2];
-const TRAILER_LEN: usize = 16;
 
-fn individual(listen_infos: Vec<ListenInfo>) -> Listen {
+pub(super) fn individual(listen_infos: Vec<ListenInfo>) -> Listen {
     Listen::WebRtcTransportListenIndividual(Box::new(rtc::WebRtcTransportListenIndividual {
         listen_infos,
     }))
@@ -27,7 +25,7 @@ fn server(id: &str) -> Listen {
     }))
 }
 
-fn options(listen: Listen) -> rtc::WebRtcTransportOptions {
+pub(super) fn options(listen: Listen) -> rtc::WebRtcTransportOptions {
     rtc::WebRtcTransportOptions {
         base: transport_options(),
         listen,
@@ -55,7 +53,7 @@ fn dtls_state(dtls_state: DtlsState, remote_cert: Option<String>) -> Notificatio
 }
 
 impl Tester {
-    fn try_web_rtc(
+    pub(super) fn try_web_rtc(
         &mut self,
         id: &str,
         options: rtc::WebRtcTransportOptions,
@@ -73,11 +71,11 @@ impl Tester {
         }
     }
 
-    fn create_web_rtc(&mut self, id: &str, listen: Listen) -> rtc::WebRtcTransportDump {
+    pub(super) fn create_web_rtc(&mut self, id: &str, listen: Listen) -> rtc::WebRtcTransportDump {
         self.try_web_rtc(id, options(listen)).unwrap()
     }
 
-    fn web_rtc_dump(&mut self, id: &str) -> rtc::WebRtcTransportDump {
+    pub(super) fn web_rtc_dump(&mut self, id: &str) -> rtc::WebRtcTransportDump {
         match self.ok(id, Request::TransportDump(Box::default())) {
             Some(Response::WebRtcTransportDump(dump)) => *dump,
             other => panic!("not a dump: {other:?}"),
@@ -170,7 +168,7 @@ impl Tester {
     }
 
     /// Connects the given client to the Transport. The Worker is the DTLS server.
-    fn connect_client(&mut self, id: &str, client: &mut Client) {
+    pub(super) fn connect_client(&mut self, id: &str, client: &mut Client) {
         let fingerprint = client.dtls.local_certificate().fingerprint.clone();
 
         assert_eq!(
@@ -181,7 +179,7 @@ impl Tester {
         client.dtls.run(DtlsRole::Client, client.now_us);
         self.run_until(|_| {
             client.process();
-            client.keys.is_some().then_some(())
+            client.srtp.is_some().then_some(())
         });
     }
 }
@@ -193,20 +191,22 @@ enum Socket {
 }
 
 /// Remote ICE and DTLS endpoint.
-struct Client {
+pub(super) struct Client {
     socket: Socket,
     ice: IceParameters,
-    dtls: DtlsTransport,
+    pub(super) dtls: DtlsTransport,
     now_us: i64,
     /// Class and error code of the received STUN packets.
     stun: Vec<(StunClass, Option<u16>)>,
-    keys: Option<SrtpKeys>,
-    application_data: usize,
+    /// Set once DTLS is connected.
+    pub(super) srtp: Option<SrtpPeer>,
+    pub(super) application_data: Vec<Vec<u8>>,
     closed: bool,
+    failed: bool,
 }
 
 impl Client {
-    fn new(dump: &rtc::WebRtcTransportDump, protocol: Protocol) -> Self {
+    pub(super) fn new(dump: &rtc::WebRtcTransportDump, protocol: Protocol) -> Self {
         let candidate = dump
             .ice_candidates
             .iter()
@@ -239,10 +239,16 @@ impl Client {
             dtls,
             now_us,
             stun: Vec::new(),
-            keys: None,
-            application_data: 0,
+            srtp: None,
+            application_data: Vec::new(),
             closed: false,
+            failed: false,
         }
+    }
+
+    /// Leaves the current socket, which closes it.
+    pub(super) fn change_socket(&mut self, dump: &rtc::WebRtcTransportDump, protocol: Protocol) {
+        self.socket = Self::new(dump, protocol).socket;
     }
 
     fn port(&self) -> u16 {
@@ -254,7 +260,7 @@ impl Client {
         .port()
     }
 
-    fn send(&mut self, data: &[u8]) {
+    pub(super) fn send(&mut self, data: &[u8]) {
         match &mut self.socket {
             Socket::Udp(socket) => {
                 socket.send(data).unwrap();
@@ -267,12 +273,17 @@ impl Client {
         }
     }
 
-    /// Sends a Binding Request that nominates the address of the client.
-    fn bind(&mut self) {
-        let packet = StunPacketBuilder::request(1)
+    fn binding_request(&self) -> StunPacketBuilder {
+        StunPacketBuilder::request(1)
             .username(&format!("{}:client", self.ice.username_fragment))
             .priority(1)
             .ice_controlling(1)
+    }
+
+    /// Sends a Binding Request that nominates the address of the client.
+    pub(super) fn bind(&mut self) {
+        let packet = self
+            .binding_request()
             .use_candidate()
             .protect(Some(&self.ice.password));
 
@@ -310,23 +321,30 @@ impl Client {
     }
 
     /// Handles everything received, and sends what DTLS has to send.
-    fn process(&mut self) {
+    pub(super) fn process(&mut self) {
         for packet in self.receive() {
             if let Some(stun) = StunPacket::parse(&packet) {
                 self.stun
                     .push((stun.class(), stun.error_code().map(|(code, _)| code)));
-            } else {
+            } else if !self.srtp.as_mut().is_some_and(|srtp| srtp.receive(&packet)) {
                 self.dtls.process_dtls_data(&packet, self.now_us);
             }
         }
 
         while let Some(event) = self.dtls.poll_event() {
             match event {
-                DtlsEvent::Connected(keys) => self.keys = Some(keys),
+                DtlsEvent::Connected(keys) => {
+                    self.srtp = Some(SrtpPeer::new(
+                        keys.crypto_suite,
+                        &keys.local_key,
+                        &keys.remote_key,
+                    ));
+                }
                 DtlsEvent::SendData(data) => self.send(&data),
-                DtlsEvent::ApplicationData(_) => self.application_data += 1,
+                DtlsEvent::ApplicationData(data) => self.application_data.push(data),
                 DtlsEvent::Closed => self.closed = true,
-                DtlsEvent::Connecting | DtlsEvent::Failed => {}
+                DtlsEvent::Connecting => {}
+                DtlsEvent::Failed => self.failed = true,
             }
         }
     }
@@ -538,14 +556,9 @@ fn whole_connection() {
     assert_eq!(dump.dtls_parameters.role, DtlsRole::Server);
 
     // Media, protected with the keys that the client got.
-    let keys = client.keys.take().unwrap();
-    let mut srtp = [&RTP[..], &[0; TRAILER_LEN]].concat();
+    let srtp = client.srtp.as_mut().unwrap().protect_rtp(&RTP);
 
     tester.produce_audio("t");
-    SrtpSession::new(keys.crypto_suite, &keys.local_key)
-        .unwrap()
-        .encrypt_rtp(&mut srtp, RTP.len())
-        .unwrap();
     client.send(&srtp);
     tester.run_until(|this| {
         (this.transport_stats("t").rtp_bytes_received == srtp.len() as u64).then_some(())
@@ -586,6 +599,24 @@ fn whole_connection() {
         (!other.stun.is_empty()).then_some(())
     });
 
+    let rtcp = client
+        .srtp
+        .as_mut()
+        .unwrap()
+        .protect_rtcp(&[0x80, 201, 0, 1, 0, 0, 0, 1]);
+
+    for (packet, log) in [
+        (&srtp, "ignoring RTP packet coming from an invalid tuple"),
+        (&rtcp, "ignoring RTCP packet coming from an invalid tuple"),
+        (
+            &vec![22; 50],
+            "ignoring DTLS data coming from an invalid tuple",
+        ),
+    ] {
+        other.send(packet);
+        tester.run_until_logged(log);
+    }
+
     // The remote side is told about the closure.
     tester.take_sent();
     tester.close_transport("t");
@@ -612,7 +643,7 @@ fn reconnection_over_tcp() {
     tester.take_sent();
 
     // The closure of its connection disconnects ICE, but not DTLS.
-    client.socket = Client::new(&dump, Protocol::Udp).socket;
+    client.change_socket(&dump, Protocol::Udp);
     tester.run_until(|this| {
         (this.web_rtc_dump("t").ice_state == IceState::Disconnected).then_some(())
     });
@@ -699,4 +730,137 @@ fn closed_by_the_remote_side() {
         (!client.stun.is_empty()).then_some(())
     });
     assert_eq!(client.stun, [(StunClass::SuccessResponse, None)]);
+}
+
+#[test]
+fn dtls_starts_as_soon_as_possible() {
+    let mut tester = Tester::new();
+    let dump = tester.create_web_rtc("t", individual(vec![listen_info(Protocol::Udp)]));
+    let mut client = Client::new(&dump, Protocol::Udp);
+
+    // Without nominating its address.
+    let request = client.binding_request().protect(Some(&client.ice.password));
+
+    client.send(&request);
+    tester
+        .run_until(|this| (this.web_rtc_dump("t").ice_state == IceState::Connected).then_some(()));
+
+    // The remote role is not known yet, so it waits for the ClientHello.
+    let dump = tester.web_rtc_dump("t");
+
+    assert_eq!(dump.dtls_state, DtlsState::Connecting);
+    assert_eq!(dump.dtls_parameters.role, DtlsRole::Server);
+    client.dtls.run(DtlsRole::Client, client.now_us);
+    client.process();
+    tester.run_for_a_while();
+    // The handshake cannot end until the remote fingerprint is given.
+    assert_eq!(tester.web_rtc_dump("t").dtls_state, DtlsState::Connecting);
+    tester.connect_client("t", &mut client);
+    assert_eq!(tester.web_rtc_dump("t").dtls_state, DtlsState::Connected);
+    assert!(tester
+        .take_notifications("t")
+        .contains(&ice_state(IceState::Connected)));
+}
+
+#[test]
+fn dtls_client_role_and_failure() {
+    // Whether the fingerprint given to the Worker is the one of the client.
+    for is_right in [true, false] {
+        let mut tester = Tester::new();
+        let dump = tester.create_web_rtc("t", individual(vec![listen_info(Protocol::Udp)]));
+        let mut client = Client::new(&dump, Protocol::Udp);
+        let other = Client::new(&dump, Protocol::Udp);
+        let certificate = if is_right { &client } else { &other }
+            .dtls
+            .local_certificate()
+            .clone();
+
+        // 'auto' would be the same.
+        assert_eq!(
+            tester.connect("t", DtlsRole::Server, vec![certificate.fingerprint]),
+            Ok(DtlsRole::Client)
+        );
+        client.dtls.run(DtlsRole::Server, client.now_us);
+        client.bind();
+
+        let expected = if is_right {
+            dtls_state(DtlsState::Connected, Some(certificate.pem))
+        } else {
+            dtls_state(DtlsState::Failed, None)
+        };
+
+        tester.run_until(|this| {
+            client.process();
+            this.has_sent(|body| *body == expected)
+        });
+        assert_eq!(
+            tester.transport_stats("t").dtls_role.as_deref(),
+            // It has none once failed.
+            Some(if is_right { "client" } else { "unknown" })
+        );
+
+        if !is_right {
+            // Nothing else can be done with it.
+            client.send(&[22; 50]);
+            tester.run_until_logged("Transport is not 'connecting' or 'connected'");
+            assert_eq!(tester.web_rtc_dump("t").dtls_state, DtlsState::Failed);
+        }
+    }
+}
+
+#[test]
+fn packets_that_are_ignored() {
+    let mut tester = Tester::new();
+
+    tester.create_server(vec![listen_info(Protocol::Udp)]);
+
+    let dump = tester.create_web_rtc("t", server("server"));
+    let mut client = Client::new(&dump, Protocol::Udp);
+    let rtcp = [&[0x80, 201, 0, 1][..], &[0; 4]].concat();
+
+    for (packet, log) in [
+        (
+            vec![9; 20],
+            "ignoring received non STUN data from unknown tuple",
+        ),
+        (
+            [&[0, 1, 0, 9, 0x21, 0x12, 0xA4, 0x42][..], &[0; 12]].concat(),
+            "ignoring wrong STUN packet received",
+        ),
+        (
+            StunPacketBuilder::request(1)
+                .username("foo:bar")
+                .protect(None),
+            "ignoring received STUN packet with unknown remote ICE usernameFragment",
+        ),
+    ] {
+        client.send(&packet);
+        tester.run_until_logged(log);
+    }
+
+    client.bind();
+    tester
+        .run_until(|this| (this.web_rtc_dump("t").ice_state == IceState::Completed).then_some(()));
+
+    for (packet, log) in [
+        (RTP.to_vec(), "ignoring RTP packet while DTLS not connected"),
+        (
+            rtcp.clone(),
+            "ignoring RTCP packet while DTLS not connected",
+        ),
+        (
+            [&RTP[..], &[0; 2048]].concat(),
+            "ignoring RTP packet exceeding maximum size",
+        ),
+        (
+            [&rtcp[..], &[0; 2048]].concat(),
+            "ignoring RTCP packet exceeding maximum size",
+        ),
+    ] {
+        client.send(&packet);
+        tester.run_until_logged(log);
+    }
+
+    // All but the STUN ones and those of unknown origin are counted.
+    assert_eq!(tester.transport_stats("t").packets_received, 4);
 }

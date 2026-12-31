@@ -76,6 +76,7 @@
 		"flatc:node": "node npm-scripts.mjs flatc:node",
 		"test": "node npm-scripts.mjs test:node",
 		"test:node": "node npm-scripts.mjs test:node",
+		"test:browser": "node npm-scripts.mjs test:browser",
 		"coverage": "node npm-scripts.mjs coverage:node",
 		"coverage:node": "node npm-scripts.mjs coverage:node",
 		"publish:dry-run": "node npm-scripts.mjs publish:dry-run",
