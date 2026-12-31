@@ -116,7 +116,7 @@ Prepares and triggers the release of a new version "x.y.z" of a mediasoup Rust c
 
 - For `mediasoup`: verifies that the first section of the crate's CHANGELOG (`rust/CHANGELOG.md`) is `### NEXT` and that it is not empty.
 - Performs checks (lint + test + build + publish dry-run).
-- Bumps the crate version to "x.y.z" in its `Cargo.toml` (`rust/Cargo.toml` or `worker-rs/Cargo.toml`) and reflects it in the (workspace root) `Cargo.lock`. When releasing `mediasoup-worker`, it also bumps the matching `version` requirement of that dependency in the `mediasoup` crate's `rust/Cargo.toml` (committed together with the release), so the `mediasoup` crate keeps depending on the just-released version.
+- Bumps the crate version to "x.y.z" in its `Cargo.toml` (`rust/Cargo.toml` or `worker-rs/Cargo.toml`) and reflects it in the (workspace root) `Cargo.lock`. When releasing `mediasoup-worker`, it also bumps the matching `version` requirement of that dependency in `rust/Cargo.toml` and `worker-node/Cargo.toml` (committed together with the release), so the `mediasoup` crate keeps depending on the just-released version.
 - For `mediasoup`: sets the top `### NEXT` heading of the crate's CHANGELOG to `### x.y.z`.
 
 Then, depending on the crate:

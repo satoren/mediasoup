@@ -125,6 +125,16 @@ test('mediasoup.createWorker() with wrong `workerBin` rejects with Error', async
 	).rejects.toBeInstanceOf(Error);
 }, 2000);
 
+test('mediasoup.createWorker() with `workerBin` relative to the current directory succeeds', async () => {
+	const worker = await mediasoup.createWorker({
+		workerBin: path.relative(process.cwd(), mediasoup.workerBin),
+	});
+
+	expect(worker.closed).toBe(false);
+
+	worker.close();
+}, 2000);
+
 test('worker.updateSettings() succeeds', async () => {
 	const worker = await mediasoup.createWorker();
 

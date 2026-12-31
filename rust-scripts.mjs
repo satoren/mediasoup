@@ -6,7 +6,7 @@ import fetch from 'node-fetch';
 const GH_OWNER = 'satoren';
 const GH_REPO = 'mediasoup';
 const MAIN_BRANCH = 'main';
-// The three publishable mediasoup Rust crates. For each one: `manifest` is the
+// The two publishable mediasoup Rust crates. For each one: `manifest` is the
 // Cargo.toml that holds its `[package].version`, `changelog` (if any) is the
 // CHANGELOG whose "### NEXT" section becomes the released version, and
 // `dependents` lists the workspace manifests that declare it as a dependency
@@ -24,7 +24,7 @@ const CRATES = [
 	{
 		name: 'mediasoup-worker',
 		manifest: 'worker-rs/Cargo.toml',
-		dependents: ['rust/Cargo.toml'],
+		dependents: ['rust/Cargo.toml', 'worker-node/Cargo.toml'],
 	},
 ];
 // The 'mediasoup' crate.
@@ -194,9 +194,8 @@ async function release({ args = '' } = {}) {
 	bumpCargoVersion(crate.manifest, version);
 
 	// Keep every workspace manifest that depends on this crate pointing at the
-	// just-released version (the 'mediasoup' crate's `version` requirement on
-	// 'mediasoup-worker' in rust/Cargo.toml). These are
-	// `path` + `version` dependencies, so the requirement must keep accepting the
+	// just-released version (e.g. the `version` requirement on
+	// 'mediasoup-worker' in rust/Cargo.toml). These are `path` + `version` dependencies, so the requirement must keep accepting the
 	// sibling's actual version (otherwise a breaking bump would fail the
 	// `cargo metadata` in syncCargoLock()); bumping it here also makes the next
 	// 'mediasoup' release depend on the new version, and it is committed together

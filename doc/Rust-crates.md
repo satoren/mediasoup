@@ -30,7 +30,7 @@ npm run release:rust mediasoup-worker X.Y.Z
 npm run release:rust mediasoup X.Y.Z
 ```
 
-This runs the checks, bumps the crate version in its `Cargo.toml` (and, for `mediasoup-worker`, the matching `version` requirement in the `mediasoup` crate's `rust/Cargo.toml`) and in `Cargo.lock`, and then:
+This runs the checks, bumps the crate version in its `Cargo.toml` (and, for `mediasoup-worker`, the matching `version` requirement in `rust/Cargo.toml` and `worker-node/Cargo.toml`) and in `Cargo.lock`, and then:
 
 - For `mediasoup`: sets the top `### NEXT` heading of `rust/CHANGELOG.md` to `### X.Y.Z`, commits (`release rust-X.Y.Z [no-ci]`), creates the `rust-X.Y.Z` tag and pushes the branch and the tag. The tag triggers `mediasoup-crate-publish.yaml`, which creates the GitHub release from `rust/CHANGELOG.md` and publishes the crate.
 - For `mediasoup-worker`: commits (`<crate> X.Y.Z [crate-publish] [no-ci]`) and pushes the branch (no tag, no GitHub release). The `[crate-publish]` marker is what `mediasoup-crate-publish.yaml` detects on the branch push to publish that crate.
