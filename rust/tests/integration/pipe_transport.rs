@@ -5,6 +5,7 @@ use portpicker::pick_unused_port;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::{NonZeroU32, NonZeroU8};
+use std::sync::Arc;
 use std::time::Duration;
 
 struct Context {
@@ -837,6 +838,85 @@ fn pipe_to_router_does_not_leak_a_pipe_transport_if_the_other_one_cannot_be_crea
         }
 
         panic!("PipeTransport leaked");
+    });
+}
+
+#[test]
+fn pipe_to_router_can_be_called_when_the_pipe_transport_pair_is_closed() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let data_producer = ctx
+            .webrtc_transport2
+            .produce_data(data_producer_options())
+            .await
+            .expect("Failed to produce data");
+        let (closed_tx, closed_rx) = async_oneshot::oneshot::<()>();
+        let closed_tx = Arc::new(Mutex::new(Some(closed_tx)));
+        // Tells that any of the PipeTransports is closed.
+        let handlers = [&ctx.router1, &ctx.router2].map(|router| {
+            let closed_tx = Arc::clone(&closed_tx);
+
+            router.on_new_transport(move |transport| {
+                if let NewTransport::Pipe(pipe_transport) = transport {
+                    let closed_tx = Arc::clone(&closed_tx);
+
+                    pipe_transport
+                        .on_close(Box::new(move || {
+                            if let Some(mut closed_tx) = closed_tx.lock().take() {
+                                let _ = closed_tx.send(());
+                            }
+                        }))
+                        .detach();
+                }
+            })
+        });
+
+        let PipeProducerToRouterPair {
+            pipe_consumer,
+            pipe_producer,
+        } = ctx
+            .router1
+            .pipe_producer_to_router(
+                ctx.video_producer.id(),
+                PipeToRouterOptions::new(ctx.router2.id()),
+            )
+            .await
+            .expect("Failed to pipe video producer to router");
+
+        // This closes the PipeTransports, since nothing else uses them.
+        drop((pipe_consumer, pipe_producer.into_inner()));
+        closed_rx.await.expect("PipeTransport not closed");
+        drop(handlers);
+
+        // Pipe in the opposite direction.
+        let _data_pair = ctx
+            .router2
+            .pipe_data_producer_to_router(data_producer.id(), {
+                let mut options = PipeToRouterOptions::new(ctx.router1.id());
+
+                options.keep_id = false;
+
+                options
+            })
+            .await
+            .expect("Failed to pipe data producer to router");
+        let _pair = ctx
+            .router1
+            .pipe_producer_to_router(
+                ctx.video_producer.id(),
+                PipeToRouterOptions::new(ctx.router2.id()),
+            )
+            .await
+            .expect("Failed to pipe video producer to router again");
+
+        // Those of WebRTC and a single pair of PipeTransports.
+        for router in [&ctx.router1, &ctx.router2] {
+            let dump = router.dump().await.expect("Failed to dump router");
+
+            assert_eq!(dump.transport_ids.len(), 2);
+        }
     });
 }
 

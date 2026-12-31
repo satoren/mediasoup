@@ -673,6 +673,60 @@ test.each([
 	5000
 );
 
+test('router.pipeToRouter() can be called when the PipeTransport pair is closed', async () => {
+	const pipeTransports: mediasoup.types.Transport[] = [];
+
+	ctx.router1!.observer.once('newtransport', t => pipeTransports.push(t));
+	ctx.router2!.observer.once('newtransport', t => pipeTransports.push(t));
+
+	await ctx.router1!.pipeToRouter({
+		producerId: ctx.videoProducer!.id,
+		router: ctx.router2!,
+	});
+
+	const dataProducer = await ctx.webRtcTransport2!.produceData(
+		ctx.dataProducerOptions
+	);
+
+	expect(pipeTransports).toHaveLength(2);
+
+	// Pipe in the opposite direction as soon as any of them is closed.
+	const results = pipeTransports.map(
+		pipeTransport =>
+			new Promise<mediasoup.types.PipeToRouterResult>((resolve, reject) => {
+				pipeTransport.observer.once('close', () => {
+					ctx
+						.router2!.pipeToRouter({
+							dataProducerId: dataProducer.id,
+							router: ctx.router1!,
+							keepId: false,
+						})
+						.then(resolve, reject);
+				});
+			})
+	);
+
+	pipeTransports[0]!.close();
+
+	for (const { pipeDataProducer } of await Promise.all(results)) {
+		expect(pipeDataProducer!.closed).toBe(false);
+	}
+
+	await expect(
+		ctx.router1!.pipeToRouter({
+			producerId: ctx.videoProducer!.id,
+			router: ctx.router2!,
+		})
+	).resolves.toBeDefined();
+
+	// Those of WebRTC and a single pair of PipeTransports.
+	const dump1 = await ctx.router1!.dump();
+	const dump2 = await ctx.router2!.dump();
+
+	expect(dump1.transportIds).toHaveLength(2);
+	expect(dump2.transportIds).toHaveLength(2);
+}, 5000);
+
 test('router.createPipeTransport() with wrong arguments rejects with TypeError', async () => {
 	// @ts-expect-error --- Testing purposes.
 	await expect(ctx.router1!.createPipeTransport({})).rejects.toThrow(TypeError);
