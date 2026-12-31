@@ -2,6 +2,8 @@
 
 mod bwe;
 mod data;
+#[cfg(target_os = "linux")]
+mod gso;
 mod media;
 mod requests;
 mod sctp;
@@ -56,6 +58,13 @@ struct Tester {
 impl Tester {
     /// It has a Router called 'router'.
     fn new() -> Self {
+        // So that the whole suite can also be run with it.
+        Self::with_udp_gso(
+            std::env::var_os("MEDIASOUP_EXPERIMENTAL_UDP_GSO").is_some_and(|value| value == "1"),
+        )
+    }
+
+    fn with_udp_gso(udp_gso: bool) -> Self {
         let (ours, theirs) = StdUnixStream::pair().unwrap();
         let poll = Poll::new().unwrap();
 
@@ -69,12 +78,18 @@ impl Tester {
         settings::set_configuration(&[]).unwrap();
         settings::enable_all_logs();
 
+        let mut shared = Shared::new(
+            channel,
+            poll.registry().try_clone().unwrap(),
+            DtlsContext::generate().unwrap(),
+        );
+
+        if udp_gso {
+            shared.net.enable_udp_gso();
+        }
+
         let mut this = Self {
-            worker: Worker::new(Rc::new(Shared::new(
-                channel,
-                poll.registry().try_clone().unwrap(),
-                DtlsContext::generate().unwrap(),
-            ))),
+            worker: Worker::new(Rc::new(shared)),
             poll,
             channel: ours,
             received: Vec::new(),

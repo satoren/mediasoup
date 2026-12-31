@@ -19,7 +19,7 @@ pub(super) fn individual(listen_infos: Vec<ListenInfo>) -> Listen {
     }))
 }
 
-fn server(id: &str) -> Listen {
+pub(super) fn server(id: &str) -> Listen {
     Listen::WebRtcTransportListenServer(Box::new(rtc::WebRtcTransportListenServer {
         web_rtc_server_id: id.to_owned(),
     }))
@@ -82,7 +82,7 @@ impl Tester {
         }
     }
 
-    fn create_server(&mut self, listen_infos: Vec<ListenInfo>) {
+    pub(super) fn create_server(&mut self, listen_infos: Vec<ListenInfo>) {
         self.ok(
             "",
             Request::WorkerCreateWebRtcServer(Box::new(fbs::WorkerCreateWebRtcServerRequest {
@@ -249,6 +249,13 @@ impl Client {
     /// Leaves the current socket, which closes it.
     pub(super) fn change_socket(&mut self, dump: &rtc::WebRtcTransportDump, protocol: Protocol) {
         self.socket = Self::new(dump, protocol).socket;
+    }
+
+    pub(super) fn udp_socket(&self) -> UdpSocket {
+        match &self.socket {
+            Socket::Udp(socket) => socket.try_clone().unwrap(),
+            Socket::Tcp(..) => panic!("not UDP"),
+        }
     }
 
     fn port(&self) -> u16 {

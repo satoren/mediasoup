@@ -62,11 +62,18 @@ pub(crate) fn run(
         None => DtlsContext::generate(),
     }
     .map_err(|error| io::Error::other(error.to_string()))?;
-    let mut worker = Worker::new(Rc::new(Shared::new(
+    let mut shared = Shared::new(
         Rc::clone(channel),
         poll.registry().try_clone()?,
         dtls_context,
-    )));
+    );
+
+    // NOTE: Experimental, so it is not a setting yet.
+    if std::env::var_os("MEDIASOUP_EXPERIMENTAL_UDP_GSO").is_some_and(|value| value == "1") {
+        shared.net.enable_udp_gso();
+    }
+
+    let mut worker = Worker::new(Rc::new(shared));
 
     // Tell the other side that we are running.
     channel.notify(
@@ -196,12 +203,19 @@ impl Worker {
         let shared = Rc::clone(&self.shared);
         let now_us = shared.clock.now_us();
 
-        shared
-            .net
-            .handle_timeout(now_us, |event| self.handle_packet(event, now_us));
-        shared
-            .net
-            .handle_pending_reads(now_us, |event| self.handle_packet(event, now_us));
+        shared.net.batched(|| {
+            shared
+                .net
+                .handle_timeout(now_us, |event| self.handle_packet(event, now_us));
+            shared
+                .net
+                .handle_pending_reads(now_us, |event| self.handle_packet(event, now_us));
+            self.handle_timers(now_us);
+        });
+    }
+
+    fn handle_timers(&mut self, now_us: i64) {
+        let shared = Rc::clone(&self.shared);
 
         loop {
             // NOTE: Do not hold the borrow while handling it.
@@ -220,9 +234,11 @@ impl Worker {
         let shared = Rc::clone(&self.shared);
         let now_us = shared.clock.now_us();
 
-        shared
-            .net
-            .handle_event(event, now_us, |event| self.handle_packet(event, now_us));
+        shared.net.batched(|| {
+            shared
+                .net
+                .handle_event(event, now_us, |event| self.handle_packet(event, now_us));
+        });
     }
 
     fn handle_packet(&mut self, event: NetEvent<'_, SocketOwner>, now_us: i64) {

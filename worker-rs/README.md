@@ -32,6 +32,13 @@ cargo test -p mediasoup-worker
 
 The tests of the Node library (`npm run worker:build` and `npm run test:node`) and the ones of the Rust library (`cargo test -p mediasoup`) also run with this worker.
 
+UDP GSO is experimental and disabled unless the `MEDIASOUP_EXPERIMENTAL_UDP_GSO` environment variable of the Worker is `1`. It just works in Linux. Datagrams with the same destination and length sent while handling a socket event or the timers are given together to the kernel. To test it and to compare the CPU usage with and without it:
+
+```bash
+MEDIASOUP_EXPERIMENTAL_UDP_GSO=1 cargo test -p mediasoup-worker
+PRODUCERS=4 CONSUMERS=50 cargo test --release -p mediasoup-worker --lib udp_gso_benchmark -- --ignored --nocapture
+```
+
 Parsers and the whole path of the packets through a Router are fuzzed with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which needs a nightly toolchain. The targets are in `fuzz/fuzz_targets`:
 
 ```bash
