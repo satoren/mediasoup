@@ -28,6 +28,7 @@
 - `ortc`: Take empty `packetization-mode` and `profile-id` codec parameters as missing ones.
 - Ignore unknown fields when deserializing `RtcpFeedback`.
 - Match a H264 `profile-level-id` that was parsed as a number. Before, it was taken as if it was missing.
+- If the future that creates something is dropped before it completes, close what the worker created. Before, it was leaked.
 
 ### 1.0.0
 

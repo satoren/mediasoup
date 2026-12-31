@@ -46,7 +46,8 @@ use std::sync::{Arc, LazyLock, Weak};
 
 // NOTE: A DirectTransport never consumes data over SCTP, so no stream id is ever allocated and
 // this pool is intentionally left empty.
-static USED_SCTP_STREAM_IDS: LazyLock<Mutex<Vec<bool>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static USED_SCTP_STREAM_IDS: LazyLock<Arc<Mutex<Vec<bool>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
 static NEXT_SCTP_STREAM_ID: LazyLock<Mutex<u16>> = LazyLock::new(|| Mutex::new(0));
 
@@ -356,7 +357,7 @@ impl TransportImpl for DirectTransport {
         None
     }
 
-    fn used_sctp_stream_ids(&self) -> &Mutex<Vec<bool>> {
+    fn used_sctp_stream_ids(&self) -> &Arc<Mutex<Vec<bool>>> {
         &USED_SCTP_STREAM_IDS
     }
 

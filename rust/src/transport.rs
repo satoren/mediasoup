@@ -30,6 +30,7 @@ use mediasoup_worker::types::{
     TransportTraceEventData, TransportTraceEventType, TransportType,
 };
 use parking_lot::Mutex;
+use std::any::Any;
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -163,6 +164,20 @@ pub trait TransportGeneric: Transport + Clone + 'static {
     async fn dump(&self) -> Result<Self::Dump, RequestError>;
 }
 
+/// SCTP stream id in use by a data consumer, which is released when dropped.
+pub(crate) struct SctpStreamId {
+    id: u16,
+    used: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Drop for SctpStreamId {
+    fn drop(&mut self) {
+        if let Some(used) = self.used.lock().get_mut(usize::from(self.id)) {
+            *used = false;
+        }
+    }
+}
+
 #[async_trait]
 pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     fn router(&self) -> &Router;
@@ -180,11 +195,11 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     /// Used by allocate_sctp_stream_id() to guard against exceeding negotiated limit.
     fn sctp_negotiated_max_outbound_streams(&self) -> Option<u16>;
 
-    fn used_sctp_stream_ids(&self) -> &Mutex<Vec<bool>>;
+    fn used_sctp_stream_ids(&self) -> &Arc<Mutex<Vec<bool>>>;
 
     fn next_sctp_stream_id(&self) -> &Mutex<u16>;
 
-    fn allocate_sctp_stream_id(&self) -> Option<u16> {
+    fn allocate_sctp_stream_id(&self) -> Option<SctpStreamId> {
         // The remote side may use the same connection for its data producers, and a WebRTC data channel
         // takes the stream in both directions.
         let producer_stream_ids = self
@@ -218,19 +233,15 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
 
                     *next_guard = candidate.wrapping_add(1);
 
-                    return Some(candidate);
+                    return Some(SctpStreamId {
+                        id: candidate,
+                        used: Arc::clone(self.used_sctp_stream_ids()),
+                    });
                 }
             }
         }
 
         None
-    }
-
-    fn deallocate_sctp_stream_id(&self, sctp_stream_id: u16) {
-        let used_sctp_stream_ids = self.used_sctp_stream_ids();
-        if let Some(used) = used_sctp_stream_ids.lock().get_mut(sctp_stream_id as usize) {
-            *used = false;
-        }
     }
 
     async fn dump_impl(&self) -> Result<ResponseData, RequestError> {
@@ -651,11 +662,16 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             }
         };
 
-        let sctp_stream_parameters = match r#type {
-            DataConsumerType::Sctp => {
-                let stream_id = self
-                    .allocate_sctp_stream_id()
-                    .ok_or(ConsumeDataError::NoSctpStreamId)?;
+        let sctp_stream_id = match r#type {
+            DataConsumerType::Sctp => Some(Arc::new(
+                self.allocate_sctp_stream_id()
+                    .ok_or(ConsumeDataError::NoSctpStreamId)?,
+            )),
+            DataConsumerType::Direct => None,
+        };
+        let sctp_stream_parameters = match &sctp_stream_id {
+            Some(sctp_stream_id) => {
+                let stream_id = sctp_stream_id.id;
                 let mut sctp_stream_parameters = data_producer.sctp_stream_parameters().map_or(
                     SctpStreamParameters {
                         stream_id,
@@ -687,7 +703,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
 
                 Some(sctp_stream_parameters)
             }
-            DataConsumerType::Direct => {
+            None => {
                 if ordered.is_some() || max_packet_life_time.is_some() || max_retransmits.is_some()
                 {
                     warn!("ordered, max_packet_life_time and max_retransmits are ignored when consuming data on a DirectTransport");
@@ -702,7 +718,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
 
         let response = self
             .channel()
-            .request(
+            .request_holding(
                 RequestBody::TransportConsumeData(Box::new(TransportConsumeDataRequest {
                     data_consumer_id: data_consumer_id.to_string(),
                     data_producer_id: data_producer.id().to_string(),
@@ -715,16 +731,14 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
                     subchannels: subchannels.unwrap_or_default(),
                 })),
                 self.id(),
+                // If this is cancelled, the SCTP stream id cannot be used again until the worker
+                // closes the data consumer.
+                sctp_stream_id
+                    .clone()
+                    .map(|sctp_stream_id| Box::new(sctp_stream_id) as Box<dyn Any + Send>),
             )
             .await
-            .map_err(|error| {
-                // No DataConsumer will use the allocated SCTP stream id, so release it.
-                if let Some(sctp_stream_parameters) = &sctp_stream_parameters {
-                    self.deallocate_sctp_stream_id(sctp_stream_parameters.stream_id);
-                }
-
-                ConsumeDataError::Request(error)
-            })?;
+            .map_err(ConsumeDataError::Request)?;
         let dump = expect_response!(response, ResponseData::DataConsumerDump(dump) => dump);
 
         let data_consumer = DataConsumer::new(
@@ -744,13 +758,9 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             transport_type == TransportType::Direct,
         );
 
-        if let Some(sctp_stream_parameters) = data_consumer.sctp_stream_parameters() {
-            let stream_id = sctp_stream_parameters.stream_id;
-            let transport = self.clone();
+        if let Some(sctp_stream_id) = sctp_stream_id {
             data_consumer
-                .on_close(move || {
-                    transport.deallocate_sctp_stream_id(stream_id);
-                })
+                .on_close(move || drop(sctp_stream_id))
                 .detach();
         }
 
