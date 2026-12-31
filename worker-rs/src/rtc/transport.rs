@@ -414,7 +414,7 @@ impl Transport {
     }
 
     /// Bytes that RTP packets carry on top of their own length.
-    fn packet_overhead(&self) -> usize {
+    pub(crate) fn packet_overhead(&self) -> usize {
         match &self.kind {
             TransportKind::Direct => 0,
             TransportKind::Plain(plain) => plain.packet_overhead(),
@@ -501,9 +501,12 @@ impl Transport {
         self.account_outcome(outcome, now_us);
         self.bwe
             .packet_sent(extensions.sequence_number, len, outcome, now_us);
-        self.media
-            .sent_probation
-            .update(len + self.rtp_trailer_len(), payload_len, now_us);
+
+        if let SendOutcome::Sent(_) = outcome {
+            self.media
+                .sent_probation
+                .update(len + self.rtp_trailer_len(), payload_len, now_us);
+        }
     }
 
     pub(crate) fn trace_bwe(&self) {
@@ -664,13 +667,15 @@ impl Transport {
         self.bwe
             .packet_sent(sequence_number, packet_len, outcome, now_us);
 
-        let calculator = if is_retransmission {
-            &mut self.media.sent_rtx
-        } else {
-            &mut self.media.sent
-        };
+        if let SendOutcome::Sent(_) = outcome {
+            let calculator = if is_retransmission {
+                &mut self.media.sent_rtx
+            } else {
+                &mut self.media.sent
+            };
 
-        calculator.update(len, payload_len, now_us);
+            calculator.update(len, payload_len, now_us);
+        }
 
         outcome
     }

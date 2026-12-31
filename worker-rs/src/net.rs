@@ -620,7 +620,7 @@ mod tests {
     use super::*;
     use crate::rtc::port_manager::{PortManager, SocketFlags};
     use mio::{Events, Poll};
-    use std::net::Ipv4Addr;
+    use std::net::{IpAddr, Ipv4Addr};
     use std::time::{Duration, Instant};
 
     struct Loop {
@@ -678,7 +678,7 @@ mod tests {
     fn bind(protocol: Protocol) -> Socket {
         PortManager::bind(
             protocol,
-            Ipv4Addr::LOCALHOST.into(),
+            IpAddr::from(Ipv4Addr::LOCALHOST).into(),
             0,
             SocketFlags::default(),
         )

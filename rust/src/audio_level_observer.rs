@@ -11,10 +11,10 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_sys::fbs;
 use mediasoup_types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
+use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};

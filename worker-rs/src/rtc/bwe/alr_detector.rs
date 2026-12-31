@@ -8,6 +8,8 @@ const BANDWIDTH_USAGE_RATIO: f64 = 0.65;
 const START_BUDGET_LEVEL_RATIO: f64 = 0.80;
 /// Lower than the previous one so that a short burst does not end the state.
 const STOP_BUDGET_LEVEL_RATIO: f64 = 0.50;
+/// Time without sending anything after which the budget grows by itself.
+const MAX_SILENCE_US: i64 = 500_000;
 
 /// Tells whether the sender does not send enough to fill the link. If so, nothing measured tells its
 /// capacity so the only way to discover it is probing.
@@ -36,12 +38,27 @@ impl AlrDetector {
         };
 
         self.budget.use_budget(bytes);
-        self.budget.increase_budget(sent_at_us - last_sent_us);
+        self.advance(last_sent_us, sent_at_us);
+    }
+
+    /// To be called periodically. Otherwise the state would not change while nothing is sent.
+    pub(crate) fn process(&mut self, now_us: i64) {
+        if let Some(last_us) = self
+            .last_sent_us
+            .filter(|last_us| now_us - last_us >= MAX_SILENCE_US)
+        {
+            self.last_sent_us = Some(now_us);
+            self.advance(last_us, now_us);
+        }
+    }
+
+    fn advance(&mut self, last_us: i64, now_us: i64) {
+        self.budget.increase_budget(now_us - last_us);
 
         let ratio = self.budget.budget_ratio();
 
         if ratio > START_BUDGET_LEVEL_RATIO {
-            self.start_us.get_or_insert(sent_at_us);
+            self.start_us.get_or_insert(now_us);
         } else if ratio < STOP_BUDGET_LEVEL_RATIO {
             self.start_us = None;
         }
@@ -64,6 +81,25 @@ mod tests {
 
     const BITRATE: i64 = 300_000;
     const STEP_US: i64 = 10_000;
+
+    #[test]
+    fn it_starts_while_nothing_is_sent() {
+        let mut detector = AlrDetector::default();
+
+        detector.set_estimated_bitrate(BITRATE);
+
+        for i in 0..100 {
+            detector.on_bytes_sent(BITRATE * STEP_US / 8_000_000, i * STEP_US);
+        }
+
+        assert_eq!(detector.start_time_us(), None);
+
+        for i in 100..300 {
+            detector.process(i * STEP_US);
+        }
+
+        assert!(detector.start_time_us().is_some());
+    }
 
     #[test]
     fn state_changes() {

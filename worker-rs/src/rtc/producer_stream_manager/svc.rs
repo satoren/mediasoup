@@ -42,6 +42,7 @@ impl SvcProducerStreamManager {
         &self,
         common: &Common,
         state: ConsumerState<'_, S>,
+        packet_overhead: usize,
     ) -> Vec<BitrateOption> {
         let now_us = state.now_us;
         let Some(stream) = alive_stream(common, state) else {
@@ -54,11 +55,13 @@ impl SvcProducerStreamManager {
             |spatial, temporal| stream.temporal_layer_bitrate(now_us, spatial, temporal),
             |spatial, temporal| {
                 // In K-SVC only the chosen spatial layer is sent.
-                if self.encoding_context.is_ksvc() {
-                    stream.cumulative_temporal_layer_bitrate(now_us, spatial, temporal)
+                let lowest = if self.encoding_context.is_ksvc() {
+                    spatial
                 } else {
-                    stream.cumulative_bitrate(now_us, spatial, temporal)
-                }
+                    0
+                };
+
+                stream.sent_bitrate(now_us, lowest..=spatial, 0..=temporal, packet_overhead)
             },
         )
     }
@@ -67,6 +70,7 @@ impl SvcProducerStreamManager {
         &self,
         common: &Common,
         state: ConsumerState<'_, S>,
+        packet_overhead: usize,
     ) -> i64 {
         let Some(stream) = alive_stream(common, state) else {
             return 0;
@@ -75,11 +79,13 @@ impl SvcProducerStreamManager {
         if self.encoding_context.is_ksvc() {
             // NOTE: A higher layer that has just started may have less bitrate than a lower one.
             (0..stream.spatial_layers())
-                .map(|layer| stream.spatial_layer_bitrate(state.now_us, layer))
+                .map(|layer| {
+                    stream.sent_bitrate(state.now_us, layer..=layer, 0..=u8::MAX, packet_overhead)
+                })
                 .max()
                 .unwrap_or(0)
         } else {
-            stream.bitrate(state.now_us)
+            stream.sent_bitrate(state.now_us, 0..=u8::MAX, 0..=u8::MAX, packet_overhead)
         }
     }
 
@@ -460,7 +466,7 @@ mod tests {
         assert_eq!(tester.events(), [NeedBitrateChange]);
         assert_eq!(tester.manager.target_layers(), VideoLayers::new(1, 1));
 
-        let options = tester.call(|manager, state| manager.bitrate_options(state));
+        let options = tester.call(|manager, state| manager.bitrate_options(state, 0));
 
         assert_eq!(options.options, [BitrateOption::default()]);
         tester.call(|manager, state| manager.set_bitrate_option(state, options.options[0]));
@@ -476,7 +482,7 @@ mod tests {
 
     fn options(tester: &mut Tester) -> Vec<(u8, u8, i64)> {
         let options = tester
-            .call(|manager, state| manager.bitrate_options(state))
+            .call(|manager, state| manager.bitrate_options(state, 0))
             .options;
 
         assert_eq!(options[0], BitrateOption::default());
@@ -500,6 +506,16 @@ mod tests {
             options(&mut tester),
             [(0, 0, 1), (0, 1, 3), (0, 2, 7), (1, 2, 77), (2, 2, 777)]
         );
+
+        // Each layer sends a packet per second.
+        let with_overhead: Vec<_> = tester
+            .call(|manager, state| manager.bitrate_options(state, 10))
+            .options
+            .iter()
+            .map(|option| option.bitrate)
+            .collect();
+
+        assert_eq!(with_overhead, [0, 81, 163, 247, 557, 1497]);
         // The highest temporal layer of the second spatial layer is not being received.
         set_bitrates(&mut tester, [[1, 2, 4], [10, 20, 0], [100, 200, 400]]);
         assert_eq!(
@@ -516,7 +532,7 @@ mod tests {
 
         assert_eq!(options(&mut tester), [(0, 0, 1), (0, 1, 3), (1, 1, 30)]);
         assert_eq!(
-            tester.call(|manager, state| manager.desired_bitrate(state)),
+            tester.call(|manager, state| manager.desired_bitrate(state, 0)),
             700
         );
         // Neither the preferred one can be used nor the higher ones are needed.
@@ -527,18 +543,18 @@ mod tests {
     #[test]
     fn current_bitrate_option() {
         let mut tester = tester(false);
-        let options = tester.call(|manager, state| manager.bitrate_options(state));
+        let options = tester.call(|manager, state| manager.bitrate_options(state, 0));
 
         assert_eq!(options.current_option, None);
         assert_eq!(
-            tester.call(|manager, state| manager.desired_bitrate(state)),
+            tester.call(|manager, state| manager.desired_bitrate(state, 0)),
             777
         );
         tester.call(|manager, state| manager.set_bitrate_option(state, options.options[4]));
         assert_eq!(tester.manager.target_layers(), VideoLayers::new(1, 2));
         assert_eq!(
             tester
-                .call(|manager, state| manager.bitrate_options(state))
+                .call(|manager, state| manager.bitrate_options(state, 0))
                 .current_option,
             Some(4)
         );
@@ -546,13 +562,13 @@ mod tests {
         set_bitrates(&mut tester, [[1; 3], [0; 3], [1; 3]]);
         assert_eq!(
             tester
-                .call(|manager, state| manager.bitrate_options(state))
+                .call(|manager, state| manager.bitrate_options(state, 0))
                 .current_option,
             None
         );
         tester.streams.clear();
         assert_eq!(
-            tester.call(|manager, state| manager.desired_bitrate(state)),
+            tester.call(|manager, state| manager.desired_bitrate(state, 0)),
             0
         );
     }

@@ -147,8 +147,9 @@ fn layers_depend_on_the_available_bitrate() {
 
 #[test]
 fn consumers_share_the_available_bitrate() {
-    // Enough for a stream of each kind.
-    let mut simulcast = Simulcast::new(750_000);
+    // Enough for a stream of each kind, even with the margin that is needed to go up, but not for two
+    // of the highest one.
+    let mut simulcast = Simulcast::new(900_000);
 
     simulcast.consume("a", 7000);
     simulcast.consume("b", 7010);

@@ -205,9 +205,10 @@ impl DataConsumer {
         self.is_active() && self.matches(filter)
     }
 
-    /// Takes a message into account. Returns the one to be sent or `None` if it is discarded.
+    /// Returns the message to be sent or `None` if it is discarded. Once sent,
+    /// [`Self::message_sent()`] must be called.
     pub(crate) fn prepare_message(
-        &mut self,
+        &self,
         mut message: DataMessage,
         filter: &MessageFilter,
     ) -> Option<DataMessage> {
@@ -215,7 +216,6 @@ impl DataConsumer {
             return None;
         }
 
-        // NOTE: What is added by a PipeTransport does not count.
         let len = message.payload.len();
 
         if len > self.max_message_size {
@@ -244,10 +244,13 @@ impl DataConsumer {
             filter.encode(&mut message.payload);
         }
 
+        Some(message)
+    }
+
+    /// `len` is the length of the payload given to [`Self::prepare_message()`].
+    pub(crate) fn message_sent(&mut self, len: usize) {
         self.messages_sent += 1;
         self.bytes_sent += len as u64;
-
-        Some(message)
     }
 
     pub(crate) fn set_producer_paused(&mut self, paused: bool) {

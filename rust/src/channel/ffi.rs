@@ -1,4 +1,4 @@
-use mediasoup_sys::{
+use mediasoup_worker::{
     ChannelReadCtx, ChannelReadFn, ChannelReadFreeFn, ChannelWriteCtx, ChannelWriteFn, UvAsyncT,
 };
 use std::mem;
@@ -45,8 +45,8 @@ impl PreparedChannelRead {
 }
 
 /// Given callback function, prepares a pair of channel read function and context, which can be
-/// provided to of C++ worker and worker will effectively call the callback whenever it wants to
-/// read something from Rust (so it is reading from C++ point of view and writing from Rust).
+/// provided to the worker and worker will effectively call the callback whenever it wants to
+/// read something from Rust (so it is reading from the worker point of view and writing from Rust).
 pub(super) fn prepare_channel_read_fn<F>(read_callback: F) -> PreparedChannelRead
 where
     F: (FnMut(UvAsyncT) -> Option<Vec<u8>>) + Send + 'static,
@@ -64,7 +64,7 @@ where
         // Call Rust and try to get a new message (if there is any)
         let mut new_message = (*(ctx as *mut F))(handle)?;
 
-        // Set pointers, give out control over memory to C++
+        // Set pointers, give out control over memory to the worker
         *message = new_message.as_mut_ptr();
         *message_len = new_message.len() as u32;
         *message_capacity = new_message.capacity();
@@ -72,7 +72,7 @@ where
         // Forget about vector in Rust
         mem::forget(new_message);
 
-        // Function pointer that C++ can use to free vector later
+        // Function pointer that the worker can use to free vector later
         Some(free_vec)
     }
 
@@ -126,8 +126,8 @@ impl PreparedChannelWrite {
 }
 
 /// Given callback function, prepares a pair of channel write function and context, which can be
-/// provided to of C++ worker and worker will effectively call the callback whenever it needs to
-/// send something to Rust (so it is writing from C++ point of view and reading from Rust).
+/// provided to the worker and worker will effectively call the callback whenever it needs to
+/// send something to Rust (so it is writing from the worker point of view and reading from Rust).
 pub(super) fn prepare_channel_write_fn<F>(read_callback: F) -> PreparedChannelWrite
 where
     F: FnMut(&[u8]) + Send + 'static,

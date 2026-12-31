@@ -1,6 +1,6 @@
 # Porting guide
 
-How the C++ worker (`worker/`) is ported to this crate.
+How the original C++ worker is ported to this crate. It is no longer in this repository, see its [last version](https://github.com/satoren/mediasoup/tree/f83543703c301a52c3a76d94f11b8b415a79055e/worker).
 
 ## Architecture
 
@@ -21,7 +21,7 @@ How the C++ worker (`worker/`) is ported to this crate.
 - Use what is in `src/utils`: `SeqNumber` to compare numbers that wrap, `Unwrapper`, `BitReader`, `bytes`, `time` and `crypto`.
 - Parsing functions return `Option` and log with `ms_warn_tag!(Rtcp, "Parse", "...")`. Modules that log define `const MS_CLASS: &str = "RTC::RTCP::NackPacket"` as in C++.
 - Comments explain the why, and only when it is not obvious. Doc comments are short.
-- Unit tests go at the end of each module. Port what the C++ tests (`worker/test/src`) check, in a compact way: share helpers and use tables.
+- Unit tests go at the end of each module. Port what the C++ tests (`test/src`) check, in a compact way: share helpers and use tables.
 
 ## Checks
 

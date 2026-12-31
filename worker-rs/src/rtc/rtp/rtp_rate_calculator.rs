@@ -36,6 +36,11 @@ impl RtpRateCalculator {
         self.rate.rate(now_us)
     }
 
+    /// See [`RateCalculator::rate_with_overhead()`].
+    pub(crate) fn bitrate_with_overhead(&mut self, overhead: i64, now_us: i64) -> Option<i64> {
+        self.rate.rate_with_overhead(overhead, now_us)
+    }
+
     #[cfg(test)]
     pub(crate) fn packets(&self) -> u64 {
         self.packets

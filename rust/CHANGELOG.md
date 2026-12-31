@@ -2,9 +2,10 @@
 
 ### NEXT
 
-- Use the Rust worker (`mediasoup-worker` crate) by default in Linux and macOS ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
+- Use the Rust worker (`mediasoup-worker` crate) rather than the C++ one (`mediasoup-sys` crate) ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
   - **Breaking change:** The certificate in `WorkerDtlsFiles` must be an ECDSA one (P-256 or P-384). RSA ones are not supported.
-  - Enable the `cpp-worker` feature to keep using the C++ worker (`mediasoup-sys` crate), which is still the one used in Windows.
+  - **Breaking change:** Windows is not supported.
+  - Remove the C++ worker and the `mediasoup-sys` crate.
 
 ### 1.0.0
 

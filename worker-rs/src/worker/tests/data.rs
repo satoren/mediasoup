@@ -750,12 +750,15 @@ fn send_buffer_full() {
     assert_eq!(tester.consumer_send("dc", 1000), Ok(1000));
     assert_eq!(tester.consumer_send("dc", 1000), Ok(2000));
 
+    let mut num_sent = 2;
     let error = loop {
         tester.take_sent();
 
         if let Err(error) = tester.consumer_send("dc", 1000) {
             break error;
         }
+
+        num_sent += 1;
     };
 
     assert_eq!(error, (ErrorKind::Generic, "sctpsendbufferfull".to_owned()));
@@ -771,4 +774,12 @@ fn send_buffer_full() {
     // Same with a message of its DataProducer.
     tester.send_data("dp", send_message(&[1; 100]));
     assert_eq!(tester.take_sent(), [buffer_full()]);
+
+    // Those that were rejected do not count.
+    let stats = tester.data_consumer_stats("dc");
+
+    assert_eq!(
+        (stats.messages_sent, stats.bytes_sent),
+        (num_sent, num_sent * 1000)
+    );
 }

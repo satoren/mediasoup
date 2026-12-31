@@ -365,13 +365,9 @@ impl Router {
                 self.pending_work
                     .push_back(Work::FlushSctp(consumer.transport));
 
-                let status = consumer
-                    .prepare_message(message, &MessageFilter::default())
-                    .map_or(SendMessageStatus::Failed, |message| {
-                        transport.send_message(consumer, message, now_us)
-                    });
+                let filter = MessageFilter::default();
 
-                match status {
+                match send_message(consumer, transport, message, &filter, now_us) {
                     SendMessageStatus::Sent => {
                         let stream = transport.sctp_stream_info(consumer.stream_id());
 
@@ -453,7 +449,7 @@ impl Router {
                 let consumer = &mut self.data_consumers[pending_key];
                 let transport = &mut self.transports[consumer.transport];
 
-                send_message(consumer, transport, message.clone(), filter, now_us);
+                deliver_message(consumer, transport, message.clone(), filter, now_us);
                 self.pending_work
                     .push_back(Work::FlushSctp(consumer.transport));
             }
@@ -463,7 +459,7 @@ impl Router {
             let consumer = &mut self.data_consumers[pending_key];
             let transport = &mut self.transports[consumer.transport];
 
-            send_message(consumer, transport, message, filter, now_us);
+            deliver_message(consumer, transport, message, filter, now_us);
             self.pending_work
                 .push_back(Work::FlushSctp(consumer.transport));
         }
@@ -674,18 +670,39 @@ impl Router {
     }
 }
 
-fn send_message(
+/// Same as [`send_message()`] but nobody waits for the result.
+fn deliver_message(
     consumer: &mut DataConsumer,
     transport: &mut Transport,
     message: DataMessage,
     filter: &MessageFilter,
     now_us: i64,
 ) {
-    let Some(message) = consumer.prepare_message(message, filter) else {
-        return;
-    };
-
-    if transport.send_message(consumer, message, now_us) == SendMessageStatus::SendBufferFull {
+    if send_message(consumer, transport, message, filter, now_us)
+        == SendMessageStatus::SendBufferFull
+    {
         consumer.sctp_send_buffer_full();
     }
+}
+
+/// It fails if the DataConsumer discards the message.
+fn send_message(
+    consumer: &mut DataConsumer,
+    transport: &mut Transport,
+    message: DataMessage,
+    filter: &MessageFilter,
+    now_us: i64,
+) -> SendMessageStatus {
+    // NOTE: What is added by a PipeTransport does not count.
+    let len = message.payload.len();
+    let Some(message) = consumer.prepare_message(message, filter) else {
+        return SendMessageStatus::Failed;
+    };
+    let status = transport.send_message(consumer, message, now_us);
+
+    if status == SendMessageStatus::Sent {
+        consumer.message_sent(len);
+    }
+
+    status
 }

@@ -31,7 +31,6 @@ const MIN_ACTIVITY_SCORE: f64 = 1e-10;
 /// The algorithm expects a level at this rate.
 const LEVEL_INTERVAL_MS: i64 = 20;
 const LEVEL_IDLE_TIMEOUT_MS: i64 = 40;
-const SPEAKER_IDLE_TIMEOUT_MS: i64 = 60 * 60 * 1000;
 
 fn binomial_coefficient(n: u8, r: u8) -> i64 {
     let r = r.max(n - r);
@@ -225,21 +224,19 @@ impl ActiveSpeakerObserver {
         Ok(())
     }
 
-    /// Chooses another dominant speaker if it was the one removed.
-    pub(super) fn remove_producer(
-        &mut self,
-        key: ProducerKey,
-        now_us: i64,
-    ) -> Option<ChannelNotificationBody> {
+    /// Returns whether it was the dominant speaker, so another one must be chosen by means of
+    /// [`Self::update()`].
+    #[must_use]
+    pub(super) fn remove_producer(&mut self, key: ProducerKey) -> bool {
         self.speakers.retain(|speaker| speaker.key != key);
 
-        if self.dominant != Some(key) {
-            return None;
+        let was_dominant = self.dominant == Some(key);
+
+        if was_dominant {
+            self.dominant = None;
         }
 
-        self.dominant = None;
-
-        self.update(now_us)
+        was_dominant
     }
 
     pub(super) fn set_producer_paused(&mut self, key: ProducerKey, paused: bool) {
@@ -334,11 +331,7 @@ impl ActiveSpeakerObserver {
 
     fn timeout_idle_levels(&mut self, now_ms: i64) {
         for speaker in &mut self.speakers {
-            let idle_ms = now_ms - speaker.last_level_change_ms;
-
-            if idle_ms > SPEAKER_IDLE_TIMEOUT_MS && Some(speaker.key) != self.dominant {
-                speaker.paused = true;
-            } else if idle_ms > LEVEL_IDLE_TIMEOUT_MS {
+            if now_ms - speaker.last_level_change_ms > LEVEL_IDLE_TIMEOUT_MS {
                 speaker.level_changed(0, now_ms);
             }
         }
@@ -467,18 +460,14 @@ mod tests {
         );
 
         // Another one is chosen once it leaves.
+        assert!(!conference.observer.remove_producer(b));
+        assert!(conference.observer.remove_producer(c));
         assert_eq!(
-            dominant_id(conference.observer.remove_producer(b, conference.now_us)),
-            None
-        );
-        assert_eq!(
-            dominant_id(conference.observer.remove_producer(c, conference.now_us)),
+            dominant_id(conference.observer.update(conference.now_us)),
             Some("a".to_owned())
         );
-        assert_eq!(
-            dominant_id(conference.observer.remove_producer(a, conference.now_us)),
-            None
-        );
+        assert!(conference.observer.remove_producer(a));
+        assert_eq!(conference.observer.update(conference.now_us), None);
     }
 
     #[test]
@@ -493,11 +482,11 @@ mod tests {
         assert_eq!(conference.talk(3000, &[(b, VOICE)]), ["b"]);
         assert_eq!(conference.observer.speakers[0].levels, [0; LEVELS_LEN]);
 
-        // Since levels time out in every update, it only happens if there were none for an hour.
-        conference.now_us += (SPEAKER_IDLE_TIMEOUT_MS + 1) * 1000;
-        conference.observer.update(conference.now_us);
-        assert!(conference.observer.speakers[0].paused);
-        assert!(!conference.observer.speakers[1].paused);
+        // No matter how long it was idle, it is taken into account once it talks again.
+        conference.now_us += 2 * 60 * 60 * 1_000_000;
+        assert_eq!(conference.observer.update(conference.now_us), None);
+        conference.talk(1000, &[(a, 100), (b, 100)]);
+        assert_eq!(conference.talk(3000, &[(a, VOICE), (b, 100)]), ["a"]);
     }
 
     #[test]

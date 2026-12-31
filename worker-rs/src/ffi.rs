@@ -1,5 +1,5 @@
-//! Interface given to the `mediasoup` crate, which is the same one that `mediasoup-sys` provides
-//! for the C++ worker, so that a crate can be replaced by the other.
+//! Interface given to the `mediasoup` crate, which is the same one that `mediasoup-sys` provided
+//! for the original C++ worker.
 
 use mio::Waker;
 use std::collections::HashMap;

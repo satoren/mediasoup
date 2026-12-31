@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 fn main() {
-    // NOTE: The schemas are shared with the C++ worker. `fbs` is a symbolic link to them that Cargo
+    // NOTE: The schemas are shared with the Node library. `fbs` is a symbolic link to them that Cargo
     // turns into a copy in the published crate, but NPM does not include it in its package.
     let fbs_dir = ["../worker/fbs", "fbs"]
         .map(Path::new)

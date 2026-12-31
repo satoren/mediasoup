@@ -129,7 +129,16 @@ impl RtpObserver {
         now_us: i64,
     ) -> Option<ChannelNotificationBody> {
         match &mut self.kind {
-            Kind::ActiveSpeaker(observer) => observer.remove_producer(key, now_us),
+            Kind::ActiveSpeaker(observer) => {
+                let must_update = observer.remove_producer(key);
+
+                // While it is paused nothing is notified, it is done once resumed.
+                if must_update && self.timer_us.is_some() {
+                    observer.update(now_us)
+                } else {
+                    None
+                }
+            }
             Kind::AudioLevel(observer) => {
                 observer.remove_producer(key);
 
@@ -154,7 +163,14 @@ impl RtpObserver {
         }
     }
 
-    pub(crate) fn receive_packet(&mut self, key: ProducerKey, packet: &Packet, now_us: i64) {
+    /// `clock_rate` is the one of the stream of the packet.
+    pub(crate) fn receive_packet(
+        &mut self,
+        key: ProducerKey,
+        packet: &Packet,
+        clock_rate: Option<u32>,
+        now_us: i64,
+    ) {
         if self.is_paused() {
             return;
         }
@@ -165,7 +181,13 @@ impl RtpObserver {
 
         match &mut self.kind {
             Kind::ActiveSpeaker(observer) => observer.receive_level(key, level.volume, now_us),
-            Kind::AudioLevel(observer) => observer.receive_level(key, level.volume),
+            Kind::AudioLevel(observer) => observer.receive_level(
+                key,
+                level.volume,
+                packet.sequence_number(),
+                packet.timestamp(),
+                clock_rate,
+            ),
         }
     }
 }
@@ -242,13 +264,42 @@ mod tests {
     }
 
     #[test]
+    fn dominant_speaker_removed_while_paused() {
+        let mut keys = slotmap::SlotMap::<ProducerKey, ()>::with_key();
+        let [a, b] = [(); 2].map(|()| keys.insert(()));
+        let mut observer = RtpObserver::new_active_speaker(
+            &fbs::ActiveSpeakerObserverOptions { interval: 300 },
+            NOW_US,
+        );
+        let is_dominant = |body, expected_id: &str| {
+            matches!(
+                body,
+                Some(ChannelNotificationBody::ActiveSpeakerObserverDominantSpeaker(body))
+                    if body.producer_id == expected_id
+            )
+        };
+
+        for (key, id) in [(a, "a"), (b, "b")] {
+            observer
+                .add_producer(key, id, MediaKind::Audio, false, NOW_US)
+                .unwrap();
+        }
+
+        assert!(is_dominant(observer.handle_timeout(NOW_US + 300_000), "a"));
+        assert_eq!(observer.pause(), None);
+        assert_eq!(observer.remove_producer(a, NOW_US + 300_000), None);
+        observer.resume(NOW_US + 300_000);
+        assert!(is_dominant(observer.handle_timeout(NOW_US + 600_000), "b"));
+    }
+
+    #[test]
     fn pause() {
         let mut observer = audio_level(250);
         let key = ProducerKey::default();
         let receive_all = |observer: &mut RtpObserver| {
             for _ in 0..10 {
-                observer.receive_packet(key, &packet(Some(20)), NOW_US);
-                observer.receive_packet(key, &packet(None), NOW_US);
+                observer.receive_packet(key, &packet(Some(20)), None, NOW_US);
+                observer.receive_packet(key, &packet(None), None, NOW_US);
             }
         };
 

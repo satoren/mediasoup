@@ -1919,7 +1919,6 @@ dependencies = [
  "hash_hasher",
  "log",
  "lru",
- "mediasoup-sys",
  "mediasoup-types",
  "mediasoup-worker",
  "nohash-hasher",
@@ -1933,16 +1932,6 @@ dependencies = [
  "serde_repr",
  "thiserror 2.0.21",
  "uuid",
-]
-
-[[package]]
-name = "mediasoup-sys"
-version = "1.0.0"
-dependencies = [
- "planus",
- "planus-codegen",
- "planus-translation",
- "serde",
 ]
 
 [[package]]

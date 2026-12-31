@@ -384,7 +384,7 @@ mod tests {
     const CERTIFICATE: &str = "tests/data/dtls-cert.pem";
     const KEY: &str = "tests/data/dtls-key.pem";
     /// Key of other certificate.
-    const OTHER_KEY: &str = "../worker/test/data/dtls-large-key.pem";
+    const OTHER_KEY: &str = "tests/data/dtls-large-key.pem";
 
     #[test]
     fn generated_certificate() {

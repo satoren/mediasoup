@@ -639,11 +639,12 @@ fn unreachable_address() {
 
     tester.send_through_direct(&packet);
 
-    // NOTE: As in C++, it is taken into account.
+    // Its bytes are only in the total, which includes what the socket fails to send.
     let stats = tester.transport_stats("t");
 
     assert_eq!(stats.packets_sent, 1);
-    assert_eq!(stats.rtp_bytes_sent, stats.bytes_sent);
+    assert_ne!(stats.bytes_sent, 0);
+    assert_eq!(stats.rtp_bytes_sent, 0);
 }
 
 #[test]

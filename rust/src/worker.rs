@@ -1,4 +1,4 @@
-//! A worker represents a mediasoup C++ thread that runs on a single CPU core and handles
+//! A worker represents a mediasoup thread that runs on a single CPU core and handles
 //! [`Router`] instances.
 
 #[cfg(test)]
@@ -15,12 +15,12 @@ use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use futures_lite::FutureExt;
 use hash_hasher::HashedMap;
 use log::{debug, warn};
-use mediasoup_sys::fbs;
 use mediasoup_types::{
     AppData, CreateRouterError, CreateWebRtcServerError, ExitError, RequestError, RouterId,
     RouterOptions, WebRtcServerId, WebRtcServerOptions, WorkerDump, WorkerId, WorkerSettings,
     WorkerUpdateableSettings,
 };
+use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int};
@@ -86,7 +86,7 @@ where
                 let (channel_write_fn, channel_write_ctx, _channel_read_callback) =
                     prepared_channel_write.deconstruct();
 
-                mediasoup_sys::mediasoup_worker_run(
+                mediasoup_worker::mediasoup_worker_run(
                     argc,
                     argv.as_ptr(),
                     version.as_ptr(),
@@ -311,7 +311,7 @@ impl Inner {
     }
 }
 
-/// A worker represents a mediasoup C++ thread that runs on a single CPU core and handles
+/// A worker represents a mediasoup thread that runs on a single CPU core and handles
 /// [`Router`] instances.
 #[derive(Clone)]
 #[must_use = "Worker will be destroyed on drop, make sure to keep it around for as long as needed"]

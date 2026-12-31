@@ -23,9 +23,7 @@
 //! The underlying worker is written in Rust (`mediasoup-worker` crate), so nothing else is needed to
 //! build it. The DTLS certificate given in the worker settings, if any, must be an ECDSA one.
 //!
-//! The C++ worker (`mediasoup-sys` crate) is used instead in Windows, or if the `cpp-worker` feature
-//! is enabled. There are some requirements for building it, please find them in
-//! [installation instructions](https://mediasoup.org/documentation/v3/mediasoup/installation/).
+//! Windows is not supported.
 //!
 //! # Examples
 //! There are some examples in `examples` and `examples-frontend` directories (for server- and
@@ -51,14 +49,6 @@
 //!
 //! Please check integration and unit tests for usage examples, they cover all major functionality
 //! and are a good place to start until we have demo apps built in Rust).
-
-// `mediasoup_sys` is the C++ worker in Windows or if the feature is enabled. Otherwise it is the Rust
-// one, which exports the same items.
-#[cfg(not(any(windows, feature = "cpp-worker")))]
-extern crate mediasoup_worker as mediasoup_sys;
-// Dependencies cannot be disabled by a feature, so tell that it is unused on purpose.
-#[cfg(all(not(windows), feature = "cpp-worker"))]
-use mediasoup_worker as _;
 
 pub use mediasoup_types as types;
 

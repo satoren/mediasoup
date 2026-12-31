@@ -715,10 +715,13 @@ impl Router {
             consumer.send_rtp_packet(producer, &packet, now_us);
         });
 
-        for observer_key in &self.producers[key].observers {
+        let producer = &self.producers[key];
+        let clock_rate = producer.clock_rate(packet.ssrc());
+
+        for observer_key in &producer.observers {
             self.rtp_observers[*observer_key]
                 .inner
-                .receive_packet(key, &packet, now_us);
+                .receive_packet(key, &packet, clock_rate, now_us);
         }
     }
 
@@ -1045,16 +1048,13 @@ impl Router {
                 continue;
             }
 
-            let worst_remote_fraction_lost = producer
-                .consumers
-                .iter()
-                .map(|key| self.consumers[*key].worst_remote_fraction_lost())
-                .max()
-                .unwrap_or(0);
+            let consumers = &self.consumers;
 
             due = true;
 
-            for block in producer.report_blocks(now_us, worst_remote_fraction_lost) {
+            for block in producer.report_blocks(now_us, |key, mapped_ssrc| {
+                consumers[key].remote_fraction_lost(mapped_ssrc)
+            }) {
                 builder.add_report_block(block);
                 empty = false;
             }
@@ -1146,12 +1146,15 @@ impl Router {
         let Some(sender) = &transport.bwe.sender else {
             return;
         };
+        // NOTE: The available bitrate includes the overhead, so the one of the streams must do it too.
+        let packet_overhead = transport.packet_overhead();
         let options: Vec<_> = transport
             .consumers
             .iter()
             .map(|key| {
                 let consumer = &self.consumers[*key];
-                let options = consumer.bitrate_options(&self.producers[consumer.producer], now_us);
+                let producer = &self.producers[consumer.producer];
+                let options = consumer.bitrate_options(producer, packet_overhead, now_us);
                 let bitrates: Vec<_> = options
                     .options
                     .iter()
@@ -1190,7 +1193,11 @@ impl Router {
             .map(|key| {
                 let consumer = &self.consumers[*key];
 
-                consumer.desired_bitrate(&self.producers[consumer.producer], now_us)
+                consumer.desired_bitrate(
+                    &self.producers[consumer.producer],
+                    packet_overhead,
+                    now_us,
+                )
             })
             .sum();
         let bwe = &mut self.transports[key].bwe;
