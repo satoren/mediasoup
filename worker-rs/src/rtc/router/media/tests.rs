@@ -14,7 +14,7 @@ use crate::fbs::rtc::{consumer_types, producer_types, ConsumerTraceInfo, Produce
 use crate::rtc::keys::RouterKey;
 use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtp::packet::Extension;
-use crate::rtc::rtp::parameters::tests::{codec, rtx_codec};
+use crate::rtc::rtp::parameters::tests::{codec, integer_parameter, rtx_codec};
 use crate::shared::Shared;
 use planus::ReadAsRoot;
 use std::fs::File;
@@ -1567,6 +1567,120 @@ fn simulcast_layers() {
 
     tester.set_consumer_paused(true);
     assert_eq!(tester.events(), ["consumer layers none"]);
+}
+
+/// What a Consumer loses is only told to the stream of the Producer that it gets.
+#[test]
+fn remote_losses_are_reported_per_stream() {
+    for (type_, num_consumer_streams, expected) in [
+        (RtpParametersType::Simulcast, 1, [true, false]),
+        (RtpParametersType::Pipe, 2, [false, true]),
+    ] {
+        let mut tester = Tester::new();
+        let mut produce = produce_request("video/VP8", encodings(2));
+        let mut consume = consume_request("video/VP8", 2);
+
+        // Otherwise the losses of Consumers are not taken into account.
+        produce.rtp_parameters.codecs[0].parameters =
+            Some(vec![integer_parameter("useinbandfec", 1)]);
+        consume.type_ = type_;
+
+        if type_ == RtpParametersType::Pipe {
+            consume.rtp_parameters.encodings = vec![encoding(6990), encoding(CONSUMER_SSRC)];
+        }
+
+        assert_eq!(consume.rtp_parameters.encodings.len(), num_consumer_streams);
+        consume.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+            spatial_layer: 0,
+            temporal_layer: None,
+        }));
+        tester.produce(produce);
+        tester.consume(consume);
+
+        // Losses are measured since the previous report.
+        for seq in 1..=2 {
+            for ssrc in [SSRC, SSRC + 10] {
+                tester.receive(&packet(ssrc, seq, &vp8(true)));
+            }
+
+            let packets = tester.take().packets;
+            let sent = packets
+                .iter()
+                .find(|packet| packet.ssrc() == CONSUMER_SSRC)
+                .unwrap();
+
+            tester.receive_rtcp(
+                "recv",
+                rtcp::ReceiverReport {
+                    ssrc: 1,
+                    report_blocks: vec![rtcp::ReportBlock {
+                        ssrc: CONSUMER_SSRC,
+                        fraction_lost: 0,
+                        total_lost: i32::from(seq) - 1,
+                        extended_highest_seq: sent.sequence_number().into(),
+                        jitter: 0,
+                        last_sender_report: 0,
+                        delay_since_last_sender_report: 0,
+                    }],
+                },
+            );
+        }
+
+        let router = &mut tester.router;
+        let (_, producer) = router.producers.iter_mut().next().unwrap();
+        let blocks = producer.report_blocks(tester.now_us, |key, mapped_ssrc| {
+            router.consumers[key].remote_fraction_lost(mapped_ssrc)
+        });
+
+        assert_eq!(
+            blocks
+                .iter()
+                .map(|block| (block.ssrc, block.fraction_lost > 0))
+                .collect::<Vec<_>>(),
+            [(SSRC, expected[0]), (SSRC + 10, expected[1])]
+        );
+    }
+}
+
+#[test]
+fn packets_that_are_not_sent_do_not_count_in_transport_stats() {
+    let mut tester = Tester::with_consumer("audio/opus");
+
+    // It never gets connected.
+    tester
+        .request(
+            "router",
+            Body::RouterCreatePlainTransport(Box::new(fbs::RouterCreatePlainTransportRequest {
+                transport_id: "plain".to_owned(),
+                options: Box::new(fbs::PlainTransportOptions {
+                    listen_info: Box::new(fbs::transport_types::ListenInfo {
+                        ip: "127.0.0.1".to_owned(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            })),
+        )
+        .unwrap();
+
+    for (id, is_sent) in [("recv", true), ("plain", false)] {
+        let key = tester.transport(id);
+        let transport = &mut tester.router.transports[key];
+        let (_, consumer) = tester.router.consumers.iter().next().unwrap();
+
+        for is_retransmission in [false, true] {
+            transport.send_consumer_packet(
+                consumer,
+                packet(CONSUMER_SSRC, 1, &[1; 10]),
+                is_retransmission,
+                tester.now_us,
+            );
+        }
+
+        for calculator in [&transport.media.sent, &transport.media.sent_rtx] {
+            assert_eq!(calculator.bytes() > 0, is_sent, "{id}");
+        }
+    }
 }
 
 #[test]

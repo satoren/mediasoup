@@ -202,11 +202,11 @@ mod tests {
 
         for expected in [100, 0] {
             assert_eq!(
-                tester.call(|manager, state| manager.bitrate_options(state)),
+                tester.call(|manager, state| manager.bitrate_options(state, 0)),
                 BitrateOptions::single(expected)
             );
             assert_eq!(
-                tester.call(|manager, state| manager.desired_bitrate(state)),
+                tester.call(|manager, state| manager.desired_bitrate(state, 0)),
                 expected
             );
             tester.streams.clear();

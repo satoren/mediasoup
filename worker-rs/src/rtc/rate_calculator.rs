@@ -122,6 +122,11 @@ impl RateCalculator {
     /// `None` if there is nothing to measure: no samples in the window, a period of a single
     /// millisecond or a single sample while the window is not filled.
     pub(crate) fn rate(&mut self, now_us: i64) -> Option<i64> {
+        self.rate_with_overhead(0, now_us)
+    }
+
+    /// Same as [`Self::rate()`] but as if every sample had been `overhead` larger.
+    pub(crate) fn rate_with_overhead(&mut self, overhead: i64, now_us: i64) -> Option<i64> {
         let now_ms = time::us_to_ms(now_us);
 
         self.slide_window(now_ms);
@@ -140,11 +145,15 @@ impl RateCalculator {
 
         // While the period starts at a sample, it does not cover the time that such a sample took
         // to arrive.
-        let count = if period_ms < self.window_ms {
-            self.total_count - first_sample.count
+        let (count, samples) = if period_ms < self.window_ms && first_sample.count != 0 {
+            (
+                self.total_count - first_sample.count,
+                self.total_samples - 1,
+            )
         } else {
-            self.total_count
+            (self.total_count, self.total_samples)
         };
+        let count = (count as i64 + overhead * samples as i64).max(0);
         let rate = (count as f64 * self.scale / period_ms as f64 + 0.5).trunc();
 
         (rate < i64::MAX as f64).then_some(rate as i64)
@@ -238,6 +247,22 @@ mod tests {
 
         fn rate(&mut self, offset_ms: i64) -> Option<i64> {
             self.0.rate((NOW_MS + offset_ms) * 1000)
+        }
+    }
+
+    #[test]
+    fn overhead() {
+        let mut without = Meter::new(1000, 8000.0, 100);
+        let mut with = Meter::new(1000, 8000.0, 100);
+
+        // Including the period in which the window is not filled yet and the one after a pause.
+        for offset in (0..3000).step_by(70).chain((9000..12000).step_by(70)) {
+            without.update(130, offset);
+            with.update(100, offset);
+            assert_eq!(
+                with.0.rate_with_overhead(30, (NOW_MS + offset) * 1000),
+                without.rate(offset)
+            );
         }
     }
 

@@ -682,7 +682,13 @@ impl Consumer {
         }
     }
 
-    pub(crate) fn bitrate_options(&self, producer: &Producer, now_us: i64) -> BitrateOptions {
+    /// `packet_overhead` are the bytes that the Transport adds to every packet.
+    pub(crate) fn bitrate_options(
+        &self,
+        producer: &Producer,
+        packet_overhead: usize,
+        now_us: i64,
+    ) -> BitrateOptions {
         if !self.is_active() {
             return BitrateOptions {
                 options: vec![BitrateOption::default()],
@@ -690,11 +696,13 @@ impl Consumer {
             };
         }
 
-        self.manager.bitrate_options(ConsumerState {
+        let state = ConsumerState {
             streams: &ProducerRef(producer),
             is_active: true,
             now_us,
-        })
+        };
+
+        self.manager.bitrate_options(state, packet_overhead)
     }
 
     pub(crate) fn set_bitrate_option(
@@ -708,16 +716,23 @@ impl Consumer {
         });
     }
 
-    pub(crate) fn desired_bitrate(&self, producer: &Producer, now_us: i64) -> i64 {
+    /// See [`Self::bitrate_options()`] about `packet_overhead`.
+    pub(crate) fn desired_bitrate(
+        &self,
+        producer: &Producer,
+        packet_overhead: usize,
+        now_us: i64,
+    ) -> i64 {
         if !self.is_active() {
             return 0;
         }
 
-        let desired_bitrate = self.manager.desired_bitrate(ConsumerState {
+        let state = ConsumerState {
             streams: &ProducerRef(producer),
             is_active: true,
             now_us,
-        });
+        };
+        let desired_bitrate = self.manager.desired_bitrate(state, packet_overhead);
 
         desired_bitrate.max(self.rtp_parameters.encodings[0].max_bitrate.unwrap_or(0))
     }
@@ -921,17 +936,25 @@ impl Consumer {
             .packet_discarded_on_send(payload_len);
     }
 
-    /// Worst fraction lost reported by the remote side.
-    pub(crate) fn worst_remote_fraction_lost(&self) -> u8 {
+    /// Fraction lost reported by the remote side about the given stream of the Producer. 0 if it is
+    /// not being sent.
+    pub(crate) fn remote_fraction_lost(&self, mapped_ssrc: u32) -> u8 {
         if !self.is_active() {
             return 0;
         }
 
-        self.streams
-            .iter()
-            .map(|stream| stream.stream.fraction_lost())
-            .max()
-            .unwrap_or(0)
+        let stream = if self.type_ == RtpParametersType::Simulcast {
+            // The only stream carries the current one of the Producer.
+            self.streams
+                .first()
+                .filter(|_| self.manager.current_mapped_ssrc() == Some(mapped_ssrc))
+        } else {
+            self.streams
+                .iter()
+                .find(|stream| stream.mapped_ssrc == mapped_ssrc)
+        };
+
+        stream.map_or(0, |stream| stream.stream.fraction_lost())
     }
 
     fn stream_index(&self, ssrc: u32) -> Option<usize> {

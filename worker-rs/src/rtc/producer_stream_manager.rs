@@ -13,6 +13,7 @@ use pipe::PipeProducerStreamManager;
 use simple::SimpleProducerStreamManager;
 use simulcast::SimulcastProducerStreamManager;
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 use svc::SvcProducerStreamManager;
 
 /// Received stream of a Producer.
@@ -39,25 +40,21 @@ pub(crate) trait ProducerStream {
     /// Same but according to the RTCP Sender Reports.
     fn remote_capture_at_us_from_sender_report(&self, timestamp: u32) -> Option<i64>;
 
-    /// Total bitrate in bps.
-    fn bitrate(&self, now_us: i64) -> i64;
-
-    /// Bitrate of all the temporal layers of the given spatial layer.
+    /// Received bitrate, in bps, of all the temporal layers of the given spatial layer.
     fn spatial_layer_bitrate(&self, now_us: i64, spatial_layer: u8) -> i64;
 
     /// Bitrate of just the given layer.
     fn temporal_layer_bitrate(&self, now_us: i64, spatial_layer: u8, temporal_layer: u8) -> i64;
 
-    /// Bitrate of the given spatial layer up to the given temporal layer.
-    fn cumulative_temporal_layer_bitrate(
+    /// Bitrate needed to send the given layers through a Transport that adds `packet_overhead` bytes to
+    /// every packet. That is what the available bitrate must be compared with.
+    fn sent_bitrate(
         &self,
         now_us: i64,
-        spatial_layer: u8,
-        temporal_layer: u8,
+        spatial_layers: RangeInclusive<u8>,
+        temporal_layers: RangeInclusive<u8>,
+        packet_overhead: usize,
     ) -> i64;
-
-    /// Bitrate up to the given layers, including lower spatial layers.
-    fn cumulative_bitrate(&self, now_us: i64, spatial_layer: u8, temporal_layer: u8) -> i64;
 }
 
 /// Streams that the Producer is receiving.
@@ -439,16 +436,20 @@ impl ProducerStreamManager {
     }
 
     /// Points at which the Consumer may run. If there is just one its bitrate cannot be changed.
+    /// See [`ProducerStream::sent_bitrate()`] about `packet_overhead`.
     pub(crate) fn bitrate_options<S: ProducerStreams>(
         &self,
         state: ConsumerState<'_, S>,
+        packet_overhead: usize,
     ) -> BitrateOptions {
         let options = match &self.strategy {
             Strategy::Simple(_) | Strategy::Pipe(_) => {
-                return BitrateOptions::single(self.desired_bitrate(state))
+                return BitrateOptions::single(self.desired_bitrate(state, packet_overhead))
             }
-            Strategy::Simulcast(manager) => manager.bitrate_options(&self.common, state),
-            Strategy::Svc(manager) => manager.bitrate_options(&self.common, state),
+            Strategy::Simulcast(manager) => {
+                manager.bitrate_options(&self.common, state, packet_overhead)
+            }
+            Strategy::Svc(manager) => manager.bitrate_options(&self.common, state, packet_overhead),
         };
         let target_layers = self.target_layers();
         // `None` if the option in use is not available anymore.
@@ -477,20 +478,27 @@ impl ProducerStreamManager {
     }
 
     /// Bitrate in bps that would be sent if there was no limit.
-    pub(crate) fn desired_bitrate<S: ProducerStreams>(&self, state: ConsumerState<'_, S>) -> i64 {
+    /// See [`ProducerStream::sent_bitrate()`] about `packet_overhead`.
+    pub(crate) fn desired_bitrate<S: ProducerStreams>(
+        &self,
+        state: ConsumerState<'_, S>,
+        packet_overhead: usize,
+    ) -> i64 {
         let bitrates = self
             .common
             .params
             .mapped_ssrcs
             .iter()
             .filter_map(|ssrc| state.streams.stream(*ssrc))
-            .map(|stream| stream.bitrate(state.now_us));
+            .map(|stream| {
+                stream.sent_bitrate(state.now_us, 0..=u8::MAX, 0..=u8::MAX, packet_overhead)
+            });
 
         match &self.strategy {
             Strategy::Simple(_) | Strategy::Pipe(_) => bitrates.sum(),
             // NOTE: A higher stream that has just started may have less bitrate than a lower one.
             Strategy::Simulcast(_) => bitrates.max().unwrap_or(0),
-            Strategy::Svc(manager) => manager.desired_bitrate(&self.common, state),
+            Strategy::Svc(manager) => manager.desired_bitrate(&self.common, state, packet_overhead),
         }
     }
 
@@ -858,10 +866,6 @@ mod test_utils {
             capture_at_us(self.sender_report, timestamp)
         }
 
-        fn bitrate(&self, _now_us: i64) -> i64 {
-            self.bitrates.iter().flatten().sum()
-        }
-
         fn spatial_layer_bitrate(&self, _now_us: i64, spatial_layer: u8) -> i64 {
             self.bitrates[usize::from(spatial_layer)].iter().sum()
         }
@@ -875,20 +879,20 @@ mod test_utils {
             self.bitrates[usize::from(spatial_layer)][usize::from(temporal_layer)]
         }
 
-        fn cumulative_temporal_layer_bitrate(
+        /// Every layer sends a packet per second.
+        fn sent_bitrate(
             &self,
             _now_us: i64,
-            spatial_layer: u8,
-            temporal_layer: u8,
+            spatial_layers: RangeInclusive<u8>,
+            temporal_layers: RangeInclusive<u8>,
+            packet_overhead: usize,
         ) -> i64 {
-            self.bitrates[usize::from(spatial_layer)][..=usize::from(temporal_layer)]
-                .iter()
-                .sum()
-        }
-
-        fn cumulative_bitrate(&self, now_us: i64, spatial_layer: u8, temporal_layer: u8) -> i64 {
-            (0..=spatial_layer)
-                .map(|layer| self.cumulative_temporal_layer_bitrate(now_us, layer, temporal_layer))
+            (0..=u8::MAX)
+                .zip(&self.bitrates)
+                .filter(|(layer, _)| spatial_layers.contains(layer))
+                .flat_map(|(_, bitrates)| (0..=u8::MAX).zip(bitrates))
+                .filter(|(layer, bitrate)| temporal_layers.contains(layer) && **bitrate != 0)
+                .map(|(_, bitrate)| bitrate + packet_overhead as i64 * 8)
                 .sum()
         }
     }

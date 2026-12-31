@@ -150,8 +150,9 @@ impl Association {
         }
 
         if self.tcb.is_some() {
+            // NOTE: The T1-cookie timer, if running, must go on since nothing else sends the
+            // COOKIE-ECHO again.
             self.t1_init_timer.stop();
-            self.t1_cookie_timer.stop();
             self.set_state(State::ShutdownPending, "shutdown() called");
             self.may_send_shutdown_or_shutdown_ack(now_us);
         } else {
@@ -657,6 +658,17 @@ impl Association {
             return;
         }
 
+        // RFC 9260 section 3.3.3: "If the value of the Initiate Tag in a received INIT ACK chunk is
+        // found to be 0, the receiver MUST destroy the association".
+        if chunk.initiate_tag == 0 {
+            self.abort_due_to_wrong_init_ack(
+                b"INIT-ACK with Initiate Tag 0",
+                "received INIT-ACK chunk has invalid value 0 in Initiate Tag",
+            );
+
+            return;
+        }
+
         let cookie = chunk
             .parameters
             .iter()
@@ -667,7 +679,7 @@ impl Association {
             .unwrap_or_default();
 
         if cookie.is_empty() {
-            self.abort_due_to_wrong_cookie(
+            self.abort_due_to_wrong_init_ack(
                 b"INIT-ACK without State Cookie parameter or without cookie",
                 "received INIT-ACK chunk doesn't contain a cookie",
             );
@@ -680,7 +692,7 @@ impl Association {
             .create_packet(chunk.initiate_tag)
             .try_add(&Chunk::CookieEcho(cookie))
         {
-            self.abort_due_to_wrong_cookie(
+            self.abort_due_to_wrong_init_ack(
                 b"INIT-ACK with State Cookie too large",
                 "received INIT-ACK chunk has a cookie too large",
             );
@@ -713,7 +725,7 @@ impl Association {
         self.t1_cookie_timer.start(now_us);
     }
 
-    fn abort_due_to_wrong_cookie(&mut self, reason: &[u8], error: &'static str) {
+    fn abort_due_to_wrong_init_ack(&mut self, reason: &[u8], error: &'static str) {
         ms_warn_tag!(Sctp, "HandleReceivedInitAckChunk", "{error}");
         // NOTE: The packet has our own verification tag, so T must be set.
         self.send_with_tag(
@@ -800,6 +812,8 @@ impl Association {
         }
 
         self.send_buffered_packets(now_us, /*add_cookie_ack*/ true);
+        // It may have been waiting for the handshake.
+        self.may_send_shutdown_or_shutdown_ack(now_us);
 
         true
     }
@@ -912,10 +926,18 @@ impl Association {
         );
     }
 
+    /// Whether a COOKIE-ECHO was sent and the peer has not replied yet. It is so in COOKIE-ECHOED
+    /// state, and in SHUTDOWN-PENDING if `shutdown()` was called in the former.
+    fn is_waiting_for_cookie_ack(&self) -> bool {
+        self.tcb
+            .as_ref()
+            .is_some_and(|tcb| tcb.remote_state_cookie.is_some())
+    }
+
     fn handle_cookie_ack(&mut self, now_us: i64) {
         // RFC 9260 section 5.2.5: "At any state other than COOKIE_ECHOED, an endpoint SHOULD
         // silently discard a received COOKIE ACK chunk."
-        if self.state != State::CookieEchoed {
+        if !self.is_waiting_for_cookie_ack() {
             return;
         }
 
@@ -924,13 +946,24 @@ impl Association {
         }
 
         self.t1_cookie_timer.stop();
-        self.set_state(State::Established, "COOKIE-ACK received");
-        self.send_buffered_packets(now_us, /*add_cookie_ack*/ false);
-        self.output.events.push_back(AssociationEvent::Connected);
+
+        if self.state == State::CookieEchoed {
+            self.set_state(State::Established, "COOKIE-ACK received");
+            self.send_buffered_packets(now_us, /*add_cookie_ack*/ false);
+            self.output.events.push_back(AssociationEvent::Connected);
+        } else {
+            self.send_buffered_packets(now_us, /*add_cookie_ack*/ false);
+            self.may_send_shutdown_or_shutdown_ack(now_us);
+        }
     }
 
     /// See RFC 9260 section 9.2.
     fn handle_shutdown(&mut self, now_us: i64) {
+        // The COOKIE-ACK was lost. The peer will repeat both of them.
+        if self.is_waiting_for_cookie_ack() {
+            return;
+        }
+
         match self.state {
             State::New
             | State::Closed
@@ -1115,11 +1148,10 @@ impl Association {
         };
 
         if !tcb.parameters.capabilities.partial_reliability {
-            // NOTE: Same as in C++, the peer is told to abort but the association is not closed.
             self.send_abort(ErrorCause::ProtocolViolation(
                 b"FORWARD-TSN or I-FORWARD-TSN chunk received but partial reliability is not negotiated",
             ));
-            self.output.error(
+            self.internal_close(
                 ErrorKind::ProtocolViolation,
                 "received FORWARD-TSN or I-FORWARD-TSN chunk but partial reliability is not negotiated",
             );
@@ -1189,6 +1221,12 @@ impl Association {
 
     /// Continues with the shutdown if all data was acknowledged (RFC 9260 section 9.2).
     fn may_send_shutdown_or_shutdown_ack(&mut self, now_us: i64) {
+        // RFC 9260 section 5.1: "until the COOKIE ACK is returned the sender MUST NOT send any other
+        // packets to the peer."
+        if self.is_waiting_for_cookie_ack() {
+            return;
+        }
+
         if self
             .tcb
             .as_ref()
@@ -1559,8 +1597,9 @@ impl Association {
                     State::New | State::Closed => (false, false, false, false),
                     State::CookieWait => (false, true, false, false),
                     State::CookieEchoed => (true, false, true, false),
-                    State::Established | State::ShutdownPending | State::ShutdownReceived =>
-                        (true, false, false, false),
+                    State::ShutdownPending =>
+                        (true, false, self.is_waiting_for_cookie_ack(), false),
+                    State::Established | State::ShutdownReceived => (true, false, false, false),
                     State::ShutdownSent | State::ShutdownAckSent => (true, false, false, true),
                 },
                 "{:?}",
