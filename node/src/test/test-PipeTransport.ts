@@ -572,6 +572,161 @@ test('router.pipeToRouter() can be retried after failing to create the PipeTrans
 	expect(pipeProducer!.id).toBe(ctx.videoProducer!.id);
 }, 5000);
 
+test('router.pipeToRouter() does not leak a PipeTransport if the other one cannot be created', async () => {
+	const { transportIds: transportIds1 } = await ctx.router1!.dump();
+	const { transportIds: transportIds2 } = await ctx.router2!.dump();
+	const port = await pickPort({
+		type: 'udp',
+		ip: '127.0.0.1',
+		reserveTimeout: 0,
+	});
+
+	// Fails because both PipeTransports cannot listen in the same port.
+	await expect(
+		ctx.router1!.pipeToRouter({
+			router: ctx.router2!,
+			producerId: ctx.videoProducer!.id,
+			listenInfo: { protocol: 'udp', ip: '127.0.0.1', port },
+		})
+	).rejects.toThrow();
+
+	await expect(ctx.router1!.dump()).resolves.toMatchObject({
+		transportIds: transportIds1,
+	});
+	await expect(ctx.router2!.dump()).resolves.toMatchObject({
+		transportIds: transportIds2,
+	});
+}, 5000);
+
+test.each([
+	{ closed: 'Router', retryResult: 'NotFoundError' },
+	{ closed: 'PipeTransport', retryResult: 'piped' },
+])(
+	'router.pipeToRouter() can be called again if the $closed is closed while the PipeTransport pair is being connected',
+	async ({ closed, retryResult }) => {
+		const unhandledRejections: unknown[] = [];
+		const onUnhandledRejection = (reason: unknown): void => {
+			unhandledRejections.push(reason);
+		};
+
+		process.on('unhandledRejection', onUnhandledRejection);
+
+		try {
+			const router3 = await ctx.worker2!.createRouter({
+				mediaCodecs: ctx.mediaCodecs,
+			});
+			const { transportIds } = await ctx.router1!.dump();
+			const pipe = async (): Promise<string> => {
+				try {
+					await ctx.router1!.pipeToRouter({
+						producerId: ctx.videoProducer!.id,
+						router: router3,
+					});
+
+					return 'piped';
+				} catch (error) {
+					return (error as Error).name;
+				}
+			};
+			const pipeTransports: mediasoup.types.Transport[] = [];
+			const pipeTransportsCreated: Promise<void> = new Promise(resolve => {
+				const onNewTransport = (transport: mediasoup.types.Transport): void => {
+					if (pipeTransports.push(transport) === 2) {
+						// They are being connected at that time.
+						setImmediate(resolve);
+					}
+				};
+
+				ctx.router1!.observer.on('newtransport', onNewTransport);
+				router3.observer.on('newtransport', onNewTransport);
+			});
+			const result1 = pipe();
+
+			await pipeTransportsCreated;
+
+			if (closed === 'Router') {
+				router3.close();
+			} else {
+				pipeTransports[0]!.close();
+			}
+
+			await expect(Promise.all([result1, pipe()])).resolves.toEqual([
+				'NotFoundError',
+				'NotFoundError',
+			]);
+
+			// Nothing must remain open.
+			await expect(ctx.router1!.dump()).resolves.toMatchObject({
+				transportIds,
+			});
+
+			await expect(pipe()).resolves.toBe(retryResult);
+
+			// Unhandled rejections are told once there are no more microtasks.
+			await new Promise(resolve => setTimeout(resolve, 50));
+
+			expect(unhandledRejections).toEqual([]);
+		} finally {
+			process.off('unhandledRejection', onUnhandledRejection);
+		}
+	},
+	5000
+);
+
+test('router.pipeToRouter() can be called when the PipeTransport pair is closed', async () => {
+	const pipeTransports: mediasoup.types.Transport[] = [];
+
+	ctx.router1!.observer.once('newtransport', t => pipeTransports.push(t));
+	ctx.router2!.observer.once('newtransport', t => pipeTransports.push(t));
+
+	await ctx.router1!.pipeToRouter({
+		producerId: ctx.videoProducer!.id,
+		router: ctx.router2!,
+	});
+
+	const dataProducer = await ctx.webRtcTransport2!.produceData(
+		ctx.dataProducerOptions
+	);
+
+	expect(pipeTransports).toHaveLength(2);
+
+	// Pipe in the opposite direction as soon as any of them is closed.
+	const results = pipeTransports.map(
+		pipeTransport =>
+			new Promise<mediasoup.types.PipeToRouterResult>((resolve, reject) => {
+				pipeTransport.observer.once('close', () => {
+					ctx
+						.router2!.pipeToRouter({
+							dataProducerId: dataProducer.id,
+							router: ctx.router1!,
+							keepId: false,
+						})
+						.then(resolve, reject);
+				});
+			})
+	);
+
+	pipeTransports[0]!.close();
+
+	for (const { pipeDataProducer } of await Promise.all(results)) {
+		expect(pipeDataProducer!.closed).toBe(false);
+	}
+
+	await expect(
+		ctx.router1!.pipeToRouter({
+			producerId: ctx.videoProducer!.id,
+			router: ctx.router2!,
+		})
+	).resolves.toBeDefined();
+
+	// Those of WebRTC and a single pair of PipeTransports.
+	const dump1 = await ctx.router1!.dump();
+	const dump2 = await ctx.router2!.dump();
+
+	expect(dump1.transportIds).toHaveLength(2);
+	expect(dump2.transportIds).toHaveLength(2);
+}, 5000);
+
 test('router.createPipeTransport() with wrong arguments rejects with TypeError', async () => {
 	// @ts-expect-error --- Testing purposes.
 	await expect(ctx.router1!.createPipeTransport({})).rejects.toThrow(TypeError);
@@ -1049,6 +1204,45 @@ test('producer.pause() and producer.resume() are transmitted to pipe Consumer', 
 	expect(videoConsumer.paused).toBe(false);
 	expect(pipeVideoProducer!.paused).toBe(true);
 }, 2000);
+
+test('closing the Worker of the pipe Producer while it is being paused or resumed does not produce unhandled rejections', async () => {
+	const unhandledRejections: unknown[] = [];
+	const onUnhandledRejection = (reason: unknown): void => {
+		unhandledRejections.push(reason);
+	};
+
+	process.on('unhandledRejection', onUnhandledRejection);
+
+	try {
+		for (const event of ['pause', 'resume'] as const) {
+			const worker = await mediasoup.createWorker();
+			const router = await worker.createRouter({
+				mediaCodecs: ctx.mediaCodecs,
+			});
+			const { pipeConsumer } = await ctx.router1!.pipeToRouter({
+				producerId: ctx.videoProducer!.id,
+				router,
+			});
+
+			// This is called once the pipe Producer is asked to do the same.
+			const workerClosed: Promise<void> = new Promise(resolve => {
+				pipeConsumer!.observer.once(event, () => {
+					worker.close();
+					resolve();
+				});
+			});
+
+			await ctx.videoProducer![event]();
+			await workerClosed;
+			// Unhandled rejections are told once there are no more microtasks.
+			await new Promise(resolve => setTimeout(resolve, 50));
+		}
+
+		expect(unhandledRejections).toEqual([]);
+	} finally {
+		process.off('unhandledRejection', onUnhandledRejection);
+	}
+}, 5000);
 
 test('producer.close() is transmitted to pipe Consumer', async () => {
 	const { pipeProducer } = await ctx.router1!.pipeToRouter({

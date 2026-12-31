@@ -12,34 +12,30 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{expect_response, Channel, SubscriptionHandler};
+use crate::channel::{expect_response, Channel};
 use crate::consumer::Consumer;
-use crate::data_consumer::DataConsumer;
-use crate::data_producer::DataProducer;
-use crate::producer::Producer;
 use crate::router::Router;
-use crate::transport::{Transport, TransportChildren, TransportGeneric, TransportImpl};
+use crate::transport::{
+    Inner, InnerOptions, SctpData, Transport, TransportGeneric, TransportImpl, TransportState,
+};
 use crate::webrtc_server::WebRtcServer;
 use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
-use log::{debug, error};
+use log::debug;
 use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
-    AppData, ConsumeDataError, ConsumeError, ConsumerOptions, DataConsumerOptions,
-    DataConsumerType, DataProducerOptions, DataProducerType, DtlsParameters, DtlsState,
-    IceCandidate, IceParameters, IceRole, IceState, ProduceDataError, ProduceError,
-    ProducerOptions, RequestError, SctpNegotiatedCapabilities, SctpParameters, SctpState, Stats,
-    TransportId, TransportTraceEventData, TransportTraceEventType, TransportTuple, TransportType,
-    WebRtcTransportDump, WebRtcTransportRemoteParameters,
+    AppData, ConsumeError, ConsumerOptions, DtlsParameters, DtlsState, IceCandidate, IceParameters,
+    IceRole, IceState, RequestError, SctpNegotiatedCapabilities, SctpParameters, SctpState,
+    TransportId, TransportTuple, TransportType, WebRtcTransportDump,
+    WebRtcTransportRemoteParameters,
 };
 use parking_lot::Mutex;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 /// Data of the transport, as received when it was created and updated by later notifications.
-struct Data {
+pub(crate) struct State {
     ice_role: IceRole,
     ice_parameters: Mutex<IceParameters>,
     ice_candidates: Vec<IceCandidate>,
@@ -48,111 +44,59 @@ struct Data {
     dtls_parameters: Mutex<DtlsParameters>,
     dtls_state: Mutex<DtlsState>,
     dtls_remote_cert: Mutex<Option<String>>,
-    sctp_parameters: Option<SctpParameters>,
-    sctp_state: Mutex<Option<SctpState>>,
-    sctp_negotiated_capabilities: Mutex<Option<SctpNegotiatedCapabilities>>,
+    handlers: Handlers,
 }
 
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
 struct Handlers {
-    new_producer: Bag<Arc<dyn Fn(&Producer) + Send + Sync>, Producer>,
-    new_consumer: Bag<Arc<dyn Fn(&Consumer) + Send + Sync>, Consumer>,
-    new_data_producer: Bag<Arc<dyn Fn(&DataProducer) + Send + Sync>, DataProducer>,
-    new_data_consumer: Bag<Arc<dyn Fn(&DataConsumer) + Send + Sync>, DataConsumer>,
     ice_state_change: Bag<Arc<dyn Fn(IceState) + Send + Sync>>,
     ice_selected_tuple_change: Bag<Arc<dyn Fn(&TransportTuple) + Send + Sync>, TransportTuple>,
     dtls_state_change: Bag<Arc<dyn Fn(DtlsState) + Send + Sync>>,
-    sctp_state_change: Bag<Arc<dyn Fn(SctpState) + Send + Sync>>,
-    trace: Bag<Arc<dyn Fn(&TransportTraceEventData) + Send + Sync>, TransportTraceEventData>,
-    router_close: BagOnce<Box<dyn FnOnce() + Send>>,
     webrtc_server_close: BagOnce<Box<dyn FnOnce() + Send>>,
-    /// Closes the Producers, Consumers, DataProducers and DataConsumers of the transport, before
-    /// the user is notified.
-    children_close: BagOnce<Box<dyn FnOnce() + Send>>,
-    close: BagOnce<Box<dyn FnOnce() + Send>>,
 }
 
-struct Inner {
-    id: TransportId,
-    next_mid_for_consumers: AtomicUsize,
-    used_sctp_stream_ids: Mutex<Vec<bool>>,
-    next_sctp_stream_id: Mutex<u16>,
-    cname_for_producers: Mutex<Option<String>>,
-    executor: Arc<Executor<'static>>,
-    channel: Channel,
-    handlers: Arc<Handlers>,
-    data: Arc<Data>,
-    enable_bwe: bool,
-    app_data: AppData,
-    // Make sure WebRTC server is not dropped until this transport is not dropped
-    webrtc_server: Option<WebRtcServer>,
-    // Make sure router is not dropped until this transport is not dropped
-    router: Router,
-    closed: AtomicBool,
-    // Drop subscription to transport-specific notifications when transport itself is dropped
-    _subscription_handler: Mutex<Option<SubscriptionHandler>>,
-    _on_webrtc_server_close_handler: Mutex<Option<HandlerId>>,
-    _on_router_close_handler: Mutex<HandlerId>,
-}
+impl TransportState for State {
+    const TYPE: TransportType = TransportType::WebRtc;
 
-impl Drop for Inner {
-    fn drop(&mut self) {
-        debug!("drop()");
+    fn handle_notification(&self, notification: &WorkerNotification) -> bool {
+        match notification {
+            WorkerNotification::WebRtcTransportIceStateChange { ice_state } => {
+                *self.ice_state.lock() = *ice_state;
 
-        self.close(true);
-    }
-}
-
-impl Inner {
-    fn close(&self, close_request: bool) {
-        self.close_with_event(close_request, || {});
-    }
-
-    /// Same as `close()`, but calls `emit_event` once it is closed, after closing its children
-    /// and before the `close` handlers, so that the event that closes it sees it and its
-    /// children closed and comes first.
-    fn close_with_event(&self, close_request: bool, emit_event: impl FnOnce()) {
-        if !self.closed.swap(true, Ordering::SeqCst) {
-            debug!("close()");
-
-            *self.data.ice_state.lock() = IceState::Closed;
-            self.data.ice_selected_tuple.lock().take();
-            *self.data.dtls_state.lock() = DtlsState::Closed;
-
-            if let Some(sctp_state) = self.data.sctp_state.lock().as_mut() {
-                *sctp_state = SctpState::Closed;
+                self.handlers.ice_state_change.call(|callback| {
+                    callback(*ice_state);
+                });
             }
+            WorkerNotification::WebRtcTransportIceSelectedTupleChange { tuple } => {
+                self.ice_selected_tuple.lock().replace(tuple.clone());
 
-            self.handlers.children_close.call_simple();
-
-            emit_event();
-
-            self.handlers.close.call_simple();
-
-            if close_request {
-                let pending_request = self.channel.send_request(
-                    RequestBody::RouterCloseTransport(TransportIdRequest {
-                        transport_id: self.id.to_string(),
-                    }),
-                    self.router.id(),
-                );
-
-                self.executor
-                    .spawn(async move {
-                        match Channel::wait_for_response(pending_request).await {
-                            Err(RequestError::ChannelClosed) => {
-                                debug!("transport closing failed on drop: Channel already closed");
-                            }
-                            Err(error) => {
-                                error!("transport closing failed on drop: {}", error);
-                            }
-                            Ok(_) => {}
-                        }
-                    })
-                    .detach();
+                self.handlers.ice_selected_tuple_change.call_simple(tuple);
             }
+            WorkerNotification::WebRtcTransportDtlsStateChange {
+                dtls_state,
+                remote_cert,
+            } => {
+                *self.dtls_state.lock() = *dtls_state;
+
+                if *dtls_state == DtlsState::Connected {
+                    self.dtls_remote_cert.lock().clone_from(remote_cert);
+                }
+
+                self.handlers.dtls_state_change.call(|callback| {
+                    callback(*dtls_state);
+                });
+            }
+            _ => return false,
         }
+
+        true
+    }
+
+    fn handle_closed(&self) {
+        *self.ice_state.lock() = IceState::Closed;
+        self.ice_selected_tuple.lock().take();
+        *self.dtls_state.lock() = DtlsState::Closed;
     }
 }
 
@@ -169,166 +113,12 @@ impl Inner {
 #[derive(Clone)]
 #[must_use = "Transport will be closed on drop, make sure to keep it around for as long as needed"]
 pub struct WebRtcTransport {
-    inner: Arc<Inner>,
+    inner: Arc<Inner<State>>,
 }
 
 impl fmt::Debug for WebRtcTransport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WebRtcTransport")
-            .field("id", &self.inner.id)
-            .field("next_mid_for_consumers", &self.inner.next_mid_for_consumers)
-            .field("used_sctp_stream_ids", &self.inner.used_sctp_stream_ids)
-            .field("cname_for_producers", &self.inner.cname_for_producers)
-            .field("router", &self.inner.router)
-            .field("closed", &self.inner.closed)
-            .finish()
-    }
-}
-
-#[async_trait]
-impl Transport for WebRtcTransport {
-    fn id(&self) -> TransportId {
-        self.inner.id
-    }
-
-    fn app_data(&self) -> &AppData {
-        &self.inner.app_data
-    }
-
-    fn closed(&self) -> bool {
-        self.inner.closed.load(Ordering::SeqCst)
-    }
-
-    async fn get_stats(&self) -> Result<Vec<Stats>, RequestError> {
-        debug!("get_stats()");
-
-        self.get_stats_impl().await
-    }
-
-    async fn produce(&self, producer_options: ProducerOptions) -> Result<Producer, ProduceError> {
-        debug!("produce()");
-
-        let producer = self
-            .produce_impl(
-                producer_options,
-                TransportType::WebRtc,
-                self.inner.enable_bwe,
-            )
-            .await?;
-
-        self.inner.handlers.new_producer.call_simple(&producer);
-
-        Ok(producer)
-    }
-
-    async fn produce_data(
-        &self,
-        data_producer_options: DataProducerOptions,
-    ) -> Result<DataProducer, ProduceDataError> {
-        debug!("produce_data()");
-
-        let data_producer = self
-            .produce_data_impl(
-                DataProducerType::Sctp,
-                data_producer_options,
-                TransportType::WebRtc,
-            )
-            .await?;
-
-        self.inner
-            .handlers
-            .new_data_producer
-            .call_simple(&data_producer);
-
-        Ok(data_producer)
-    }
-
-    async fn consume_data(
-        &self,
-        data_consumer_options: DataConsumerOptions,
-    ) -> Result<DataConsumer, ConsumeDataError> {
-        debug!("consume_data()");
-
-        let data_consumer = self
-            .consume_data_impl(
-                DataConsumerType::Sctp,
-                data_consumer_options,
-                TransportType::WebRtc,
-            )
-            .await?;
-
-        self.inner
-            .handlers
-            .new_data_consumer
-            .call_simple(&data_consumer);
-
-        Ok(data_consumer)
-    }
-
-    async fn enable_trace_event(
-        &self,
-        types: Vec<TransportTraceEventType>,
-    ) -> Result<(), RequestError> {
-        debug!("enable_trace_event()");
-
-        self.enable_trace_event_impl(types).await
-    }
-
-    fn on_new_producer(
-        &self,
-        callback: Arc<dyn Fn(&Producer) + Send + Sync + 'static>,
-    ) -> HandlerId {
-        self.inner.handlers.new_producer.add(callback)
-    }
-
-    fn on_new_consumer(
-        &self,
-        callback: Arc<dyn Fn(&Consumer) + Send + Sync + 'static>,
-    ) -> HandlerId {
-        self.inner.handlers.new_consumer.add(callback)
-    }
-
-    fn on_new_data_producer(
-        &self,
-        callback: Arc<dyn Fn(&DataProducer) + Send + Sync + 'static>,
-    ) -> HandlerId {
-        self.inner.handlers.new_data_producer.add(callback)
-    }
-
-    fn on_new_data_consumer(
-        &self,
-        callback: Arc<dyn Fn(&DataConsumer) + Send + Sync + 'static>,
-    ) -> HandlerId {
-        self.inner.handlers.new_data_consumer.add(callback)
-    }
-
-    fn on_trace(
-        &self,
-        callback: Arc<dyn Fn(&TransportTraceEventData) + Send + Sync + 'static>,
-    ) -> HandlerId {
-        self.inner.handlers.trace.add(callback)
-    }
-
-    fn on_router_close(&self, callback: Box<dyn FnOnce() + Send + 'static>) -> HandlerId {
-        self.inner.handlers.router_close.add(callback)
-    }
-
-    fn on_close(&self, callback: Box<dyn FnOnce() + Send + 'static>) -> HandlerId {
-        let handler_id = self.inner.handlers.close.add(Box::new(callback));
-        if self.inner.closed.load(Ordering::Relaxed) {
-            self.inner.handlers.close.call_simple();
-        }
-        handler_id
-    }
-}
-
-impl TransportChildren for WebRtcTransport {
-    fn on_children_close(&self, callback: Box<dyn FnOnce() + Send + 'static>) -> HandlerId {
-        let handler_id = self.inner.handlers.children_close.add(callback);
-        if self.inner.closed.load(Ordering::Relaxed) {
-            self.inner.handlers.children_close.call_simple();
-        }
-        handler_id
+        self.inner.fmt("WebRtcTransport", f)
     }
 }
 
@@ -349,40 +139,10 @@ impl TransportGeneric for WebRtcTransport {
 }
 
 impl TransportImpl for WebRtcTransport {
-    fn router(&self) -> &Router {
-        &self.inner.router
-    }
+    type State = State;
 
-    fn channel(&self) -> &Channel {
-        &self.inner.channel
-    }
-
-    fn executor(&self) -> &Arc<Executor<'static>> {
-        &self.inner.executor
-    }
-
-    fn next_mid_for_consumers(&self) -> &AtomicUsize {
-        &self.inner.next_mid_for_consumers
-    }
-
-    fn cname_for_producers(&self) -> &Mutex<Option<String>> {
-        &self.inner.cname_for_producers
-    }
-
-    fn sctp_negotiated_max_outbound_streams(&self) -> Option<u16> {
-        self.inner
-            .data
-            .sctp_negotiated_capabilities
-            .lock()
-            .map(|caps| caps.negotiated_max_outbound_streams)
-    }
-
-    fn used_sctp_stream_ids(&self) -> &Mutex<Vec<bool>> {
-        &self.inner.used_sctp_stream_ids
-    }
-
-    fn next_sctp_stream_id(&self) -> &Mutex<u16> {
-        &self.inner.next_sctp_stream_id
+    fn inner(&self) -> &Arc<Inner<State>> {
+        &self.inner
     }
 }
 
@@ -398,130 +158,47 @@ impl WebRtcTransport {
         router: Router,
         webrtc_server: Option<WebRtcServer>,
     ) -> Self {
-        debug!("new()");
-
-        let handlers = Arc::<Handlers>::default();
-        let data = Arc::new(Data {
-            ice_role: dump.ice_role,
-            ice_parameters: Mutex::new(dump.ice_parameters),
-            ice_candidates: dump.ice_candidates,
-            ice_state: Mutex::new(dump.ice_state),
-            ice_selected_tuple: Mutex::new(dump.ice_selected_tuple),
-            dtls_parameters: Mutex::new(dump.dtls_parameters),
-            dtls_state: Mutex::new(dump.dtls_state),
-            dtls_remote_cert: Mutex::new(None),
-            sctp_parameters: dump.base.sctp_parameters,
-            sctp_state: Mutex::new(dump.base.sctp_state),
-            sctp_negotiated_capabilities: Mutex::new(None),
-        });
-
-        let subscription_handler = {
-            let handlers = Arc::clone(&handlers);
-            let data = Arc::clone(&data);
-
-            channel.subscribe_to_notifications(id.into(), move |notification| match notification {
-                WorkerNotification::WebRtcTransportIceStateChange { ice_state } => {
-                    *data.ice_state.lock() = *ice_state;
-
-                    handlers.ice_state_change.call(|callback| {
-                        callback(*ice_state);
-                    });
-                }
-                WorkerNotification::WebRtcTransportIceSelectedTupleChange { tuple } => {
-                    data.ice_selected_tuple.lock().replace(tuple.clone());
-
-                    handlers.ice_selected_tuple_change.call_simple(tuple);
-                }
-                WorkerNotification::WebRtcTransportDtlsStateChange {
-                    dtls_state,
-                    remote_cert,
-                } => {
-                    *data.dtls_state.lock() = *dtls_state;
-
-                    if *dtls_state == DtlsState::Connected {
-                        data.dtls_remote_cert.lock().clone_from(remote_cert);
-                    }
-
-                    handlers.dtls_state_change.call(|callback| {
-                        callback(*dtls_state);
-                    });
-                }
-                WorkerNotification::TransportSctpStateChange { sctp_state } => {
-                    let sctp_state = *sctp_state;
-
-                    data.sctp_state.lock().replace(sctp_state);
-
-                    handlers.sctp_state_change.call(|callback| {
-                        callback(sctp_state);
-                    });
-                }
-                WorkerNotification::TransportSctpNegotiatedCapabilities {
-                    negotiated_capabilities,
-                } => {
-                    data.sctp_negotiated_capabilities
-                        .lock()
-                        .replace(*negotiated_capabilities);
-                }
-                WorkerNotification::TransportTrace(trace) => {
-                    handlers.trace.call_simple(trace);
-                }
-                _ => {
-                    error!("ignoring unknown notification");
-                }
-            })
-        };
-
-        let next_mid_for_consumers = AtomicUsize::default();
-        // NOTE: 65535 is the maximum number of streams in a SCTP association.
-        let used_sctp_stream_ids = Mutex::new(vec![false; 65535]);
-        let next_sctp_stream_id = Mutex::new(0);
-        let cname_for_producers = Mutex::new(None);
-        let inner_weak = Arc::<Mutex<Option<Weak<Inner>>>>::default();
-        let on_webrtc_server_close_handler = webrtc_server.as_ref().map(|webrtc_server| {
-            webrtc_server.on_children_close({
-                let inner_weak = Arc::clone(&inner_weak);
-
-                move || {
-                    let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
-                    if let Some(inner) = maybe_inner {
-                        inner.close_with_event(false, || {
-                            inner.handlers.webrtc_server_close.call_simple();
-                        });
-                    }
-                }
-            })
-        });
-        let on_router_close_handler = router.on_children_close({
-            let inner_weak = Arc::clone(&inner_weak);
-
-            move || {
-                let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
-                if let Some(inner) = maybe_inner {
-                    inner.close_with_event(false, || inner.handlers.router_close.call_simple());
-                }
-            }
-        });
-        let inner = Arc::new(Inner {
+        let inner = Inner::new(InnerOptions {
             id,
-            next_mid_for_consumers,
-            used_sctp_stream_ids,
-            next_sctp_stream_id,
-            cname_for_producers,
             executor,
             channel,
-            handlers,
-            data,
             enable_bwe,
             app_data,
             webrtc_server,
             router,
-            closed: AtomicBool::new(false),
-            _subscription_handler: Mutex::new(subscription_handler),
-            _on_webrtc_server_close_handler: Mutex::new(on_webrtc_server_close_handler),
-            _on_router_close_handler: Mutex::new(on_router_close_handler),
+            sctp: SctpData::new(dump.base.sctp_parameters, dump.base.sctp_state),
+            state: State {
+                ice_role: dump.ice_role,
+                ice_parameters: Mutex::new(dump.ice_parameters),
+                ice_candidates: dump.ice_candidates,
+                ice_state: Mutex::new(dump.ice_state),
+                ice_selected_tuple: Mutex::new(dump.ice_selected_tuple),
+                dtls_parameters: Mutex::new(dump.dtls_parameters),
+                dtls_state: Mutex::new(dump.dtls_state),
+                dtls_remote_cert: Mutex::new(None),
+                handlers: Handlers::default(),
+            },
         });
 
-        inner_weak.lock().replace(Arc::downgrade(&inner));
+        if let Some(webrtc_server) = &inner.webrtc_server {
+            // NOTE: The callback is called in place if the WebRTC server is already closed.
+            inner.keep_parent_close_handler(webrtc_server.on_children_close({
+                let inner_weak = Arc::downgrade(&inner);
+
+                move || {
+                    if let Some(inner) = inner_weak.upgrade() {
+                        inner.close_with_event(false, || {
+                            inner
+                                .shared
+                                .state
+                                .handlers
+                                .webrtc_server_close
+                                .call_simple();
+                        });
+                    }
+                }
+            }));
+        }
 
         Self { inner }
     }
@@ -559,18 +236,7 @@ impl WebRtcTransport {
     ) -> Result<Consumer, ConsumeError> {
         debug!("consume()");
 
-        let consumer = self
-            .consume_impl(
-                consumer_options,
-                TransportType::WebRtc,
-                false,
-                self.inner.enable_bwe,
-            )
-            .await?;
-
-        self.inner.handlers.new_consumer.call_simple(&consumer);
-
-        Ok(consumer)
+        self.consume_impl(consumer_options, /* rtx */ false).await
     }
 
     /// Provide the [`WebRtcTransport`] with remote parameters.
@@ -618,7 +284,7 @@ impl WebRtcTransport {
             ResponseData::WebRtcTransportConnect { dtls_local_role } => dtls_local_role
         );
 
-        self.inner.data.dtls_parameters.lock().role = Some(dtls_local_role);
+        self.inner.shared.state.dtls_parameters.lock().role = Some(dtls_local_role);
 
         Ok(())
     }
@@ -655,44 +321,44 @@ impl WebRtcTransport {
     /// Local ICE role. Due to the mediasoup ICE Lite design, this is always `Controlled`.
     #[must_use]
     pub fn ice_role(&self) -> IceRole {
-        self.inner.data.ice_role
+        self.inner.shared.state.ice_role
     }
 
     /// Local ICE parameters.
     #[must_use]
     pub fn ice_parameters(&self) -> IceParameters {
-        self.inner.data.ice_parameters.lock().clone()
+        self.inner.shared.state.ice_parameters.lock().clone()
     }
 
     /// Local ICE candidates.
     #[must_use]
     pub fn ice_candidates(&self) -> &Vec<IceCandidate> {
-        &self.inner.data.ice_candidates
+        &self.inner.shared.state.ice_candidates
     }
 
     /// Current ICE state.
     #[must_use]
     pub fn ice_state(&self) -> IceState {
-        *self.inner.data.ice_state.lock()
+        *self.inner.shared.state.ice_state.lock()
     }
 
     /// The selected transport tuple if ICE is in `Connected` or `Completed` state. It is `None` if
     /// ICE is not established (no working candidate pair was found).
     #[must_use]
     pub fn ice_selected_tuple(&self) -> Option<TransportTuple> {
-        self.inner.data.ice_selected_tuple.lock().clone()
+        self.inner.shared.state.ice_selected_tuple.lock().clone()
     }
 
     /// Local DTLS parameters.
     #[must_use]
     pub fn dtls_parameters(&self) -> DtlsParameters {
-        self.inner.data.dtls_parameters.lock().clone()
+        self.inner.shared.state.dtls_parameters.lock().clone()
     }
 
     /// Current DTLS state.
     #[must_use]
     pub fn dtls_state(&self) -> DtlsState {
-        *self.inner.data.dtls_state.lock()
+        *self.inner.shared.state.dtls_state.lock()
     }
 
     /// The remote certificate in PEM format. It is `Some` once the DTLS state becomes `Connected`.
@@ -702,25 +368,25 @@ impl WebRtcTransport {
     /// using some certificates utility.
     #[must_use]
     pub fn dtls_remote_cert(&self) -> Option<String> {
-        self.inner.data.dtls_remote_cert.lock().clone()
+        self.inner.shared.state.dtls_remote_cert.lock().clone()
     }
 
     /// Local SCTP parameters. Or `None` if SCTP is not enabled.
     #[must_use]
     pub fn sctp_parameters(&self) -> Option<SctpParameters> {
-        self.inner.data.sctp_parameters
+        self.inner.shared.sctp.parameters
     }
 
     /// Current SCTP state. Or `None` if SCTP is not enabled.
     #[must_use]
     pub fn sctp_state(&self) -> Option<SctpState> {
-        *self.inner.data.sctp_state.lock()
+        *self.inner.shared.sctp.state.lock()
     }
 
     /// SCTP negotiated capabilities. Or `None` if SCTP is not connected.
     #[must_use]
     pub fn sctp_negotiated_capabilities(&self) -> Option<SctpNegotiatedCapabilities> {
-        *self.inner.data.sctp_negotiated_capabilities.lock()
+        *self.inner.shared.sctp.negotiated_capabilities.lock()
     }
 
     /// Restarts the ICE layer by generating new local ICE parameters that must be signaled to the
@@ -738,7 +404,7 @@ impl WebRtcTransport {
             ResponseData::WebRtcTransportRestartIce(parameters) => parameters
         );
 
-        *self.inner.data.ice_parameters.lock() = ice_parameters.clone();
+        *self.inner.shared.state.ice_parameters.lock() = ice_parameters.clone();
 
         Ok(ice_parameters)
     }
@@ -751,7 +417,12 @@ impl WebRtcTransport {
         &self,
         callback: Box<dyn FnOnce() + Send + 'static>,
     ) -> HandlerId {
-        self.inner.handlers.webrtc_server_close.add(callback)
+        self.inner
+            .shared
+            .state
+            .handlers
+            .webrtc_server_close
+            .add(callback)
     }
 
     /// Callback is called when the transport ICE state changes.
@@ -759,7 +430,12 @@ impl WebRtcTransport {
         &self,
         callback: F,
     ) -> HandlerId {
-        self.inner.handlers.ice_state_change.add(Arc::new(callback))
+        self.inner
+            .shared
+            .state
+            .handlers
+            .ice_state_change
+            .add(Arc::new(callback))
     }
 
     /// Callback is called after ICE state becomes `Completed` and when the ICE selected tuple
@@ -769,6 +445,8 @@ impl WebRtcTransport {
         callback: F,
     ) -> HandlerId {
         self.inner
+            .shared
+            .state
             .handlers
             .ice_selected_tuple_change
             .add(Arc::new(callback))
@@ -780,6 +458,8 @@ impl WebRtcTransport {
         callback: F,
     ) -> HandlerId {
         self.inner
+            .shared
+            .state
             .handlers
             .dtls_state_change
             .add(Arc::new(callback))
@@ -791,6 +471,7 @@ impl WebRtcTransport {
         callback: F,
     ) -> HandlerId {
         self.inner
+            .shared
             .handlers
             .sctp_state_change
             .add(Arc::new(callback))
@@ -817,7 +498,7 @@ impl WebRtcTransport {
 /// [`WeakWebRtcTransport`] vs [`WebRtcTransport`] is similar to [`Weak`] vs [`Arc`].
 #[derive(Clone)]
 pub struct WeakWebRtcTransport {
-    inner: Weak<Inner>,
+    inner: Weak<Inner<State>>,
 }
 
 impl fmt::Debug for WeakWebRtcTransport {

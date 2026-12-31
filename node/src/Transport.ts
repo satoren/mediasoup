@@ -206,46 +206,13 @@ export abstract class TransportImpl<
 
 		logger.debug('close()');
 
-		this.#closed = true;
-
-		// Remove notification subscriptions.
-		this.channel.removeAllListeners(this.internal.transportId);
-
 		this.channel
 			.request('router.closeTransport', this.internal.routerId, {
 				transportId: this.internal.transportId,
 			})
 			.catch(() => {});
 
-		// Close every Producer.
-		for (const producer of this.#producers.values()) {
-			producer.transportClosed();
-
-			// Must tell the Router.
-			this.emit('@producerclose', producer);
-		}
-		this.#producers.clear();
-
-		// Close every Consumer.
-		for (const consumer of this.consumers.values()) {
-			consumer.transportClosed();
-		}
-		this.consumers.clear();
-
-		// Close every DataProducer.
-		for (const dataProducer of this.dataProducers.values()) {
-			dataProducer.transportClosed();
-
-			// Must tell the Router.
-			this.emit('@dataproducerclose', dataProducer);
-		}
-		this.dataProducers.clear();
-
-		// Close every DataConsumer.
-		for (const dataConsumer of this.dataConsumers.values()) {
-			dataConsumer.transportClosed();
-		}
-		this.dataConsumers.clear();
+		this.closeAll();
 
 		this.emit('@close');
 
@@ -260,40 +227,7 @@ export abstract class TransportImpl<
 
 		logger.debug('routerClosed()');
 
-		this.#closed = true;
-
-		// Remove notification subscriptions.
-		this.channel.removeAllListeners(this.internal.transportId);
-
-		// Close every Producer.
-		for (const producer of this.#producers.values()) {
-			producer.transportClosed();
-
-			// NOTE: No need to tell the Router since it already knows (it has
-			// been closed in fact).
-		}
-		this.#producers.clear();
-
-		// Close every Consumer.
-		for (const consumer of this.consumers.values()) {
-			consumer.transportClosed();
-		}
-		this.consumers.clear();
-
-		// Close every DataProducer.
-		for (const dataProducer of this.dataProducers.values()) {
-			dataProducer.transportClosed();
-
-			// NOTE: No need to tell the Router since it already knows (it has
-			// been closed in fact).
-		}
-		this.dataProducers.clear();
-
-		// Close every DataConsumer.
-		for (const dataConsumer of this.dataConsumers.values()) {
-			dataConsumer.transportClosed();
-		}
-		this.dataConsumers.clear();
+		this.closeAll();
 
 		this.safeEmit('routerclose');
 
@@ -308,7 +242,25 @@ export abstract class TransportImpl<
 
 		logger.debug('listenServerClosed()');
 
+		this.closeAll();
+
+		// Need to emit this event to let the parent Router know since
+		// transport.listenServerClosed() is called by the listen server.
+		// NOTE: Currently there is just WebRtcServer for WebRtcTransports.
+		this.emit('@listenserverclose');
+
+		this.safeEmit('listenserverclose');
+
+		// Emit observer event.
+		this.#observer.safeEmit('close');
+	}
+
+	/**
+	 * Marks this Transport as closed and closes everything in it.
+	 */
+	private closeAll(): void {
 		this.#closed = true;
+		this.handleClosed();
 
 		// Remove notification subscriptions.
 		this.channel.removeAllListeners(this.internal.transportId);
@@ -342,16 +294,22 @@ export abstract class TransportImpl<
 			dataConsumer.transportClosed();
 		}
 		this.dataConsumers.clear();
+	}
 
-		// Need to emit this event to let the parent Router know since
-		// transport.listenServerClosed() is called by the listen server.
-		// NOTE: Currently there is just WebRtcServer for WebRtcTransports.
-		this.emit('@listenserverclose');
+	/**
+	 * Called when this Transport is closed, before closing everything in it. To be
+	 * overridden by subclasses with states to update.
+	 */
+	protected handleClosed(): void {}
 
-		this.safeEmit('listenserverclose');
-
-		// Emit observer event.
-		this.#observer.safeEmit('close');
+	/**
+	 * To be called once the worker creates something. If this Transport was closed
+	 * in the meanwhile, the worker already closed it too.
+	 */
+	protected assertNotClosed(): void {
+		if (this.#closed) {
+			throw new NotFoundError('Transport closed');
+		}
 	}
 
 	abstract dump(): Promise<TransportBaseDump>;
@@ -514,6 +472,8 @@ export abstract class TransportImpl<
 			}
 		);
 
+		this.assertNotClosed();
+
 		const data = {
 			kind,
 			rtpParameters: clonedRtpParameters,
@@ -650,6 +610,8 @@ export abstract class TransportImpl<
 			}
 		);
 
+		this.assertNotClosed();
+
 		const data = {
 			producerId,
 			kind: producer.kind,
@@ -746,6 +708,8 @@ export abstract class TransportImpl<
 				paused: Boolean(paused),
 			}
 		);
+
+		this.assertNotClosed();
 
 		const dataProducer: DataProducer<DataProducerAppData> =
 			new DataProducerImpl({
@@ -901,6 +865,8 @@ export abstract class TransportImpl<
 
 			throw error;
 		}
+
+		this.assertNotClosed();
 
 		const dataConsumer: DataConsumer<DataConsumerAppData> =
 			new DataConsumerImpl({

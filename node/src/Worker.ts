@@ -22,6 +22,7 @@ import { RouterImpl } from './Router';
 import type { WebRtcServerOptions, WebRtcServer } from './WebRtcServerTypes';
 import { WebRtcServerImpl } from './WebRtcServer';
 import type { RouterRtpCodecCapability } from './rtpTypes';
+import { WorkerClosedError } from './errors';
 import type { AppData } from './types';
 import * as utils from './utils';
 import * as ortc from './ortc';
@@ -260,6 +261,8 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 
 		await this.#channel.request('worker.createRouter', '', { routerId });
 
+		this.assertNotClosed();
+
 		const data = { rtpCapabilities };
 		const router: Router<RouterAppData> = new RouterImpl({
 			internal: {
@@ -298,6 +301,8 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 			listenInfos: listenInfos.map(protocolConversions.listenInfoToJson),
 		});
 
+		this.assertNotClosed();
+
 		const webRtcServer: WebRtcServer<WebRtcServerAppData> =
 			new WebRtcServerImpl({
 				internal: { webRtcServerId },
@@ -312,6 +317,16 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		this.#observer.safeEmit('newwebrtcserver', webRtcServer);
 
 		return webRtcServer;
+	}
+
+	/**
+	 * To be called once the worker creates something, since this Worker may have
+	 * been closed in the meanwhile.
+	 */
+	private assertNotClosed(): void {
+		if (this.#closed) {
+			throw new WorkerClosedError('Worker closed');
+		}
 	}
 
 	// NOTE: Arrow method on purpose.

@@ -65,22 +65,6 @@ export class DirectTransportImpl<
 		return super.observer;
 	}
 
-	override close(): void {
-		if (this.closed) {
-			return;
-		}
-
-		super.close();
-	}
-
-	override routerClosed(): void {
-		if (this.closed) {
-			return;
-		}
-
-		super.routerClosed();
-	}
-
 	async dump(): Promise<DirectTransportDump> {
 		logger.debug('dump()');
 

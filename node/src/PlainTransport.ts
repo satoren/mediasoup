@@ -107,28 +107,10 @@ export class PlainTransportImpl<PlainTransportAppData extends AppData = AppData>
 		return utils.clone(this.#data.srtpParameters);
 	}
 
-	override close(): void {
-		if (this.closed) {
-			return;
-		}
-
+	protected override handleClosed(): void {
 		if (this.#data.sctpState) {
 			this.#data.sctpState = 'closed';
 		}
-
-		super.close();
-	}
-
-	override routerClosed(): void {
-		if (this.closed) {
-			return;
-		}
-
-		if (this.#data.sctpState) {
-			this.#data.sctpState = 'closed';
-		}
-
-		super.routerClosed();
 	}
 
 	async dump(): Promise<PlainTransportDump> {

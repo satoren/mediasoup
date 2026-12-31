@@ -385,6 +385,12 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			}
 		);
 
+		this.assertNotClosed();
+
+		if (webRtcServer?.closed) {
+			throw new NotFoundError('WebRtcServer closed');
+		}
+
 		const transport: WebRtcTransport<WebRtcTransportAppData> =
 			new WebRtcTransportImpl({
 				internal: {
@@ -404,26 +410,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		if (webRtcServer) {
 			webRtcServer.handleWebRtcTransport(transport);
@@ -536,6 +523,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			}
 		);
 
+		this.assertNotClosed();
+
 		const transport: PlainTransport<PlainTransportAppData> =
 			new PlainTransportImpl({
 				internal: {
@@ -555,26 +544,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		return transport;
 	}
@@ -637,6 +607,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			}
 		);
 
+		this.assertNotClosed();
+
 		const transport: PipeTransport<PipeTransportAppData> =
 			new PipeTransportImpl({
 				internal: {
@@ -656,26 +628,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		return transport;
 	}
@@ -712,6 +665,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			}
 		);
 
+		this.assertNotClosed();
+
 		const transport: DirectTransport<DirectTransportAppData> =
 			new DirectTransportImpl({
 				internal: {
@@ -731,26 +686,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		return transport;
 	}
@@ -804,130 +740,51 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		const pipeTransportPairKey = router.id;
 		let pipeTransportPairPromise =
 			this.#mapRouterPairPipeTransportPairPromise.get(pipeTransportPairKey);
-		let pipeTransportPair: PipeTransportPair;
-		let localPipeTransport: PipeTransport;
-		let remotePipeTransport: PipeTransport;
 
-		if (pipeTransportPairPromise) {
-			pipeTransportPair = await pipeTransportPairPromise;
-			localPipeTransport = pipeTransportPair[this.id]!;
-			remotePipeTransport = pipeTransportPair[router.id]!;
-		} else {
-			pipeTransportPairPromise = new Promise((resolve, reject) => {
-				Promise.all([
-					this.createPipeTransport({
-						listenInfo: listenInfo,
-						enableSctp,
-						maxSendMessageSize,
-						maxReceiveMessageSize,
-						sctpSendBufferSize,
-						sctpPerStreamSendQueueLimit,
-						sctpMaxReceiverWindowBufferSize,
-						sctpDefaultStreamBufferedAmountLowThreshold,
-						sctpZeroChecksum,
-						enableRtx,
-						enableSrtp,
-					}),
-					router.createPipeTransport({
-						listenInfo: listenInfo,
-						enableSctp,
-						maxSendMessageSize,
-						maxReceiveMessageSize,
-						sctpSendBufferSize,
-						sctpPerStreamSendQueueLimit,
-						sctpMaxReceiverWindowBufferSize,
-						sctpDefaultStreamBufferedAmountLowThreshold,
-						sctpZeroChecksum,
-						enableRtx,
-						enableSrtp,
-					}),
-				])
-					.then(pipeTransports => {
-						localPipeTransport = pipeTransports[0];
-						remotePipeTransport = pipeTransports[1];
-					})
-					.then(() => {
-						return Promise.all([
-							localPipeTransport.connect({
-								ip: remotePipeTransport.tuple.localAddress,
-								port: remotePipeTransport.tuple.localPort,
-								srtpParameters: remotePipeTransport.srtpParameters,
-							}),
-							remotePipeTransport.connect({
-								ip: localPipeTransport.tuple.localAddress,
-								port: localPipeTransport.tuple.localPort,
-								srtpParameters: localPipeTransport.srtpParameters,
-							}),
-						]);
-					})
-					.then(() => {
-						localPipeTransport.observer.on('close', () => {
-							remotePipeTransport.close();
-							this.#mapRouterPairPipeTransportPairPromise.delete(
-								pipeTransportPairKey
-							);
-						});
-
-						remotePipeTransport.observer.on('close', () => {
-							localPipeTransport.close();
-							this.#mapRouterPairPipeTransportPairPromise.delete(
-								pipeTransportPairKey
-							);
-						});
-
-						resolve({
-							[this.id]: localPipeTransport,
-							[router.id]: remotePipeTransport,
-						});
-					})
-					.catch(error => {
-						logger.error(
-							'pipeToRouter() | error creating PipeTransport pair:',
-							error
-						);
-
-						// Do not keep the rejected promise, otherwise any later call to
-						// pipeToRouter() for this pair of Routers would fail with the same
-						// error.
-						this.#mapRouterPairPipeTransportPairPromise.delete(
-							pipeTransportPairKey
-						);
-
-						if (localPipeTransport) {
-							localPipeTransport.close();
-						}
-
-						if (remotePipeTransport) {
-							remotePipeTransport.close();
-						}
-
-						reject(error instanceof Error ? error : new Error(String(error)));
-					});
+		if (!pipeTransportPairPromise) {
+			pipeTransportPairPromise = this.createPipeTransportPair(router, {
+				listenInfo,
+				enableSctp,
+				maxSendMessageSize,
+				maxReceiveMessageSize,
+				sctpSendBufferSize,
+				sctpPerStreamSendQueueLimit,
+				sctpMaxReceiverWindowBufferSize,
+				sctpDefaultStreamBufferedAmountLowThreshold,
+				sctpZeroChecksum,
+				enableRtx,
+				enableSrtp,
 			});
 
-			this.#mapRouterPairPipeTransportPairPromise.set(
-				pipeTransportPairKey,
-				pipeTransportPairPromise
-			);
-
+			// Both Routers must always keep the same pairs, otherwise one of them may
+			// create another pair. This includes a pending pair that is already closed.
+			this.addPipeTransportPair(pipeTransportPairKey, pipeTransportPairPromise);
 			(router as RouterImpl).addPipeTransportPair(
 				this.id,
 				pipeTransportPairPromise
 			);
 
-			await pipeTransportPairPromise;
+			// Do not keep the rejected promise, otherwise any later call to
+			// pipeToRouter() for this pair of Routers would fail with the same error.
+			pipeTransportPairPromise.catch(() =>
+				this.removePipeTransportPair(router)
+			);
 		}
+
+		const pipeTransportPair = await pipeTransportPairPromise;
+		const localPipeTransport = pipeTransportPair[this.id]!;
+		const remotePipeTransport = pipeTransportPair[router.id]!;
 
 		if (producer) {
 			let pipeConsumer: Consumer | undefined;
 			let pipeProducer: Producer | undefined;
 
 			try {
-				pipeConsumer = await localPipeTransport!.consume({
+				pipeConsumer = await localPipeTransport.consume({
 					producerId: producerId!,
 				});
 
-				pipeProducer = await remotePipeTransport!.produce({
+				pipeProducer = await remotePipeTransport.produce({
 					// If requested, generate a new id for the pipeProducer.
 					id: keepId ? producer.id : utils.generateUUIDv4(),
 					kind: pipeConsumer.kind,
@@ -953,8 +810,21 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 				// Pipe events from the pipe Consumer to the pipe Producer.
 				pipeConsumer.observer.on('close', () => pipeProducer!.close());
-				pipeConsumer.observer.on('pause', () => void pipeProducer!.pause());
-				pipeConsumer.observer.on('resume', () => void pipeProducer!.resume());
+				// NOTE: They fail if the pipe Producer is closed in the meanwhile.
+				pipeConsumer.observer.on('pause', () => {
+					pipeProducer!.pause().catch((error: unknown) => {
+						logger.warn(
+							`pipeToRouter() | cannot pause pipe Producer: ${error}`
+						);
+					});
+				});
+				pipeConsumer.observer.on('resume', () => {
+					pipeProducer!.resume().catch((error: unknown) => {
+						logger.warn(
+							`pipeToRouter() | cannot resume pipe Producer: ${error}`
+						);
+					});
+				});
 
 				// Pipe events from the pipe Producer to the pipe Consumer.
 				pipeProducer.observer.on('close', () => pipeConsumer!.close());
@@ -981,11 +851,11 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			let pipeDataProducer: DataProducer | undefined;
 
 			try {
-				pipeDataConsumer = await localPipeTransport!.consumeData({
+				pipeDataConsumer = await localPipeTransport.consumeData({
 					dataProducerId: dataProducerId!,
 				});
 
-				pipeDataProducer = await remotePipeTransport!.produceData({
+				pipeDataProducer = await remotePipeTransport.produceData({
 					// If requested, generate a new id for the pipeDataProducer.
 					id: keepId ? dataProducer.id : utils.generateUUIDv4(),
 					sctpStreamParameters: pipeDataConsumer.sctpStreamParameters,
@@ -1047,6 +917,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			this.#internal.routerId,
 			{ rtpObserverId, interval: protocolConversions.toUint16(interval) }
 		);
+
+		this.assertNotClosed();
 
 		const activeSpeakerObserver: ActiveSpeakerObserver<ActiveSpeakerObserverAppData> =
 			new ActiveSpeakerObserverImpl({
@@ -1111,6 +983,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				interval: protocolConversions.toUint16(interval),
 			}
 		);
+
+		this.assertNotClosed();
 
 		const audioLevelObserver: AudioLevelObserver<AudioLevelObserverAppData> =
 			new AudioLevelObserverImpl({
@@ -1180,6 +1054,118 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		this.#data.rtpCapabilities = rtpCapabilities;
 	}
 
+	/**
+	 * To be called once the worker creates something. If this Router was closed in
+	 * the meanwhile, the worker already closed it too.
+	 */
+	private assertNotClosed(): void {
+		if (this.#closed) {
+			throw new NotFoundError('Router closed');
+		}
+	}
+
+	private handleNewTransport(transport: Transport): void {
+		this.#transports.set(transport.id, transport);
+		transport.on('@close', () => this.#transports.delete(transport.id));
+		transport.on('@listenserverclose', () =>
+			this.#transports.delete(transport.id)
+		);
+		transport.on('@newproducer', (producer: Producer) =>
+			this.#producers.set(producer.id, producer)
+		);
+		transport.on('@producerclose', (producer: Producer) =>
+			this.#producers.delete(producer.id)
+		);
+		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
+			this.#dataProducers.set(dataProducer.id, dataProducer)
+		);
+		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
+			this.#dataProducers.delete(dataProducer.id)
+		);
+
+		// Emit observer event.
+		this.#observer.safeEmit('newtransport', transport);
+	}
+
+	/**
+	 * Creates two connected PipeTransports, one in this Router and another one in
+	 * the given one. If it fails none of them remains open.
+	 */
+	private async createPipeTransportPair(
+		router: Router,
+		options: PipeTransportOptions
+	): Promise<PipeTransportPair> {
+		// NOTE: Wait for both of them even if one fails, since the other one must be
+		// closed then.
+		const results = await Promise.allSettled([
+			this.createPipeTransport(options),
+			router.createPipeTransport(options),
+		]);
+		let connected = false;
+
+		try {
+			const [localPipeTransport, remotePipeTransport] = results.map(result => {
+				if (result.status === 'rejected') {
+					throw result.reason;
+				}
+
+				return result.value;
+			}) as [PipeTransport, PipeTransport];
+
+			const onClose = (): void => {
+				// NOTE: Just once and before closing the other one, since the app may call
+				// pipeToRouter() when any of them is closed.
+				if (connected) {
+					connected = false;
+					this.removePipeTransportPair(router);
+				}
+
+				localPipeTransport.close();
+				remotePipeTransport.close();
+			};
+
+			localPipeTransport.observer.on('close', onClose);
+			remotePipeTransport.observer.on('close', onClose);
+
+			await Promise.all([
+				localPipeTransport.connect({
+					ip: remotePipeTransport.tuple.localAddress,
+					port: remotePipeTransport.tuple.localPort,
+					srtpParameters: remotePipeTransport.srtpParameters,
+				}),
+				remotePipeTransport.connect({
+					ip: localPipeTransport.tuple.localAddress,
+					port: localPipeTransport.tuple.localPort,
+					srtpParameters: localPipeTransport.srtpParameters,
+				}),
+			]);
+
+			if (localPipeTransport.closed || remotePipeTransport.closed) {
+				throw new NotFoundError('PipeTransport closed');
+			}
+
+			connected = true;
+
+			return {
+				[this.id]: localPipeTransport,
+				[router.id]: remotePipeTransport,
+			};
+		} catch (error) {
+			logger.error(
+				'pipeToRouter() | error creating PipeTransport pair:',
+				error as Error
+			);
+
+			for (const result of results) {
+				if (result.status === 'fulfilled') {
+					result.value.close();
+				}
+			}
+
+			throw error;
+		}
+	}
+
 	private addPipeTransportPair(
 		pipeTransportPairKey: string,
 		pipeTransportPairPromise: Promise<PipeTransportPair>
@@ -1194,24 +1180,16 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			pipeTransportPairKey,
 			pipeTransportPairPromise
 		);
+	}
 
-		pipeTransportPairPromise
-			.then(pipeTransportPair => {
-				const localPipeTransport = pipeTransportPair[this.id]!;
-
-				// NOTE: No need to do any other cleanup here since that is done by the
-				// Router calling this method on us.
-				localPipeTransport.observer.on('close', () => {
-					this.#mapRouterPairPipeTransportPairPromise.delete(
-						pipeTransportPairKey
-					);
-				});
-			})
-			.catch(() => {
-				this.#mapRouterPairPipeTransportPairPromise.delete(
-					pipeTransportPairKey
-				);
-			});
+	/**
+	 * Removes the pair of this Router and the given one from both of them.
+	 */
+	private removePipeTransportPair(router: Router): void {
+		this.#mapRouterPairPipeTransportPairPromise.delete(router.id);
+		(router as RouterImpl).#mapRouterPairPipeTransportPairPromise.delete(
+			this.id
+		);
 	}
 
 	private handleListenerError(): void {

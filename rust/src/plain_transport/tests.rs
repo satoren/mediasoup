@@ -166,3 +166,61 @@ fn worker_close_event() {
         ));
     });
 }
+
+#[test]
+fn sctp_stream_ids_are_released() {
+    init();
+
+    future::block_on(async move {
+        let (_worker, router) = create_worker_and_router().await;
+        let direct_transport = router
+            .create_direct_transport(DirectTransportOptions::default())
+            .await
+            .expect("Failed to create direct transport");
+        let data_producer = direct_transport
+            .produce_data(DataProducerOptions::new_direct())
+            .await
+            .expect("Failed to produce data");
+        let transport = router
+            .create_plain_transport({
+                let mut options = PlainTransportOptions::new(udp_listen_info());
+
+                options.enable_sctp = true;
+
+                options
+            })
+            .await
+            .expect("Failed to create plain transport");
+        let used = || {
+            let used = transport.inner.used_sctp_stream_ids.lock();
+
+            used.iter().filter(|is_used| **is_used).count()
+        };
+        let options = || DataConsumerOptions::new_sctp(data_producer.id());
+
+        // Once the DataConsumer is closed.
+        let data_consumer = transport
+            .consume_data(options())
+            .await
+            .expect("Failed to consume data");
+
+        assert_eq!(used(), 1);
+
+        drop(data_consumer);
+
+        assert_eq!(used(), 0);
+
+        // If its creation is cancelled, once the worker creates it and is told to close it.
+        for _ in 0..10 {
+            let mut creation = transport.consume_data(options());
+
+            // It may already complete if the worker is that fast.
+            drop(future::poll_once(&mut creation).await);
+        }
+
+        // This response arrives after those ones.
+        transport.dump().await.expect("Failed to dump transport");
+
+        assert_eq!(used(), 0);
+    });
+}

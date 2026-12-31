@@ -39,6 +39,10 @@
   - Codec parameters in RTP capabilities and RTP parameters are sorted by name.
   - If the payload type of a codec in the RTP capabilities of an endpoint is not valid, just that codec uses the one of the Router. Before, all of them did.
   - Match a H264 `profile-level-id` that was parsed as a number.
+- `router.pipeToRouter()`: Close the PipeTransport that was created if the other one cannot be created. Before, it was leaked in the worker.
+- `router.pipeToRouter()`: If a PipeTransport is closed while the pair is being connected, later calls create another pair. Before, all of them failed.
+- `router.pipeToRouter()`: Fix the unhandled rejection, which terminates the process, if the pipe Producer is closed while it is being paused or resumed along with the original one.
+- Creating something in a Worker, Router or Transport rejects if it (or the given `webRtcServer`) is closed in the meanwhile. Before, it resolved with something that was never closed.
 
 ### 3.40.0
 
