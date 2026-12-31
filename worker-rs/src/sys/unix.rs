@@ -15,6 +15,12 @@ pub(crate) fn set_tcp_reuse(socket: &Socket) -> io::Result<()> {
     socket.set_reuse_address(true)
 }
 
+/// Nothing else is needed here to prevent others from binding on the same port. The exception are TCP
+/// sockets in different addresses in BSD systems, due to `SO_REUSEADDR`.
+pub(crate) fn set_exclusive_port(_socket: &Socket) -> io::Result<()> {
+    Ok(())
+}
+
 /// Same as what libuv does when `UV_UDP_REUSEADDR` is given.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn set_udp_reuse(socket: &Socket) -> io::Result<()> {

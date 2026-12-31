@@ -197,12 +197,15 @@ fn bind_socket(
         Protocol::Udp => {
             if flags.udp_reuse_port {
                 sys::set_udp_reuse(&socket)?;
+            } else {
+                sys::set_exclusive_port(&socket)?;
             }
 
             socket.bind(&address.into())?;
         }
         Protocol::Tcp => {
             sys::set_tcp_reuse(&socket)?;
+            sys::set_exclusive_port(&socket)?;
             socket.bind(&address.into())?;
             socket.listen(TCP_LISTEN_BACKLOG)?;
         }

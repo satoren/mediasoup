@@ -1,8 +1,11 @@
 use crate::fbs;
 use socket2::Socket;
+use std::os::windows::io::AsRawSocket;
 use std::{io, mem};
 use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::Networking::WinSock::WSAEMFILE;
+use windows_sys::Win32::Networking::WinSock::{
+    setsockopt, SOCKET, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, WSAEMFILE,
+};
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetProcessIoCounters, GetThreadTimes, IO_COUNTERS,
@@ -20,6 +23,32 @@ pub(crate) fn is_too_many_sockets(error: &io::Error) -> bool {
 /// not be set, since here it allows binding on a port in which others are listening.
 pub(crate) fn set_tcp_reuse(_socket: &Socket) -> io::Result<()> {
     Ok(())
+}
+
+/// Prevents others from binding on the same port, which otherwise is possible by using a more
+/// specific address or `SO_REUSEADDR`. They would get the packets instead of this socket.
+// `socket2` does not have this option.
+#[expect(unsafe_code)]
+pub(crate) fn set_exclusive_port(socket: &Socket) -> io::Result<()> {
+    let enabled: i32 = 1;
+
+    // SAFETY: The socket is open, and `enabled` is valid to be read and has the given length.
+    let result = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as SOCKET,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&raw const enabled).cast(),
+            mem::size_of_val(&enabled) as i32,
+        )
+    };
+
+    if result == 0 {
+        Ok(())
+    } else {
+        // It is the same as `WSAGetLastError()`.
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Same as what libuv does when `UV_UDP_REUSEADDR` is given.
