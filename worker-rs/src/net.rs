@@ -292,7 +292,15 @@ impl<O: Copy> Net<O> {
                     }
                 }
 
-                udp.enqueue(remote_address, data, &mut self.buffer_pool.borrow_mut())
+                // NOTE: Many packets may accumulate while blocked, so they must not take more memory
+                // than their length, which is what is limited.
+                let data = if entry.blocked.get() {
+                    data.to_vec()
+                } else {
+                    self.buffer_pool.borrow_mut().copy(data)
+                };
+
+                udp.enqueue(remote_address, data)
             }
             Kind::TcpConnection(connection) => connection.enqueue(data),
             Kind::TcpServer(_) => false,
@@ -666,15 +674,13 @@ impl Udp {
         }
     }
 
-    fn enqueue(&self, remote_address: SocketAddr, data: &[u8], pool: &mut BufferPool) -> bool {
+    fn enqueue(&self, remote_address: SocketAddr, data: Vec<u8>) -> bool {
         if self.queued_len.get() + data.len() > MAX_QUEUED_LEN {
             return false;
         }
 
         self.queued_len.set(self.queued_len.get() + data.len());
-        self.queue
-            .borrow_mut()
-            .push_back((remote_address, pool.copy(data)));
+        self.queue.borrow_mut().push_back((remote_address, data));
 
         true
     }
@@ -1215,6 +1221,12 @@ mod tests {
         assert!(event_loop.net.send(id, address, &[1; 65536]));
         assert!(event_loop.net.send(id, address, b"2"));
         assert_eq!(udp.queued_len.get(), 65538);
+        // They do not take more memory than what is counted.
+        assert!(udp
+            .queue
+            .borrow()
+            .iter()
+            .all(|(_, data)| data.capacity() == data.len()));
 
         // It has a limit.
         udp.queued_len.set(MAX_QUEUED_LEN - 1);

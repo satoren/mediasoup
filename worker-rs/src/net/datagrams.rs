@@ -223,7 +223,15 @@ mod tests {
     #[test]
     fn received_datagrams() {
         let mut receiver = Receiver::new();
-        let big = vec![9; 65507];
+        // The biggest one that can be sent. macOS has a lower limit by default.
+        let big = vec![
+            9;
+            if cfg!(target_os = "macos") {
+                9216
+            } else {
+                65507
+            }
+        ];
         let others: Vec<_> = (0..MAX_RECEIVED_AT_ONCE as u8 + 3)
             .map(|index| vec![index; usize::from(index)])
             .collect();

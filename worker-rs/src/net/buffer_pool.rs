@@ -36,9 +36,9 @@ impl BufferPool {
         buffer
     }
 
-    /// Takes a buffer given by [`Self::copy()`].
+    /// Takes any buffer, but only keeps those with the length of the ones of the pool.
     pub(super) fn recycle(&mut self, buffer: Vec<u8>) {
-        if buffer.len() <= BUFFER_LEN && self.buffers.len() < self.max_buffers {
+        if buffer.capacity() == BUFFER_LEN && self.buffers.len() < self.max_buffers {
             self.buffers.push(buffer);
         }
     }
@@ -71,8 +71,12 @@ mod tests {
     }
 
     #[test]
-    fn big_buffers_are_not_kept() {
+    fn buffers_of_other_lengths_are_not_kept() {
         let mut pool = BufferPool::new(2);
+
+        pool.recycle(vec![1; 3]);
+        assert!(pool.buffers.is_empty());
+
         let buffer = pool.copy(&[1; BUFFER_LEN + 1]);
 
         assert_eq!(buffer, [1; BUFFER_LEN + 1]);
