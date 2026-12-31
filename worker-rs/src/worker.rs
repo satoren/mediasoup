@@ -412,6 +412,8 @@ const RUSAGE_WHO: libc::c_int = libc::RUSAGE_SELF;
 
 // The type of the fields of `rusage` depends on the platform.
 #[allow(clippy::unnecessary_cast)]
+// The standard library has no safe way to call `getrusage()`.
+#[expect(unsafe_code)]
 fn resource_usage() -> Result<fbs::WorkerGetResourceUsageResponse> {
     // SAFETY: All zeros is a valid `rusage`.
     let mut usage = unsafe { mem::zeroed::<libc::rusage>() };
