@@ -75,7 +75,7 @@ fn create_worker_with_wrong_settings_fails() {
     future::block_on(async move {
         let worker_manager = WorkerManager::new();
 
-        assert!(worker_manager
+        let error = worker_manager
             .create_worker({
                 let mut settings = WorkerSettings::default();
 
@@ -87,9 +87,11 @@ fn create_worker_with_wrong_settings_fails() {
                 settings
             })
             .await
-            .is_err());
+            .unwrap_err();
 
-        assert!(worker_manager
+        assert!(error.to_string().contains("dtlsCertificateFile"), "{error}");
+
+        let error = worker_manager
             .create_worker({
                 let mut settings = WorkerSettings::default();
 
@@ -101,7 +103,9 @@ fn create_worker_with_wrong_settings_fails() {
                 settings
             })
             .await
-            .is_err());
+            .unwrap_err();
+
+        assert!(error.to_string().contains("dtlsPrivateKeyFile"), "{error}");
     });
 }
 

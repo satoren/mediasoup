@@ -38,11 +38,19 @@ fn rtcp_feedback_serde() {
     }
     {
         let nack_bar_str = r#"{"type":"nack","parameter":"bar"}"#;
+        let nack_bar = RtcpFeedback::Unsupported {
+            type_: "nack".to_owned(),
+            parameter: "bar".to_owned(),
+        };
 
         assert_eq!(
             serde_json::from_str::<RtcpFeedback>(nack_bar_str).unwrap(),
-            RtcpFeedback::Unsupported
+            nack_bar
         );
+
+        // It is announced as it was given.
+        let result = serde_json::to_string(&nack_bar).unwrap();
+        assert_eq!(result.as_str(), nack_bar_str);
     }
 }
 

@@ -128,10 +128,11 @@ pub(crate) struct Transport {
     pub(crate) media: Media,
     pub(crate) sctp: Option<Sctp>,
     pub(crate) bwe: Bwe,
+    /// Whether the available bitrate must be distributed among its Consumers once it is flushed.
+    pub(crate) bitrate_distribution_needed: bool,
     registration: Registration,
     shared: Rc<Shared>,
     trace_events: Vec<TransportTraceEventType>,
-    events: Vec<TransportEvent>,
     traffic: Traffic,
 }
 
@@ -199,10 +200,10 @@ impl Transport {
             media: Media::new(),
             sctp,
             bwe,
+            bitrate_distribution_needed: false,
             registration,
             shared: Rc::clone(shared),
             trace_events: Vec::new(),
-            events: Vec::new(),
             traffic: Traffic {
                 packets_received: 0,
                 packets_sent: 0,
@@ -556,12 +557,8 @@ impl Transport {
     /// What happens in this and in the following methods must be taken with [`Self::take_events()`].
     pub(crate) fn connect(&mut self, body: ConnectRequest, now_us: i64) -> Result<ResponseData> {
         match (&mut self.kind, body) {
-            (TransportKind::Plain(plain), ConnectRequest::Plain(body)) => {
-                plain.connect_plain(body, &mut self.events)
-            }
-            (TransportKind::Plain(plain), ConnectRequest::Pipe(body)) => {
-                plain.connect_pipe(body, &mut self.events)
-            }
+            (TransportKind::Plain(plain), ConnectRequest::Plain(body)) => plain.connect_plain(body),
+            (TransportKind::Plain(plain), ConnectRequest::Pipe(body)) => plain.connect_pipe(body),
             (TransportKind::WebRtc(web_rtc), ConnectRequest::WebRtc(body)) => {
                 web_rtc.connect(body, now_us)
             }
@@ -581,7 +578,7 @@ impl Transport {
     ) {
         match &mut self.kind {
             TransportKind::Direct => {}
-            TransportKind::Plain(plain) => plain.handle_packet(source, ecn, data, &mut self.events),
+            TransportKind::Plain(plain) => plain.handle_packet(source, ecn, data),
             TransportKind::WebRtc(web_rtc) => web_rtc.handle_packet(source, ecn, data, now_us),
         }
     }
@@ -601,8 +598,9 @@ impl Transport {
 
     pub(crate) fn take_events(&mut self) -> Vec<TransportEvent> {
         match &mut self.kind {
+            TransportKind::Direct => Vec::new(),
+            TransportKind::Plain(plain) => plain.take_events(),
             TransportKind::WebRtc(web_rtc) => web_rtc.take_events(),
-            _ => mem::take(&mut self.events),
         }
     }
 

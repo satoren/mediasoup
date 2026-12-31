@@ -1,10 +1,13 @@
 //! Native addon of the Node library. It runs each Worker in its own thread of the Node process and
 //! exchanges the messages of the channel with it as a [`WorkerInput`].
 
+pub mod ortc;
+
 use mediasoup_worker::protocol::{
     ErrorKind, OwnerMessage, OwnerMessageBody, OwnerNotification, RequestBody, WorkerMessage,
 };
-use mediasoup_worker::{Waker, WorkerInput};
+use mediasoup_worker::types::{ExitError, WorkerDtlsFiles};
+use mediasoup_worker::{Settings, Waker, WorkerInput};
 use napi::bindgen_prelude::{Buffer, FnArgs, Function, Uint8ArraySlice};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Error, Result, Status};
@@ -44,7 +47,7 @@ struct Output {
     messages: Vec<u8>,
     /// Payloads of those messages, one after the other.
     payloads: Vec<u8>,
-    exit_code: Option<i32>,
+    exit: Option<WorkerExit>,
 }
 
 #[derive(Default)]
@@ -83,7 +86,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type OnOutputArgs = FnArgs<(Option<String>, Option<Buffer>, Option<i32>)>;
+type OnOutputArgs = FnArgs<(Option<String>, Option<Buffer>, Option<WorkerExit>)>;
 type OnOutput = ThreadsafeFunction<(), (), OnOutputArgs, Status, false>;
 
 /// Gives the output of the Worker to JavaScript.
@@ -124,8 +127,8 @@ impl OutputSender {
         self.send(&json, &[]);
     }
 
-    fn exit(&self, exit_code: i32) {
-        lock(&self.shared.output).exit_code = Some(exit_code);
+    fn exit(&self, exit: WorkerExit) {
+        lock(&self.shared.output).exit = Some(exit);
         self.notify();
     }
 
@@ -236,34 +239,37 @@ impl WorkerInput for Input {
     }
 }
 
-fn run(args: &[String], version: &str, output: &Arc<OutputSender>) {
+fn run(settings: WorkerSettings, version: &str, output: &Arc<OutputSender>) {
     let input = Input {
         output: Arc::clone(output),
         data: Vec::new(),
         position: 0,
     };
-    let exit_code = mediasoup_worker::run(args, version, input, {
-        let output = Arc::clone(output);
-        // It is reused.
-        let mut json = Vec::new();
+    let result = settings.try_into().and_then(|settings| {
+        mediasoup_worker::run(settings, version, input, {
+            let output = Arc::clone(output);
+            // It is reused.
+            let mut json = Vec::new();
 
-        move |message| {
-            json.clear();
+            move |message| {
+                json.clear();
 
-            // NOTE: Messages are turned into JSON here, rather than when JavaScript takes them, since
-            // they have a lot of small allocations that this thread must release, see [`Requests`].
-            write_message(&mut json, &message);
+                // NOTE: Messages are turned into JSON here, rather than when JavaScript takes them,
+                // since they have a lot of small allocations that this thread must release, see
+                // [`Requests`].
+                write_message(&mut json, &message);
 
-            let payload = match &message {
-                WorkerMessage::Notification { body, .. } => body.payload(),
-                WorkerMessage::Response { .. } | WorkerMessage::Log(_) => None,
-            };
+                let payload = match &message {
+                    WorkerMessage::Notification { body, .. } => body.payload(),
+                    WorkerMessage::Response { .. } | WorkerMessage::Log(_) => None,
+                };
 
-            output.send(&json, payload.unwrap_or_default());
-        }
+                output.send(&json, payload.unwrap_or_default());
+            }
+        })
     });
 
-    output.exit(exit_code);
+    output.exit(result.into());
 }
 
 /// Writes a message as one of these arrays:
@@ -307,6 +313,81 @@ fn into_json_array(mut items: Vec<u8>) -> Result<Option<String>> {
         .map_err(|error| Error::from_reason(error.to_string()))
 }
 
+/// Settings of the Worker, as the application gave them. Those not given have the default value.
+#[napi(object, object_to_js = false)]
+pub struct WorkerSettings {
+    pub log_level: Option<String>,
+    /// Unknown ones are ignored.
+    pub log_tags: Option<Vec<String>>,
+    pub rtc_min_port: Option<f64>,
+    pub rtc_max_port: Option<f64>,
+    pub dtls_certificate_file: Option<String>,
+    pub dtls_private_key_file: Option<String>,
+}
+
+impl TryFrom<WorkerSettings> for Settings {
+    type Error = ExitError;
+
+    fn try_from(settings: WorkerSettings) -> std::result::Result<Self, ExitError> {
+        let error = |reason: String| ExitError::Settings { reason };
+        let port = |name: &str, port: Option<f64>, default: u16| match port {
+            None => Ok(default),
+            Some(port) if (1.0..=65535.0).contains(&port) => Ok(port as u16),
+            Some(port) => Err(error(format!(
+                "{name} must be between 1 and 65535 [value:{port}]"
+            ))),
+        };
+        let default = Self::default();
+
+        Ok(Self {
+            log_level: match settings.log_level {
+                Some(level) => level.parse().map_err(error)?,
+                None => default.log_level,
+            },
+            log_tags: settings
+                .log_tags
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|tag| tag.parse().ok())
+                .collect(),
+            rtc_min_port: port("rtcMinPort", settings.rtc_min_port, default.rtc_min_port)?,
+            rtc_max_port: port("rtcMaxPort", settings.rtc_max_port, default.rtc_max_port)?,
+            dtls_files: match (
+                settings.dtls_certificate_file,
+                settings.dtls_private_key_file,
+            ) {
+                (Some(certificate), Some(private_key)) => Some(WorkerDtlsFiles {
+                    certificate: certificate.into(),
+                    private_key: private_key.into(),
+                }),
+                (None, None) => None,
+                (Some(_), None) => return Err(error("missing dtlsPrivateKeyFile".to_owned())),
+                (None, Some(_)) => return Err(error("missing dtlsCertificateFile".to_owned())),
+            },
+        })
+    }
+}
+
+/// How a Worker terminated.
+#[napi(object, object_from_js = false)]
+pub struct WorkerExit {
+    /// `None` if it was closed.
+    pub error: Option<String>,
+    /// Whether the error is due to wrong settings.
+    pub wrong_settings: bool,
+}
+
+impl From<std::result::Result<(), ExitError>> for WorkerExit {
+    fn from(result: std::result::Result<(), ExitError>) -> Self {
+        let error = result.err();
+
+        Self {
+            wrong_settings: matches!(error, Some(ExitError::Settings { .. })),
+            error: error.map(|error| error.to_string()),
+        }
+    }
+}
+
 /// Worker running in its own thread.
 #[napi]
 pub struct NativeWorker {
@@ -318,10 +399,10 @@ pub struct NativeWorker {
 impl NativeWorker {
     /// `on_output` is called with the messages sent by the Worker since the previous call, if any, as
     /// a JSON array (see [`write_message()`]), with the payloads of those that have it, if any, one
-    /// after the other, and with the exit code if the Worker terminated.
+    /// after the other, and with the reason of the exit if the Worker terminated.
     #[napi(constructor)]
     pub fn new(
-        args: Vec<String>,
+        settings: WorkerSettings,
         version: String,
         on_output: Function<'_, OnOutputArgs, ()>,
     ) -> Result<Self> {
@@ -335,14 +416,14 @@ impl NativeWorker {
                     let Output {
                         messages,
                         payloads,
-                        exit_code,
+                        exit,
                     } = mem::take(&mut *lock(&shared.output));
                     let messages = into_json_array(messages)?;
 
                     Ok(FnArgs::from((
                         messages,
                         (!payloads.is_empty()).then(|| Buffer::from(payloads)),
-                        exit_code,
+                        exit,
                     )))
                 })?
         };
@@ -354,7 +435,7 @@ impl NativeWorker {
                     on_output,
                 });
 
-                move || run(&args, &version, &output)
+                move || run(settings, &version, &output)
             })
             .map_err(|error| Error::from_reason(format!("cannot create thread: {error}")))?;
 

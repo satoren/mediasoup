@@ -401,7 +401,7 @@ fn wrong_requests() {
             "direct",
             produce_data("dp", None),
             Generic,
-            "a DataProducer with same dataProducerId already exists [method:transport.produceData]",
+            "an entity with ID dp already exists",
         ),
         (
             "direct",
@@ -447,7 +447,7 @@ fn wrong_requests() {
             "sctp",
             consume_data("dc1", "dp", Some(2)),
             Generic,
-            "a DataConsumer with same dataConsumerId already exists [method:transport.consumeData]",
+            "an entity with ID dc1 already exists",
         ),
         (
             "direct",

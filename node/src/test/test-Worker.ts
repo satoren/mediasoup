@@ -112,6 +112,21 @@ test('mediasoup.createWorker() with wrong settings rejects with TypeError', asyn
 		mediasoup.createWorker({ dtlsPrivateKeyFile: '/notfound/priv.pem' })
 	).rejects.toThrow(TypeError);
 
+	// The error tells what is wrong.
+	await expect(
+		mediasoup.createWorker({
+			dtlsCertificateFile: '/notfound/cert.pem',
+			dtlsPrivateKeyFile: 'node/src/test/data/dtls-key.pem',
+		})
+	).rejects.toThrow(/dtlsCertificateFile/);
+
+	await expect(
+		mediasoup.createWorker({
+			dtlsCertificateFile: 'node/src/test/data/dtls-cert.pem',
+			dtlsPrivateKeyFile: '/notfound/priv.pem',
+		})
+	).rejects.toThrow(/dtlsPrivateKeyFile/);
+
 	await expect(
 		// @ts-expect-error --- Testing purposes.
 		mediasoup.createWorker({ appData: 'NOT-AN-OBJECT' })

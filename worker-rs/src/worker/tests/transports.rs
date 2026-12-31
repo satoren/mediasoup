@@ -154,7 +154,7 @@ fn wrong_options() {
     assert_error(
         tester.try_plain(plain_options(false)),
         Generic,
-        "a Transport with same id already exists [method:router.createPlainTransport]",
+        "an entity with ID t already exists",
     );
     assert_error(
         tester.request("t", Request::RouterDump),
@@ -519,7 +519,7 @@ fn worker_requests() {
                 router_id: "router".to_owned(),
             }),
             Generic,
-            "a Router with same routerId already exists [method:worker.createRouter]",
+            "an entity with ID router already exists",
         ),
         (
             Request::WorkerCloseRouter(Default::default()),
@@ -545,7 +545,7 @@ fn worker_requests() {
         (
             server("router", vec![listen_info(TransportProtocol::Udp)]),
             Generic,
-            "Channel request handler with ID router already exists",
+            "an entity with ID router already exists",
         ),
     ] {
         assert_error(tester.request("", request), kind, text);
@@ -561,7 +561,7 @@ fn worker_requests() {
             server("server", vec![listen_info(TransportProtocol::Udp)]),
         ),
         Generic,
-        "a WebRtcServer with same webRtcServerId already exists [method:worker.createWebRtcServer]",
+        "an entity with ID server already exists",
     );
 
     // Everything of a Router is closed along with it.

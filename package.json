@@ -86,7 +86,6 @@
 	},
 	"dependencies": {
 		"debug": "^4.4.3",
-		"h264-profile-level-id": "^2.3.3",
 		"node-fetch": "^3.3.2",
 		"supports-color": "^11.0.0",
 		"tar": "^8.2.0"

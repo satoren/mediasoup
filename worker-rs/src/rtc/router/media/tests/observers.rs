@@ -229,8 +229,7 @@ fn wrong_requests_are_rejected() {
         (
             "router",
             active_speaker_observer("observer"),
-            "an RtpObserver with same id already exists \
-             [method:router.createActiveSpeakerObserver]",
+            "an entity with ID observer already exists",
         ),
         (
             "router",

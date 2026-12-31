@@ -563,7 +563,6 @@ fn reports_after_a_reconnection() {
             .router
             .transport_connected_changed(transport, connected, tester.now_us);
         tester.router.settle(tester.now_us);
-        tester.router.schedule_transport(transport);
     }
 
     tester.wait_for(is_report);

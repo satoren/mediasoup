@@ -19,16 +19,17 @@ use crate::direct_transport::DirectTransport;
 use crate::pipe_transport::{PipeTransport, WeakPipeTransport};
 use crate::plain_transport::PlainTransport;
 use crate::producer::{PipedProducer, Producer, WeakProducer};
+use crate::protocol_conversions;
 use crate::transport::{Transport, TransportGeneric};
 use crate::webrtc_transport::WebRtcTransport;
 use crate::worker::Worker;
-use crate::{ortc, protocol_conversions};
 use async_executor::Executor;
 use async_lock::Mutex as AsyncMutex;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use futures_lite::future;
 use hash_hasher::HashedMap;
 use log::{debug, error};
+use mediasoup_worker::ortc;
 use mediasoup_worker::protocol::{self, *};
 use mediasoup_worker::types::{
     ActiveSpeakerObserverOptions, AppData, AudioLevelObserverOptions, DataConsumerOptions,

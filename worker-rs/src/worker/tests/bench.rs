@@ -59,7 +59,7 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
         .collect();
 
     // Logs would be measured otherwise.
-    settings::set_configuration(&[]).unwrap();
+    settings::apply(settings::Settings::default()).unwrap();
 
     let packets: Vec<_> = (0..PACKETS)
         .map(|index| {
@@ -157,7 +157,7 @@ fn connect_at_once(count: usize, groups: &[NamedGroup]) -> [Duration; 2] {
 
     tester.run_for_a_while();
     // Logs would be measured otherwise.
-    settings::set_configuration(&[]).unwrap();
+    settings::apply(settings::Settings::default()).unwrap();
 
     for client in &mut clients {
         client.dtls.run(DtlsRole::Client, client.now_us);

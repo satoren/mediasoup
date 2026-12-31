@@ -1,6 +1,6 @@
 use super::{unknown_method, Router};
 use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
-use crate::error::{ms_new_error, ms_new_not_found_error, Error, Result};
+use crate::error::{ms_new_not_found_error, Error, Result};
 use crate::protocol::{RequestBody, WorkerNotification};
 use crate::rtc::keys::{ProducerKey, RtpObserverKey};
 use crate::rtc::rtp_observer::RtpObserver;
@@ -17,21 +17,9 @@ pub(super) struct RegisteredRtpObserver {
 impl Router {
     pub(super) fn create_rtp_observer(
         &mut self,
-        method: &str,
         id: &str,
         create: impl FnOnce() -> Result<RtpObserver>,
     ) -> Result<()> {
-        if self
-            .rtp_observers
-            .values()
-            .any(|observer| observer.registration.id() == id)
-        {
-            return Err(ms_new_error!(
-                "CheckNoRtpObserver",
-                "an RtpObserver with same id already exists [method:{method}]"
-            ));
-        }
-
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
         let key = self.rtp_observers.try_insert_with_key(|key| {
             Ok::<_, Error>(RegisteredRtpObserver {
@@ -64,7 +52,7 @@ impl Router {
 
         self.rtp_observers.remove(key);
 
-        for producer in self.producers.values_mut() {
+        for producer in self.producers.values_mut_unmarked() {
             producer.observers.retain(|other| *other != key);
         }
 

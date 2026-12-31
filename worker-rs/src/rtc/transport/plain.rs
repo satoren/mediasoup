@@ -94,6 +94,7 @@ pub(crate) struct PlainTransport {
     rtp: Endpoint,
     rtcp: Option<Endpoint>,
     srtp: Option<SrtpEndpoint>,
+    events: Vec<TransportEvent>,
 }
 
 impl PlainTransport {
@@ -132,6 +133,7 @@ impl PlainTransport {
                 .map(|info| Endpoint::new(shared, &info, owner))
                 .transpose()?,
             srtp,
+            events: Vec::new(),
         })
     }
 
@@ -153,6 +155,7 @@ impl PlainTransport {
             srtp: options
                 .enable_srtp
                 .then(|| SrtpEndpoint::new(PIPE_CRYPTO_SUITE)),
+            events: Vec::new(),
         })
     }
 
@@ -237,7 +240,6 @@ impl PlainTransport {
     pub(crate) fn connect_plain(
         &mut self,
         body: PlainTransportConnectRequest,
-        events: &mut Vec<TransportEvent>,
     ) -> Result<ResponseData> {
         const FUNC: &str = "HandleRequest";
 
@@ -304,9 +306,9 @@ impl PlainTransport {
         };
 
         if !was_connected && self.is_connected() {
-            events.push(TransportEvent::Connected);
+            self.events.push(TransportEvent::Connected);
         } else if was_connected && self.srtp.is_some() {
-            events.push(TransportEvent::PacketOverheadChanged);
+            self.events.push(TransportEvent::PacketOverheadChanged);
         }
 
         let tuple = |endpoint: &Endpoint| endpoint.tuple.as_ref().map(|stored| stored.tuple.dump());
@@ -323,7 +325,6 @@ impl PlainTransport {
     pub(crate) fn connect_pipe(
         &mut self,
         body: PipeTransportConnectRequest,
-        events: &mut Vec<TransportEvent>,
     ) -> Result<ResponseData> {
         const FUNC: &str = "HandleRequest";
 
@@ -350,7 +351,7 @@ impl PlainTransport {
 
         let tuple = set_tuple(&mut self.rtp, ip.with_port(body.port), "tuple-rtp");
 
-        events.push(TransportEvent::Connected);
+        self.events.push(TransportEvent::Connected);
 
         Ok(ResponseData::PipeTransportConnect { tuple })
     }
@@ -372,32 +373,25 @@ impl PlainTransport {
         }
     }
 
-    pub(crate) fn handle_packet(
-        &mut self,
-        source: &PacketSource,
-        ecn: Ecn,
-        data: &[u8],
-        events: &mut Vec<TransportEvent>,
-    ) {
+    pub(crate) fn handle_packet(&mut self, source: &PacketSource, ecn: Ecn, data: &[u8]) {
         if rtcp::is_rtcp(data) {
-            events.push(TransportEvent::PacketReceived(data.len()));
-            self.handle_rtcp(source, data, events);
+            self.events.push(TransportEvent::PacketReceived(data.len()));
+            self.handle_rtcp(source, data);
         } else if Packet::is_rtp(data) {
-            events.push(TransportEvent::PacketReceived(data.len()));
-            self.handle_rtp(source, ecn, data, events);
+            self.events.push(TransportEvent::PacketReceived(data.len()));
+            self.handle_rtp(source, ecn, data);
         } else if is_sctp(data) {
-            events.push(TransportEvent::PacketReceived(data.len()));
-            self.handle_sctp(source, data, events);
+            self.events.push(TransportEvent::PacketReceived(data.len()));
+            self.handle_sctp(source, data);
         }
     }
 
-    fn handle_rtp(
-        &mut self,
-        source: &PacketSource,
-        ecn: Ecn,
-        data: &[u8],
-        events: &mut Vec<TransportEvent>,
-    ) {
+    /// What happened since the last call.
+    pub(crate) fn take_events(&mut self) -> Vec<TransportEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn handle_rtp(&mut self, source: &PacketSource, ecn: Ecn, data: &[u8]) {
         const FUNC: &str = "OnRtpDataReceived";
 
         if data.len() > INCOMING_RTP_PACKET_MAX_SIZE {
@@ -432,20 +426,15 @@ impl PlainTransport {
             },
             None => None,
         };
-        let Some(packet) = receive_rtp(session, data, events) else {
+        let Some(packet) = receive_rtp(session, data, &mut self.events) else {
             return;
         };
 
-        self.may_set_tuple(source, events);
-        events.push(TransportEvent::Rtp { packet, ecn });
+        self.may_set_tuple(source);
+        self.events.push(TransportEvent::Rtp { packet, ecn });
     }
 
-    fn handle_rtcp(
-        &mut self,
-        source: &PacketSource,
-        data: &[u8],
-        events: &mut Vec<TransportEvent>,
-    ) {
+    fn handle_rtcp(&mut self, source: &PacketSource, data: &[u8]) {
         const FUNC: &str = "OnRtcpDataReceived";
 
         if data.len() > INCOMING_RTCP_PACKET_MAX_SIZE {
@@ -482,7 +471,7 @@ impl PlainTransport {
         };
 
         match &mut self.rtcp {
-            None => self.may_set_tuple(source, events),
+            None => self.may_set_tuple(source),
             Some(rtcp) if rtcp.tuple.is_none() => {
                 ms_debug_tag!(Rtcp, FUNC, "setting RTCP tuple (comedia mode enabled)");
 
@@ -496,15 +485,10 @@ impl PlainTransport {
             Some(_) => {}
         }
 
-        events.push(TransportEvent::Rtcp(packet));
+        self.events.push(TransportEvent::Rtcp(packet));
     }
 
-    fn handle_sctp(
-        &mut self,
-        source: &PacketSource,
-        data: &[u8],
-        events: &mut Vec<TransportEvent>,
-    ) {
+    fn handle_sctp(&mut self, source: &PacketSource, data: &[u8]) {
         const FUNC: &str = "OnSctpDataReceived";
 
         if self.srtp.as_ref().is_some_and(|srtp| !srtp.is_ready()) {
@@ -521,8 +505,8 @@ impl PlainTransport {
             return;
         }
 
-        self.may_set_tuple(source, events);
-        events.push(TransportEvent::Sctp(data.to_vec()));
+        self.may_set_tuple(source);
+        self.events.push(TransportEvent::Sctp(data.to_vec()));
     }
 
     /// Whether a packet can be received through the given endpoint.
@@ -534,7 +518,7 @@ impl PlainTransport {
     }
 
     /// Sets the tuple if it is not set yet, which only happens in comedia mode.
-    fn may_set_tuple(&mut self, source: &PacketSource, events: &mut Vec<TransportEvent>) {
+    fn may_set_tuple(&mut self, source: &PacketSource) {
         if self.is_connected() {
             return;
         }
@@ -547,7 +531,7 @@ impl PlainTransport {
             self.id.clone(),
             WorkerNotification::PlainTransportTuple { tuple },
         );
-        events.push(TransportEvent::Connected);
+        self.events.push(TransportEvent::Connected);
     }
 
     pub(crate) fn send_rtp(&mut self, ecn: Ecn, data: &mut Vec<u8>) -> SendOutcome {

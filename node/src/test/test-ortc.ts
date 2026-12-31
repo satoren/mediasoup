@@ -648,6 +648,188 @@ test('H265 codecs match if they have the same profile, tier and transmission mod
 	}
 });
 
+test('getProducerRtpParametersMapping() with a H264 profile-level-id parsed as a number succeeds', () => {
+	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+		{
+			kind: 'video',
+			mimeType: 'video/H264',
+			clockRate: 90000,
+			parameters: {
+				'packetization-mode': 1,
+				'profile-level-id': '640032',
+			},
+		},
+	];
+
+	const routerRtpCapabilities = ortc.generateRouterRtpCapabilities(mediaCodecs);
+
+	const rtpParameters: mediasoup.types.RtpParameters = {
+		codecs: [
+			{
+				mimeType: 'video/H264',
+				payloadType: 111,
+				clockRate: 90000,
+				parameters: {
+					'packetization-mode': 1,
+					'profile-level-id': 640032,
+				},
+			},
+		],
+		headerExtensions: [],
+		encodings: [{ ssrc: 11111111 }],
+		rtcp: {
+			cname: 'qwerty1234',
+		},
+	};
+
+	const rtpMapping = ortc.getProducerRtpParametersMapping(
+		rtpParameters,
+		routerRtpCapabilities
+	);
+
+	expect(rtpMapping.codecs).toEqual([
+		{ payloadType: 111, mappedPayloadType: 100 },
+	]);
+	expect(rtpParameters.codecs[0]!.parameters).toEqual({
+		'packetization-mode': 1,
+		'profile-level-id': '640032',
+	});
+});
+
+test('codecs, RTCP feedback fields and RTP header extensions unknown to mediasoup are ignored in the RTP capabilities of an endpoint', () => {
+	const routerRtpCapabilities = ortc.generateRouterRtpCapabilities([
+		{ kind: 'video', mimeType: 'video/VP8', clockRate: 90000 },
+	]);
+
+	const rtpParameters: mediasoup.types.RtpParameters = {
+		codecs: [
+			{
+				mimeType: 'video/VP8',
+				payloadType: 111,
+				clockRate: 90000,
+			},
+		],
+		headerExtensions: [
+			// @ts-expect-error --- Testing purposes.
+			{ uri: 'urn:foo', id: 1 },
+			{ uri: 'urn:3gpp:video-orientation', id: 2 },
+		],
+		encodings: [{ ssrc: 11111111 }],
+	};
+
+	ortc.validateAndNormalizeRtpParameters(rtpParameters);
+
+	const consumableRtpParameters = ortc.getConsumableRtpParameters(
+		'video',
+		rtpParameters,
+		routerRtpCapabilities,
+		ortc.getProducerRtpParametersMapping(rtpParameters, routerRtpCapabilities)
+	);
+
+	// What the application gave is not lost.
+	expect(rtpParameters.headerExtensions!.length).toBe(2);
+
+	const remoteRtpCapabilities: mediasoup.types.RtpCapabilities = {
+		codecs: [
+			{
+				kind: 'video',
+				mimeType: 'video/foo',
+				preferredPayloadType: 110,
+				clockRate: 90000,
+			},
+			// Its values are not valid.
+			{
+				kind: 'audio',
+				mimeType: 'audio/telephone-event',
+				preferredPayloadType: 109,
+				clockRate: 0,
+				channels: 1,
+			},
+			// The payload type is not told.
+			{
+				kind: 'video',
+				mimeType: 'video/vp8',
+				clockRate: 90000,
+				rtcpFeedback: [
+					// @ts-expect-error --- Testing purposes.
+					{ type: 'nack', parameter: 'pli', payloadType: 96 },
+				],
+			},
+		],
+		headerExtensions: [
+			// @ts-expect-error --- Testing purposes.
+			{ kind: 'video', uri: 'urn:foo', preferredId: 3 },
+			{ kind: 'video', uri: 'urn:3gpp:video-orientation', preferredId: 4 },
+		],
+	};
+
+	expect(ortc.canConsume(consumableRtpParameters, remoteRtpCapabilities)).toBe(
+		true
+	);
+
+	const consumerRtpParameters = ortc.getConsumerRtpParameters({
+		consumableRtpParameters,
+		remoteRtpCapabilities,
+		pipe: false,
+		enableMid: true,
+		enableRtx: true,
+		enableBwe: true,
+	});
+
+	expect(
+		consumerRtpParameters.codecs.map(({ mimeType, payloadType }) => ({
+			mimeType,
+			payloadType,
+		}))
+	).toEqual([{ mimeType: 'video/VP8', payloadType: 100 }]);
+	expect(consumerRtpParameters.headerExtensions).toEqual([
+		{
+			uri: 'urn:3gpp:video-orientation',
+			id: 4,
+			encrypt: false,
+			parameters: {},
+		},
+	]);
+});
+
+test('getProducerRtpParametersMapping() with empty codec parameters succeeds', () => {
+	for (const [mimeType, parameter] of [
+		['video/VP9', 'profile-id'],
+		['video/H264', 'packetization-mode'],
+	] as const) {
+		const caps = ortc.generateRouterRtpCapabilities([
+			{ kind: 'video', mimeType, clockRate: 90000 },
+		]);
+		const getMapping = (
+			value: unknown
+		): ReturnType<typeof ortc.getProducerRtpParametersMapping> => {
+			const rtpParameters: mediasoup.types.RtpParameters = {
+				codecs: [
+					{
+						mimeType,
+						payloadType: 111,
+						clockRate: 90000,
+						parameters: { [parameter]: value },
+					},
+				],
+				encodings: [{ ssrc: 11111111 }],
+			};
+
+			ortc.validateAndNormalizeRtpParameters(rtpParameters);
+
+			return ortc.getProducerRtpParametersMapping(rtpParameters, caps);
+		};
+
+		for (const value of ['', undefined]) {
+			expect(getMapping(value).codecs).toEqual([
+				{ payloadType: 111, mappedPayloadType: 100 },
+			]);
+		}
+
+		expect(() => getMapping(1)).toThrow(UnsupportedError);
+	}
+});
+
 test('getProducerRtpParametersMapping() with incompatible params throws UnsupportedError', () => {
 	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
 		{
@@ -884,6 +1066,57 @@ test('RED codecs without the codec they carry throw', () => {
 		expect(() =>
 			ortc.getProducerRtpParametersMapping(rtpParameters, caps)
 		).toThrow(TypeError);
+	}
+});
+
+test('getConsumerRtpParameters() does not use congestion control feedback if a codec unknown to mediasoup lacks it', () => {
+	const ccfb = { type: 'ack', parameter: 'ccfb' };
+	const consumableRtpParameters: mediasoup.types.RtpParameters = {
+		codecs: [
+			{
+				mimeType: 'video/VP8',
+				payloadType: 101,
+				clockRate: 90000,
+				parameters: {},
+				rtcpFeedback: [ccfb],
+			},
+		],
+		headerExtensions: [],
+		encodings: [{ ssrc: 11111111 }],
+		rtcp: { cname: 'foo' },
+	};
+
+	for (const rtcpFeedback of [[ccfb], []]) {
+		const { codecs } = ortc.getConsumerRtpParameters({
+			consumableRtpParameters,
+			remoteRtpCapabilities: {
+				codecs: [
+					{
+						kind: 'video',
+						mimeType: 'video/VP8',
+						preferredPayloadType: 101,
+						clockRate: 90000,
+						parameters: {},
+						rtcpFeedback: [ccfb],
+					},
+					{
+						kind: 'video',
+						mimeType: 'video/foo',
+						preferredPayloadType: 110,
+						clockRate: 90000,
+						parameters: {},
+						rtcpFeedback,
+					},
+				],
+				headerExtensions: [],
+			},
+			pipe: false,
+			enableMid: true,
+			enableRtx: true,
+			enableBwe: true,
+		});
+
+		expect(codecs[0]!.rtcpFeedback).toEqual(rtcpFeedback);
 	}
 });
 
@@ -1243,6 +1476,43 @@ describe('payload types and header extension ids of a Consumer', () => {
 				[101, 63],
 			],
 		});
+	});
+
+	test('are the ones of the Router just in codecs whose payload type is not valid', () => {
+		const caps = ortc.generateRouterRtpCapabilities(mediaCodecs);
+
+		for (const preferredPayloadType of [undefined, 255]) {
+			expect(
+				getResult(getConsumableRtpParameters('video', caps), {
+					codecs: [
+						{
+							kind: 'video',
+							mimeType: 'video/VP8',
+							preferredPayloadType: 96,
+							clockRate: 90000,
+						},
+						{
+							kind: 'video',
+							mimeType: 'video/rtx',
+							// @ts-expect-error --- Testing purposes.
+							preferredPayloadType,
+							clockRate: 90000,
+							parameters: { apt: 96 },
+						},
+					],
+				})
+			).toEqual({
+				codecs: [
+					[96, {}],
+					[103, { apt: 96 }],
+				],
+				headerExtensions: [],
+				mapping: [
+					[102, 96],
+					[103, 103],
+				],
+			});
+		}
 	});
 
 	test('are the ones of the Router if those of the remote side are repeated', () => {

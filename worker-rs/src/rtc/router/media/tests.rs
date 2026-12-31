@@ -16,6 +16,7 @@ use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtp::packet::Extension;
 use crate::rtc::rtp::parameters::tests::{codec, integer_parameter, rtx_codec};
 use crate::rtc::rtp::red::tests::red;
+use crate::settings::{LogLevel, LogTag};
 use crate::shared::Shared;
 use crate::types::*;
 use crate::{logger, settings};
@@ -40,20 +41,20 @@ const MAPPED_SSRC: u32 = 5000;
 const CONSUMER_SSRC: u32 = 7000;
 const CONSUMER_RTX_SSRC: u32 = 7001;
 const NOTHING: [&str; 0] = [];
-const LOG_TAGS: [&str; 13] = [
-    "info",
-    "ice",
-    "dtls",
-    "rtp",
-    "srtp",
-    "rtcp",
-    "rtx",
-    "bwe",
-    "score",
-    "simulcast",
-    "svc",
-    "codec",
-    "sctp",
+const LOG_TAGS: [LogTag; 13] = [
+    LogTag::Info,
+    LogTag::Ice,
+    LogTag::Dtls,
+    LogTag::Rtp,
+    LogTag::Srtp,
+    LogTag::Rtcp,
+    LogTag::Rtx,
+    LogTag::Bwe,
+    LogTag::Score,
+    LogTag::Simulcast,
+    LogTag::Svc,
+    LogTag::Codec,
+    LogTag::Sctp,
 ];
 
 /// Whatever the Router told.
@@ -86,7 +87,7 @@ impl Drop for Tester {
     fn drop(&mut self) {
         // NOTE: The thread may run other tests.
         logger::set_channel(None);
-        settings::set_configuration(&[]).unwrap();
+        settings::apply(settings::Settings::default()).unwrap();
     }
 }
 
@@ -100,10 +101,13 @@ impl Tester {
             move |message| messages.borrow_mut().push(message)
         });
         let shared = Rc::new(Shared::with_channel_for_tests(channel));
-        let mut args = vec!["--logLevel=debug".to_owned()];
 
-        args.extend(LOG_TAGS.map(|tag| format!("--logTag={tag}")));
-        settings::set_configuration(&args).unwrap();
+        settings::apply(settings::Settings {
+            log_level: LogLevel::Debug,
+            log_tags: LOG_TAGS.to_vec(),
+            ..Default::default()
+        })
+        .unwrap();
         logger::set_channel(Some(Rc::clone(&shared.channel)));
 
         let mut tester = Self {
@@ -940,7 +944,7 @@ fn wrong_producers_are_rejected() {
     tester.produce(request.clone());
     assert_eq!(
         tester.request_error("send", Body::TransportProduce(Box::new(request))),
-        "a Producer with same producerId already exists [method:transport.produce]"
+        "an entity with ID producer already exists"
     );
 }
 
@@ -1025,7 +1029,7 @@ fn wrong_consumers_are_rejected() {
     tester.consume(request.clone());
     assert_eq!(
         tester.request_error("recv", Body::TransportConsume(Box::new(request))),
-        "a Consumer with same consumerId already exists [method:transport.consume]"
+        "an entity with ID consumer already exists"
     );
 }
 
@@ -2111,7 +2115,7 @@ fn remote_losses_are_reported_per_stream() {
         }
 
         let router = &mut tester.router;
-        let (_, producer) = router.producers.iter_mut().next().unwrap();
+        let producer = router.producers.values_mut_unmarked().next().unwrap();
         let blocks = producer.report_blocks(tester.now_us, |key, mapped_ssrc| {
             router.consumers[key].remote_fraction_lost(mapped_ssrc)
         });

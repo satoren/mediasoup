@@ -7,11 +7,11 @@ import type {
 	Index,
 } from './indexTypes';
 import type { WorkerSettings, Worker } from './WorkerTypes';
-import { defaultWorkerBin as workerBin, WorkerImpl } from './Worker';
+import { defaultWorkerBin as workerBin } from './nativeWorker';
+import { WorkerImpl } from './Worker';
 import type { RouterRtpCapabilities } from './rtpTypes';
-import { supportedRtpCapabilities } from './supportedRtpCapabilities';
 import type { AppData } from './types';
-import * as utils from './utils';
+import * as ortc from './ortc';
 import { parseScalabilityMode } from './utils';
 
 /**
@@ -40,7 +40,7 @@ export { observer };
 /**
  * Absolute path of the mediasoup-worker native addon.
  */
-export { defaultWorkerBin as workerBin } from './Worker';
+export { defaultWorkerBin as workerBin } from './nativeWorker';
 
 const logger = new Logger();
 
@@ -140,7 +140,7 @@ export async function createWorker<WorkerAppData extends AppData = AppData>({
  * Get a cloned copy of the mediasoup supported RTP capabilities.
  */
 export function getSupportedRtpCapabilities(): RouterRtpCapabilities {
-	return utils.clone<RouterRtpCapabilities>(supportedRtpCapabilities);
+	return ortc.getSupportedRtpCapabilities();
 }
 
 /**

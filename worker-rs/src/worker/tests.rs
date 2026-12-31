@@ -64,7 +64,7 @@ impl Tester {
 
         // They tell why something was ignored, see [`Self::has_logged()`].
         logger::set_channel(Some(Rc::clone(&channel)));
-        settings::set_configuration(&[]).unwrap();
+        settings::apply(settings::Settings::default()).unwrap();
         settings::enable_all_logs();
 
         let mut this = Self {

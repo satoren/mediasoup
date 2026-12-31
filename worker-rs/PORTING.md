@@ -10,6 +10,7 @@ How the original C++ worker is ported to this crate. It is no longer in this rep
   - Instead of calling a `Listener` they return a value or, if several things may happen, they queue events drained by means of `poll_event(&mut self) -> Option<XxxEvent>`.
 - **No back pointers**, `Rc<RefCell<..>>` nor callbacks between entities. Parents own their children, and pass what they need as arguments.
 - What depends on the operating system is in `src/sys`, with the same API in all of them.
+- Nobody has to remember to drain those events nor to update the timers: the Router keeps its Transports, Producers and Consumers in a `Tracked` collection, which marks the ones that are borrowed mutably, and flushes them before it finishes with whatever it was told. Flush one of them explicitly only if it must happen before something else, and use `get_mut_unmarked()` only in the code that flushes or if it is proven that there is nothing to flush.
 - The Worker owns the event loop, the sockets and the timers, and moves data between Transports.
 
 ## Code
