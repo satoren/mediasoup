@@ -238,7 +238,11 @@ window.getState = async () => {
 		framesDecoded: video?.framesDecoded ?? 0,
 		audioPackets: audio?.packetsReceived ?? 0,
 		audioEnergy: audio?.totalAudioEnergy ?? 0,
-		ccfbReceived: sendTransportStats?.ccfbMessagesReceived ?? 0,
+		// NOTE: Its name is misspelled in some versions of Chromium, such as 153.
+		ccfbReceived:
+			sendTransportStats?.ccfbMessagesReceived ??
+			sendTransportStats?.ccbfMessagesReceived ??
+			0,
 		packetsWithEct1: video?.packetsReceivedWithEct1 ?? 0,
 		messages,
 	};
