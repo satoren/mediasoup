@@ -88,6 +88,8 @@ pub(crate) fn run(channel: &Rc<ChannelSocket>, mut input: impl WorkerInput) -> i
                 break;
             }
         }
+
+        worker.shared.net.flush();
     }
 
     Ok(())

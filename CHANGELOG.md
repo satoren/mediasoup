@@ -15,6 +15,7 @@
   - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), and the one of the whole process in other platforms.
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- Worker: Reduce system calls by sending and receiving many UDP datagrams at once (`sendmmsg()` and `recvmmsg()`, just in Linux), writing TCP packets together, and not waking up the event loop every time that something is sent.
 
 ### 3.40.0
 
