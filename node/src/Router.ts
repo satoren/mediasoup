@@ -756,10 +756,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				enableSrtp,
 			});
 
-			this.#mapRouterPairPipeTransportPairPromise.set(
-				pipeTransportPairKey,
-				pipeTransportPairPromise
-			);
+			this.addPipeTransportPair(pipeTransportPairKey, pipeTransportPairPromise);
 
 			(router as RouterImpl).addPipeTransportPair(
 				this.id,
@@ -1109,12 +1106,10 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 			localPipeTransport.observer.on('close', () => {
 				remotePipeTransport.close();
-				this.#mapRouterPairPipeTransportPairPromise.delete(router.id);
 			});
 
 			remotePipeTransport.observer.on('close', () => {
 				localPipeTransport.close();
-				this.#mapRouterPairPipeTransportPairPromise.delete(router.id);
 			});
 
 			await Promise.all([
@@ -1130,8 +1125,6 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				}),
 			]);
 
-			// NOTE: Otherwise the pair would be kept forever, since it is too late for
-			// the other Router to know that it was closed.
 			if (localPipeTransport.closed || remotePipeTransport.closed) {
 				throw new NotFoundError('PipeTransport closed');
 			}
@@ -1146,10 +1139,6 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				error as Error
 			);
 
-			// Do not keep the rejected promise, otherwise any later call to
-			// pipeToRouter() for this pair of Routers would fail with the same error.
-			this.#mapRouterPairPipeTransportPairPromise.delete(router.id);
-
 			for (const result of results) {
 				if (result.status === 'fulfilled') {
 					result.value.close();
@@ -1160,6 +1149,13 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		}
 	}
 
+	/**
+	 * Keeps the promise until it rejects or until the pair is closed.
+	 *
+	 * NOTE: Both Routers must keep it for the same time, and also while the pair is
+	 * being created even if it is already closed. Otherwise pipeToRouter() may not
+	 * find it in one of them and create another pair that the other one refuses.
+	 */
 	private addPipeTransportPair(
 		pipeTransportPairKey: string,
 		pipeTransportPairPromise: Promise<PipeTransportPair>
@@ -1175,23 +1171,22 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			pipeTransportPairPromise
 		);
 
-		pipeTransportPairPromise
-			.then(pipeTransportPair => {
-				const localPipeTransport = pipeTransportPair[this.id]!;
+		const removePipeTransportPair = (): void => {
+			this.#mapRouterPairPipeTransportPairPromise.delete(pipeTransportPairKey);
+		};
 
-				// NOTE: No need to do any other cleanup here since that is done by the
-				// Router calling this method on us.
-				localPipeTransport.observer.on('close', () => {
-					this.#mapRouterPairPipeTransportPairPromise.delete(
-						pipeTransportPairKey
-					);
-				});
-			})
-			.catch(() => {
-				this.#mapRouterPairPipeTransportPairPromise.delete(
-					pipeTransportPairKey
-				);
-			});
+		// NOTE: Do not keep a rejected promise, otherwise any later call to
+		// pipeToRouter() for this pair of Routers would fail with the same error.
+		pipeTransportPairPromise.then(pipeTransportPair => {
+			const localPipeTransport = pipeTransportPair[this.id]!;
+
+			// It may have been closed since the promise was resolved.
+			if (localPipeTransport.closed) {
+				removePipeTransportPair();
+			} else {
+				localPipeTransport.observer.on('close', removePipeTransportPair);
+			}
+		}, removePipeTransportPair);
 	}
 
 	private handleListenerError(): void {

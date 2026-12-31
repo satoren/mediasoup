@@ -598,6 +598,81 @@ test('router.pipeToRouter() does not leak a PipeTransport if the other one canno
 	});
 }, 5000);
 
+test.each([
+	{ closed: 'Router', retryResult: 'NotFoundError' },
+	{ closed: 'PipeTransport', retryResult: 'piped' },
+])(
+	'router.pipeToRouter() can be called again if the $closed is closed while the PipeTransport pair is being connected',
+	async ({ closed, retryResult }) => {
+		const unhandledRejections: unknown[] = [];
+		const onUnhandledRejection = (reason: unknown): void => {
+			unhandledRejections.push(reason);
+		};
+
+		process.on('unhandledRejection', onUnhandledRejection);
+
+		try {
+			const router3 = await ctx.worker2!.createRouter({
+				mediaCodecs: ctx.mediaCodecs,
+			});
+			const { transportIds } = await ctx.router1!.dump();
+			const pipe = async (): Promise<string> => {
+				try {
+					await ctx.router1!.pipeToRouter({
+						producerId: ctx.videoProducer!.id,
+						router: router3,
+					});
+
+					return 'piped';
+				} catch (error) {
+					return (error as Error).name;
+				}
+			};
+			const pipeTransports: mediasoup.types.Transport[] = [];
+			const pipeTransportsCreated: Promise<void> = new Promise(resolve => {
+				const onNewTransport = (transport: mediasoup.types.Transport): void => {
+					if (pipeTransports.push(transport) === 2) {
+						// They are being connected at that time.
+						setImmediate(resolve);
+					}
+				};
+
+				ctx.router1!.observer.on('newtransport', onNewTransport);
+				router3.observer.on('newtransport', onNewTransport);
+			});
+			const result1 = pipe();
+
+			await pipeTransportsCreated;
+
+			if (closed === 'Router') {
+				router3.close();
+			} else {
+				pipeTransports[0]!.close();
+			}
+
+			await expect(Promise.all([result1, pipe()])).resolves.toEqual([
+				'NotFoundError',
+				'NotFoundError',
+			]);
+
+			// Nothing must remain open.
+			await expect(ctx.router1!.dump()).resolves.toMatchObject({
+				transportIds,
+			});
+
+			await expect(pipe()).resolves.toBe(retryResult);
+
+			// Unhandled rejections are told once there are no more microtasks.
+			await new Promise(resolve => setTimeout(resolve, 50));
+
+			expect(unhandledRejections).toEqual([]);
+		} finally {
+			process.off('unhandledRejection', onUnhandledRejection);
+		}
+	},
+	5000
+);
+
 test('router.createPipeTransport() with wrong arguments rejects with TypeError', async () => {
 	// @ts-expect-error --- Testing purposes.
 	await expect(ctx.router1!.createPipeTransport({})).rejects.toThrow(TypeError);
