@@ -126,7 +126,7 @@ impl DelayBasedBwe {
             return None;
         }
 
-        self.rate_control.set_estimate(
+        self.rate_control.reduce(
             apply_bitrate_factor(self.rate_control.latest_estimate(), factor),
             now_us,
         );
