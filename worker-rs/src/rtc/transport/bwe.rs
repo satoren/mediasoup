@@ -1,9 +1,8 @@
 //! Bandwidth estimation of a Transport.
 
 use super::SendOutcome;
-use crate::error::Result;
-use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::protocol::TransportOptions;
 use crate::rtc::bwe::bitrate_allocator::BitrateAllocator;
 use crate::rtc::bwe::probe_packet_generator::ProbePacket;
 use crate::rtc::bwe::receiver_transport_congestion_controller::{
@@ -19,7 +18,7 @@ use crate::rtc::consts::{
 use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtp::packet::{Extension, Packet};
 use crate::rtc::rtp::parameters::{
-    CodecMimeType, ExtensionMapping, MediaKind, RtpHeaderExtensionUriType,
+    CodecMimeType, ExtensionMapping, MediaKind, RtpHeaderExtensionUri,
 };
 use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_send::RtpStreamSend;
@@ -66,27 +65,24 @@ pub(crate) struct Bwe {
 }
 
 impl Bwe {
-    pub(super) fn new(
-        options: fbs::TransportOptionsRef<'_>,
-        congestion_control_supported: bool,
-    ) -> Result<Self> {
+    pub(super) fn new(options: &TransportOptions, congestion_control_supported: bool) -> Self {
         let mut this = Self {
-            enabled: options.enable_bwe()? && congestion_control_supported,
+            enabled: options.enable_bwe && congestion_control_supported,
             sender: None,
             receiver: None,
             allocator: BitrateAllocator::default(),
             outgoing_desired_bitrate: 0,
             min_outgoing_bitrate: options
-                .min_outgoing_bitrate()?
+                .min_outgoing_bitrate
                 .map_or(ABSOLUTE_MIN_BITRATE, to_bitrate),
             max_outgoing_bitrate: options
-                .max_outgoing_bitrate()?
+                .max_outgoing_bitrate
                 .map_or(ABSOLUTE_MAX_BITRATE, to_bitrate),
             initial_available_outgoing_bitrate: options
-                .initial_available_outgoing_bitrate()?
+                .initial_available_outgoing_bitrate
                 .map_or(DEFAULT_INITIAL_AVAILABLE_OUTGOING_BITRATE, to_bitrate),
             max_incoming_bitrate: options
-                .max_incoming_bitrate()?
+                .max_incoming_bitrate
                 .map_or(ABSOLUTE_MAX_BITRATE, to_bitrate),
             send_supports_transport_cc: false,
             send_supports_remb: false,
@@ -95,8 +91,7 @@ impl Bwe {
         };
 
         this.fix_limits();
-
-        Ok(this)
+        this
     }
 
     fn fix_limits(&mut self) {
@@ -398,7 +393,7 @@ pub(super) fn create_probe_packet(
     extensions: PacketToBeSent,
     mapping: Option<&ExtensionMapping>,
 ) -> Option<Rc<Packet>> {
-    use RtpHeaderExtensionUriType as Uri;
+    use RtpHeaderExtensionUri as Uri;
 
     let abs_send_time = extensions.abs_send_time.unwrap_or(0).to_be_bytes();
     let wide_seq = (extensions.sequence_number.unwrap_or(0) as u16).to_be_bytes();
@@ -421,7 +416,7 @@ pub(super) fn create_probe_packet(
             value: &abs_send_time[1..],
         },
         Extension {
-            uri: Uri::TransportWideCc01,
+            uri: Uri::TransportWideCcDraft01,
             id: mapped_extension_id::TRANSPORT_WIDE_CC_01,
             value: &wide_seq,
         },
@@ -468,20 +463,21 @@ mod tests {
 
     #[test]
     fn probe_packets_have_the_header_extension_ids_of_the_remote_side() {
-        use crate::fbs::rtc::rtp::types as fbs;
         use crate::rtc::rtp::parameters::RtpHeaderExtensionParameters;
-        use RtpHeaderExtensionUriType as Uri;
+        use crate::types;
+        use RtpHeaderExtensionUri as Uri;
 
         // The ones of the Router, swapped, and without abs-send-time.
         let parameters = [
             (Uri::Mid, mapped_extension_id::TRANSPORT_WIDE_CC_01),
-            (Uri::TransportWideCc01, mapped_extension_id::MID),
+            (Uri::TransportWideCcDraft01, mapped_extension_id::MID),
         ]
         .map(|(uri, id)| {
-            RtpHeaderExtensionParameters::from_fbs(fbs::RtpHeaderExtensionParameters {
+            RtpHeaderExtensionParameters::new(types::RtpHeaderExtensionParameters {
                 uri,
                 id,
-                ..Default::default()
+                encrypt: None,
+                parameters: Default::default(),
             })
             .unwrap()
         });
@@ -635,14 +631,8 @@ mod tests {
             .all(|pair| pair[1].wrapping_sub(pair[0]) < 1 << 31));
     }
 
-    fn new_bwe(options: fbs::TransportOptions) -> Bwe {
-        let data = planus::Builder::new().finish(options, None).to_vec();
-
-        Bwe::new(
-            planus::ReadAsRoot::read_as_root(&data[..]).unwrap(),
-            /* congestion_control_supported */ true,
-        )
-        .unwrap()
+    fn new_bwe(options: &TransportOptions) -> Bwe {
+        Bwe::new(options, /* congestion_control_supported */ true)
     }
 
     #[test]
@@ -685,7 +675,7 @@ mod tests {
                 (MIN, 300_000, 300_000, MAX),
             ),
         ] {
-            let bwe = new_bwe(fbs::TransportOptions {
+            let bwe = new_bwe(&TransportOptions {
                 min_outgoing_bitrate: min,
                 max_outgoing_bitrate: max,
                 initial_available_outgoing_bitrate: initial,
@@ -697,7 +687,7 @@ mod tests {
         }
 
         // Unlike above, 0 removes the limit.
-        let mut bwe = new_bwe(fbs::TransportOptions::default());
+        let mut bwe = new_bwe(&TransportOptions::default());
 
         bwe.set_max_outgoing_bitrate(1, 0);
         bwe.set_max_incoming_bitrate(1, 0);
@@ -731,13 +721,13 @@ mod tests {
             ..connected
         };
         let enabled = || {
-            new_bwe(fbs::TransportOptions {
+            new_bwe(&TransportOptions {
                 enable_bwe: true,
                 max_incoming_bitrate: Some(100_000),
                 ..Default::default()
             })
         };
-        let mut disabled = new_bwe(fbs::TransportOptions {
+        let mut disabled = new_bwe(&TransportOptions {
             enable_bwe: false,
             ..Default::default()
         });

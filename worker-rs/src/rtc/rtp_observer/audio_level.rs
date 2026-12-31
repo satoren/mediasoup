@@ -1,8 +1,7 @@
 //! Tells the loudest Producers.
 
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs::channel::ChannelNotificationBody;
-use crate::fbs::rtc as fbs;
+use crate::protocol::{AudioLevelVolume, WorkerNotification};
 use crate::rtc::keys::ProducerKey;
 use std::cmp::Reverse;
 
@@ -125,20 +124,20 @@ impl AudioLevelObserver {
         }
     }
 
-    pub(super) fn pause(&mut self) -> Option<ChannelNotificationBody> {
+    pub(super) fn pause(&mut self) -> Option<WorkerNotification> {
         self.entries.iter_mut().for_each(Entry::reset);
 
         self.notify_silence()
     }
 
     /// Ends the current interval.
-    pub(super) fn update(&mut self) -> Option<ChannelNotificationBody> {
+    pub(super) fn update(&mut self) -> Option<WorkerNotification> {
         let mut volumes: Vec<_> = self
             .entries
             .iter()
             .filter_map(|entry| Some((entry.average()?, &entry.id)))
             .filter(|(volume, _)| *volume >= self.threshold)
-            .map(|(volume, producer_id)| fbs::AudioLevelObserverVolume {
+            .map(|(volume, producer_id)| AudioLevelVolume {
                 producer_id: producer_id.clone(),
                 volume,
             })
@@ -154,18 +153,13 @@ impl AudioLevelObserver {
         volumes.truncate(self.max_entries);
         self.silence = false;
 
-        Some(ChannelNotificationBody::AudioLevelObserverVolumes(
-            Box::new(fbs::AudioLevelObserverVolumesNotification { volumes }),
-        ))
+        Some(WorkerNotification::AudioLevelObserverVolumes { volumes })
     }
 
     /// Unless it was already notified.
-    fn notify_silence(&mut self) -> Option<ChannelNotificationBody> {
-        (!std::mem::replace(&mut self.silence, true)).then(|| {
-            ChannelNotificationBody::AudioLevelObserverSilence(Box::new(
-                fbs::AudioLevelObserverSilenceNotification {},
-            ))
-        })
+    fn notify_silence(&mut self) -> Option<WorkerNotification> {
+        (!std::mem::replace(&mut self.silence, true))
+            .then_some(WorkerNotification::AudioLevelObserverSilence)
     }
 }
 
@@ -192,24 +186,18 @@ mod tests {
             }
         };
         let validate = |observer: &mut AudioLevelObserver, expected: &[(&str, i8)]| {
-            let Some(ChannelNotificationBody::AudioLevelObserverVolumes(body)) = observer.update()
+            let Some(WorkerNotification::AudioLevelObserverVolumes { volumes }) = observer.update()
             else {
                 panic!("no volumes");
             };
-            let volumes: Vec<_> = body
-                .volumes
+            let volumes: Vec<_> = volumes
                 .iter()
                 .map(|volume| (volume.producer_id.as_str(), volume.volume))
                 .collect();
 
             assert_eq!(volumes, expected);
         };
-        let is_silence = |body| {
-            matches!(
-                body,
-                Some(ChannelNotificationBody::AudioLevelObserverSilence(_))
-            )
-        };
+        let is_silence = |body| matches!(body, Some(WorkerNotification::AudioLevelObserverSilence));
 
         // Silence is not notified at the beginning.
         assert_eq!(observer.update(), None);
@@ -288,10 +276,10 @@ mod tests {
         }
     }
 
-    fn is_volumes(body: Option<ChannelNotificationBody>) -> bool {
+    fn is_volumes(body: Option<WorkerNotification>) -> bool {
         matches!(
             body,
-            Some(ChannelNotificationBody::AudioLevelObserverVolumes(_))
+            Some(WorkerNotification::AudioLevelObserverVolumes { .. })
         )
     }
 }

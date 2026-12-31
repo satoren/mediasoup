@@ -8,13 +8,13 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::Channel;
+use crate::channel::{expect_response, Channel};
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, DataMessage, DataProducerDump, DataProducerId, DataProducerStats, DataProducerType,
     NotificationError, RequestError, SctpStreamParameters, Stats, TransportId,
@@ -74,21 +74,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::TransportCloseDataProducerRequest, _, _>(
-                        fbs::rtc::TransportCloseDataProducerRequest::builder()
-                            .data_producer_id(self.id.to_string()),
-                        self.transport.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    RequestBody::TransportCloseDataProducer(DataProducerIdRequest {
+                        data_producer_id: self.id.to_string(),
+                    }),
+                    self.transport.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<
-                            fbs::rtc::TransportCloseDataProducerRequest,
-                        >(pending_request)
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!(
                                     "data producer closing failed on drop: Channel already closed"
@@ -309,10 +304,10 @@ impl DataProducer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::DataProducerDumpRequest::builder(), self.id())
+            .request(RequestBody::DataProducerDump, self.id())
             .await?;
 
-        Ok(*response.into_data())
+        Ok(*expect_response!(response, ResponseData::DataProducerDump(dump) => dump))
     }
 
     /// Returns current statistics of the data producer.
@@ -325,16 +320,18 @@ impl DataProducer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::DataProducerGetStatsRequest::builder(), self.id())
+            .request(RequestBody::DataProducerGetStats, self.id())
             .await?;
 
-        Ok(Ok(response.into_data())?
-            .into_iter()
-            .map(|stats| match stats {
-                Stats::DataProducer(stats) => stats,
-                stats => panic!("Wrong stats from worker: {stats:?}"),
-            })
-            .collect())
+        Ok(
+            expect_response!(response, ResponseData::Stats(stats) => stats)
+                .into_iter()
+                .map(|stats| match stats {
+                    Stats::DataProducer(stats) => stats,
+                    stats => panic!("Wrong stats from worker: {stats:?}"),
+                })
+                .collect(),
+        )
     }
 
     /// Pauses the data producer (no message is sent to its associated data consumers).
@@ -345,7 +342,7 @@ impl DataProducer {
 
         self.inner()
             .channel
-            .request(fbs::rtc::DataProducerPauseRequest::builder(), self.id())
+            .request(RequestBody::DataProducerPause, self.id())
             .await?;
 
         let was_paused = self.inner().paused.swap(true, Ordering::SeqCst);
@@ -365,7 +362,7 @@ impl DataProducer {
 
         self.inner()
             .channel
-            .request(fbs::rtc::DataProducerResumeRequest::builder(), self.id())
+            .request(RequestBody::DataProducerResume, self.id())
             .await?;
 
         let was_paused = self.inner().paused.swap(false, Ordering::SeqCst);
@@ -444,12 +441,13 @@ impl DirectDataProducer {
         let (ppid, payload) = data_message_ppid_and_payload(message, ppid);
 
         self.inner.channel.notify(
-            fbs::rtc::DataProducerSendNotification::builder()
-                .ppid(ppid)
-                .data(payload.as_ref())
-                .subchannels(subchannels.as_deref())
-                .required_subchannel(required_subchannel)
-                .ignored_subchannel(ignored_subchannel),
+            OwnerNotification::DataProducerSend(DataProducerSendNotification {
+                ppid,
+                data: payload.into_owned(),
+                subchannels: subchannels.unwrap_or_default(),
+                required_subchannel,
+                ignored_subchannel,
+            }),
             self.inner.id,
         )
     }

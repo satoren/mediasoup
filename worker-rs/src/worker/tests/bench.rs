@@ -2,7 +2,6 @@
 
 use super::media::{key_frame, RemoteKind};
 use super::*;
-use rtc::rtp::types::RtpParametersType;
 
 const PACKETS: usize = 20_000;
 /// Packets waiting in the socket each time that the Worker reads it.
@@ -30,7 +29,7 @@ fn bench_forward_rtp() {
 }
 
 fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Duration {
-    let options = || rtc::TransportOptions {
+    let options = || TransportOptions {
         enable_bwe,
         ..Default::default()
     };
@@ -40,7 +39,7 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
         "goog-remb"
     };
     let (mut tester, mut sender) =
-        Tester::with_remote(RemoteKind::WebRtc(Protocol::Udp), options());
+        Tester::with_remote(RemoteKind::WebRtc(TransportProtocol::Udp), options());
 
     tester.produce("t", feedback);
 
@@ -48,9 +47,9 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
     let receivers: Vec<_> = (0..consumers)
         .map(|index| {
             let id = format!("r{index}");
-            let remote = tester.connect_web_rtc(&id, Protocol::Udp, Box::new(options()));
+            let remote = tester.connect_web_rtc(&id, TransportProtocol::Udp, options());
 
-            tester.consume(&id, "pt", RtpParametersType::Simple, feedback);
+            tester.consume(&id, "pt", ConsumerType::Simple, feedback);
 
             (id, remote)
         })

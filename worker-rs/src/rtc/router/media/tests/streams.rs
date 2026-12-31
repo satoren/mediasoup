@@ -202,7 +202,7 @@ fn rtx_packets_that_are_discarded() {
     let mut tester = Tester::new();
     let mut request = produce_request("video/VP8", encodings(1));
 
-    request.rtp_parameters.codecs[0].rtcp_feedback = None;
+    request.rtp_parameters.codecs[0].rtcp_feedback = Vec::new();
     tester.produce(request);
 
     for seq in [100, 103] {
@@ -390,10 +390,10 @@ fn dependency_descriptors_are_rewritten() {
         .scalability_mode
         .clone_from(&mode);
     request.consumable_rtp_encodings[0].scalability_mode = mode;
-    request.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+    request.preferred_layers = Some(ConsumerLayers {
         spatial_layer: 0,
         temporal_layer: Some(0),
-    }));
+    });
     tester.produce(produce_request("video/AV1", encodings(1)));
     tester.consume(request);
 
@@ -480,22 +480,20 @@ fn temporal_layers_that_change_in_dropped_packets() {
         .scalability_mode
         .clone_from(&mode);
     request.consumable_rtp_encodings[0].scalability_mode = mode;
-    request.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+    request.preferred_layers = Some(ConsumerLayers {
         spatial_layer: 2,
         temporal_layer: Some(0),
-    }));
+    });
     tester.consume(request);
     send(&mut tester, None);
     assert!(tester.events().contains(&"consumer layers 2:0".to_owned()));
     tester
         .request(
             "consumer",
-            Body::ConsumerSetPreferredLayers(Box::new(fbs::ConsumerSetPreferredLayersRequest {
-                preferred_layers: Box::new(fbs::ConsumerLayers {
-                    spatial_layer: 2,
-                    temporal_layer: None,
-                }),
-            })),
+            Body::ConsumerSetPreferredLayers(ConsumerLayers {
+                spatial_layer: 2,
+                temporal_layer: None,
+            }),
         )
         .unwrap();
     tester.take();
@@ -523,24 +521,22 @@ fn feedback_about_received_bitrate() {
             .unwrap();
         tester.create_plain_transport(
             ("127.0.0.1", socket.local_addr().unwrap().port()),
-            fbs::TransportOptions {
+            TransportOptions {
                 max_incoming_bitrate,
                 ..Default::default()
             },
         );
         request.rtp_parameters.codecs[0]
             .rtcp_feedback
-            .as_mut()
-            .unwrap()
             .push(RtcpFeedback {
-                type_: type_.to_owned(),
+                r#type: type_.to_owned(),
                 parameter: None,
             });
         // Only one of them can be used.
         request
             .rtp_parameters
             .header_extensions
-            .retain(|it| it.uri != Uri::TransportWideCc01 || type_ == "transport-cc");
+            .retain(|it| it.uri != Uri::TransportWideCcDraft01 || type_ == "transport-cc");
         tester
             .request("plain", Body::TransportProduce(Box::new(request)))
             .unwrap();
@@ -552,7 +548,7 @@ fn feedback_about_received_bitrate() {
                 packet(SSRC, seq, &vp8(seq == 1)),
                 &[
                     (Uri::AbsSendTime, &[0, 0, 0]),
-                    (Uri::TransportWideCc01, &(seq + 500).to_be_bytes()),
+                    (Uri::TransportWideCcDraft01, &(seq + 500).to_be_bytes()),
                 ],
             );
             let packet = Packet::parse(packet.data().to_vec()).unwrap();
@@ -591,9 +587,9 @@ fn feedback_about_received_bitrate() {
         tester
             .request(
                 "plain",
-                Body::TransportCloseProducer(Box::new(fbs::TransportCloseProducerRequest {
+                Body::TransportCloseProducer(ProducerIdRequest {
                     producer_id: "producer".to_owned(),
-                })),
+                }),
             )
             .unwrap();
         assert_eq!(tester.entity("producer"), None);

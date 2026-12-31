@@ -5,8 +5,7 @@
 //! <https://github.com/jitsi/jitsi-utils/blob/master/src/main/java/org/jitsi/utils/dsi/DominantSpeakerIdentification.java>.
 
 use crate::error::{ms_new_error, Result};
-use crate::fbs::channel::ChannelNotificationBody;
-use crate::fbs::rtc as fbs;
+use crate::protocol::WorkerNotification;
 use crate::rtc::keys::ProducerKey;
 use crate::utils::time::us_to_ms;
 
@@ -253,7 +252,7 @@ impl ActiveSpeakerObserver {
     }
 
     /// Returns a notification if there is a new dominant speaker.
-    pub(super) fn update(&mut self, now_us: i64) -> Option<ChannelNotificationBody> {
+    pub(super) fn update(&mut self, now_us: i64) -> Option<WorkerNotification> {
         let now_ms = us_to_ms(now_us);
 
         match self.last_level_idle_ms {
@@ -276,13 +275,9 @@ impl ActiveSpeakerObserver {
 
         self.dominant = Some(speaker.key);
 
-        Some(
-            ChannelNotificationBody::ActiveSpeakerObserverDominantSpeaker(Box::new(
-                fbs::ActiveSpeakerObserverDominantSpeakerNotification {
-                    producer_id: speaker.id.clone(),
-                },
-            )),
-        )
+        Some(WorkerNotification::ActiveSpeakerObserverDominantSpeaker {
+            producer_id: speaker.id.clone(),
+        })
     }
 
     fn speaker(&mut self, key: ProducerKey) -> Option<&mut Speaker> {
@@ -390,10 +385,10 @@ mod tests {
         }
     }
 
-    fn dominant_id(body: Option<ChannelNotificationBody>) -> Option<String> {
+    fn dominant_id(body: Option<WorkerNotification>) -> Option<String> {
         match body? {
-            ChannelNotificationBody::ActiveSpeakerObserverDominantSpeaker(body) => {
-                Some(body.producer_id)
+            WorkerNotification::ActiveSpeakerObserverDominantSpeaker { producer_id } => {
+                Some(producer_id)
             }
             body => panic!("{body:?}"),
         }

@@ -514,7 +514,7 @@ mod tests {
     use super::test_utils::{Random, TestPacket, L1T2_KEY_FRAME, L3T3_KEY_KEY_FRAME};
     use super::*;
     use crate::rtc::rtp::packet::Extension;
-    use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUriType};
+    use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUri};
 
     const VIDEO_CODECS: [CodecKind; 4] = [
         CodecKind::Vp8,
@@ -543,7 +543,7 @@ mod tests {
     fn real_packet() {
         let mut mapping = ExtensionMapping::default();
         let mut packet = Packet::new();
-        let uri = RtpHeaderExtensionUriType::DependencyDescriptor;
+        let uri = RtpHeaderExtensionUri::DependencyDescriptor;
 
         mapping.set(uri, 1);
         assert!(packet.set_extensions(&[Extension {

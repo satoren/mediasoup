@@ -534,7 +534,7 @@ fn negotiation() {
     assert_eq!(
         test.a
             .association
-            .negotiated_capabilities_to_fbs()
+            .dump_negotiated_capabilities()
             .negotiated_max_outbound_streams,
         23
     );

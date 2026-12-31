@@ -1,6 +1,6 @@
 //! Response to the requests of statistics.
 
-use crate::channel::ResponseData;
+use crate::protocol::ResponseData;
 
 pub(crate) use crate::types::Stats;
 

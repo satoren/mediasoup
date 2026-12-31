@@ -229,7 +229,7 @@ pub struct TransportBweTraceInfo {
 }
 
 /// "trace" event data.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum TransportTraceEventData {
     /// RTP probation packet.

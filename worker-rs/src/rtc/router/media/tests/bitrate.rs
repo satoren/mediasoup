@@ -16,7 +16,7 @@ impl Simulcast {
         tester.produce(produce_request("video/VP8", encodings(2)));
         tester.create_plain_transport(
             ("127.0.0.1", 9),
-            fbs::TransportOptions {
+            TransportOptions {
                 initial_available_outgoing_bitrate: Some(initial_bitrate),
                 ..Default::default()
             },
@@ -65,13 +65,11 @@ impl Simulcast {
 
         request.consumer_id = id.to_owned();
         request.rtp_parameters.encodings[0].ssrc = Some(ssrc);
-        request.rtp_parameters.encodings[0].rtx =
-            Some(Box::new(RtpRtxParameters { ssrc: ssrc + 1 }));
+        request.rtp_parameters.encodings[0].rtx = Some(RtpEncodingParametersRtx { ssrc: ssrc + 1 });
         request.rtp_parameters.codecs[0]
             .rtcp_feedback
-            .get_or_insert_default()
             .push(RtcpFeedback {
-                type_: "goog-remb".to_owned(),
+                r#type: "goog-remb".to_owned(),
                 parameter: None,
             });
         self.tester
@@ -117,11 +115,7 @@ fn layers_depend_on_the_available_bitrate() {
         .tester
         .request(
             "plain",
-            Body::TransportSetMinOutgoingBitrate(Box::new(
-                fbs::TransportSetMinOutgoingBitrateRequest {
-                    min_outgoing_bitrate: 2_000_000,
-                },
-            )),
+            Body::TransportSetMinOutgoingBitrate(BitrateRequest { bitrate: 2_000_000 }),
         )
         .unwrap();
     assert_eq!(simulcast.layers(), ["consumer layers 1:0"]);
@@ -131,11 +125,7 @@ fn layers_depend_on_the_available_bitrate() {
         .tester
         .request(
             "plain",
-            Body::TransportSetMinOutgoingBitrate(Box::new(
-                fbs::TransportSetMinOutgoingBitrateRequest {
-                    min_outgoing_bitrate: 0,
-                },
-            )),
+            Body::TransportSetMinOutgoingBitrate(BitrateRequest { bitrate: 0 }),
         )
         .unwrap();
     simulcast.receive_remb(200_000);
@@ -160,7 +150,7 @@ fn consumers_share_the_available_bitrate() {
             .tester
             .request(
                 id,
-                Body::ConsumerSetPriority(Box::new(fbs::ConsumerSetPriorityRequest { priority })),
+                Body::ConsumerSetPriority(ConsumerSetPriorityRequest { priority }),
             )
             .unwrap();
     };
@@ -176,25 +166,19 @@ fn consumers_share_the_available_bitrate() {
     assert!(layers.contains(&"b layers 1:0".to_owned()), "{layers:?}");
 
     // What a paused Consumer does not need is for the others.
-    simulcast
-        .tester
-        .request("b", Body::ConsumerPause(Box::default()))
-        .unwrap();
+    simulcast.tester.request("b", Body::ConsumerPause).unwrap();
     assert_eq!(simulcast.layers(), ["b layers none", "a layers 1:0"]);
 
     // Same if it is closed.
-    simulcast
-        .tester
-        .request("b", Body::ConsumerResume(Box::default()))
-        .unwrap();
+    simulcast.tester.request("b", Body::ConsumerResume).unwrap();
     simulcast.layers();
     simulcast
         .tester
         .request(
             "plain",
-            Body::TransportCloseConsumer(Box::new(fbs::TransportCloseConsumerRequest {
+            Body::TransportCloseConsumer(ConsumerIdRequest {
                 consumer_id: "b".to_owned(),
-            })),
+            }),
         )
         .unwrap();
     assert_eq!(simulcast.layers(), ["a layers 1:0"]);
@@ -202,9 +186,9 @@ fn consumers_share_the_available_bitrate() {
     assert_eq!(
         simulcast.tester.request_error(
             "plain",
-            Body::TransportCloseConsumer(Box::new(fbs::TransportCloseConsumerRequest {
+            Body::TransportCloseConsumer(ConsumerIdRequest {
                 consumer_id: "b".to_owned(),
-            })),
+            }),
         ),
         "Consumer not found [method:transport.closeConsumer]"
     );
@@ -256,9 +240,9 @@ fn losses_lower_the_available_bitrate() {
             .tester
             .request(
                 "consumer",
-                Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
-                    events: vec![consumer_types::TraceEventType::Rtp],
-                })),
+                Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                    events: vec![ConsumerTraceEventType::Rtp],
+                }),
             )
             .unwrap();
 
@@ -336,10 +320,8 @@ fn round_trip_time() {
     request.producer_id = "other".to_owned();
     request.rtp_parameters.codecs[0]
         .rtcp_feedback
-        .as_mut()
-        .unwrap()
         .push(RtcpFeedback {
-            type_: "transport-cc".to_owned(),
+            r#type: "transport-cc".to_owned(),
             parameter: None,
         });
     simulcast
@@ -414,7 +396,7 @@ fn desired_bitrate_is_up_to_date_when_probing() {
     tester.produce(produce_request("video/VP8", encodings(1)));
     tester.create_plain_transport(
         ("127.0.0.1", 9),
-        fbs::TransportOptions {
+        TransportOptions {
             initial_available_outgoing_bitrate: Some(BITRATE),
             // So that the estimate does not change.
             max_outgoing_bitrate: Some(BITRATE),
@@ -423,9 +405,8 @@ fn desired_bitrate_is_up_to_date_when_probing() {
     );
     request.rtp_parameters.codecs[0]
         .rtcp_feedback
-        .get_or_insert_default()
         .push(RtcpFeedback {
-            type_: "transport-cc".to_owned(),
+            r#type: "transport-cc".to_owned(),
             parameter: None,
         });
     tester
@@ -434,9 +415,9 @@ fn desired_bitrate_is_up_to_date_when_probing() {
     tester
         .request(
             "consumer",
-            Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
-                events: vec![consumer_types::TraceEventType::Rtp],
-            })),
+            Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                events: vec![ConsumerTraceEventType::Rtp],
+            }),
         )
         .unwrap();
 

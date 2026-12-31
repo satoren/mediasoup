@@ -84,30 +84,32 @@ impl ConsumerMapping {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fbs::rtc::rtp::types as fbs;
+    use crate::protocol;
     use crate::rtc::rtp::packet::Extension;
     use crate::rtc::rtp::parameters::tests::codec;
-    use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType as Uri;
+    use crate::rtc::rtp::parameters::RtpHeaderExtensionUri as Uri;
+    use crate::types;
 
     fn parameters(codecs: &[(&str, u8)], extensions: &[(Uri, u8)]) -> RtpParameters {
-        RtpParameters::from_owned_fbs(fbs::RtpParameters {
+        RtpParameters::new(protocol::RtpParameters {
             codecs: codecs
                 .iter()
                 .map(|(mime_type, payload_type)| codec(mime_type, *payload_type))
                 .collect(),
             header_extensions: extensions
                 .iter()
-                .map(|(uri, id)| fbs::RtpHeaderExtensionParameters {
+                .map(|(uri, id)| types::RtpHeaderExtensionParameters {
                     uri: *uri,
                     id: *id,
-                    ..Default::default()
+                    encrypt: None,
+                    parameters: Default::default(),
                 })
                 .collect(),
-            encodings: vec![fbs::RtpEncodingParameters::default()],
-            rtcp: Box::new(fbs::RtcpParameters {
+            encodings: vec![types::RtpEncodingParameters::default()],
+            rtcp: types::RtcpParameters {
                 cname: Some("cname".to_owned()),
                 ..Default::default()
-            }),
+            },
             ..Default::default()
         })
         .unwrap()
@@ -131,7 +133,7 @@ mod tests {
             &[("audio/red", 63), ("audio/opus", 111)],
             &[
                 (Uri::Mid, mapped_extension_id::TRANSPORT_WIDE_CC_01),
-                (Uri::TransportWideCc01, mapped_extension_id::MID),
+                (Uri::TransportWideCcDraft01, mapped_extension_id::MID),
             ],
         );
         let mapping = ConsumerMapping::new(&parameters, &[(101, 63), (100, 111)]).unwrap();
@@ -151,7 +153,7 @@ mod tests {
                 value: &[7; 3],
             },
             Extension {
-                uri: Uri::TransportWideCc01,
+                uri: Uri::TransportWideCcDraft01,
                 id: mapped_extension_id::TRANSPORT_WIDE_CC_01,
                 value: &[1, 2],
             },

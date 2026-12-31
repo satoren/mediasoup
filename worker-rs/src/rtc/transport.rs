@@ -7,13 +7,14 @@ pub(crate) mod sctp;
 mod srtp_endpoint;
 mod web_rtc;
 
-use crate::channel::{Registration, ResponseData};
+use crate::channel::Registration;
 use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};
-use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestResponseBody};
-use crate::fbs::rtc as fbs;
-use crate::fbs::rtc::transport_types::{TraceDirection, TraceEventType};
 use crate::logger::ms_warn_tag;
 use crate::net::{PacketSource, SocketId};
+use crate::protocol::{
+    PipeTransportConnectRequest, PlainTransportConnectRequest, ResponseData, TransportOptions,
+    WebRtcTransportConnectRequest, WorkerNotification,
+};
 use crate::rtc::bwe::probe_packet_generator::ProbePacket;
 use crate::rtc::bwe::sender_transport_congestion_controller::PacketToBeSent;
 use crate::rtc::consumer::Consumer;
@@ -30,7 +31,10 @@ use crate::rtc::stats::Stats;
 use crate::rtc::subchannels_codec;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::Shared;
-use crate::types::{DumpEntry, TransportBaseDump, TransportStats};
+use crate::types::{
+    DumpEntry, SctpState, TransportBaseDump, TransportBweTraceInfo, TransportStats,
+    TransportTraceEventData, TransportTraceEventDirection, TransportTraceEventType,
+};
 use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
@@ -119,7 +123,7 @@ pub(crate) struct Transport {
     pub(crate) bwe: Bwe,
     registration: Registration,
     shared: Rc<Shared>,
-    trace_events: Vec<TraceEventType>,
+    trace_events: Vec<TransportTraceEventType>,
     events: Vec<TransportEvent>,
     traffic: Traffic,
 }
@@ -136,10 +140,10 @@ impl Transport {
     pub(crate) fn new(
         shared: &Rc<Shared>,
         registration: Registration,
-        options: fbs::TransportOptionsRef<'_>,
+        options: &TransportOptions,
         kind: TransportKind,
     ) -> Result<Self> {
-        let sctp = if options.enable_sctp()? {
+        let sctp = if options.enable_sctp {
             let security = match &kind {
                 TransportKind::Direct => {
                     return Err(ms_new_type_error!(
@@ -172,7 +176,7 @@ impl Transport {
             TransportKind::Plain(plain) => !plain.is_pipe(),
             TransportKind::WebRtc(_) => true,
         };
-        let bwe = Bwe::new(options, congestion_control_supported)?;
+        let bwe = Bwe::new(options, congestion_control_supported);
 
         Ok(Self {
             producers: Vec::new(),
@@ -182,8 +186,8 @@ impl Transport {
             rtp_listener: RtpListener::default(),
             recv_extension_mapping: ExtensionMapping::default(),
             probe_extension_mapping: None,
-            max_send_message_size: options.max_send_message_size()? as usize,
-            max_receive_message_size: options.max_receive_message_size()? as usize,
+            max_send_message_size: options.max_send_message_size as usize,
+            max_receive_message_size: options.max_receive_message_size as usize,
             kind,
             media: Media::new(),
             sctp,
@@ -257,7 +261,7 @@ impl Transport {
         Ok(())
     }
 
-    pub(crate) fn set_trace_events(&mut self, events: Vec<TraceEventType>) {
+    pub(crate) fn set_trace_events(&mut self, events: Vec<TransportTraceEventType>) {
         self.trace_events = events;
     }
 
@@ -294,7 +298,7 @@ impl Transport {
             sctp_state: None,
             sctp_negotiated_capabilities: None,
             sctp_listener: None,
-            trace_event_types: self.trace_events.iter().copied().map(Into::into).collect(),
+            trace_event_types: self.trace_events.clone(),
         };
 
         if let Some(sctp) = &self.sctp {
@@ -328,7 +332,7 @@ impl Transport {
         self.bwe.fill_stats(&mut transport_stats);
 
         if let Some(sctp) = &self.sctp {
-            transport_stats.sctp_state = sctp.stream_info(None).state.map(Into::into);
+            transport_stats.sctp_state = sctp.stream_info(None).state;
         }
 
         match &self.kind {
@@ -484,15 +488,15 @@ impl Transport {
                 .receive_packet(&packet, &packet, /*encoder*/ None, now_us);
         }
 
-        if self.trace_events.contains(&TraceEventType::Probation) {
-            self.trace(
-                TraceEventType::Probation,
-                fbs::TransportTraceInfo::TransportProbationTraceInfo(Box::new(
-                    fbs::TransportProbationTraceInfo {
-                        rtp_packet: Box::new(packet.dump()),
-                    },
-                )),
-            );
+        if self
+            .trace_events
+            .contains(&TransportTraceEventType::Probation)
+        {
+            self.trace(TransportTraceEventData::Probation {
+                timestamp: self.trace_timestamp(),
+                direction: TransportTraceEventDirection::Out,
+                info: packet.dump(),
+            });
         }
 
         let len = packet.len();
@@ -518,31 +522,29 @@ impl Transport {
     pub(crate) fn trace_bwe(&self) {
         let (Some(sender), true) = (
             &self.bwe.sender,
-            self.trace_events.contains(&TraceEventType::Bwe),
+            self.trace_events.contains(&TransportTraceEventType::Bwe),
         ) else {
             return;
         };
 
-        self.trace(
-            TraceEventType::Bwe,
-            fbs::TransportTraceInfo::TransportBweTraceInfo(Box::new(fbs::TransportBweTraceInfo {
+        self.trace(TransportTraceEventData::Bwe {
+            timestamp: self.trace_timestamp(),
+            direction: TransportTraceEventDirection::Out,
+            info: TransportBweTraceInfo {
                 desired_bitrate: to_bitrate(Some(self.bwe.outgoing_desired_bitrate)),
                 min_bitrate: to_bitrate(Some(self.bwe.min_outgoing_bitrate)),
                 max_bitrate: to_bitrate(Some(self.bwe.max_outgoing_bitrate)),
                 available_bitrate: to_bitrate(Some(sender.controller.available_bitrate())),
-            })),
-        );
+            },
+        });
     }
 
-    fn trace(&self, type_: TraceEventType, info: fbs::TransportTraceInfo) {
-        self.notify(ChannelNotificationBody::TransportTrace(Box::new(
-            fbs::TransportTraceNotification {
-                type_,
-                timestamp: self.shared.clock.epoch_ms().unsigned_abs(),
-                direction: TraceDirection::DirectionOut,
-                info: Some(info),
-            },
-        )));
+    fn trace(&self, data: TransportTraceEventData) {
+        self.notify(WorkerNotification::TransportTrace(Box::new(data)));
+    }
+
+    fn trace_timestamp(&self) -> u64 {
+        self.shared.clock.epoch_ms().unsigned_abs()
     }
 
     pub(crate) fn data_received(&mut self, len: usize, now_us: i64) {
@@ -565,11 +567,7 @@ impl Transport {
     /// Handles a request which is specific of the kind of Transport.
     ///
     /// What happens in this and in the following methods must be taken with [`Self::take_events()`].
-    pub(crate) fn connect(
-        &mut self,
-        body: ConnectRequest<'_>,
-        now_us: i64,
-    ) -> Result<ChannelRequestResponseBody> {
+    pub(crate) fn connect(&mut self, body: ConnectRequest, now_us: i64) -> Result<ResponseData> {
         match (&mut self.kind, body) {
             (TransportKind::Plain(plain), ConnectRequest::Plain(body)) => {
                 plain.connect_plain(body, &mut self.events)
@@ -623,9 +621,7 @@ impl Transport {
 
                 self.shared.channel.notify(
                     self.registration.id().to_owned(),
-                    ChannelNotificationBody::DirectTransportRtcp(Box::new(
-                        fbs::DirectTransportRtcpNotification { data },
-                    )),
+                    WorkerNotification::DirectTransportRtcp { data },
                 );
 
                 SendOutcome::Sent(len)
@@ -658,9 +654,9 @@ impl Transport {
             TransportKind::Direct => {
                 self.shared.channel.notify(
                     consumer.id().to_owned(),
-                    ChannelNotificationBody::ConsumerRtp(Box::new(fbs::ConsumerRtpNotification {
+                    WorkerNotification::ConsumerRtp {
                         data: mem::take(packet.buffer_mut()),
-                    })),
+                    },
                 );
 
                 SendOutcome::Sent(len)
@@ -753,34 +749,30 @@ impl Transport {
 
         self.shared.channel.notify(
             consumer.id().to_owned(),
-            ChannelNotificationBody::DataConsumerMessage(Box::new(
-                fbs::DataConsumerMessageNotification {
-                    ppid: message.ppid,
-                    data: message.payload,
-                },
-            )),
+            WorkerNotification::DataConsumerMessage {
+                ppid: message.ppid,
+                data: message.payload,
+            },
         );
         self.data_sent(len, now_us);
 
         SendMessageStatus::Sent
     }
 
-    pub(crate) fn notify_sctp_state(&self, sctp_state: fbs::sctp::types::SctpState) {
-        self.notify(ChannelNotificationBody::TransportSctpStateChange(Box::new(
-            fbs::TransportSctpStateChangeNotification { sctp_state },
-        )));
+    pub(crate) fn notify_sctp_state(&self, sctp_state: SctpState) {
+        self.notify(WorkerNotification::TransportSctpStateChange { sctp_state });
     }
 
-    pub(crate) fn notify(&self, body: ChannelNotificationBody) {
+    pub(crate) fn notify(&self, body: WorkerNotification) {
         self.shared.channel.notify(self.id().to_owned(), body);
     }
 }
 
 /// Request that establishes the connection with the remote side.
-pub(crate) enum ConnectRequest<'a> {
-    Plain(fbs::PlainTransportConnectRequestRef<'a>),
-    Pipe(fbs::PipeTransportConnectRequestRef<'a>),
-    WebRtc(fbs::WebRtcTransportConnectRequestRef<'a>),
+pub(crate) enum ConnectRequest {
+    Plain(PlainTransportConnectRequest),
+    Pipe(PipeTransportConnectRequest),
+    WebRtc(WebRtcTransportConnectRequest),
     /// It is not really a connect request.
     RestartIce,
 }

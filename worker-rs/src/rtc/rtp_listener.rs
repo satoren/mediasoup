@@ -173,10 +173,10 @@ fn declared_ssrcs(parameters: &RtpParameters) -> impl Iterator<Item = (&'static 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fbs::rtc::rtp::types::{RtpEncodingParameters, RtpRtxParameters};
     use crate::rtc::rtp::packet::Extension;
     use crate::rtc::rtp::parameters::tests::{codec, rtp_parameters};
-    use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
+    use crate::rtc::rtp::parameters::RtpHeaderExtensionUri;
+    use crate::types::{RtpEncodingParameters, RtpEncodingParametersRtx};
     use slotmap::SlotMap;
 
     fn parameters(mid: &str, encodings: &[(Option<u32>, Option<u32>, &str)]) -> RtpParameters {
@@ -186,7 +186,7 @@ mod tests {
                 .iter()
                 .map(|(ssrc, rtx_ssrc, rid)| RtpEncodingParameters {
                     ssrc: *ssrc,
-                    rtx: rtx_ssrc.map(|ssrc| Box::new(RtpRtxParameters { ssrc })),
+                    rtx: rtx_ssrc.map(|ssrc| RtpEncodingParametersRtx { ssrc }),
                     rid: Some((*rid).to_owned()),
                     ..Default::default()
                 })
@@ -201,8 +201,8 @@ mod tests {
     fn packet(ssrc: u32, mid: &str, rid: &str) -> Packet {
         let mut packet = Packet::new();
         let extensions: Vec<_> = [
-            (RtpHeaderExtensionUriType::Mid, 1, mid),
-            (RtpHeaderExtensionUriType::RtpStreamId, 2, rid),
+            (RtpHeaderExtensionUri::Mid, 1, mid),
+            (RtpHeaderExtensionUri::RtpStreamId, 2, rid),
         ]
         .into_iter()
         .filter(|(_, _, value)| !value.is_empty())

@@ -24,9 +24,8 @@ use super::types::{
     AssociationEvent, AssociationMetrics, AssociationState, ErrorKind, Message, ResetStreamsStatus,
     SctpImplementation, SendMessageStatus, ZeroChecksumMethod,
 };
-use crate::fbs::rtc::sctp::types as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
-use crate::types::SctpParameters;
+use crate::types::{SctpNegotiatedCapabilities, SctpParameters};
 use crate::utils::crypto::{random_bytes, random_u32};
 use crate::utils::time::us_to_ms;
 use capabilities::{Capabilities, NegotiatedCapabilities};
@@ -1576,8 +1575,8 @@ impl Association {
         }
     }
 
-    pub(crate) fn negotiated_capabilities_to_fbs(&self) -> fbs::SctpNegotiatedCapabilities {
-        fbs::SctpNegotiatedCapabilities {
+    pub(crate) fn dump_negotiated_capabilities(&self) -> SctpNegotiatedCapabilities {
+        SctpNegotiatedCapabilities {
             negotiated_max_outbound_streams: self.negotiated_max_outbound_streams(),
             negotiated_max_inbound_streams: self.negotiated_max_inbound_streams(),
         }

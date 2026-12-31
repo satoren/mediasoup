@@ -1,11 +1,12 @@
 //! RTP and RTCP: what goes through Producers, Consumers and RtpObservers.
 
 use super::{unknown_method, Router, Work};
-use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
-use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};
-use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
-use crate::fbs::rtc as fbs;
+use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::error::{ms_new_error, ms_new_not_found_error, Error, Result};
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::protocol::{
+    RequestBody, ResponseData, TransportConsumeRequest, TransportProduceRequest,
+};
 use crate::rtc::bwe::bitrate_allocator::AllocationCandidate;
 use crate::rtc::bwe::sender_transport_congestion_controller::SenderTransportCongestionControllerEvent;
 use crate::rtc::consts::{BWE_PROBE_RTP_SSRC, INCOMING_RTP_PACKET_MAX_SIZE};
@@ -14,7 +15,7 @@ use crate::rtc::keys::{ConsumerKey, ProducerKey, TransportKey};
 use crate::rtc::producer::{Producer, ProducerEvent, ReceiveResult};
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
-use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
+use crate::rtc::rtp::parameters::RtpHeaderExtensionUri;
 use crate::rtc::rtp::rtp_stream_send::Loss;
 use crate::rtc::stats::stats_response;
 use crate::rtc::transport::{entity_not_found, SendOutcome};
@@ -45,25 +46,27 @@ impl Router {
         &mut self,
         transport_key: TransportKey,
         method: &str,
-        body: fbs::TransportProduceRequestRef<'_>,
+        body: TransportProduceRequest,
     ) -> Result<ProducerKey> {
-        use RtpHeaderExtensionUriType as Uri;
+        use RtpHeaderExtensionUri as Uri;
 
         /// Extensions that must be known before giving a received packet to its Producer.
         const RECEIVED_EXTENSIONS: [Uri; 8] = [
             Uri::Mid,
             Uri::RtpStreamId,
-            Uri::RepairedRtpStreamId,
+            Uri::RepairRtpStreamId,
             Uri::AbsSendTime,
-            Uri::TransportWideCc01,
+            Uri::TransportWideCcDraft01,
             Uri::DependencyDescriptor,
             Uri::AbsCaptureTime,
             Uri::SsrcAudioLevel,
         ];
 
-        let id = body.producer_id()?;
-
-        if self.producers.values().any(|producer| producer.id() == id) {
+        if self
+            .producers
+            .values()
+            .any(|producer| producer.id() == body.producer_id)
+        {
             return Err(ms_new_error!(
                 "CheckNoProducer",
                 "a Producer with same producerId already exists [method:{method}]"
@@ -75,7 +78,7 @@ impl Router {
         let key = self.producers.try_insert_with_key(|key| {
             let registration = Registration::new(
                 &shared,
-                id,
+                &body.producer_id,
                 HandlerId::RouterEntity(router_key, RouterEntity::Producer(key)),
             )?;
             let producer = Producer::new(
@@ -175,12 +178,13 @@ impl Router {
         &mut self,
         transport_key: TransportKey,
         method: &str,
-        body: fbs::TransportConsumeRequestRef<'_>,
+        body: TransportConsumeRequest,
     ) -> Result<ConsumerKey> {
-        let id = body.consumer_id()?;
-        let producer_id = body.producer_id()?;
-
-        if self.consumers.values().any(|consumer| consumer.id() == id) {
+        if self
+            .consumers
+            .values()
+            .any(|consumer| consumer.id() == body.consumer_id)
+        {
             return Err(ms_new_error!(
                 "CheckNoConsumer",
                 "a Consumer with same consumerId already exists [method:{method}]"
@@ -190,11 +194,12 @@ impl Router {
         let (producer_key, producer) = self
             .producers
             .iter()
-            .find(|(_, producer)| producer.id() == producer_id)
+            .find(|(_, producer)| producer.id() == body.producer_id)
             .ok_or_else(|| {
                 ms_new_not_found_error!(
                     "OnTransportNewConsumer",
-                    "Producer not found [producerId:{producer_id}]"
+                    "Producer not found [producerId:{}]",
+                    body.producer_id
                 )
             })?;
         let transport = &mut self.transports[transport_key];
@@ -202,7 +207,7 @@ impl Router {
         let key = self.consumers.try_insert_with_key(|key| {
             let registration = Registration::new(
                 &shared,
-                id,
+                &body.consumer_id,
                 HandlerId::RouterEntity(router_key, RouterEntity::Consumer(key)),
             )?;
 
@@ -329,25 +334,26 @@ impl Router {
         &mut self,
         key: ProducerKey,
         request: &ChannelRequest<'_>,
+        body: RequestBody,
         now_us: i64,
     ) -> Result<()> {
         let producer = &mut self.producers[key];
 
-        match request.body {
-            ChannelRequestBodyRef::ProducerDump(_) => {
-                request.accept_with_data(ResponseData::ProducerDump(Box::new(producer.dump())));
+        match body {
+            RequestBody::ProducerDump => {
+                request.accept_with(ResponseData::ProducerDump(Box::new(producer.dump())));
             }
-            ChannelRequestBodyRef::ProducerGetStats(_) => {
-                request.accept_with_data(stats_response(producer.stats(now_us)));
+            RequestBody::ProducerGetStats => {
+                request.accept_with(stats_response(producer.stats(now_us)));
             }
-            ChannelRequestBodyRef::ProducerPause(_) => {
+            RequestBody::ProducerPause => {
                 if producer.pause() {
                     self.producer_paused_changed(key, true, now_us);
                 }
 
                 request.accept();
             }
-            ChannelRequestBodyRef::ProducerResume(_) => {
+            RequestBody::ProducerResume => {
                 if producer.resume(now_us) {
                     self.producer_paused_changed(key, false, now_us);
                     self.producers[key].request_key_frames_after_resumed(now_us);
@@ -356,8 +362,8 @@ impl Router {
 
                 request.accept();
             }
-            ChannelRequestBodyRef::ProducerEnableTraceEvent(body) => {
-                producer.set_trace_events(trace_events(body.events()?.iter())?);
+            RequestBody::ProducerEnableTraceEvent(body) => {
+                producer.set_trace_events(trace_events(body.events));
                 request.accept();
             }
             _ => return Err(unknown_method(request.method)),
@@ -390,52 +396,42 @@ impl Router {
         &mut self,
         key: ConsumerKey,
         request: &ChannelRequest<'_>,
+        body: RequestBody,
         now_us: i64,
     ) -> Result<()> {
         let consumer = &mut self.consumers[key];
         let producer = &self.producers[consumer.producer];
 
-        match request.body {
-            ChannelRequestBodyRef::ConsumerDump(_) => {
-                request.accept_with_data(ResponseData::ConsumerDump(Box::new(consumer.dump())));
+        match body {
+            RequestBody::ConsumerDump => {
+                request.accept_with(ResponseData::ConsumerDump(Box::new(consumer.dump())));
             }
-            ChannelRequestBodyRef::ConsumerGetStats(_) => {
-                request.accept_with_data(stats_response(consumer.stats(now_us)));
+            RequestBody::ConsumerGetStats => {
+                request.accept_with(stats_response(consumer.stats(now_us)));
             }
-            ChannelRequestBodyRef::ConsumerPause(_) => {
+            RequestBody::ConsumerPause => {
                 consumer.pause(producer, now_us);
                 request.accept();
             }
-            ChannelRequestBodyRef::ConsumerResume(_) => {
+            RequestBody::ConsumerResume => {
                 consumer.resume(producer, now_us);
                 request.accept();
             }
-            ChannelRequestBodyRef::ConsumerSetPreferredLayers(body) => {
-                let layers =
-                    consumer.set_preferred_layers(producer, body.preferred_layers()?, now_us)?;
+            RequestBody::ConsumerSetPreferredLayers(layers) => {
+                let layers = consumer.set_preferred_layers(producer, layers, now_us)?;
 
-                request.accept_with(
-                    ChannelRequestResponseBody::ConsumerSetPreferredLayersResponse(Box::new(
-                        fbs::ConsumerSetPreferredLayersResponse {
-                            preferred_layers: layers.map(Box::new),
-                        },
-                    )),
-                );
+                request.accept_with(ResponseData::ConsumerPreferredLayers(layers));
             }
-            ChannelRequestBodyRef::ConsumerSetPriority(body) => {
-                let priority = body.priority()?;
-
-                consumer.set_priority(priority)?;
-                request.accept_with(ChannelRequestResponseBody::ConsumerSetPriorityResponse(
-                    Box::new(fbs::ConsumerSetPriorityResponse { priority }),
-                ));
+            RequestBody::ConsumerSetPriority(body) => {
+                consumer.set_priority(body.priority)?;
+                request.accept_with(ResponseData::ConsumerPriority(body.priority));
             }
-            ChannelRequestBodyRef::ConsumerRequestKeyFrame(_) => {
+            RequestBody::ConsumerRequestKeyFrame => {
                 consumer.request_key_frame(producer, now_us);
                 request.accept();
             }
-            ChannelRequestBodyRef::ConsumerEnableTraceEvent(body) => {
-                consumer.set_trace_events(trace_events(body.events()?.iter())?);
+            RequestBody::ConsumerEnableTraceEvent(body) => {
+                consumer.set_trace_events(trace_events(body.events));
                 request.accept();
             }
             _ => return Err(unknown_method(request.method)),
@@ -1248,22 +1244,17 @@ impl Router {
     }
 }
 
-/// Reads the list of event types given by an `enableTraceEvent()` request.
-pub(super) fn trace_events<T: PartialEq, E>(
-    events: impl Iterator<Item = std::result::Result<T, E>>,
-) -> Result<Vec<T>> {
+/// Event types given by an `enableTraceEvent()` request, without the repeated ones.
+pub(super) fn trace_events<T: PartialEq>(events: Vec<T>) -> Vec<T> {
     let mut unique_events = Vec::new();
 
     for event in events {
-        let event =
-            event.map_err(|_| ms_new_type_error!("HandleRequest", "invalid trace event type"))?;
-
         if !unique_events.contains(&event) {
             unique_events.push(event);
         }
     }
 
-    Ok(unique_events)
+    unique_events
 }
 
 #[cfg(test)]

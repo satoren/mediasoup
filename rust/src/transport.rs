@@ -8,19 +8,19 @@
 //! * [`PipeTransport`](crate::pipe_transport::PipeTransport)
 //! * [`DirectTransport`](crate::direct_transport::DirectTransport)
 
-use crate::channel::Channel;
+use crate::channel::{expect_response, Channel};
 use crate::consumer::Consumer;
 use crate::data_consumer::DataConsumer;
 use crate::data_producer::DataProducer;
 use crate::producer::Producer;
 use crate::router::Router;
 use crate::utils::generate_cname;
-use crate::{fbs_conversions, ortc};
+use crate::{ortc, protocol_conversions};
 use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::HandlerId;
 use log::warn;
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerId, ConsumerOptions, ConsumerType,
     DataConsumerId, DataConsumerOptions, DataConsumerType, DataProducerId, DataProducerOptions,
@@ -28,9 +28,7 @@ use mediasoup_worker::types::{
     RequestError, RtpEncodingParameters, SctpStreamParameters, Stats, TransportId,
     TransportTraceEventData, TransportTraceEventType, TransportType,
 };
-use mediasoup_worker::ResponseData;
 use parking_lot::Mutex;
-use std::error::Error;
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -235,28 +233,24 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     }
 
     async fn dump_impl(&self) -> Result<ResponseData, RequestError> {
-        let response = self
-            .channel()
-            .request(fbs::rtc::TransportDumpRequest::builder(), self.id())
-            .await?;
-
-        Ok(response.into_data())
+        self.channel()
+            .request(RequestBody::TransportDump, self.id())
+            .await
     }
 
     async fn get_stats_impl(&self) -> Result<Vec<Stats>, RequestError> {
         let response = self
             .channel()
-            .request(fbs::rtc::TransportGetStatsRequest::builder(), self.id())
+            .request(RequestBody::TransportGetStats, self.id())
             .await?;
 
-        Ok(response.into_data())
+        Ok(expect_response!(response, ResponseData::Stats(stats) => stats))
     }
 
     async fn set_max_incoming_bitrate_impl(&self, bitrate: u64) -> Result<(), RequestError> {
         self.channel()
             .request(
-                fbs::rtc::TransportSetMaxIncomingBitrateRequest::builder()
-                    .max_incoming_bitrate(bitrate),
+                RequestBody::TransportSetMaxIncomingBitrate(BitrateRequest { bitrate }),
                 self.id(),
             )
             .await?;
@@ -267,8 +261,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     async fn set_max_outgoing_bitrate_impl(&self, bitrate: u64) -> Result<(), RequestError> {
         self.channel()
             .request(
-                fbs::rtc::TransportSetMaxOutgoingBitrateRequest::builder()
-                    .max_outgoing_bitrate(bitrate),
+                RequestBody::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate }),
                 self.id(),
             )
             .await?;
@@ -282,12 +275,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     ) -> Result<(), RequestError> {
         self.channel()
             .request(
-                fbs::rtc::TransportEnableTraceEventRequest::builder().events(
-                    types
-                        .into_iter()
-                        .map(fbs_conversions::transport_trace_event_type_to_fbs)
-                        .collect::<Vec<_>>(),
-                ),
+                RequestBody::TransportEnableTraceEvent(EnableTraceEventRequest { events: types }),
                 self.id(),
             )
             .await?;
@@ -298,8 +286,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     async fn set_min_outgoing_bitrate_impl(&self, bitrate: u64) -> Result<(), RequestError> {
         self.channel()
             .request(
-                fbs::rtc::TransportSetMinOutgoingBitrateRequest::builder()
-                    .min_outgoing_bitrate(bitrate),
+                RequestBody::TransportSetMinOutgoingBitrate(BitrateRequest { bitrate }),
                 self.id(),
             )
             .await?;
@@ -393,25 +380,21 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
         let response = self
             .channel()
             .request(
-                fbs::rtc::TransportProduceRequest::builder()
-                    .producer_id(producer_id.to_string())
-                    .kind(fbs_conversions::media_kind_to_fbs(kind))
-                    .rtp_parameters(fbs_conversions::rtp_parameters_to_fbs(&rtp_parameters))
-                    .rtp_mapping(fbs_conversions::producer_rtp_mapping_to_fbs(&rtp_mapping))
-                    .paused(paused)
-                    .key_frame_request_delay(key_frame_request_delay)
-                    .enable_mediasoup_packet_id_header_extension(
-                        enable_mediasoup_packet_id_header_extension,
-                    ),
+                RequestBody::TransportProduce(Box::new(TransportProduceRequest {
+                    producer_id: producer_id.to_string(),
+                    kind,
+                    rtp_parameters: protocol_conversions::rtp_parameters(&rtp_parameters),
+                    rtp_mapping,
+                    paused,
+                    key_frame_request_delay,
+                    enable_mediasoup_packet_id_header_extension,
+                })),
                 self.id(),
             )
             .await
             .map_err(ProduceError::Request)?;
-        let body = response.body().map_err(ProduceError::Request)?;
-        let r#type = (|| -> Result<_, Box<dyn Error + Send + Sync>> {
-            fbs_conversions::producer_type_from_fbs(body.type_()?)
-        })()
-        .map_err(|error| ProduceError::Request(RequestError::ResponseConversion(error)))?;
+        let r#type =
+            expect_response!(response, ResponseData::TransportProduce { r#type } => r#type);
 
         let producer_fut = Producer::new(
             producer_id,
@@ -527,42 +510,31 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
         let response = self
             .channel()
             .request(
-                fbs::rtc::TransportConsumeRequest::builder()
-                    .consumer_id(consumer_id.to_string())
-                    .producer_id(producer.id().to_string())
-                    .kind(fbs_conversions::media_kind_to_fbs(producer.kind()))
-                    .rtp_parameters(fbs_conversions::rtp_parameters_to_fbs(&rtp_parameters))
-                    .type_(if r#type == ConsumerType::Pipe {
-                        fbs::rtc::rtp::types::RtpParametersType::Pipe
-                    } else {
-                        fbs_conversions::producer_type_to_fbs(producer.r#type())
-                    })
-                    .consumable_rtp_encodings(fbs_conversions::rtp_encoding_parameters_to_fbs(
-                        &producer.consumable_rtp_parameters().encodings,
-                    ))
-                    .paused(paused)
-                    .preferred_layers(preferred_layers.map(fbs_conversions::consumer_layers_to_fbs))
-                    .ignore_dtx(ignore_dtx)
-                    .codecs_mapping(fbs_conversions::consumer_rtp_codecs_mapping_to_fbs(
-                        &codecs_mapping,
-                    )),
+                RequestBody::TransportConsume(Box::new(TransportConsumeRequest {
+                    consumer_id: consumer_id.to_string(),
+                    producer_id: producer.id().to_string(),
+                    kind: producer.kind(),
+                    rtp_parameters: protocol_conversions::rtp_parameters(&rtp_parameters),
+                    r#type,
+                    consumable_rtp_encodings: producer
+                        .consumable_rtp_parameters()
+                        .encodings
+                        .clone(),
+                    paused,
+                    preferred_layers,
+                    ignore_dtx,
+                    codecs_mapping,
+                })),
                 self.id(),
             )
             .await
             .map_err(ConsumeError::Request)?;
-        let body = response.body().map_err(ConsumeError::Request)?;
-        let (paused, producer_paused, score, preferred_layers) =
-            (|| -> Result<_, Box<dyn Error + Send + Sync>> {
-                Ok((
-                    body.paused()?,
-                    body.producer_paused()?,
-                    fbs_conversions::consumer_score_from_fbs(body.score()?)?,
-                    body.preferred_layers()?
-                        .map(fbs_conversions::consumer_layers_from_fbs)
-                        .transpose()?,
-                ))
-            })()
-            .map_err(|error| ConsumeError::Request(RequestError::ResponseConversion(error)))?;
+        let TransportConsumeResponse {
+            paused,
+            producer_paused,
+            score,
+            preferred_layers,
+        } = expect_response!(response, ResponseData::TransportConsume(response) => response);
 
         Ok(Consumer::new(
             consumer_id,
@@ -624,22 +596,20 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
         let response = self
             .channel()
             .request(
-                fbs::rtc::TransportProduceDataRequest::builder()
-                    .data_producer_id(data_producer_id.to_string())
-                    .type_(fbs_conversions::data_producer_type_to_fbs(r#type))
-                    .sctp_stream_parameters(
-                        sctp_stream_parameters
-                            .as_ref()
-                            .map(fbs_conversions::sctp_stream_parameters_to_fbs),
-                    )
-                    .label(label.as_str())
-                    .protocol(protocol.as_str())
-                    .paused(paused),
+                RequestBody::TransportProduceData(Box::new(TransportProduceDataRequest {
+                    data_producer_id: data_producer_id.to_string(),
+                    r#type,
+                    sctp_stream_parameters: sctp_stream_parameters
+                        .map(protocol_conversions::sctp_stream_parameters),
+                    label,
+                    protocol,
+                    paused,
+                })),
                 self.id(),
             )
             .await
             .map_err(ProduceDataError::Request)?;
-        let dump = response.into_data();
+        let dump = expect_response!(response, ResponseData::DataProducerDump(dump) => dump);
 
         Ok(DataProducer::new(
             data_producer_id,
@@ -732,19 +702,17 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
         let response = self
             .channel()
             .request(
-                fbs::rtc::TransportConsumeDataRequest::builder()
-                    .data_consumer_id(data_consumer_id.to_string())
-                    .data_producer_id(data_producer.id().to_string())
-                    .type_(fbs_conversions::data_consumer_type_to_fbs(r#type))
-                    .sctp_stream_parameters(
-                        sctp_stream_parameters
-                            .as_ref()
-                            .map(fbs_conversions::sctp_stream_parameters_to_fbs),
-                    )
-                    .label(data_producer.label().as_str())
-                    .protocol(data_producer.protocol().as_str())
-                    .paused(paused)
-                    .subchannels(subchannels.as_deref()),
+                RequestBody::TransportConsumeData(Box::new(TransportConsumeDataRequest {
+                    data_consumer_id: data_consumer_id.to_string(),
+                    data_producer_id: data_producer.id().to_string(),
+                    r#type,
+                    sctp_stream_parameters: sctp_stream_parameters
+                        .map(protocol_conversions::sctp_stream_parameters),
+                    label: data_producer.label().clone(),
+                    protocol: data_producer.protocol().clone(),
+                    paused,
+                    subchannels: subchannels.unwrap_or_default(),
+                })),
                 self.id(),
             )
             .await
@@ -756,7 +724,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
 
                 ConsumeDataError::Request(error)
             })?;
-        let dump = response.into_data();
+        let dump = expect_response!(response, ResponseData::DataConsumerDump(dump) => dump);
 
         let data_consumer = DataConsumer::new(
             data_consumer_id,
