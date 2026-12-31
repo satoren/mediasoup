@@ -1,6 +1,9 @@
 //! UDP sockets and TCP servers and connections of the event loop.
 //!
 //! Packets sent and received over TCP are framed as in RFC 4571.
+//!
+//! NOTE: In Windows mio only tells again that a socket is ready once an operation on it has failed
+//! with `WouldBlock`. So whoever stops before must try again by itself.
 
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::TCP_FRAMING_SIZE;
@@ -29,6 +32,8 @@ const READ_BUFFER_LEN: usize = 65536;
 const MAX_QUEUED_LEN: usize = 4 * 1024 * 1024;
 /// Time given to a closed TCP connection to send what it has pending.
 const TCP_SHUTDOWN_TIMEOUT_US: i64 = 3_000_000;
+/// Time to wait before accepting TCP connections again after a failure.
+const TCP_ACCEPT_RETRY_US: i64 = 100_000;
 
 /// Identifies an UDP socket, a TCP server or a TCP connection. They are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -100,7 +105,8 @@ pub(crate) struct Net<O> {
     /// Sockets with something else to read, about which the operating system will not tell again.
     readable: RefCell<VecDeque<SocketId>>,
     /// When to close each TCP connection unless [`Net::validate_tcp_connection()`] is called
-    /// before, or unless what is pending is sent before if it is closing.
+    /// before, or unless what is pending is sent before if it is closing. For TCP servers it is when
+    /// to accept connections again.
     deadlines: RefCell<Timers<SocketId>>,
     read_buffer: RefCell<Vec<u8>>,
 }
@@ -243,10 +249,19 @@ impl<O: Copy> Net<O> {
         self.deadlines.borrow_mut().next_deadline()
     }
 
-    /// Closes the connections not validated in time.
+    /// Closes the connections not validated in time, and makes the TCP servers that failed to accept
+    /// connections try it again along with the pending reads.
     pub(crate) fn handle_timeout(&self, now_us: i64, mut callback: impl FnMut(NetEvent<'_, O>)) {
         while let Some(id) = self.pop_expired(now_us) {
-            self.fail_connection(id, &mut callback);
+            let is_server = self
+                .entry(id)
+                .is_some_and(|entry| matches!(entry.kind, Kind::TcpServer(_)));
+
+            if is_server {
+                self.readable.borrow_mut().push_back(id);
+            } else {
+                self.fail_connection(id, &mut callback);
+            }
         }
     }
 
@@ -369,10 +384,17 @@ impl<O: Copy> Net<O> {
                     ms_warn_tag!(Info, FUNC, "error accepting a TCP connection: {error}");
 
                     // The peer may be already gone, which does not affect others. Otherwise, it is
-                    // likely that there are too many open files, so do not insist.
-                    if error.kind() == ErrorKind::ConnectionAborted {
+                    // likely that there are too many open files, so do not insist for a while.
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+                    ) {
                         continue;
                     }
+
+                    self.deadlines
+                        .borrow_mut()
+                        .schedule(id, Some(now_us + TCP_ACCEPT_RETRY_US));
 
                     return true;
                 }
@@ -574,15 +596,19 @@ impl TcpConnection {
 
         let frame_len = len.to_be_bytes();
         let mut written = 0;
+        let mut is_blocked = true;
 
         if pending.is_empty() {
             written = match (&self.stream)
                 .write_vectored(&[IoSlice::new(&frame_len), IoSlice::new(data)])
             {
-                Ok(written) => written,
-                Err(error)
-                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
-                {
+                Ok(written) => {
+                    is_blocked = false;
+                    written
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => 0,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {
+                    is_blocked = false;
                     0
                 }
                 Err(_) => return false,
@@ -592,11 +618,19 @@ impl TcpConnection {
         pending.extend_from_slice(&frame_len[written.min(TCP_FRAMING_SIZE)..]);
         pending.extend_from_slice(&data[written.saturating_sub(TCP_FRAMING_SIZE)..]);
 
+        if !is_blocked {
+            self.write_pending(&mut pending);
+        }
+
         true
     }
 
     fn flush(&self) {
-        let mut pending = self.pending.borrow_mut();
+        self.write_pending(&mut self.pending.borrow_mut());
+    }
+
+    /// Writes until there is nothing else or the socket blocks.
+    fn write_pending(&self, pending: &mut Vec<u8>) {
         let mut written = 0;
 
         while written < pending.len() {
@@ -967,6 +1001,39 @@ mod tests {
 
             assert_eq!(event_loop.closed, expected);
         }
+    }
+
+    // NOTE: Accepting cannot be made to fail without affecting other tests, so what is done then is
+    // checked by hand.
+    #[test]
+    fn tcp_servers_accept_again_after_a_failure() {
+        let mut event_loop = Loop::new();
+        let net = &event_loop.net;
+        let server_id = net.add_tcp_server(bind(Protocol::Tcp), 7, 0).unwrap();
+        let _peer = std::net::TcpStream::connect(net.local_address(server_id).unwrap()).unwrap();
+        let ignore = |event: NetEvent<'_, u8>| panic!("unexpected event: {event:?}");
+
+        net.deadlines.borrow_mut().schedule(server_id, Some(1000));
+        net.handle_timeout(999, ignore);
+        assert!(!net.has_pending_reads());
+        net.handle_timeout(1000, ignore);
+        assert!(net.has_pending_reads());
+        assert_eq!(net.next_timeout(), None);
+
+        // The operating system says nothing about it.
+        let start = Instant::now();
+
+        while net.entries.borrow().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10), "timeout");
+            net.readable.borrow_mut().push_back(server_id);
+            net.handle_pending_reads(1000, ignore);
+        }
+
+        // It does nothing once closed.
+        net.deadlines.borrow_mut().schedule(server_id, Some(2000));
+        net.close(server_id, 1000);
+        assert_eq!(net.next_timeout(), None);
+        event_loop.run_until(|this| !this.net.has_pending_reads());
     }
 
     #[test]

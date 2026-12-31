@@ -16,10 +16,7 @@ const WORKER_RELEASE_DIR = 'worker/out/Release';
 const WORKER_RELEASE_BIN = 'mediasoup-worker.node';
 const WORKER_RELEASE_BIN_PATH = `${WORKER_RELEASE_DIR}/${WORKER_RELEASE_BIN}`;
 // Name that Cargo gives to it.
-const WORKER_CARGO_LIB =
-	os.platform() === 'darwin'
-		? 'libmediasoup_worker_node.dylib'
-		: 'libmediasoup_worker_node.so';
+const WORKER_CARGO_LIB = getWorkerCargoLib();
 const WORKER_PREBUILD_DIR = 'worker/prebuild';
 // It is not the one of the Cargo workspace since it's removed after the
 // installation.
@@ -105,8 +102,6 @@ async function run() {
 
 				break;
 			}
-
-			checkWorkerPlatform();
 
 			// If MEDIASOUP_LOCAL_DEV is given, or if MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD
 			// env is given, or if mediasoup package is being installed via git+ssh
@@ -242,6 +237,22 @@ async function run() {
 	}
 }
 
+function getWorkerCargoLib() {
+	switch (os.platform()) {
+		case 'darwin': {
+			return 'libmediasoup_worker_node.dylib';
+		}
+
+		case 'win32': {
+			return 'mediasoup_worker_node.dll';
+		}
+
+		default: {
+			return 'libmediasoup_worker_node.so';
+		}
+	}
+}
+
 function getPython() {
 	let python = process.env.PYTHON;
 
@@ -322,14 +333,6 @@ function watchTypescript({ args = '' } = {}) {
 	executeCmd(`tsc --watch ${args}`);
 }
 
-function checkWorkerPlatform() {
-	if (IS_WINDOWS) {
-		logError('checkWorkerPlatform() | the worker does not support Windows');
-
-		exitWithError();
-	}
-}
-
 function isMusl() {
 	return (
 		os.platform() === 'linux' &&
@@ -339,8 +342,6 @@ function isMusl() {
 
 function buildWorker() {
 	logInfo('buildWorker()');
-
-	checkWorkerPlatform();
 
 	try {
 		execSync('cargo --version', { stdio: ['ignore', 'ignore', 'ignore'] });
@@ -362,6 +363,12 @@ function buildWorker() {
 	if (isMusl()) {
 		process.env.RUSTFLAGS =
 			`${process.env.RUSTFLAGS ?? ''} -C target-feature=-crt-static`.trim();
+	}
+	// Otherwise it would need the Visual C++ Redistributable, which Node does not
+	// install.
+	else if (IS_WINDOWS) {
+		process.env.RUSTFLAGS =
+			`${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`.trim();
 	}
 
 	// NOTE: This is not in a `[profile.release]` section because the workspace

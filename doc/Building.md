@@ -18,7 +18,7 @@ Compiles mediasoup TypeScript code (`node/src` folder) JavaScript, places it int
 
 Builds the `mediasoup-worker.node` native addon and places it at `worker/out/Release` (or at `worker/out/Debug` if the "MEDIASOUP_BUILDTYPE" environment variable is set to "Debug").
 
-It builds the `worker-node` crate, which runs the Rust worker in the `worker-rs` folder in threads of the Node process, so it requires [Rust](https://rustup.rs). Windows is not supported.
+It builds the `worker-node` crate, which runs the Rust worker in the `worker-rs` folder in threads of the Node process, so it requires [Rust](https://rustup.rs) (along with the Visual Studio C++ build tools in Windows).
 
 ### `npm run worker:prebuild-name`
 

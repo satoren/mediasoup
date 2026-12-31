@@ -230,7 +230,7 @@ test('worker.close() succeeds', async () => {
 
 test('worker.getResourceUsage() does not include the usage of other threads', async () => {
 	// Other platforms do not provide it.
-	if (os.platform() !== 'linux') {
+	if (!['linux', 'win32'].includes(os.platform())) {
 		return;
 	}
 
