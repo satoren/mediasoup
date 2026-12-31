@@ -32,12 +32,13 @@ impl WebRtcServer {
             ));
         }
 
+        // NOTE: Before the listener, so no sockets are created if the id already exists.
+        let registration = Registration::new(shared, id, HandlerId::WebRtcServer(key))?;
         let listener = Rc::new(WebRtcListener::new(
             shared,
             listen_infos,
             SocketOwner::WebRtcServer(key),
         )?);
-        let registration = Registration::new(shared, id, HandlerId::WebRtcServer(key))?;
 
         shared
             .web_rtc_listeners

@@ -206,7 +206,7 @@ fn router_dump() {
     assert_error(
         tester.request("router", create_speaker_observer()),
         Generic,
-        "an RtpObserver with same id already exists [method:router.createActiveSpeakerObserver]",
+        "an entity with ID speaker already exists",
     );
     assert_error(
         tester.request("router", create_level_observer(1)),

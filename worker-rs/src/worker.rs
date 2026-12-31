@@ -279,13 +279,6 @@ impl Worker {
             ChannelRequestBodyRef::WorkerCreateRouter(body) => {
                 let router_id = body.router_id()?;
 
-                if self.routers.values().any(|router| router.id() == router_id) {
-                    return Err(ms_new_error!(
-                        "CheckNoRouter",
-                        "a Router with same routerId already exists [method:{method}]"
-                    ));
-                }
-
                 self.routers
                     .try_insert_with_key(|key| Router::new(&self.shared, key, router_id))?;
                 request.accept();
@@ -312,17 +305,6 @@ impl Worker {
             }
             ChannelRequestBodyRef::WorkerCreateWebRtcServer(body) => {
                 let web_rtc_server_id = body.web_rtc_server_id()?;
-
-                if self
-                    .web_rtc_servers
-                    .values()
-                    .any(|server| server.id() == web_rtc_server_id)
-                {
-                    return Err(ms_new_error!(
-                        "CheckNoWebRtcServer",
-                        "a WebRtcServer with same webRtcServerId already exists [method:{method}]"
-                    ));
-                }
 
                 self.web_rtc_servers.try_insert_with_key(|key| {
                     WebRtcServer::new(&self.shared, key, web_rtc_server_id, body.listen_infos()?)

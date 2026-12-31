@@ -120,7 +120,6 @@ pub(crate) struct Transport {
     registration: Registration,
     shared: Rc<Shared>,
     trace_events: Vec<TraceEventType>,
-    events: Vec<TransportEvent>,
     traffic: Traffic,
 }
 
@@ -191,7 +190,6 @@ impl Transport {
             registration,
             shared: Rc::clone(shared),
             trace_events: Vec::new(),
-            events: Vec::new(),
             traffic: Traffic {
                 packets_received: 0,
                 packets_sent: 0,
@@ -571,12 +569,8 @@ impl Transport {
         now_us: i64,
     ) -> Result<ChannelRequestResponseBody> {
         match (&mut self.kind, body) {
-            (TransportKind::Plain(plain), ConnectRequest::Plain(body)) => {
-                plain.connect_plain(body, &mut self.events)
-            }
-            (TransportKind::Plain(plain), ConnectRequest::Pipe(body)) => {
-                plain.connect_pipe(body, &mut self.events)
-            }
+            (TransportKind::Plain(plain), ConnectRequest::Plain(body)) => plain.connect_plain(body),
+            (TransportKind::Plain(plain), ConnectRequest::Pipe(body)) => plain.connect_pipe(body),
             (TransportKind::WebRtc(web_rtc), ConnectRequest::WebRtc(body)) => {
                 web_rtc.connect(body, now_us)
             }
@@ -590,7 +584,7 @@ impl Transport {
     pub(crate) fn handle_packet(&mut self, source: &PacketSource, data: &[u8], now_us: i64) {
         match &mut self.kind {
             TransportKind::Direct => {}
-            TransportKind::Plain(plain) => plain.handle_packet(source, data, &mut self.events),
+            TransportKind::Plain(plain) => plain.handle_packet(source, data),
             TransportKind::WebRtc(web_rtc) => web_rtc.handle_packet(source, data, now_us),
         }
     }
@@ -610,8 +604,9 @@ impl Transport {
 
     pub(crate) fn take_events(&mut self) -> Vec<TransportEvent> {
         match &mut self.kind {
+            TransportKind::Direct => Vec::new(),
+            TransportKind::Plain(plain) => plain.take_events(),
             TransportKind::WebRtc(web_rtc) => web_rtc.take_events(),
-            _ => mem::take(&mut self.events),
         }
     }
 

@@ -77,7 +77,7 @@ impl ChannelMessageRegistrator {
             }
             Entry::Occupied(_) => Err(ms_new_error!(
                 "RegisterHandler",
-                "Channel request handler with ID {id} already exists"
+                "an entity with ID {id} already exists"
             )),
         }
     }

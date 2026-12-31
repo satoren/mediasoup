@@ -97,16 +97,15 @@ impl Router {
             }
             ChannelRequestBodyRef::RouterCreateDirectTransport(body) => {
                 let base = body.options()?.base()?;
-                let key = self.create_transport(method, body.transport_id()?, base, |_| {
-                    Ok(TransportKind::Direct)
-                })?;
+                let key = self
+                    .create_transport(body.transport_id()?, base, |_| Ok(TransportKind::Direct))?;
 
                 request.accept_with_data(self.dump_transport(key));
             }
             ChannelRequestBodyRef::RouterCreatePlainTransport(body) => {
                 let (id, options) = (body.transport_id()?, body.options()?);
                 let shared = Rc::clone(&self.shared);
-                let key = self.create_transport(method, id, options.base()?, |owner| {
+                let key = self.create_transport(id, options.base()?, |owner| {
                     PlainTransport::new_plain(&shared, id, owner, options)
                         .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
@@ -116,7 +115,7 @@ impl Router {
             ChannelRequestBodyRef::RouterCreatePipeTransport(body) => {
                 let (id, options) = (body.transport_id()?, body.options()?);
                 let shared = Rc::clone(&self.shared);
-                let key = self.create_transport(method, id, options.base()?, |owner| {
+                let key = self.create_transport(id, options.base()?, |owner| {
                     PlainTransport::new_pipe(&shared, id, owner, options)
                         .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
@@ -124,7 +123,7 @@ impl Router {
                 request.accept_with_data(self.dump_transport(key));
             }
             ChannelRequestBodyRef::RouterCreateActiveSpeakerObserver(body) => {
-                self.create_rtp_observer(method, body.rtp_observer_id()?, || {
+                self.create_rtp_observer(body.rtp_observer_id()?, || {
                     let options = body.options()?.try_into()?;
 
                     Ok(RtpObserver::new_active_speaker(&options, now_us))
@@ -132,7 +131,7 @@ impl Router {
                 request.accept();
             }
             ChannelRequestBodyRef::RouterCreateAudioLevelObserver(body) => {
-                self.create_rtp_observer(method, body.rtp_observer_id()?, || {
+                self.create_rtp_observer(body.rtp_observer_id()?, || {
                     RtpObserver::new_audio_level(&body.options()?.try_into()?, now_us)
                 })?;
                 request.accept();
@@ -141,7 +140,7 @@ impl Router {
                 let (id, options) = (body.transport_id()?, body.options()?);
                 let shared = Rc::clone(&self.shared);
                 let router_key = self.key;
-                let key = self.create_transport(method, id, options.base()?, |owner| {
+                let key = self.create_transport(id, options.base()?, |owner| {
                     let SocketOwner::Transport(_, key) = owner else {
                         unreachable!("Transports own their sockets");
                     };
@@ -367,31 +366,20 @@ impl Router {
 impl Router {
     fn create_transport(
         &mut self,
-        method: &str,
         id: &str,
         options: fbs::TransportOptionsRef<'_>,
         create_kind: impl FnOnce(SocketOwner) -> Result<TransportKind>,
     ) -> Result<TransportKey> {
-        if self
-            .transports
-            .values()
-            .any(|transport| transport.id() == id)
-        {
-            return Err(ms_new_error!(
-                "CheckNoTransport",
-                "a Transport with same id already exists [method:{method}]"
-            ));
-        }
-
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
 
         let key = self.transports.try_insert_with_key(|key| {
-            let kind = create_kind(SocketOwner::Transport(router_key, key))?;
+            // NOTE: First of all, so no sockets are created if the id already exists.
             let registration = Registration::new(
                 &shared,
                 id,
                 HandlerId::RouterEntity(router_key, RouterEntity::Transport(key)),
             )?;
+            let kind = create_kind(SocketOwner::Transport(router_key, key))?;
 
             Transport::new(&shared, registration, options, kind)
         })?;
@@ -681,7 +669,7 @@ impl Router {
                 request.accept();
             }
             ChannelRequestBodyRef::TransportProduce(body) => {
-                let producer = self.create_producer(key, method, body)?;
+                let producer = self.create_producer(key, body)?;
 
                 request.accept_with(ChannelRequestResponseBody::TransportProduceResponse(
                     Box::new(fbs::TransportProduceResponse {
@@ -690,7 +678,7 @@ impl Router {
                 ));
             }
             ChannelRequestBodyRef::TransportConsume(body) => {
-                let consumer_key = self.create_consumer(key, method, body)?;
+                let consumer_key = self.create_consumer(key, body)?;
                 let consumer = &self.consumers[consumer_key];
                 let response = consumer.consume_response(&self.producers[consumer.producer]);
 
@@ -712,7 +700,7 @@ impl Router {
                 request.accept();
             }
             ChannelRequestBodyRef::TransportProduceData(body) => {
-                let producer = self.create_data_producer(key, method, body)?;
+                let producer = self.create_data_producer(key, body)?;
 
                 request.accept_with_data(ResponseData::DataProducerDump(Box::new(
                     self.data_producers[producer].dump(),

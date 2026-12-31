@@ -922,7 +922,7 @@ fn wrong_producers_are_rejected() {
     tester.produce(request.clone());
     assert_eq!(
         tester.request_error("send", Body::TransportProduce(Box::new(request))),
-        "a Producer with same producerId already exists [method:transport.produce]"
+        "an entity with ID producer already exists"
     );
 }
 
@@ -1007,7 +1007,7 @@ fn wrong_consumers_are_rejected() {
     tester.consume(request.clone());
     assert_eq!(
         tester.request_error("recv", Body::TransportConsume(Box::new(request))),
-        "a Consumer with same consumerId already exists [method:transport.consume]"
+        "an entity with ID consumer already exists"
     );
 }
 

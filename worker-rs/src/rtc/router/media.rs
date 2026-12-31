@@ -2,7 +2,7 @@
 
 use super::{unknown_method, Router, Work};
 use crate::channel::{ChannelRequest, HandlerId, Registration, ResponseData, RouterEntity};
-use crate::error::{ms_new_error, ms_new_not_found_error, ms_new_type_error, Error, Result};
+use crate::error::{ms_new_not_found_error, ms_new_type_error, Error, Result};
 use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
 use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
@@ -44,7 +44,6 @@ impl Router {
     pub(super) fn create_producer(
         &mut self,
         transport_key: TransportKey,
-        method: &str,
         body: fbs::TransportProduceRequestRef<'_>,
     ) -> Result<ProducerKey> {
         use RtpHeaderExtensionUriType as Uri;
@@ -62,13 +61,6 @@ impl Router {
         ];
 
         let id = body.producer_id()?;
-
-        if self.producers.values().any(|producer| producer.id() == id) {
-            return Err(ms_new_error!(
-                "CheckNoProducer",
-                "a Producer with same producerId already exists [method:{method}]"
-            ));
-        }
 
         let transport = &mut self.transports[transport_key];
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
@@ -174,18 +166,10 @@ impl Router {
     pub(super) fn create_consumer(
         &mut self,
         transport_key: TransportKey,
-        method: &str,
         body: fbs::TransportConsumeRequestRef<'_>,
     ) -> Result<ConsumerKey> {
         let id = body.consumer_id()?;
         let producer_id = body.producer_id()?;
-
-        if self.consumers.values().any(|consumer| consumer.id() == id) {
-            return Err(ms_new_error!(
-                "CheckNoConsumer",
-                "a Consumer with same consumerId already exists [method:{method}]"
-            ));
-        }
 
         let (producer_key, producer) = self
             .producers

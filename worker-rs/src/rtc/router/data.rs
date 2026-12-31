@@ -25,7 +25,6 @@ impl Router {
     pub(super) fn create_data_producer(
         &mut self,
         transport_key: TransportKey,
-        method: &str,
         body: fbs::TransportProduceDataRequestRef<'_>,
     ) -> Result<DataProducerKey> {
         let transport = &mut self.transports[transport_key];
@@ -33,17 +32,6 @@ impl Router {
         transport.assert_supports_data("")?;
 
         let id = body.data_producer_id()?;
-
-        if self
-            .data_producers
-            .values()
-            .any(|producer| producer.id() == id)
-        {
-            return Err(ms_new_error!(
-                "CheckNoDataProducer",
-                "a DataProducer with same dataProducerId already exists [method:{method}]"
-            ));
-        }
 
         let max_message_size = transport.max_receive_message_size;
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
@@ -111,17 +99,6 @@ impl Router {
 
         let id = body.data_consumer_id()?;
         let producer_id = body.data_producer_id()?;
-
-        if self
-            .data_consumers
-            .values()
-            .any(|consumer| consumer.id() == id)
-        {
-            return Err(ms_new_error!(
-                "CheckNoDataConsumer",
-                "a DataConsumer with same dataConsumerId already exists [method:{method}]"
-            ));
-        }
 
         let (producer_key, producer) = self
             .data_producers
