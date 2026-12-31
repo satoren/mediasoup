@@ -564,7 +564,7 @@ impl PlainTransport {
         events.push(TransportEvent::Connected);
     }
 
-    pub(crate) fn send_rtp(&mut self, mut data: Vec<u8>) -> SendOutcome {
+    pub(crate) fn send_rtp(&mut self, data: &mut Vec<u8>) -> SendOutcome {
         let Some(stored) = &self.rtp.tuple else {
             return SendOutcome::NotConnected;
         };
@@ -572,13 +572,13 @@ impl PlainTransport {
         if let Some(srtp) = &mut self.srtp {
             if !srtp
                 .send_session()
-                .is_some_and(|session| encrypt_rtp(session, &mut data))
+                .is_some_and(|session| encrypt_rtp(session, data))
             {
                 return SendOutcome::EncryptionFailed;
             }
         }
 
-        send(&self.shared, &stored.tuple, &data)
+        send(&self.shared, &stored.tuple, data)
     }
 
     pub(crate) fn send_rtcp(&mut self, mut data: Vec<u8>) -> SendOutcome {

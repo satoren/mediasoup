@@ -1999,7 +1999,7 @@ fn packets_that_are_not_sent_do_not_count_in_transport_stats() {
         for is_retransmission in [false, true] {
             transport.send_consumer_packet(
                 consumer,
-                packet(CONSUMER_SSRC, 1, &[1; 10]),
+                &mut packet(CONSUMER_SSRC, 1, &[1; 10]),
                 is_retransmission,
                 tester.now_us,
             );

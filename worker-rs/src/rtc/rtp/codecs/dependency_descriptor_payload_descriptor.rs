@@ -1,7 +1,7 @@
 //! Processing of packets with the Dependency Descriptor RTP header extension, no matter their codec.
 
 use super::dependency_descriptor::{DependencyDescriptor, RewriteParams};
-use super::{Encoder, EncodingContext, EncodingData, PacketPayload, Processed};
+use super::{Encoder, EncodingContext, PacketPayload, Processed};
 use crate::logger::ms_warn_tag;
 use crate::rtc::seq_manager::SeqManager;
 use std::rc::Rc;
@@ -126,25 +126,39 @@ impl DependencyDescriptorPayloadDescriptor {
         } else {
             descriptor.structure().max_spatial_layer
         };
-        let params = RewriteParams {
-            // It always returns something since nothing is dropped.
-            frame_number: context.frame_number_manager.input(frame_number),
-            active_decode_targets_bitmask: Some(
-                descriptor
-                    .decode_targets_bitmask(max_spatial_layer, current.temporal.unwrap_or(u8::MAX)),
-            ),
-        };
+        let active_decode_targets_bitmask = descriptor
+            .decode_targets_bitmask(max_spatial_layer, current.temporal.unwrap_or(u8::MAX));
+        // It always returns something since nothing is dropped.
+        let frame_number = context
+            .frame_number_manager
+            .input(frame_number)
+            .unwrap_or(frame_number);
 
-        descriptor.rewrite(&params, packet);
+        self.encode(packet, frame_number, active_decode_targets_bitmask);
 
         Some(Processed {
             marker: descriptor.end_of_frame
                 && (!filter_spatial_layers || Some(descriptor.spatial_layer) == layers.spatial),
-            encoder: Some(Encoder {
-                prefer_dependency_descriptor: context.prefers_dependency_descriptor(),
-                data: EncodingData::DependencyDescriptor(params),
+            encoder: Some(Encoder::DependencyDescriptor {
+                frame_number,
+                active_decode_targets_bitmask,
             }),
         })
+    }
+
+    pub(super) fn encode(
+        &self,
+        packet: &mut impl PacketPayload,
+        frame_number: u16,
+        active_decode_targets_bitmask: u32,
+    ) {
+        self.dependency_descriptor().rewrite(
+            &RewriteParams {
+                frame_number: Some(frame_number),
+                active_decode_targets_bitmask: Some(active_decode_targets_bitmask),
+            },
+            packet,
+        );
     }
 
     /// Whether this frame, which is not old, moves the current spatial layer to the target one.
