@@ -140,12 +140,12 @@ export abstract class RtpObserverImpl<
 	async pause(): Promise<void> {
 		logger.debug('pause()');
 
-		const wasPaused = this.#paused;
-
 		await this.channel.request(
 			'rtpObserver.pause',
 			this.internal.rtpObserverId
 		);
+
+		const wasPaused = this.#paused;
 
 		this.#paused = true;
 
@@ -158,12 +158,12 @@ export abstract class RtpObserverImpl<
 	async resume(): Promise<void> {
 		logger.debug('resume()');
 
-		const wasPaused = this.#paused;
-
 		await this.channel.request(
 			'rtpObserver.resume',
 			this.internal.rtpObserverId
 		);
+
+		const wasPaused = this.#paused;
 
 		this.#paused = false;
 

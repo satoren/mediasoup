@@ -161,6 +161,53 @@ fn resume_calls_on_resume_only_if_paused() {
 }
 
 #[test]
+fn pause_and_resume_call_on_pause_and_on_resume_once_each_even_if_called_at_once() {
+    init();
+
+    future::block_on(async move {
+        let (_worker, router) = create_worker_and_router().await;
+
+        let audio_level_observer = router
+            .create_audio_level_observer(AudioLevelObserverOptions::default())
+            .await
+            .expect("Failed to create AudioLevelObserver");
+
+        let pause_count = Arc::new(AtomicUsize::new(0));
+        let resume_count = Arc::new(AtomicUsize::new(0));
+
+        audio_level_observer
+            .on_pause({
+                let pause_count = Arc::clone(&pause_count);
+
+                Box::new(move || {
+                    pause_count.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+            .detach();
+        audio_level_observer
+            .on_resume({
+                let resume_count = Arc::clone(&resume_count);
+
+                Box::new(move || {
+                    resume_count.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+            .detach();
+
+        future::try_zip(
+            future::try_zip(audio_level_observer.pause(), audio_level_observer.pause()),
+            audio_level_observer.resume(),
+        )
+        .await
+        .expect("Failed to pause and resume AudioLevelObserver");
+
+        assert!(!audio_level_observer.paused());
+        assert_eq!(pause_count.load(Ordering::SeqCst), 1);
+        assert_eq!(resume_count.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
 fn weak() {
     init();
 
