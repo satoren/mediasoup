@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 /// Media and data waiting to be handled by a thread are dropped beyond it.
 const MAX_QUEUED_LEN: usize = 16 * 1024 * 1024;
+/// Buffers that grew more than it due to a burst are not kept.
+const MAX_IDLE_LEN: usize = 1024 * 1024;
 
 /// When a Router that is in a thread goes on in other one.
 #[derive(Debug, Clone, Copy)]
@@ -54,8 +56,6 @@ pub(crate) struct LinkId(u64);
 /// What goes through a link.
 #[derive(Debug)]
 pub(crate) enum LinkMessage {
-    /// RTP or RTCP packet.
-    Packet(Vec<u8>),
     Data(DataMessage, MessageFilter),
     /// The Producer or DataProducer has been paused or resumed.
     Paused(bool),
@@ -69,7 +69,6 @@ impl LinkMessage {
     /// Length of those that can be lost.
     fn droppable_len(&self) -> Option<usize> {
         match self {
-            Self::Packet(data) => Some(data.len()),
             Self::Data(message, _) => Some(message.payload.len()),
             Self::Paused(_) | Self::Scores(_) | Self::Closed => None,
         }
@@ -104,6 +103,8 @@ pub(crate) enum ProducerCopy {
 #[derive(Debug)]
 pub(crate) enum Message {
     Link(LinkId, LinkMessage),
+    /// RTP or RTCP packet of the given length that goes through a link, see [`Batch::packets`].
+    Packet(LinkId, usize),
     /// Received through the channel for something handled by this thread.
     Channel(Vec<u8>),
     /// Request that all threads must handle, one after another. The last one replies to it.
@@ -135,9 +136,30 @@ pub(crate) enum Message {
     Failed,
 }
 
+/// Messages for a thread.
+#[derive(Debug, Default)]
+pub(crate) struct Batch {
+    pub(crate) messages: Vec<Message>,
+    /// Content of each [`Message::Packet`], one after another.
+    ///
+    /// NOTE: They are not in the messages because then each one would be allocated by a thread and freed
+    /// by other one, and the allocator makes both wait for each other.
+    pub(crate) packets: Vec<u8>,
+}
+
+impl Batch {
+    fn clear(&mut self) {
+        self.messages.clear();
+        self.packets.clear();
+        self.packets.shrink_to(MAX_IDLE_LEN);
+        self.messages
+            .shrink_to(MAX_IDLE_LEN / mem::size_of::<Message>());
+    }
+}
+
 #[derive(Default)]
 struct Queue {
-    messages: Vec<Message>,
+    batch: Batch,
     droppable_len: usize,
 }
 
@@ -148,29 +170,43 @@ struct Inbox {
 }
 
 impl Inbox {
-    /// Returns how many messages were dropped.
-    fn push(&self, messages: impl Iterator<Item = Message>) -> usize {
+    /// `packets` is the one of [`Batch`]. Returns how many messages were dropped.
+    fn push(&self, messages: impl Iterator<Item = Message>, mut packets: &[u8]) -> usize {
         let mut dropped = 0;
         let must_wake = {
-            let mut queue = lock(&self.queue);
-            let was_empty = queue.messages.is_empty();
+            let Queue {
+                batch,
+                droppable_len,
+            } = &mut *lock(&self.queue);
+            let was_empty = batch.messages.is_empty();
 
             for message in messages {
                 let len = match &message {
                     Message::Link(_, message) => message.droppable_len(),
+                    Message::Packet(_, len) => Some(*len),
                     _ => None,
+                };
+                let packet = match &message {
+                    Message::Packet(_, len) => {
+                        let (packet, rest) = packets.split_at(*len);
+
+                        packets = rest;
+                        packet
+                    }
+                    _ => &[],
                 };
 
                 match len {
-                    Some(len) if queue.droppable_len + len > MAX_QUEUED_LEN => dropped += 1,
+                    Some(len) if *droppable_len + len > MAX_QUEUED_LEN => dropped += 1,
                     len => {
-                        queue.droppable_len += len.unwrap_or(0);
-                        queue.messages.push(message);
+                        *droppable_len += len.unwrap_or(0);
+                        batch.messages.push(message);
+                        batch.packets.extend_from_slice(packet);
                     }
                 }
             }
 
-            was_empty && !queue.messages.is_empty()
+            was_empty && !batch.messages.is_empty()
         };
 
         // Otherwise it was already told and it has not taken them yet.
@@ -182,8 +218,13 @@ impl Inbox {
         dropped
     }
 
-    fn take(&self) -> Vec<Message> {
-        mem::take(&mut *lock(&self.queue)).messages
+    /// `empty` is the batch to be filled from now on.
+    fn take(&self, empty: Batch) -> Batch {
+        let queue = &mut *lock(&self.queue);
+
+        queue.droppable_len = 0;
+
+        mem::replace(&mut queue.batch, empty)
     }
 }
 
@@ -266,7 +307,7 @@ impl Threads {
 
     /// Unlike [`ThreadLinks::send()`], it does not wait for anything.
     pub(crate) fn send_now(&self, thread: usize, messages: impl Iterator<Item = Message>) {
-        self.inboxes[thread].push(messages);
+        self.inboxes[thread].push(messages, &[]);
     }
 
     /// Returns `false` if there is already an entity with that id.
@@ -429,14 +470,16 @@ pub(crate) struct ThreadLinks {
     /// Ends of links that belong to this thread.
     ends: RefCell<HashMap<LinkId, (RouterKey, TransportKey)>>,
     /// What is being sent to each thread.
-    outboxes: RefCell<Vec<Vec<Message>>>,
+    outboxes: RefCell<Vec<Batch>>,
+    /// Empty one whose memory is reused.
+    idle_batch: RefCell<Batch>,
     dropped: Cell<usize>,
 }
 
 impl ThreadLinks {
     pub(crate) fn new(threads: Arc<Threads>, index: usize) -> Self {
         Self {
-            outboxes: RefCell::new((0..threads.count()).map(|_| Vec::new()).collect()),
+            outboxes: RefCell::new((0..threads.count()).map(|_| Batch::default()).collect()),
             member: Some(Member { threads, index }),
             ..Default::default()
         }
@@ -488,7 +531,15 @@ impl ThreadLinks {
 
     /// It is not sent until [`Self::flush()`] is called.
     pub(crate) fn send(&self, thread: usize, message: Message) {
-        self.outboxes.borrow_mut()[thread].push(message);
+        self.outboxes.borrow_mut()[thread].messages.push(message);
+    }
+
+    /// Same but for a RTP or RTCP packet.
+    pub(crate) fn send_packet(&self, thread: usize, link: LinkId, data: &[u8]) {
+        let batch = &mut self.outboxes.borrow_mut()[thread];
+
+        batch.messages.push(Message::Packet(link, data.len()));
+        batch.packets.extend_from_slice(data);
     }
 
     pub(crate) fn flush(&self) {
@@ -496,24 +547,31 @@ impl ThreadLinks {
             return;
         };
 
-        for (inbox, messages) in member
+        for (inbox, batch) in member
             .threads
             .inboxes
             .iter()
             .zip(&mut *self.outboxes.borrow_mut())
         {
-            if !messages.is_empty() {
-                self.dropped
-                    .set(self.dropped.get() + inbox.push(messages.drain(..)));
+            if !batch.messages.is_empty() {
+                let dropped = inbox.push(batch.messages.drain(..), &batch.packets);
+
+                self.dropped.set(self.dropped.get() + dropped);
+                batch.clear();
             }
         }
     }
 
-    /// Takes everything sent by other threads.
-    pub(crate) fn take(&self) -> Vec<Message> {
-        self.member.as_ref().map_or_else(Vec::new, |member| {
-            member.threads.inboxes[member.index].take()
+    /// Takes everything sent by other threads. It should be given to [`Self::recycle()`] later.
+    pub(crate) fn take(&self) -> Batch {
+        self.member.as_ref().map_or_else(Batch::default, |member| {
+            member.threads.inboxes[member.index].take(self.idle_batch.take())
         })
+    }
+
+    pub(crate) fn recycle(&self, mut batch: Batch) {
+        batch.clear();
+        self.idle_batch.replace(batch);
     }
 
     /// Packets and data not sent because the other thread was too busy, since the last call.
@@ -540,34 +598,58 @@ mod tests {
         (polls, threads, first, second)
     }
 
-    fn packet(id: LinkId, data: &[u8]) -> Message {
-        Message::Link(id, LinkMessage::Packet(data.to_vec()))
-    }
-
     #[test]
     fn messages_are_sent_when_flushed() {
         let (mut polls, _threads, sender, receiver) = two_threads();
         let mut events = Events::with_capacity(4);
         let id = LinkId(1);
 
-        for data in [[1], [2]] {
-            sender.send(1, packet(id, &data));
+        for data in [&[1][..], &[2, 3]] {
+            sender.send_packet(1, id, data);
         }
 
-        assert!(receiver.take().is_empty());
+        assert!(receiver.take().messages.is_empty());
         sender.flush();
         polls[1]
             .poll(&mut events, Some(Duration::from_secs(10)))
             .unwrap();
         assert!(events.iter().any(|event| event.token() == TOKEN));
+
+        let batch = receiver.take();
+
         assert!(matches!(
-            receiver.take().as_slice(),
-            [
-                Message::Link(_, LinkMessage::Packet(first)),
-                Message::Link(_, LinkMessage::Packet(second))
-            ] if first == &[1] && second == &[2]
+            batch.messages.as_slice(),
+            [Message::Packet(_, 1), Message::Packet(_, 2)]
         ));
-        assert!(sender.take().is_empty());
+        assert_eq!(batch.packets, [1, 2, 3]);
+        assert!(sender.take().messages.is_empty());
+    }
+
+    #[test]
+    fn batches_are_reused() {
+        let (_polls, _threads, sender, receiver) = two_threads();
+        let mut send = |len: usize| {
+            sender.send_packet(1, LinkId(1), &vec![7; len]);
+            sender.flush();
+
+            let batch = receiver.take();
+            let address = batch.packets.as_ptr();
+
+            // Nothing remains of the previous ones.
+            assert_eq!(batch.messages.len(), 1);
+            assert_eq!(batch.packets, vec![7; len]);
+            receiver.recycle(batch);
+            address
+        };
+        let addresses = [1000, 1000, 1000, 500].map(&mut send);
+
+        // One is filled while the other one is handled.
+        assert_eq!(addresses[0], addresses[2]);
+        assert_eq!(addresses[1], addresses[3]);
+        // Huge ones are not kept.
+        send(MAX_IDLE_LEN * 2);
+        assert!(receiver.idle_batch.borrow().packets.capacity() <= MAX_IDLE_LEN);
+        assert!(sender.outboxes.borrow()[1].packets.capacity() <= MAX_IDLE_LEN);
     }
 
     #[test]
@@ -595,17 +677,24 @@ mod tests {
         let id = LinkId(1);
 
         for _ in 0..3 {
-            sender.send(1, packet(id, &vec![0; MAX_QUEUED_LEN / 2]));
+            sender.send_packet(1, id, &vec![0; MAX_QUEUED_LEN / 2]);
         }
 
         // Others must not be lost.
         sender.send(1, Message::Link(id, LinkMessage::Closed));
         sender.flush();
-        assert_eq!((sender.take_dropped(), receiver.take().len()), (1, 3));
+
+        let batch = receiver.take();
+
+        assert_eq!((sender.take_dropped(), batch.messages.len()), (1, 3));
+        assert_eq!(batch.packets.len(), MAX_QUEUED_LEN);
         // There is room again.
-        sender.send(1, packet(id, &vec![0; MAX_QUEUED_LEN]));
+        sender.send_packet(1, id, &vec![0; MAX_QUEUED_LEN]);
         sender.flush();
-        assert_eq!((sender.take_dropped(), receiver.take().len()), (0, 1));
+        assert_eq!(
+            (sender.take_dropped(), receiver.take().messages.len()),
+            (0, 1)
+        );
     }
 
     #[test]

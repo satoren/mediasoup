@@ -507,12 +507,12 @@ impl Transport {
 
         let len = packet.len();
         let payload_len = packet.payload_len();
-        let data = packet.data().to_vec();
+        let data = packet.data();
         let outcome = match &mut self.kind {
             TransportKind::Direct => SendOutcome::NotConnected,
             TransportKind::Link(link) => link.send_packet(data),
-            TransportKind::Plain(plain) => plain.send_rtp(data),
-            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(data),
+            TransportKind::Plain(plain) => plain.send_rtp(data.to_vec()),
+            TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(data.to_vec()),
         };
 
         self.account_outcome(outcome, now_us);
@@ -607,7 +607,7 @@ impl Transport {
     }
 
     /// Takes a packet sent by a Router in other thread.
-    pub(crate) fn handle_link_packet(&mut self, data: Vec<u8>) {
+    pub(crate) fn handle_link_packet(&mut self, data: &[u8]) {
         LinkTransport::handle_packet(data, &mut self.events);
     }
 
@@ -646,7 +646,7 @@ impl Transport {
 
                 SendOutcome::Sent(len)
             }
-            TransportKind::Link(link) => link.send_packet(data),
+            TransportKind::Link(link) => link.send_packet(&data),
             TransportKind::Plain(plain) => plain.send_rtcp(data),
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtcp(data),
         };
@@ -682,7 +682,7 @@ impl Transport {
 
                 SendOutcome::Sent(len)
             }
-            TransportKind::Link(link) => link.send_packet(packet.into_data()),
+            TransportKind::Link(link) => link.send_packet(packet.data()),
             TransportKind::Plain(plain) => plain.send_rtp(packet.into_data()),
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(packet.into_data()),
         };

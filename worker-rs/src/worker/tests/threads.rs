@@ -430,7 +430,7 @@ fn a_thread_fails() {
 
     assert!(error.to_string().contains("rtcMinPort"), "{error}");
     assert!(matches!(
-        main_thread.take().last(),
+        main_thread.take().messages.last(),
         Some(crate::threads::Message::Failed)
     ));
 }
