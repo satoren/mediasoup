@@ -373,14 +373,16 @@ impl Producer {
         debug!("pause()");
 
         let inner = Arc::clone(self.inner());
-        let pending_request = inner
+        let request = inner
             .channel
-            .send_request(RequestBody::ProducerPause, inner.id);
+            .request_updating(RequestBody::ProducerPause, inner.id, {
+                let inner = Arc::clone(&inner);
+
+                move |_| inner.paused.swap(true, Ordering::SeqCst)
+            });
 
         async move {
-            Channel::wait_for_response(pending_request).await?;
-
-            let was_paused = inner.paused.swap(true, Ordering::SeqCst);
+            let was_paused = request.await?;
 
             if !was_paused {
                 inner.handlers.pause.call_simple();
@@ -403,14 +405,16 @@ impl Producer {
         debug!("resume()");
 
         let inner = Arc::clone(self.inner());
-        let pending_request = inner
+        let request = inner
             .channel
-            .send_request(RequestBody::ProducerResume, inner.id);
+            .request_updating(RequestBody::ProducerResume, inner.id, {
+                let inner = Arc::clone(&inner);
+
+                move |_| inner.paused.swap(false, Ordering::SeqCst)
+            });
 
         async move {
-            Channel::wait_for_response(pending_request).await?;
-
-            let was_paused = inner.paused.swap(false, Ordering::SeqCst);
+            let was_paused = request.await?;
 
             if was_paused {
                 inner.handlers.resume.call_simple();

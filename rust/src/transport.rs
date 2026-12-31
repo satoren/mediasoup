@@ -33,6 +33,7 @@ use mediasoup_worker::types::{
 };
 use parking_lot::Mutex;
 use std::any::Any;
+use std::collections::HashSet;
 use std::fmt::{self, Debug};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -166,17 +167,18 @@ pub trait TransportGeneric: Transport + Clone + 'static {
     async fn dump(&self) -> Result<Self::Dump, RequestError>;
 }
 
+/// Maximum number of streams in a SCTP association.
+const MAX_SCTP_STREAMS: u32 = 65535;
+
 /// SCTP stream id in use by a data consumer, which is released when dropped.
 pub(crate) struct SctpStreamId {
     id: u16,
-    used: Arc<Mutex<Vec<bool>>>,
+    used: Arc<Mutex<HashSet<u16>>>,
 }
 
 impl Drop for SctpStreamId {
     fn drop(&mut self) {
-        if let Some(used) = self.used.lock().get_mut(usize::from(self.id)) {
-            *used = false;
-        }
+        self.used.lock().remove(&self.id);
     }
 }
 
@@ -279,7 +281,7 @@ pub(crate) struct InnerOptions<S> {
 pub(crate) struct Inner<S: TransportState> {
     pub(crate) id: TransportId,
     next_mid_for_consumers: AtomicUsize,
-    pub(crate) used_sctp_stream_ids: Arc<Mutex<Vec<bool>>>,
+    pub(crate) used_sctp_stream_ids: Arc<Mutex<HashSet<u16>>>,
     next_sctp_stream_id: Mutex<u16>,
     cname_for_producers: Mutex<Option<String>>,
     executor: Arc<Executor<'static>>,
@@ -332,17 +334,10 @@ impl<S: TransportState> Inner<S> {
 
             move |notification| shared.handle_notification(notification)
         });
-        // NOTE: 65535 is the maximum number of streams in a SCTP association. A direct transport
-        // never consumes data over SCTP, so it has none.
-        let num_sctp_streams = if S::TYPE == TransportType::Direct {
-            0
-        } else {
-            65535
-        };
         let inner = Arc::new(Self {
             id,
             next_mid_for_consumers: AtomicUsize::default(),
-            used_sctp_stream_ids: Arc::new(Mutex::new(vec![false; num_sctp_streams])),
+            used_sctp_stream_ids: Arc::default(),
             next_sctp_stream_id: Mutex::new(0),
             cname_for_producers: Mutex::new(None),
             executor,
@@ -621,24 +616,19 @@ pub(crate) trait TransportImpl: Debug + Clone + Send + Sync + 'static {
             }
         }
 
-        let len = used.len();
-        let start = *next_guard as usize;
+        for offset in 0..MAX_SCTP_STREAMS {
+            let candidate = (u32::from(*next_guard) + offset) % MAX_SCTP_STREAMS;
+            let candidate = candidate as u16;
 
-        for i in 0..len {
-            let candidate = (start + i) % len;
-            if let Some(is_used) = used.get_mut(candidate) {
-                let candidate = candidate as u16;
+            if !used.contains(&candidate) && !producer_stream_ids.contains(&candidate) {
+                used.insert(candidate);
 
-                if !*is_used && !producer_stream_ids.contains(&candidate) {
-                    *is_used = true;
+                *next_guard = candidate + 1;
 
-                    *next_guard = candidate.wrapping_add(1);
-
-                    return Some(SctpStreamId {
-                        id: candidate,
-                        used: Arc::clone(&self.inner().used_sctp_stream_ids),
-                    });
-                }
+                return Some(SctpStreamId {
+                    id: candidate,
+                    used: Arc::clone(&self.inner().used_sctp_stream_ids),
+                });
             }
         }
 

@@ -5,6 +5,8 @@ import prettierRecommendedEslint from 'eslint-plugin-prettier/recommended';
 import globals from 'globals';
 
 const config = tsEslint.config(
+	// It is generated, see `worker-rs/src/protocol/typescript.rs`.
+	{ ignores: ['node/src/workerProtocol.ts'] },
 	{
 		languageOptions: {
 			sourceType: 'module',

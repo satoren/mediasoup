@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use std::any::Any;
 use std::collections::VecDeque;
 use std::fmt::Display;
-use std::future::poll_fn;
+use std::future::{poll_fn, Future};
 use std::mem;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -314,10 +314,15 @@ enum ResponseHandler {
     Cancelled(Cleanup),
 }
 
+/// Called with the data of the response, in the thread of the worker.
+type OnSuccess = Box<dyn FnOnce(&ResponseData) + Send>;
+
 #[derive(Default)]
 struct Sents {
     next_id: u32,
     handlers: HashedMap<u32, ResponseHandler>,
+    /// What to do when the requests succeed, even if nobody waits for their responses anymore.
+    on_success: HashedMap<u32, OnSuccess>,
 }
 
 impl Drop for Sents {
@@ -369,9 +374,12 @@ impl Drop for PendingRequest {
 
         // The worker did not take it yet, so it never will.
         if self.message.take().is_some() {
-            let handler = sents.lock().handlers.remove(&self.id);
+            let mut sents_guard = sents.lock();
+            let handler = sents_guard.handlers.remove(&self.id);
+            let on_success = sents_guard.on_success.remove(&self.id);
 
-            drop(handler);
+            drop(sents_guard);
+            drop((handler, on_success));
 
             return;
         }
@@ -642,9 +650,48 @@ impl Channel {
         handler_id: impl Display,
         held: Option<Box<dyn Any + Send>>,
     ) -> Result<ResponseData, RequestError> {
-        let pending_request = self.send_request_holding(request, handler_id, held);
+        let pending_request = self.send_request_with(request, handler_id, held, None);
 
         Self::wait_for_response(pending_request).await
+    }
+
+    /// Same as `request()`, but `on_success` updates the state that changes in the worker because of
+    /// the request, and what it returns is the result. The request is sent before this returns.
+    ///
+    /// `on_success` is called in the thread of the worker, in the order in which the worker sends
+    /// responses and notifications, and even if the request is cancelled after the worker took it.
+    /// If the state were updated by who waits for the response, it could end up being different from
+    /// the one in the worker when there are requests from many threads. It must not block nor call
+    /// the callbacks of the application, which could wait for the worker.
+    pub(crate) fn request_updating<T: Send + 'static>(
+        &self,
+        request: RequestBody,
+        handler_id: impl Display,
+        on_success: impl FnOnce(&ResponseData) -> T + Send + 'static,
+    ) -> impl Future<Output = Result<T, RequestError>> + Send + 'static {
+        let output = Arc::new(Mutex::new(None));
+        let pending_request = self.send_request_with(
+            request,
+            handler_id,
+            None,
+            Some(Box::new({
+                let output = Arc::clone(&output);
+
+                move |response| {
+                    let value = on_success(response);
+
+                    output.lock().replace(value);
+                }
+            })),
+        );
+
+        async move {
+            Self::wait_for_response(pending_request).await?;
+
+            let value = output.lock().take();
+
+            Ok(value.expect("on_success is called before the response is delivered; qed"))
+        }
     }
 
     pub(crate) fn send_request(
@@ -652,14 +699,15 @@ impl Channel {
         request: RequestBody,
         handler_id: impl Display,
     ) -> Result<PendingRequest, RequestError> {
-        self.send_request_holding(request, handler_id, None)
+        self.send_request_with(request, handler_id, None, None)
     }
 
-    fn send_request_holding(
+    fn send_request_with(
         &self,
         request: RequestBody,
         handler_id: impl Display,
         held: Option<Box<dyn Any + Send>>,
+        on_success: Option<OnSuccess>,
     ) -> Result<PendingRequest, RequestError> {
         let method = request.method();
 
@@ -673,7 +721,16 @@ impl Channel {
             close_request: close_request(&request).map(|request| (request, handler_id.clone())),
             _held: held,
         };
-        let id = sents.lock().add(ResponseHandler::Waiting(None));
+        let id = {
+            let mut sents = sents.lock();
+            let id = sents.add(ResponseHandler::Waiting(None));
+
+            if let Some(on_success) = on_success {
+                sents.on_success.insert(id, on_success);
+            }
+
+            id
+        };
         let message = Arc::new(AtomicTake::new(OwnerMessage {
             handler_id,
             body: OwnerMessageBody::Request { id, body: request },
@@ -738,6 +795,13 @@ impl Channel {
     }
 
     fn resolve_request(sents: &Mutex<Sents>, outgoing: &Outgoing, id: u32, result: ResponseResult) {
+        let on_success = sents.lock().on_success.remove(&id);
+
+        // NOTE: With the lock released, and before anybody knows that there is a response.
+        if let (Some(on_success), Ok(data)) = (on_success, &result) {
+            on_success(data);
+        }
+
         let mut sents_guard = sents.lock();
 
         match sents_guard.handlers.get_mut(&id) {

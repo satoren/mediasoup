@@ -33,6 +33,7 @@
 - Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
 - Worker: Fix sockets that receive packets faster than they are handled being read more and more times before giving a chance to others, which delayed RTCP feedback and requests, and increased the latency.
 - Worker: Reach the available bitrate of a link sooner once its limit is gone, in some cases in which it took almost a minute.
+- Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
   - **Breaking change:** `mediasoup.getSupportedRtpCapabilities()` and `mediasoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.
@@ -42,7 +43,12 @@
 - `router.pipeToRouter()`: Close the PipeTransport that was created if the other one cannot be created. Before, it was leaked in the worker.
 - `router.pipeToRouter()`: If a PipeTransport is closed while the pair is being connected, later calls create another pair. Before, all of them failed.
 - `router.pipeToRouter()`: Fix the unhandled rejection, which terminates the process, if the pipe Producer is closed while it is being paused or resumed along with the original one.
+- `router.pipeToRouter()`: Fix the pipe Producer remaining paused (or not) if the original one is paused or resumed in the meanwhile.
+- `ActiveSpeakerObserver` and `AudioLevelObserver`: Fix the `pause` and `resume` events, which were missing or repeated if `pause()` and `resume()` were called without waiting for each other.
+- Reduce the memory taken by each transport with DataConsumers in up to 64 KB, used to track its SCTP stream ids.
 - Creating something in a Worker, Router or Transport rejects if it (or the given `webRtcServer`) is closed in the meanwhile. Before, it resolved with something that was never closed.
+- `Worker`: Add `id`, which is also in the logs in place of `pid`, since all Workers have the same `pid` now that they run in threads.
+- `producer.enableTraceEvent()` and `consumer.enableTraceEvent()`: Tell which event is ignored in the warning logged about it.
 
 ### 3.40.0
 

@@ -1604,8 +1604,22 @@ test('consumer.enableTraceEvent() succeed', async () => {
 
 	expect(dump2.traceEventTypes).toEqual(expect.arrayContaining([]));
 
-	// @ts-expect-error --- Testing purposes.
-	await audioConsumer.enableTraceEvent(['nack', 'FOO', 'fir']);
+	const onWarn = jest.fn();
+
+	mediasoup.setLogEventListeners({ onwarn: onWarn });
+
+	try {
+		// @ts-expect-error --- Testing purposes.
+		await audioConsumer.enableTraceEvent(['nack', 'FOO', 'fir']);
+	} finally {
+		mediasoup.setLogEventListeners();
+	}
+
+	expect(onWarn).toHaveBeenCalledTimes(1);
+	expect(onWarn).toHaveBeenCalledWith(
+		'mediasoup:WARN:Consumer',
+		expect.stringContaining('FOO')
+	);
 
 	const dump3 = await audioConsumer.dump();
 

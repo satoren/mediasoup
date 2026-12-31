@@ -269,24 +269,25 @@ impl WebRtcTransport {
     ) -> Result<(), RequestError> {
         debug!("connect()");
 
-        let response = self
-            .inner
+        let shared = Arc::clone(&self.inner.shared);
+
+        self.inner
             .channel
-            .request(
+            .request_updating(
                 RequestBody::WebRtcTransportConnect(WebRtcTransportConnectRequest {
                     dtls_parameters: remote_parameters.dtls_parameters,
                 }),
                 self.id(),
+                move |response| {
+                    let dtls_local_role = expect_response!(
+                        response,
+                        ResponseData::WebRtcTransportConnect { dtls_local_role } => *dtls_local_role
+                    );
+
+                    shared.state.dtls_parameters.lock().role = Some(dtls_local_role);
+                },
             )
-            .await?;
-        let dtls_local_role = expect_response!(
-            response,
-            ResponseData::WebRtcTransportConnect { dtls_local_role } => dtls_local_role
-        );
-
-        self.inner.shared.state.dtls_parameters.lock().role = Some(dtls_local_role);
-
-        Ok(())
+            .await
     }
 
     /// WebRTC server used during creation of this transport.
@@ -394,19 +395,25 @@ impl WebRtcTransport {
     pub async fn restart_ice(&self) -> Result<IceParameters, RequestError> {
         debug!("restart_ice()");
 
-        let response = self
-            .inner
+        let shared = Arc::clone(&self.inner.shared);
+
+        self.inner
             .channel
-            .request(RequestBody::WebRtcTransportRestartIce, self.id())
-            .await?;
-        let ice_parameters = expect_response!(
-            response,
-            ResponseData::WebRtcTransportRestartIce(parameters) => parameters
-        );
+            .request_updating(
+                RequestBody::WebRtcTransportRestartIce,
+                self.id(),
+                move |response| {
+                    let ice_parameters = expect_response!(
+                        response,
+                        ResponseData::WebRtcTransportRestartIce(parameters) => parameters
+                    );
 
-        *self.inner.shared.state.ice_parameters.lock() = ice_parameters.clone();
+                    *shared.state.ice_parameters.lock() = ice_parameters.clone();
 
-        Ok(ice_parameters)
+                    ice_parameters.clone()
+                },
+            )
+            .await
     }
 
     /// Callback is called when the WebRTC server used during creation of this transport is closed

@@ -836,6 +836,7 @@ test('Channel recovers if the worker receives an invalid request', async () => {
 	// Invalid data.
 	await expect(
 		channel.request('transport.setMaxIncomingBitrate', webRtcTransport.id, {
+			// @ts-expect-error --- Testing purposes.
 			bitrate: 'foo',
 		})
 	).rejects.toThrow(TypeError);

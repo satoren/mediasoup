@@ -13,6 +13,7 @@ use std::net::IpAddr;
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#transportstats-dict*>.
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct TransportStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -166,6 +167,7 @@ pub struct TransportStats {
 
 /// DTLS role in [`TransportStats`].
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum TransportStatsDtlsRole {
     /// DTLS client.
@@ -178,6 +180,7 @@ pub enum TransportStatsDtlsRole {
 
 /// Negotiated DTLS version in [`TransportStats`], as the hexadecimal of its two bytes.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum TransportStatsTlsVersion {
     /// DTLS 1.2.
     #[serde(rename = "FEFD")]
@@ -189,6 +192,7 @@ pub enum TransportStatsTlsVersion {
 
 /// DTLS-SRTP protection profile in [`TransportStats`].
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum TransportStatsSrtpCipher {
     /// SRTP_AES128_CM_HMAC_SHA1_80.
     #[serde(rename = "SRTP_AES128_CM_HMAC_SHA1_80")]
@@ -209,6 +213,7 @@ pub enum TransportStatsSrtpCipher {
 ///
 /// Not in the W3C stats. It replaces 'candidate-pair'.
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct TupleStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -237,6 +242,7 @@ pub struct TupleStats {
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#certificatestats-dict*>.
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CertificateStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -258,6 +264,7 @@ pub struct CertificateStats {
 ///
 /// See <https://w3c.github.io/webrtc-provisional-stats/#rtcsctptransportstats-dictionary>.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct SctpTransportStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -315,6 +322,7 @@ pub struct SctpTransportStats {
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#inboundrtpstats-dict*>.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct InboundRtpStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -419,6 +427,7 @@ pub struct InboundRtpStats {
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#remoteoutboundrtpstats-dict*>.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteOutboundRtpStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -461,6 +470,7 @@ pub struct RemoteOutboundRtpStats {
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#outboundrtpstats-dict*>.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct OutboundRtpStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -551,6 +561,7 @@ pub struct OutboundRtpStats {
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#remoteinboundrtpstats-dict*>.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteInboundRtpStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -603,6 +614,7 @@ pub struct RemoteInboundRtpStats {
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#codec-dict*>.
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct CodecStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -632,6 +644,7 @@ pub struct CodecStats {
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#dcstats-dict*>.
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct DataProducerStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -665,6 +678,7 @@ pub struct DataProducerStats {
 ///
 /// See <https://www.w3.org/TR/webrtc-stats/#dcstats-dict*>.
 #[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct DataConsumerStats {
     /// Identifier of the stats object, unique within its `get_stats()` result.
@@ -698,6 +712,7 @@ pub struct DataConsumerStats {
 
 /// Any stats object.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum Stats {

@@ -20,6 +20,9 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 
+#[cfg(test)]
+mod typescript;
+
 pub use crate::error::{Error, ErrorKind};
 
 /// What the owner sends to a Worker.
@@ -80,6 +83,7 @@ macro_rules! define_requests {
     ($($name:literal => $variant:ident $(($body:ty))?),+ $(,)?) => {
         /// Request sent to a Worker or to one of its entities.
         #[derive(Debug, Clone, PartialEq, Deserialize)]
+        #[cfg_attr(test, derive(ts_rs::TS))]
         #[serde(tag = "method", content = "data")]
         pub enum RequestBody {
             $(
@@ -184,6 +188,7 @@ macro_rules! define_id_requests {
     ($($request:ident { $id:ident }),+ $(,)?) => {
         $(
             #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+            #[cfg_attr(test, derive(ts_rs::TS))]
             #[serde(rename_all = "camelCase")]
             pub struct $request {
                 pub $id: String,
@@ -205,6 +210,7 @@ define_id_requests! {
 
 /// Those that are not given do not change.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerUpdateSettingsRequest {
     pub log_level: Option<String>,
@@ -212,6 +218,7 @@ pub struct WorkerUpdateSettingsRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerCreateWebRtcServerRequest {
     pub web_rtc_server_id: String,
@@ -219,27 +226,35 @@ pub struct WorkerCreateWebRtcServerRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct ListenInfo {
     pub protocol: TransportProtocol,
     pub ip: String,
     pub announced_address: Option<String>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub expose_internal_ip: bool,
     /// 0 means a random one of the port range.
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub port: u16,
     /// 0 in both of them means that of the settings of the Worker.
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub port_range: PortRange,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<typescript::Partial<SocketFlags>>", optional))]
     pub flags: SocketFlags,
     /// 0 means the default one of the system, as in the other size.
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub send_buffer_size: u32,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub recv_buffer_size: u32,
     #[serde(default = "ListenInfo::default_tcp_validation_timeout_ms")]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub tcp_validation_timeout_ms: u32,
 }
 
@@ -251,12 +266,14 @@ impl ListenInfo {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PortRange {
     pub min: u16,
     pub max: u16,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct SocketFlags {
     pub ipv6_only: bool,
@@ -265,6 +282,7 @@ pub struct SocketFlags {
 
 /// What all kinds of Transports have in common.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase", default)]
 pub struct TransportOptions {
     pub enable_bwe: bool,
@@ -308,9 +326,11 @@ impl Default for TransportOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RouterCreateWebRtcTransportRequest {
     pub transport_id: String,
+    #[cfg_attr(test, ts(as = "typescript::Partial<TransportOptions>"))]
     pub base: TransportOptions,
     pub listen: WebRtcTransportListen,
     /// The following ones only apply if it listens in a WebRtcServer.
@@ -323,6 +343,7 @@ pub struct RouterCreateWebRtcTransportRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum WebRtcTransportListen {
     Individual { listen_infos: Vec<ListenInfo> },
@@ -330,9 +351,11 @@ pub enum WebRtcTransportListen {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct RouterCreatePlainTransportRequest {
     pub transport_id: String,
+    #[cfg_attr(test, ts(as = "typescript::Partial<TransportOptions>"))]
     pub base: TransportOptions,
     pub listen_info: ListenInfo,
     pub rtcp_listen_info: Option<ListenInfo>,
@@ -343,9 +366,11 @@ pub struct RouterCreatePlainTransportRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RouterCreatePipeTransportRequest {
     pub transport_id: String,
+    #[cfg_attr(test, ts(as = "typescript::Partial<TransportOptions>"))]
     pub base: TransportOptions,
     pub listen_info: ListenInfo,
     pub enable_rtx: bool,
@@ -353,13 +378,16 @@ pub struct RouterCreatePipeTransportRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RouterCreateDirectTransportRequest {
     pub transport_id: String,
+    #[cfg_attr(test, ts(as = "typescript::Partial<TransportOptions>"))]
     pub base: TransportOptions,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RouterCreateActiveSpeakerObserverRequest {
     pub rtp_observer_id: String,
@@ -368,6 +396,7 @@ pub struct RouterCreateActiveSpeakerObserverRequest {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RouterCreateAudioLevelObserverRequest {
     pub rtp_observer_id: String,
@@ -379,17 +408,20 @@ pub struct RouterCreateAudioLevelObserverRequest {
 
 /// In bits per second. 0 removes the limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BitrateRequest {
     pub bitrate: u64,
 }
 
 /// The given types replace the enabled ones.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnableTraceEventRequest<T> {
     pub events: Vec<T>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TransportProduceRequest {
     pub producer_id: String,
@@ -403,6 +435,7 @@ pub struct TransportProduceRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct TransportConsumeRequest {
     pub consumer_id: String,
@@ -416,26 +449,32 @@ pub struct TransportConsumeRequest {
     pub ignore_dtx: bool,
     /// Payload types of the Router that are not the ones of the RTP parameters.
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub codecs_mapping: Vec<RtpCodecsEncodingsMappingCodec>,
 }
 
 /// NOTE: Unlike [`crate::types::RtpParameters`] it can have codecs that are not supported, which the
 /// Worker rejects, and it keeps the order of the parameters of the codecs.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct RtpParameters {
     pub mid: Option<String>,
     pub codecs: Vec<RtpCodecParameters>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub header_extensions: Vec<RtpHeaderExtensionParameters>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub encodings: Vec<RtpEncodingParameters>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub rtcp: RtcpParameters,
     pub msid: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct RtpCodecParameters {
     pub mime_type: String,
@@ -443,12 +482,15 @@ pub struct RtpCodecParameters {
     pub clock_rate: u32,
     pub channels: Option<u8>,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub parameters: KeyValueParameters,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub rtcp_feedback: Vec<RtcpFeedback>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 pub struct RtcpFeedback {
     pub r#type: String,
     pub parameter: Option<String>,
@@ -457,6 +499,8 @@ pub struct RtcpFeedback {
 /// Parameters of a codec in the order in which they were given, which is the one that they have in the
 /// `sdpFmtpLine` stat.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(type = "Record<string, RtpCodecParametersParametersValue>"))]
 pub struct KeyValueParameters(pub Vec<(String, RtpCodecParametersParametersValue)>);
 
 impl<'de> Deserialize<'de> for KeyValueParameters {
@@ -486,6 +530,7 @@ impl<'de> Deserialize<'de> for KeyValueParameters {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct TransportProduceDataRequest {
     pub data_producer_id: String,
@@ -498,6 +543,7 @@ pub struct TransportProduceDataRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct TransportConsumeDataRequest {
     pub data_consumer_id: String,
@@ -509,10 +555,12 @@ pub struct TransportConsumeDataRequest {
     pub protocol: String,
     pub paused: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub subchannels: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable, rename = "SctpStreamParametersRequest"))]
 #[serde(rename_all = "camelCase")]
 pub struct SctpStreamParameters {
     pub stream_id: u16,
@@ -524,6 +572,7 @@ pub struct SctpStreamParameters {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WebRtcTransportConnectRequest {
     pub dtls_parameters: DtlsParameters,
@@ -531,6 +580,7 @@ pub struct WebRtcTransportConnectRequest {
 
 /// Which ones must be given depends on how the PlainTransport was created.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct PlainTransportConnectRequest {
     pub ip: Option<String>,
@@ -540,6 +590,7 @@ pub struct PlainTransportConnectRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct PipeTransportConnectRequest {
     pub ip: String,
@@ -549,16 +600,19 @@ pub struct PipeTransportConnectRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ConsumerSetPriorityRequest {
     pub priority: u8,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DataConsumerSetBufferedAmountLowThresholdRequest {
     pub threshold: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DataConsumerSendRequest {
     pub ppid: u32,
     #[serde(skip)]
@@ -566,17 +620,20 @@ pub struct DataConsumerSendRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DataConsumerSetSubchannelsRequest {
     pub subchannels: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SubchannelRequest {
     pub subchannel: u16,
 }
 
 /// Notification sent to a Worker or to one of its entities.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "event", content = "data")]
 pub enum OwnerNotification {
     #[serde(rename = "worker.close")]
@@ -609,6 +666,7 @@ impl OwnerNotification {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct DataProducerSendNotification {
     pub ppid: u32,
@@ -616,6 +674,7 @@ pub struct DataProducerSendNotification {
     pub data: Vec<u8>,
     /// If given, only DataConsumers with any of them receive the message.
     #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<_>", optional))]
     pub subchannels: Vec<u16>,
     /// If given, only DataConsumers with it receive the message.
     pub required_subchannel: Option<u16>,
@@ -625,6 +684,7 @@ pub struct DataProducerSendNotification {
 
 /// What a successful request gets.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub enum ResponseData {
     Empty,
@@ -662,6 +722,7 @@ pub enum ResponseData {
 
 /// Same fields as `rusage` in Unix.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct WorkerResourceUsage {
     pub ru_utime: u64,
     pub ru_stime: u64,
@@ -682,6 +743,7 @@ pub struct WorkerResourceUsage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct TransportConsumeResponse {
     pub paused: bool,
@@ -693,6 +755,7 @@ pub struct TransportConsumeResponse {
 
 /// The tuples are only given if they are already known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct PlainTransportConnectResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -705,6 +768,7 @@ pub struct PlainTransportConnectResponse {
 
 /// Notification sent by a Worker or by one of its entities.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "event", content = "data", rename_all_fields = "camelCase")]
 pub enum WorkerNotification {
     #[serde(rename = "worker.running")]
@@ -726,6 +790,7 @@ pub enum WorkerNotification {
         dtls_state: DtlsState,
         /// In PEM format, once connected.
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         remote_cert: Option<String>,
     },
     #[serde(rename = "plainTransport.tuple")]
@@ -759,6 +824,7 @@ pub enum WorkerNotification {
     #[serde(rename = "consumer.layersChange")]
     ConsumerLayersChange {
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         layers: Option<ConsumerLayers>,
     },
     #[serde(rename = "consumer.score")]
@@ -802,6 +868,7 @@ impl WorkerNotification {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AudioLevelVolume {
     pub producer_id: String,

@@ -6,7 +6,9 @@ import { WorkerClosedError, NotFoundError } from './errors';
 import type { NativeWorker } from './nativeWorker';
 import type {
 	ChannelNotification,
+	ChannelNotificationArgs,
 	ChannelNotificationEvent,
+	ChannelRequestArgs,
 	ChannelRequestMethod,
 	ChannelResponses,
 } from './channelTypes';
@@ -49,8 +51,8 @@ export class Channel extends EnhancedEventEmitter {
 	// Worker to which messages are sent.
 	readonly #nativeWorker: NativeWorker;
 
-	// Process PID, just for logging purposes.
-	readonly #pid: number;
+	// Id of the Worker, just for logging purposes.
+	readonly #workerId: string;
 
 	// Next id for messages sent to the worker process.
 	#nextId = 0;
@@ -60,17 +62,17 @@ export class Channel extends EnhancedEventEmitter {
 
 	constructor({
 		nativeWorker,
-		pid,
+		workerId,
 	}: {
 		nativeWorker: NativeWorker;
-		pid: number;
+		workerId: string;
 	}) {
 		super();
 
 		logger.debug('constructor()');
 
 		this.#nativeWorker = nativeWorker;
-		this.#pid = pid;
+		this.#workerId = workerId;
 	}
 
 	close(): void {
@@ -144,11 +146,10 @@ export class Channel extends EnhancedEventEmitter {
 	 * Sends a notification with the given data, which must be serializable to
 	 * JSON, and binary payload.
 	 */
-	notify(
-		event: ChannelNotificationEvent,
-		handlerId = '',
-		data?: object,
-		payload?: Uint8Array
+	notify<E extends ChannelNotificationEvent>(
+		event: E,
+		handlerId: string,
+		...[data, payload]: ChannelNotificationArgs<E>
 	): void {
 		logger.debug(`notify() [event:${event}]`);
 
@@ -169,9 +170,8 @@ export class Channel extends EnhancedEventEmitter {
 	 */
 	async request<M extends ChannelRequestMethod>(
 		method: M,
-		handlerId = '',
-		data?: object,
-		payload?: Uint8Array
+		handlerId: string,
+		...[data, payload]: ChannelRequestArgs<M>
 	): Promise<ChannelResponses[M]> {
 		logger.debug(`request() [method:${method}]`);
 
@@ -327,21 +327,21 @@ export class Channel extends EnhancedEventEmitter {
 		switch (logData[0]) {
 			// 'D' (a debug log).
 			case 'D': {
-				logger.debug(`[pid:${this.#pid}] ${logData.slice(1)}`);
+				logger.debug(`[id:${this.#workerId}] ${logData.slice(1)}`);
 
 				break;
 			}
 
 			// 'W' (a warn log).
 			case 'W': {
-				logger.warn(`[pid:${this.#pid}] ${logData.slice(1)}`);
+				logger.warn(`[id:${this.#workerId}] ${logData.slice(1)}`);
 
 				break;
 			}
 
 			// 'E' (a error log).
 			case 'E': {
-				logger.error(`[pid:${this.#pid}] ${logData.slice(1)}`);
+				logger.error(`[id:${this.#workerId}] ${logData.slice(1)}`);
 
 				break;
 			}

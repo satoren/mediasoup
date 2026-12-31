@@ -404,3 +404,90 @@ fn ipv6() {
     assert_eq!(tuple.remote_ip(), Some("::1".parse().unwrap()));
     assert_eq!(tuple.remote_port(), Some(peer.local_addr().unwrap().port()));
 }
+
+/// Gives messages without end until the Worker receives a packet through the network.
+struct EndlessInput {
+    messages: Vec<OwnerMessage>,
+    received: Rc<RefCell<bool>>,
+    start: Instant,
+}
+
+impl WorkerInput for EndlessInput {
+    fn next(&mut self, _waker: &Waker) -> Option<OwnerMessage> {
+        if let Some(message) = self.messages.pop() {
+            return Some(message);
+        }
+
+        let (handler_id, body) = if *self.received.borrow() || self.start.elapsed() > TIMEOUT {
+            (
+                "",
+                OwnerMessageBody::Notification(OwnerNotification::WorkerClose),
+            )
+        } else {
+            (
+                "t",
+                OwnerMessageBody::Request {
+                    id: 1,
+                    body: Request::TransportGetStats,
+                },
+            )
+        };
+
+        Some(OwnerMessage {
+            handler_id: handler_id.to_owned(),
+            body,
+        })
+    }
+}
+
+#[test]
+fn sockets_are_read_even_if_there_are_always_messages() {
+    let received = Rc::new(RefCell::new(false));
+    let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let channel = Rc::new(ChannelSocket::new({
+        let received = Rc::clone(&received);
+
+        move |message| {
+            match message {
+            WorkerMessage::Response { result, .. } => match result.unwrap() {
+                ResponseData::PlainTransportDump(dump) => {
+                    let port = dump.tuple.local_port();
+
+                    peer.send_to(&[0x80; 20], ("127.0.0.1", port)).unwrap();
+                }
+                ResponseData::Stats(stats)
+                    if stats.iter().any(|stats| {
+                        matches!(stats, Stats::Transport(stats) if stats.bytes_received > 0)
+                    }) =>
+                {
+                    *received.borrow_mut() = true;
+                }
+                _ => {}
+            },
+            WorkerMessage::Notification { .. } | WorkerMessage::Log(_) => {}
+        }
+        }
+    }));
+    let request = |handler_id: &str, body| OwnerMessage {
+        handler_id: handler_id.to_owned(),
+        body: OwnerMessageBody::Request { id: 1, body },
+    };
+    let input = EndlessInput {
+        // The last one is the first one to be sent.
+        messages: vec![
+            request("router", create_plain(listen_info(TransportProtocol::Udp))),
+            request(
+                "",
+                Request::WorkerCreateRouter(RouterIdRequest {
+                    router_id: "router".to_owned(),
+                }),
+            ),
+        ],
+        received: Rc::clone(&received),
+        start: Instant::now(),
+    };
+
+    run(&channel, input).unwrap();
+
+    assert!(*received.borrow());
+}

@@ -154,23 +154,25 @@ impl PipeTransport {
     ) -> Result<(), RequestError> {
         debug!("connect()");
 
-        let response = self
-            .inner
+        let shared = Arc::clone(&self.inner.shared);
+
+        self.inner
             .channel
-            .request(
+            .request_updating(
                 RequestBody::PipeTransportConnect(PipeTransportConnectRequest {
                     ip: remote_parameters.ip.to_string(),
                     port: remote_parameters.port,
                     srtp_parameters: remote_parameters.srtp_parameters,
                 }),
                 self.id(),
+                move |response| {
+                    *shared.state.tuple.lock() = expect_response!(
+                        response,
+                        ResponseData::PipeTransportConnect { tuple } => tuple.clone()
+                    );
+                },
             )
-            .await?;
-
-        *self.inner.shared.state.tuple.lock() =
-            expect_response!(response, ResponseData::PipeTransportConnect { tuple } => tuple);
-
-        Ok(())
+            .await
     }
 
     /// Set maximum incoming bitrate for media streams sent by the remote endpoint over this

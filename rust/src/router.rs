@@ -985,26 +985,6 @@ impl Router {
             })
             .await?;
 
-        // Ensure that the Producer has not been closed in the meanwhile. Dropping the pipe
-        // Consumer and the pipe Producer on return closes them.
-        if producer.closed() {
-            return Err(PipeProducerToRouterError::ProducerClosed(producer_id));
-        }
-
-        // Ensure that the Producer pause state has not changed in the meanwhile and, if so, sync
-        // the pipe Producer.
-        if pipe_producer.paused() != producer.paused() {
-            if producer.paused() {
-                pipe_producer.pause().await.map_err(|error| {
-                    PipeProducerToRouterError::ProduceFailed(ProduceError::Request(error))
-                })?;
-            } else {
-                pipe_producer.resume().await.map_err(|error| {
-                    PipeProducerToRouterError::ProduceFailed(ProduceError::Request(error))
-                })?;
-            }
-        }
-
         // Pipe events from the pipe Consumer to the pipe Producer.
         pipe_consumer
             .on_close({
@@ -1066,6 +1046,29 @@ impl Router {
                 }
             })
             .detach();
+
+        // If the Producer was paused or resumed in the meanwhile, sync the pipe Producer.
+        // NOTE: Do it once the events above are being handled, and by looking at the pipe Consumer,
+        // which is the one that emits them. Otherwise later changes would be missed. It may need to be
+        // done again because they are handled in another thread, whose request may be sent before this
+        // one.
+        while !producer.closed() && pipe_producer.paused() != pipe_consumer.producer_paused() {
+            let result = if pipe_consumer.producer_paused() {
+                pipe_producer.pause().await
+            } else {
+                pipe_producer.resume().await
+            };
+
+            result.map_err(|error| {
+                PipeProducerToRouterError::ProduceFailed(ProduceError::Request(error))
+            })?;
+        }
+
+        // Ensure that the Producer has not been closed in the meanwhile. Dropping the pipe
+        // Consumer and the pipe Producer on return closes them.
+        if producer.closed() {
+            return Err(PipeProducerToRouterError::ProducerClosed(producer_id));
+        }
 
         let pipe_producer = PipedProducer::new(pipe_producer, {
             let weak_producer = producer.downgrade();

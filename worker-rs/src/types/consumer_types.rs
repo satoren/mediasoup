@@ -75,6 +75,7 @@ impl ConsumerOptions {
 
 /// Consumer type.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ConsumerType {
     /// A single RTP stream is sent with no spatial/temporal layers.
@@ -99,6 +100,7 @@ impl From<ProducerType> for ConsumerType {
 
 /// Score of consumer and corresponding producer.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConsumerScore {
     /// The score of the RTP stream of the consumer (from 0 to 10) representing its transmission
@@ -114,6 +116,7 @@ pub struct ConsumerScore {
 
 /// Spatial/temporal layers of the consumer.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
 pub struct ConsumerLayers {
     /// The spatial layer index (from 0 to N).
@@ -124,6 +127,7 @@ pub struct ConsumerLayers {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct ConsumerDump {
@@ -149,6 +153,7 @@ pub struct ConsumerDump {
 
 /// Valid types for "trace" event.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ConsumerTraceEventType {
     /// RTP packet.
@@ -165,6 +170,7 @@ pub enum ConsumerTraceEventType {
 
 /// "trace" event direction.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ConsumerTraceEventDirection {
     /// In.
@@ -175,6 +181,7 @@ pub enum ConsumerTraceEventDirection {
 
 /// RTP packet info in "trace" event.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConsumerRtpTraceInfo {
     /// RTP packet.
@@ -185,6 +192,7 @@ pub struct ConsumerRtpTraceInfo {
 
 /// RTP video keyframe packet info in "trace" event.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConsumerKeyFrameTraceInfo {
     /// RTP packet.
@@ -195,6 +203,7 @@ pub struct ConsumerKeyFrameTraceInfo {
 
 /// RTCP PLI info in "trace" event.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ConsumerPliTraceInfo {
     /// SSRC.
     pub ssrc: u32,
@@ -202,6 +211,7 @@ pub struct ConsumerPliTraceInfo {
 
 /// RTCP FIR info in "trace" event.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ConsumerFirTraceInfo {
     /// SSRC.
     pub ssrc: u32,
@@ -209,6 +219,7 @@ pub struct ConsumerFirTraceInfo {
 
 /// "trace" event data.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ConsumerTraceEventData {
     /// RTP packet.

@@ -71,6 +71,9 @@ type TransportData =
 
 const logger = new Logger('Transport');
 
+// Maximum number of streams in a SCTP association.
+const MAX_SCTP_STREAMS = 65535;
+
 export abstract class TransportImpl<
 	TransportAppData extends AppData = AppData,
 	Events extends TransportEvents = TransportEvents,
@@ -130,8 +133,8 @@ export abstract class TransportImpl<
 	// Next MID for Consumers. It's converted into string when used.
 	#nextMidForConsumers = 0;
 
-	// Buffer with available SCTP stream ids.
-	#sctpStreamIds?: Buffer;
+	// SCTP stream ids used by DataConsumers.
+	readonly #usedSctpStreamIds: Set<number> = new Set();
 
 	// Max number of negotiated outbound SCTP streams.
 	#sctpNegotiatedMaxOutboundStreams?: number;
@@ -859,8 +862,8 @@ export abstract class TransportImpl<
 			);
 		} catch (error) {
 			// No DataConsumer will use the allocated SCTP stream id, so release it.
-			if (this.#sctpStreamIds && sctpStreamId !== undefined) {
-				this.#sctpStreamIds[sctpStreamId] = 0;
+			if (sctpStreamId !== undefined) {
+				this.#usedSctpStreamIds.delete(sctpStreamId);
 			}
 
 			throw error;
@@ -893,15 +896,15 @@ export abstract class TransportImpl<
 		dataConsumer.on('@close', () => {
 			this.dataConsumers.delete(dataConsumer.id);
 
-			if (this.#sctpStreamIds && sctpStreamId !== undefined) {
-				this.#sctpStreamIds[sctpStreamId] = 0;
+			if (sctpStreamId !== undefined) {
+				this.#usedSctpStreamIds.delete(sctpStreamId);
 			}
 		});
 		dataConsumer.on('@dataproducerclose', () => {
 			this.dataConsumers.delete(dataConsumer.id);
 
-			if (this.#sctpStreamIds && sctpStreamId !== undefined) {
-				this.#sctpStreamIds[sctpStreamId] = 0;
+			if (sctpStreamId !== undefined) {
+				this.#usedSctpStreamIds.delete(sctpStreamId);
 			}
 		});
 
@@ -948,13 +951,6 @@ export abstract class TransportImpl<
 	}
 
 	private allocateSctpStreamId(): number {
-		if (!this.#sctpStreamIds) {
-			// Allocate a buffer with 65535 elements set to 0.
-			// Notice that 65535 is the maximum number of streams in a SCTP
-			// association.
-			this.#sctpStreamIds = Buffer.alloc(65535, 0);
-		}
-
 		// It may happen that the SCTP association is connected after having
 		// created many DataConsumers and hence some of them could have
 		// exceeded the max number of SCTP outgoing streams.
@@ -982,17 +978,14 @@ export abstract class TransportImpl<
 			)
 		);
 
-		let sctpStreamId;
-
-		for (let idx = 0; idx < this.#sctpStreamIds.length; ++idx) {
-			sctpStreamId =
-				(this.#nextSctpStreamId + idx) % this.#sctpStreamIds.length;
+		for (let idx = 0; idx < MAX_SCTP_STREAMS; ++idx) {
+			const sctpStreamId = (this.#nextSctpStreamId + idx) % MAX_SCTP_STREAMS;
 
 			if (
-				this.#sctpStreamIds[sctpStreamId] === 0 &&
+				!this.#usedSctpStreamIds.has(sctpStreamId) &&
 				!producerStreamIds.has(sctpStreamId)
 			) {
-				this.#sctpStreamIds[sctpStreamId] = 1;
+				this.#usedSctpStreamIds.add(sctpStreamId);
 				this.#nextSctpStreamId = sctpStreamId + 1;
 
 				return sctpStreamId;

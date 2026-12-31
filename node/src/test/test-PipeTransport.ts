@@ -1244,6 +1244,42 @@ test('closing the Worker of the pipe Producer while it is being paused or resume
 	}
 }, 5000);
 
+test('pipe Producer is in sync with a Producer that is paused and resumed while calling router.pipeToRouter()', async () => {
+	const changes: Promise<void>[] = [];
+
+	// Both changes happen while the pipe Producer is being created and synced.
+	ctx.router1!.observer.on('newtransport', transport => {
+		transport.observer.on('newconsumer', () => {
+			changes.push(ctx.videoProducer!.pause());
+		});
+	});
+	ctx.router2!.observer.on('newtransport', transport => {
+		transport.observer.on('newproducer', () => {
+			changes.push(ctx.videoProducer!.resume());
+		});
+	});
+
+	for (let round = 0; round < 50; ++round) {
+		const { pipeProducer } = await ctx.router1!.pipeToRouter({
+			producerId: ctx.videoProducer!.id,
+			router: ctx.router2!,
+			keepId: false,
+		});
+
+		await Promise.all(changes);
+
+		// The last change may be still on its way to the pipe Producer.
+		for (let idx = 0; idx < 50 && pipeProducer!.paused; ++idx) {
+			await new Promise(resolve => setTimeout(resolve, 10));
+		}
+
+		expect(ctx.videoProducer!.paused).toBe(false);
+		expect(pipeProducer!.paused).toBe(false);
+
+		pipeProducer!.close();
+	}
+}, 10000);
+
 test('producer.close() is transmitted to pipe Consumer', async () => {
 	const { pipeProducer } = await ctx.router1!.pipeToRouter({
 		producerId: ctx.videoProducer!.id,

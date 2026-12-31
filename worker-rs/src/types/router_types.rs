@@ -187,6 +187,7 @@ pub struct PipeDataProducerToRouterPair<DataConsumer, NonClosingDataProducer> {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 #[doc(hidden)]
 pub struct RouterDump {

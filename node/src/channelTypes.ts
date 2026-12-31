@@ -1,50 +1,64 @@
 import type { Buffer } from 'node:buffer';
-import type { WorkerDump, WorkerResourceUsage } from './WorkerTypes';
-import type { WebRtcServerDump } from './WebRtcServerTypes';
-import type { RouterDump } from './RouterTypes';
-import type { TransportTraceEventData, TransportTuple } from './TransportTypes';
-import type { WebRtcTransportDump } from './WebRtcTransportTypes';
-import type { IceParameters, IceState } from './iceTypes';
-import type { DtlsRole, DtlsState } from './dtlsTypes';
-import type { PlainTransportDump } from './PlainTransportTypes';
-import type { PipeTransportDump } from './PipeTransportTypes';
-import type { DirectTransportDump } from './DirectTransportTypes';
-import type {
-	ProducerDump,
-	ProducerScore,
-	ProducerTraceEventData,
-	ProducerType,
-	ProducerVideoOrientation,
-} from './ProducerTypes';
 import type {
 	ConsumerDump,
 	ConsumerLayers,
-	ConsumerScore,
-	ConsumerTraceEventData,
-} from './ConsumerTypes';
-import type { DataProducerDump } from './DataProducerTypes';
-import type { DataConsumerDump } from './DataConsumerTypes';
-import type { SctpNegotiatedCapabilities, SctpState } from './sctpTypes';
-import type { SrtpParameters } from './srtpTypes';
-import type {
-	CertificateStats,
-	CodecStats,
-	DataConsumerStats,
-	DataProducerStats,
-	InboundRtpStats,
-	OutboundRtpStats,
-	RemoteInboundRtpStats,
-	RemoteOutboundRtpStats,
-	SctpTransportStats,
-	TransportStats,
-	TupleStats,
-} from './statsTypes';
+	DataConsumerDump,
+	DataProducerDump,
+	DtlsRole,
+	IceParameters,
+	OwnerNotification,
+	PipeTransportDump,
+	PlainTransportConnectResponse,
+	PlainTransportDump,
+	ProducerDump,
+	ProducerType,
+	RequestBody,
+	ResponseData,
+	RouterDump,
+	Stats,
+	TransportBaseDump,
+	TransportConsumeResponse,
+	TransportTuple,
+	WebRtcServerDump,
+	WebRtcTransportDump,
+	WorkerDump,
+	WorkerNotification,
+	WorkerResourceUsage,
+} from './workerProtocol';
+
+export type ChannelRequestMethod = RequestBody['method'];
 
 /**
- * Data in the response to each request that the worker understands. They must
- * match the ones in `worker-rs/src/protocol.rs`.
+ * Notifications sent to the worker.
  */
-export type ChannelResponses = {
+export type ChannelNotificationEvent = OwnerNotification['event'];
+
+type StatsOf<T extends Stats['type']> = Extract<Stats, { type: T }>;
+
+/**
+ * Arguments that go along with a message for the worker. There is no data
+ * argument if the message has none.
+ */
+type MessageArgs<T> = T extends { data: infer D }
+	? [data: D, payload?: Uint8Array]
+	: [];
+
+export type ChannelRequestArgs<M extends ChannelRequestMethod> = MessageArgs<
+	Extract<RequestBody, { method: M }>
+>;
+
+export type ChannelNotificationArgs<E extends ChannelNotificationEvent> =
+	MessageArgs<Extract<OwnerNotification, { event: E }>>;
+
+/**
+ * Ensures that there is a response for each request, and that the worker has it.
+ */
+type CheckResponses<T extends Record<ChannelRequestMethod, ResponseData>> = T;
+
+/**
+ * Data in the response to each request.
+ */
+export type ChannelResponses = CheckResponses<{
 	'worker.dump': WorkerDump;
 	'worker.getResourceUsage': WorkerResourceUsage;
 	'worker.updateSettings': null;
@@ -57,7 +71,7 @@ export type ChannelResponses = {
 	'router.createWebRtcTransport': WebRtcTransportDump;
 	'router.createPlainTransport': PlainTransportDump;
 	'router.createPipeTransport': PipeTransportDump;
-	'router.createDirectTransport': DirectTransportDump;
+	'router.createDirectTransport': TransportBaseDump;
 	'router.closeTransport': null;
 	'router.createActiveSpeakerObserver': null;
 	'router.createAudioLevelObserver': null;
@@ -66,21 +80,16 @@ export type ChannelResponses = {
 		| WebRtcTransportDump
 		| PlainTransportDump
 		| PipeTransportDump
-		| DirectTransportDump;
-	'transport.getStats': (
-		TransportStats | TupleStats | CertificateStats | SctpTransportStats
-	)[];
+		| TransportBaseDump;
+	'transport.getStats': StatsOf<
+		'transport' | 'tuple' | 'certificate' | 'sctp-transport'
+	>[];
 	'transport.setMaxIncomingBitrate': null;
 	'transport.setMaxOutgoingBitrate': null;
 	'transport.setMinOutgoingBitrate': null;
 	'transport.enableTraceEvent': null;
 	'transport.produce': { type: ProducerType };
-	'transport.consume': {
-		paused: boolean;
-		producerPaused: boolean;
-		score: ConsumerScore;
-		preferredLayers?: ConsumerLayers;
-	};
+	'transport.consume': TransportConsumeResponse;
 	'transport.produceData': DataProducerDump;
 	'transport.consumeData': DataConsumerDump;
 	'transport.closeProducer': null;
@@ -89,23 +98,19 @@ export type ChannelResponses = {
 	'transport.closeDataConsumer': null;
 	'webRtcTransport.connect': { dtlsLocalRole: DtlsRole };
 	'webRtcTransport.restartIce': IceParameters;
-	'plainTransport.connect': {
-		tuple?: TransportTuple;
-		rtcpTuple?: TransportTuple;
-		srtpParameters?: SrtpParameters;
-	};
+	'plainTransport.connect': PlainTransportConnectResponse;
 	'pipeTransport.connect': { tuple: TransportTuple };
 	'producer.dump': ProducerDump;
-	'producer.getStats': (
-		InboundRtpStats | RemoteOutboundRtpStats | CodecStats
-	)[];
+	'producer.getStats': StatsOf<
+		'inbound-rtp' | 'remote-outbound-rtp' | 'codec'
+	>[];
 	'producer.pause': null;
 	'producer.resume': null;
 	'producer.enableTraceEvent': null;
 	'consumer.dump': ConsumerDump;
-	'consumer.getStats': (
-		OutboundRtpStats | RemoteInboundRtpStats | CodecStats
-	)[];
+	'consumer.getStats': StatsOf<
+		'outbound-rtp' | 'remote-inbound-rtp' | 'codec'
+	>[];
 	'consumer.pause': null;
 	'consumer.resume': null;
 	// Simple and pipe Consumers have no preferred layers.
@@ -114,11 +119,11 @@ export type ChannelResponses = {
 	'consumer.requestKeyFrame': null;
 	'consumer.enableTraceEvent': null;
 	'dataProducer.dump': DataProducerDump;
-	'dataProducer.getStats': DataProducerStats[];
+	'dataProducer.getStats': StatsOf<'data-producer'>[];
 	'dataProducer.pause': null;
 	'dataProducer.resume': null;
 	'dataConsumer.dump': DataConsumerDump;
-	'dataConsumer.getStats': DataConsumerStats[];
+	'dataConsumer.getStats': StatsOf<'data-consumer'>[];
 	'dataConsumer.pause': null;
 	'dataConsumer.resume': null;
 	'dataConsumer.getBufferedAmount': number;
@@ -131,79 +136,12 @@ export type ChannelResponses = {
 	'rtpObserver.resume': null;
 	'rtpObserver.addProducer': null;
 	'rtpObserver.removeProducer': null;
-};
-
-export type ChannelRequestMethod = keyof ChannelResponses;
-
-/**
- * Notifications sent to the worker.
- */
-export type ChannelNotificationEvent =
-	'worker.close' | 'transport.sendRtcp' | 'producer.send' | 'dataProducer.send';
+}>;
 
 /**
  * Notification sent by the worker.
  */
-export type ChannelNotification = (
-	| { event: 'worker.running' }
-	| { event: 'transport.sctpStateChange'; data: { sctpState: SctpState } }
-	| {
-			event: 'transport.sctpNegotiatedCapabilities';
-			data: { negotiatedCapabilities: SctpNegotiatedCapabilities };
-	  }
-	| { event: 'transport.trace'; data: TransportTraceEventData }
-	| {
-			event: 'webRtcTransport.iceSelectedTupleChange';
-			data: { tuple: TransportTuple };
-	  }
-	| {
-			event: 'webRtcTransport.iceStateChange';
-			data: { iceState: IceState };
-	  }
-	| {
-			event: 'webRtcTransport.dtlsStateChange';
-			data: { dtlsState: DtlsState; remoteCert?: string };
-	  }
-	| { event: 'plainTransport.tuple'; data: { tuple: TransportTuple } }
-	| { event: 'plainTransport.rtcpTuple'; data: { tuple: TransportTuple } }
-	| { event: 'directTransport.rtcp' }
-	| {
-			event: 'activeSpeakerObserver.dominantSpeaker';
-			data: { producerId: string };
-	  }
-	| {
-			event: 'audioLevelObserver.volumes';
-			data: { volumes: { producerId: string; volume: number }[] };
-	  }
-	| { event: 'audioLevelObserver.silence' }
-	| {
-			event: 'producer.score';
-			data: {
-				scores: (Omit<ProducerScore, 'rid'> & { rid: string | null })[];
-			};
-	  }
-	| {
-			event: 'producer.videoOrientationChange';
-			data: ProducerVideoOrientation;
-	  }
-	| { event: 'producer.trace'; data: ProducerTraceEventData }
-	| { event: 'consumer.producerPause' }
-	| { event: 'consumer.producerResume' }
-	| { event: 'consumer.producerClose' }
-	| { event: 'consumer.layersChange'; data: { layers?: ConsumerLayers } }
-	| { event: 'consumer.score'; data: ConsumerScore }
-	| { event: 'consumer.trace'; data: ConsumerTraceEventData }
-	| { event: 'consumer.rtp' }
-	| {
-			event: 'dataConsumer.bufferedAmountLow';
-			data: { bufferedAmount: number };
-	  }
-	| { event: 'dataConsumer.sctpSendBufferFull' }
-	| { event: 'dataConsumer.dataProducerPause' }
-	| { event: 'dataConsumer.dataProducerResume' }
-	| { event: 'dataConsumer.dataProducerClose' }
-	| { event: 'dataConsumer.message'; data: { ppid: number } }
-) & {
+export type ChannelNotification = WorkerNotification & {
 	/**
 	 * Binary data of 'directTransport.rtcp', 'consumer.rtp' and
 	 * 'dataConsumer.message'.

@@ -341,7 +341,7 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 			try {
 				events.push(protocolConversions.checkConsumerTraceEventType(eventType));
 			} catch (error) {
-				logger.warn('enableTraceEvent() | [error:${error}]');
+				logger.warn(`enableTraceEvent() | ignoring event: ${error}`);
 			}
 		}
 

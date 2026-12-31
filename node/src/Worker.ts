@@ -34,6 +34,9 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	extends EnhancedEventEmitter<WorkerEvents>
 	implements Worker
 {
+	// Unique identifier.
+	readonly #id: string = utils.generateUUIDv4();
+
 	// PID of this process, in which the worker thread runs.
 	readonly #pid: number = process.pid;
 
@@ -105,13 +108,15 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 			settings.dtlsPrivateKeyFile = dtlsPrivateKeyFile;
 		}
 
-		logger.debug(`starting worker thread: ${JSON.stringify(settings)}`);
+		logger.debug(
+			`starting worker thread [id:${this.#id}]: ${JSON.stringify(settings)}`
+		);
 
 		// This may throw.
 		const { NativeWorker } = loadNativeAddon(workerBin);
 		const nativeWorker = new NativeWorker(settings, version, this.onOutput);
 
-		this.#channel = new Channel({ nativeWorker, pid: this.#pid });
+		this.#channel = new Channel({ nativeWorker, workerId: this.#id });
 
 		this.#appData = appData ?? ({} as WorkerAppData);
 
@@ -122,7 +127,7 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 				if (!this.#running && notification.event === 'worker.running') {
 					this.#running = true;
 
-					logger.debug(`worker thread running [pid:${this.#pid}]`);
+					logger.debug(`worker thread running [id:${this.#id}]`);
 
 					this.emit('@success');
 				}
@@ -130,6 +135,10 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		);
 
 		this.handleListenerError();
+	}
+
+	get id(): string {
+		return this.#id;
 	}
 
 	get pid(): number {
@@ -216,13 +225,13 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		logger.debug('dump()');
 
 		// Send the request and wait for the response.
-		return this.#channel.request('worker.dump');
+		return this.#channel.request('worker.dump', '');
 	}
 
 	async getResourceUsage(): Promise<WorkerResourceUsage> {
 		logger.debug('getResourceUsage()');
 
-		return this.#channel.request('worker.getResourceUsage');
+		return this.#channel.request('worker.getResourceUsage', '');
 	}
 
 	async updateSettings({
@@ -347,27 +356,27 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 	};
 
 	private onExit({ error, wrongSettings }: NativeWorkerExit): void {
-		logger.debug(`worker thread terminated [pid:${this.#pid}, error:${error}]`);
+		logger.debug(`worker thread terminated [id:${this.#id}, error:${error}]`);
 
 		if (!this.#closed) {
 			if (this.#running) {
 				logger.error(
-					`worker thread died unexpectedly [pid:${this.#pid}, error:${error}]`
+					`worker thread died unexpectedly [id:${this.#id}, error:${error}]`
 				);
 
-				this.workerDied(new Error(`[pid:${this.#pid}, error:${error}]`));
+				this.workerDied(new Error(`[id:${this.#id}, error:${error}]`));
 			} else if (wrongSettings) {
-				logger.error(`worker thread failed [pid:${this.#pid}]: ${error}`);
+				logger.error(`worker thread failed [id:${this.#id}]: ${error}`);
 
 				this.close();
 				this.emit('@failure', new TypeError(error));
 			} else {
 				logger.error(
-					`worker thread failed unexpectedly [pid:${this.#pid}, error:${error}]`
+					`worker thread failed unexpectedly [id:${this.#id}, error:${error}]`
 				);
 
 				this.close();
-				this.emit('@failure', new Error(`[pid:${this.#pid}, error:${error}]`));
+				this.emit('@failure', new Error(`[id:${this.#id}, error:${error}]`));
 			}
 		}
 

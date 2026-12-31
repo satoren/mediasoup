@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::ops::DerefMut;
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::thread::{self, ThreadId};
 use std::{fmt, io, mem};
 
 #[derive(Default)]
@@ -24,11 +25,17 @@ struct Handlers {
     new_worker: Bag<Arc<dyn Fn(&Worker) + Send + Sync>, Worker>,
 }
 
+/// Thread of a worker.
+struct WorkerThread {
+    id: ThreadId,
+    /// Gets a message when the worker terminates.
+    exit_receiver: mpsc::Receiver<()>,
+}
+
 struct Inner {
     executor: Arc<Executor<'static>>,
     handlers: Handlers,
-    /// Mapping from worker ID to the close event receiver
-    workers: Arc<Mutex<HashMap<WorkerId, mpsc::Receiver<()>>>>,
+    threads: Arc<Mutex<HashMap<WorkerId, WorkerThread>>>,
     /// Weak references to the workers, just to look up routers by id in any of them
     weak_workers: Arc<Mutex<HashMap<WorkerId, WeakWorker>>>,
     /// This field is only used in order to be dropped with the worker manager itself to stop the
@@ -38,9 +45,13 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        let workers = mem::take(self.workers.lock().deref_mut());
-        for exit_receiver in workers.into_values() {
-            let _ = exit_receiver.recv();
+        let threads = mem::take(self.threads.lock().deref_mut());
+        for WorkerThread { id, exit_receiver } in threads.into_values() {
+            // This may be the thread of a worker, for instance if a callback drops the last reference
+            // to everything. It must not wait for itself, and it terminates on its own.
+            if id != thread::current().id() {
+                let _ = exit_receiver.recv();
+            }
         }
     }
 }
@@ -92,7 +103,7 @@ impl WorkerManager {
         let (stop_sender, stop_receiver) = async_oneshot::oneshot::<()>();
         {
             let executor = Arc::clone(&executor);
-            std::thread::spawn(move || {
+            thread::spawn(move || {
                 // Will return Err(Closed) when `WorkerManager` struct is dropped
                 let _ = future::block_on(executor.run(stop_receiver));
             });
@@ -103,7 +114,7 @@ impl WorkerManager {
         let inner = Arc::new(Inner {
             executor,
             handlers,
-            workers: Arc::default(),
+            threads: Arc::default(),
             weak_workers: Arc::default(),
             _stop_sender: Some(stop_sender),
         });
@@ -118,7 +129,7 @@ impl WorkerManager {
         let inner = Arc::new(Inner {
             executor,
             handlers,
-            workers: Arc::default(),
+            threads: Arc::default(),
             weak_workers: Arc::default(),
             _stop_sender: None,
         });
@@ -140,13 +151,13 @@ impl WorkerManager {
             self.clone(),
             {
                 let id = Arc::clone(&id);
-                let workers = Arc::clone(&self.inner.workers);
+                let threads = Arc::clone(&self.inner.threads);
                 let weak_workers = Arc::clone(&self.inner.weak_workers);
 
                 move || {
                     let _ = exit_sender.send(());
                     if let Some(id) = id.lock().take() {
-                        workers.lock().remove(&id);
+                        threads.lock().remove(&id);
                         weak_workers.lock().remove(&id);
                     }
                 }
@@ -158,7 +169,13 @@ impl WorkerManager {
 
         id.lock().replace(worker.id());
 
-        self.inner.workers.lock().insert(worker.id(), exit_receiver);
+        self.inner.threads.lock().insert(
+            worker.id(),
+            WorkerThread {
+                id: worker.thread_id(),
+                exit_receiver,
+            },
+        );
         self.inner
             .weak_workers
             .lock()

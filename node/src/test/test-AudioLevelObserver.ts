@@ -95,6 +95,23 @@ test('audioLevelObserver.pause() and resume() succeed', async () => {
 	expect(audioLevelObserver.paused).toBe(false);
 }, 2000);
 
+test('audioLevelObserver.pause() and resume() emit every change even if called at once', async () => {
+	const audioLevelObserver = await ctx.router!.createAudioLevelObserver();
+	const events: string[] = [];
+
+	audioLevelObserver.observer.on('pause', () => events.push('pause'));
+	audioLevelObserver.observer.on('resume', () => events.push('resume'));
+
+	await Promise.all([
+		audioLevelObserver.pause(),
+		audioLevelObserver.pause(),
+		audioLevelObserver.resume(),
+	]);
+
+	expect(audioLevelObserver.paused).toBe(false);
+	expect(events).toEqual(['pause', 'resume']);
+}, 2000);
+
 test('audioLevelObserver.close() succeeds', async () => {
 	const audioLevelObserver = await ctx.router!.createAudioLevelObserver({
 		maxEntries: 8,

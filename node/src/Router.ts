@@ -793,21 +793,6 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 					appData: producer.appData,
 				});
 
-				// Ensure that the producer has not been closed in the meanwhile.
-				if (producer.closed) {
-					throw new NotFoundError('original Producer closed');
-				}
-
-				// Ensure that producer.paused has not changed in the meanwhile and, if
-				// so, sync the pipeProducer.
-				if (pipeProducer.paused !== producer.paused) {
-					if (producer.paused) {
-						await pipeProducer.pause();
-					} else {
-						await pipeProducer.resume();
-					}
-				}
-
 				// Pipe events from the pipe Consumer to the pipe Producer.
 				pipeConsumer.observer.on('close', () => pipeProducer!.close());
 				// NOTE: They fail if the pipe Producer is closed in the meanwhile.
@@ -828,6 +813,24 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 				// Pipe events from the pipe Producer to the pipe Consumer.
 				pipeProducer.observer.on('close', () => pipeConsumer!.close());
+
+				// If the producer was paused or resumed in the meanwhile, sync the
+				// pipeProducer.
+				// NOTE: Do it once the events above are being handled, and by looking at
+				// the pipeConsumer, which is the one that emits them. Otherwise later
+				// changes would be missed.
+				if (pipeProducer.paused !== pipeConsumer.producerPaused) {
+					if (pipeConsumer.producerPaused) {
+						await pipeProducer.pause();
+					} else {
+						await pipeProducer.resume();
+					}
+				}
+
+				// Ensure that the producer has not been closed in the meanwhile.
+				if (producer.closed) {
+					throw new NotFoundError('original Producer closed');
+				}
 
 				return { pipeConsumer, pipeProducer };
 			} catch (error) {

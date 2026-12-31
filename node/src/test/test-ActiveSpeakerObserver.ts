@@ -86,6 +86,23 @@ test('activeSpeakerObserver.pause() and resume() succeed', async () => {
 	expect(activeSpeakerObserver.paused).toBe(false);
 }, 2000);
 
+test('activeSpeakerObserver.pause() and resume() emit every change even if called at once', async () => {
+	const activeSpeakerObserver = await ctx.router!.createActiveSpeakerObserver();
+	const events: string[] = [];
+
+	activeSpeakerObserver.observer.on('pause', () => events.push('pause'));
+	activeSpeakerObserver.observer.on('resume', () => events.push('resume'));
+
+	await Promise.all([
+		activeSpeakerObserver.pause(),
+		activeSpeakerObserver.pause(),
+		activeSpeakerObserver.resume(),
+	]);
+
+	expect(activeSpeakerObserver.paused).toBe(false);
+	expect(events).toEqual(['pause', 'resume']);
+}, 2000);
+
 test('activeSpeakerObserver.close() succeeds', async () => {
 	const activeSpeakerObserver = await ctx.router!.createActiveSpeakerObserver({
 		interval: 500,

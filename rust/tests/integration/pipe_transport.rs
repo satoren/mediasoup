@@ -1510,6 +1510,89 @@ fn producer_pause_and_resume_are_transmitted_to_pipe_consumer() {
 }
 
 #[test]
+fn pipe_producer_is_in_sync_with_a_producer_that_is_paused_and_resumed_while_calling_pipe_to_router(
+) {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let (change_sender, change_receiver) = async_channel::unbounded();
+
+        // Both changes happen while the pipe producer is being created and synced.
+        ctx.router1
+            .on_new_transport({
+                let change_sender = change_sender.clone();
+
+                move |transport| {
+                    if let NewTransport::Pipe(transport) = transport {
+                        let change_sender = change_sender.clone();
+
+                        transport
+                            .on_new_consumer(Arc::new(move |_consumer| {
+                                let _ = change_sender.try_send(true);
+                            }))
+                            .detach();
+                    }
+                }
+            })
+            .detach();
+        ctx.router2
+            .on_new_transport(move |transport| {
+                if let NewTransport::Pipe(transport) = transport {
+                    let change_sender = change_sender.clone();
+
+                    transport
+                        .on_new_producer(Arc::new(move |_producer| {
+                            let _ = change_sender.try_send(false);
+                        }))
+                        .detach();
+                }
+            })
+            .detach();
+
+        for _ in 0..50 {
+            let change_producer = async {
+                for _ in 0..2 {
+                    if change_receiver.recv().await.expect("Closed channel") {
+                        ctx.video_producer.pause().await.expect("Failed to pause");
+                    } else {
+                        ctx.video_producer.resume().await.expect("Failed to resume");
+                    }
+                }
+            };
+            let (pair, ()) = future::zip(
+                ctx.router1
+                    .pipe_producer_to_router(ctx.video_producer.id(), {
+                        let mut options = PipeToRouterOptions::new(ctx.router2.id());
+
+                        options.keep_id = false;
+
+                        options
+                    }),
+                change_producer,
+            )
+            .await;
+            let pipe_producer = pair
+                .expect("Failed to pipe video producer to router")
+                .pipe_producer
+                .into_inner();
+
+            // The last change may be still on its way to the pipe producer.
+            for _ in 0..50 {
+                if !pipe_producer.paused() {
+                    break;
+                }
+
+                async_io::Timer::after(Duration::from_millis(10)).await;
+            }
+
+            assert!(!ctx.video_producer.paused());
+            assert!(!pipe_producer.paused());
+        }
+    });
+}
+
+#[test]
 fn closing_the_worker_of_the_pipe_producer_while_it_is_being_paused_or_resumed_does_not_panic() {
     init();
 

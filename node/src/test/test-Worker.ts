@@ -40,6 +40,37 @@ test('mediasoup.workerBin matches mediasoup-worker absolute path', () => {
 	expect(mediasoup.workerBin).toBe(workerBin);
 });
 
+test('logs tell the id of the Worker', async () => {
+	const onDebug = jest.fn();
+
+	mediasoup.setLogEventListeners({ ondebug: onDebug });
+
+	try {
+		const workers = await Promise.all(
+			[1, 2].map(() =>
+				mediasoup.createWorker({ logLevel: 'debug', logTags: ['info'] })
+			)
+		);
+		const [worker1, worker2] = workers;
+
+		expect(worker1!.id).not.toBe(worker2!.id);
+
+		for (const worker of workers) {
+			// This is logged by the worker thread.
+			expect(onDebug).toHaveBeenCalledWith(
+				'mediasoup:Channel',
+				expect.stringMatching(`^\\[id:${worker.id}\\] .*<configuration>`)
+			);
+
+			worker.close();
+
+			await enhancedOnce<WorkerEvents>(worker, 'subprocessclose');
+		}
+	} finally {
+		mediasoup.setLogEventListeners();
+	}
+}, 2000);
+
 test('mediasoup.createWorker() succeeds', async () => {
 	const onObserverNewWorker = jest.fn();
 
@@ -50,6 +81,7 @@ test('mediasoup.createWorker() succeeds', async () => {
 	expect(onObserverNewWorker).toHaveBeenCalledTimes(1);
 	expect(onObserverNewWorker).toHaveBeenCalledWith(worker1);
 	expect(worker1.constructor.name).toBe('WorkerImpl');
+	expect(typeof worker1.id).toBe('string');
 	expect(typeof worker1.pid).toBe('number');
 	expect(worker1.closed).toBe(false);
 	expect(worker1.subprocessClosed).toBe(false);
@@ -303,7 +335,7 @@ test('Worker emits "died" if the worker thread terminated unexpectedly', async (
 	// Make the thread terminate without the Worker knowing it.
 	const channel = (worker1 as WorkerImpl).channelForTesting;
 
-	channel.notify('worker.close');
+	channel.notify('worker.close', '');
 
 	const pendingRequest = worker1.dump();
 
