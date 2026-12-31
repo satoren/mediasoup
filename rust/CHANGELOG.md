@@ -18,6 +18,9 @@
 - **Breaking change:** `RtcpFeedback` is not `Copy`, since it keeps the feedback that mediasoup does not know. Before, it was announced to the endpoints as `unknown`.
 - Exchange messages with the worker as they are, rather than serializing them as FlatBuffers.
 - `dump()` methods of transports return an error rather than panicking if the worker gives a wrong response.
+- `transport.consume()`: If the payload type of a codec in `rtp_capabilities` is not valid, just that codec uses the one of the Router. Before, all of them did.
+- `ortc`: Take empty `packetization-mode` and `profile-id` codec parameters as missing ones.
+- Ignore unknown fields when deserializing `RtcpFeedback`.
 - Match a H264 `profile-level-id` that was parsed as a number. Before, it was taken as if it was missing.
 
 ### 1.0.0

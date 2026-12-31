@@ -636,7 +636,8 @@ fn get_apt(parameters: &RtpCodecParametersParameters) -> Option<u8> {
 /// Match the codecs of a Producer with the ones in the given RTP capabilities, whose payload types
 /// are the ones that the Consumer must use.
 ///
-/// The payload types of the Router are kept if the ones in the capabilities cannot be used together.
+/// A codec whose payload type in the capabilities is not valid within RTP (above 127) keeps the one of
+/// the Router, and all of them do if the resulting ones are repeated.
 fn match_consumer_codecs<'a>(
     consumable_rtp_parameters: &'a RtpParameters,
     remote_rtp_capabilities: &'a RtpCapabilities,
@@ -647,10 +648,18 @@ fn match_consumer_codecs<'a>(
             .iter()
             .filter(move |cap_codec| match_codecs((*cap_codec).into(), codec.into(), true).is_ok())
     };
-    let new_match = |codec, cap_codec: &'a RtpCodecCapability| ConsumerCodecMatch {
-        codec,
-        cap_codec,
-        mapped_payload_type: cap_codec.preferred_payload_type(),
+    let new_match = |codec: &'a RtpCodecParameters, cap_codec: &'a RtpCodecCapability| {
+        let payload_type = cap_codec.preferred_payload_type();
+
+        ConsumerCodecMatch {
+            codec,
+            cap_codec,
+            mapped_payload_type: if payload_type <= 127 {
+                payload_type
+            } else {
+                codec.payload_type()
+            },
+        }
     };
     let (rtx_codecs, media_codecs): (Vec<_>, Vec<_>) = consumable_rtp_parameters
         .codecs
@@ -696,7 +705,7 @@ fn match_consumer_codecs<'a>(
     payload_types.sort_unstable();
     payload_types.dedup();
 
-    if payload_types.len() != matches.len() || payload_types.iter().any(|pt| *pt > 127) {
+    if payload_types.len() != matches.len() {
         for codec_match in &mut matches {
             codec_match.mapped_payload_type = codec_match.codec.payload_type();
         }
@@ -1276,6 +1285,19 @@ fn get_profile_level_id(parameters: &RtpCodecParametersParameters) -> Option<Cow
     })
 }
 
+/// An empty value is the same as none, since it is what the Node library sets if it is `undefined`.
+fn get_or_zero<'a>(
+    parameters: &'a RtpCodecParametersParameters,
+    name: &str,
+) -> &'a RtpCodecParametersParametersValue {
+    parameters
+        .get(name)
+        .filter(|value| {
+            !matches!(value, RtpCodecParametersParametersValue::String(value) if value.is_empty())
+        })
+        .unwrap_or(&RtpCodecParametersParametersValue::Number(0))
+}
+
 fn is_level_asymmetry_allowed(parameters: &RtpCodecParametersParameters) -> bool {
     match parameters.get("level-asymmetry-allowed") {
         Some(RtpCodecParametersParametersValue::Number(value)) => *value == 1,
@@ -1320,14 +1342,8 @@ fn match_codecs(
         }
         MimeType::Video(MimeTypeVideo::H264) => {
             if strict {
-                let packetization_mode_a = codec_a
-                    .parameters
-                    .get("packetization-mode")
-                    .unwrap_or(&RtpCodecParametersParametersValue::Number(0));
-                let packetization_mode_b = codec_b
-                    .parameters
-                    .get("packetization-mode")
-                    .unwrap_or(&RtpCodecParametersParametersValue::Number(0));
+                let packetization_mode_a = get_or_zero(codec_a.parameters, "packetization-mode");
+                let packetization_mode_b = get_or_zero(codec_b.parameters, "packetization-mode");
 
                 if packetization_mode_a != packetization_mode_b {
                     return Err(());
@@ -1377,14 +1393,8 @@ fn match_codecs(
         MimeType::Video(MimeTypeVideo::Vp9) => {
             // If strict matching check profile-id.
             if strict {
-                let profile_id_a = codec_a
-                    .parameters
-                    .get("profile-id")
-                    .unwrap_or(&RtpCodecParametersParametersValue::Number(0));
-                let profile_id_b = codec_b
-                    .parameters
-                    .get("profile-id")
-                    .unwrap_or(&RtpCodecParametersParametersValue::Number(0));
+                let profile_id_a = get_or_zero(codec_a.parameters, "profile-id");
+                let profile_id_b = get_or_zero(codec_b.parameters, "profile-id");
 
                 if profile_id_a != profile_id_b {
                     return Err(());

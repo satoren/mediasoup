@@ -164,6 +164,8 @@ impl<'de> Deserialize<'de> for RtcpFeedback {
         enum Field {
             Type,
             Parameter,
+            #[serde(other)]
+            Other,
         }
 
         struct RtcpFeedbackVisitor;
@@ -196,6 +198,9 @@ impl<'de> Deserialize<'de> for RtcpFeedback {
                                 return Err(de::Error::duplicate_field("parameter"));
                             }
                             parameter = map.next_value()?;
+                        }
+                        Field::Other => {
+                            map.next_value::<de::IgnoredAny>()?;
                         }
                     }
                 }
@@ -1421,6 +1426,23 @@ pub struct RtpStreamParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_fields_of_rtcp_feedback_are_ignored() {
+        let fields = [
+            ("payloadType", "96"),
+            ("type", "nack"),
+            ("foo", "bar"),
+            ("parameter", "pli"),
+        ];
+
+        assert_eq!(
+            RtcpFeedback::deserialize(de::value::MapDeserializer::<_, de::value::Error>::new(
+                fields.into_iter()
+            )),
+            Ok(RtcpFeedback::NackPli)
+        );
+    }
 
     #[test]
     fn parse_scalability_mode_succeeds() {

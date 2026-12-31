@@ -124,9 +124,9 @@ fn parse_endpoint_rtp_capabilities(json: &str) -> Result<RtpCapabilities> {
         .codecs
         .into_iter()
         .filter(|codec| check_mime_type(codec).is_ok())
-        .map(|mut codec| {
-            // If it is not told, or not valid, the payload types of the Router must be used, which is
-            // what this one does since it is not valid within RTP.
+        .filter_map(|mut codec| {
+            // If it is not told, or not valid, the one of the Router must be used, which is what this one
+            // does since it is not valid within RTP.
             if codec["preferredPayloadType"]
                 .as_u64()
                 .is_none_or(|payload_type| payload_type > 127)
@@ -134,9 +134,11 @@ fn parse_endpoint_rtp_capabilities(json: &str) -> Result<RtpCapabilities> {
                 codec["preferredPayloadType"] = u8::MAX.into();
             }
 
-            serde_json::from_value::<RtpCodecCapability>(codec).map_err(invalid)
+            // Those with values that no codec of a Router can have (such as a clock rate of 0) do not match
+            // any, so they do not prevent the others from being used.
+            serde_json::from_value::<RtpCodecCapability>(codec).ok()
         })
-        .collect::<Result<_>>()?;
+        .collect();
     let header_extensions = caps
         .header_extensions
         .into_iter()
