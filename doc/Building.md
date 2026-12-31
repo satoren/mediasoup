@@ -18,10 +18,7 @@ Compiles mediasoup TypeScript code (`node/src` folder) JavaScript, places it int
 
 Builds the `mediasoup-worker` binary and places it at `worker/out/Release` (or at `worker/out/Debug` if the "MEDIASOUP_BUILDTYPE" environment variable is set to "Debug").
 
-The "MEDIASOUP_WORKER_IMPL" environment variable tells which worker to build. The same goes for the one built or downloaded when mediasoup is installed:
-
-- `rust`: The one in the `worker-rs` folder. It requires [Rust](https://rustup.rs). It's the default one, except in Windows, which it does not support.
-- `cpp`: The one in the `worker` folder. It invokes `invoke` below.
+It builds the Rust worker in the `worker-rs` folder, so it requires [Rust](https://rustup.rs). Windows is not supported. The C++ worker in the `worker` folder is not used by mediasoup, see the `invoke` tasks below to build it.
 
 ### `npm run worker:prebuild-name`
 
@@ -117,7 +114,7 @@ Same as `test:node` task but it also opens a browser window with TypeScript cove
 
 ### `npm run release:check`
 
-Runs linters and tests in Node and C++ code.
+Runs linters and tests in Node and Rust worker code.
 
 ### `npm run release x.y.z`
 
@@ -143,19 +140,19 @@ The publish dry-run is skipped when the `mediasoup` crate version is already pub
 
 ### `npm run release:rust <crate> x.y.z`
 
-Prepares and triggers the release of a new version "x.y.z" of a mediasoup Rust crate (`mediasoup`, `mediasoup-sys` or `mediasoup-types`). The actual GitHub release (if any) and crates.io publish are done by GitHub Actions (`mediasoup-crate-publish.yaml`) once the pushed commit/tag arrives. It:
+Prepares and triggers the release of a new version "x.y.z" of a mediasoup Rust crate (`mediasoup`, `mediasoup-worker` or `mediasoup-types`). The actual GitHub release (if any) and crates.io publish are done by GitHub Actions (`mediasoup-crate-publish.yaml`) once the pushed commit/tag arrives. It:
 
 - For `mediasoup` / `mediasoup-types`: verifies that the first section of the crate's CHANGELOG (`rust/CHANGELOG.md` or `rust/types/CHANGELOG.md`) is `### NEXT` and that it is not empty.
 - Performs checks (lint + test + build + publish dry-run).
-- Bumps the crate version to "x.y.z" in its `Cargo.toml` (`rust/Cargo.toml`, `worker/Cargo.toml` or `rust/types/Cargo.toml`) and reflects it in the (workspace root) `Cargo.lock`. When releasing `mediasoup-sys` / `mediasoup-types`, it also bumps the matching `version` requirement of that dependency in the `mediasoup` crate's `rust/Cargo.toml` (committed together with the release), so the `mediasoup` crate keeps depending on the just-released version.
+- Bumps the crate version to "x.y.z" in its `Cargo.toml` (`rust/Cargo.toml`, `worker-rs/Cargo.toml` or `rust/types/Cargo.toml`) and reflects it in the (workspace root) `Cargo.lock`. When releasing `mediasoup-worker` / `mediasoup-types`, it also bumps the matching `version` requirement of that dependency in the `mediasoup` crate's `rust/Cargo.toml` (committed together with the release), so the `mediasoup` crate keeps depending on the just-released version.
 - For `mediasoup` / `mediasoup-types`: sets the top `### NEXT` heading of the crate's CHANGELOG to `### x.y.z`.
 
 Then, depending on the crate:
 
 - For `mediasoup`: it commits the bump (with a `release rust-x.y.z [no-ci]` message), creates the `rust-x.y.z` tag and pushes the branch and the tag. The tag triggers `mediasoup-crate-publish.yaml`, which creates the GitHub release from `rust/CHANGELOG.md` and publishes the crate.
-- For `mediasoup-sys` / `mediasoup-types`: it commits the bump with a `<crate> x.y.z [crate-publish] [no-ci]` message and pushes the branch (no tag). The `[crate-publish]` marker is what `mediasoup-crate-publish.yaml` detects on the branch push to publish that crate (without a GitHub release).
+- For `mediasoup-worker` / `mediasoup-types`: it commits the bump with a `<crate> x.y.z [crate-publish] [no-ci]` message and pushes the branch (no tag). The `[crate-publish]` marker is what `mediasoup-crate-publish.yaml` detects on the branch push to publish that crate (without a GitHub release).
 
-Since `mediasoup` depends on `mediasoup-sys` and `mediasoup-types`, when several crates need a new version publish the dependencies first (`mediasoup-types` / `mediasoup-sys`) and `mediasoup` last, so each crate's dependencies are already on crates.io. The releases can be run back to back without waiting for the dependencies' GitHub Actions runs to complete: `mediasoup-crate-publish.yaml` runs are serialized through a single concurrency queue, so the `mediasoup` one stays queued until the sibling crates are published (see [Rust-crates.md](Rust-crates.md)). Requirements for it to work:
+Since `mediasoup` depends on `mediasoup-worker` and `mediasoup-types`, when several crates need a new version publish the dependencies first (`mediasoup-types` / `mediasoup-worker`) and `mediasoup` last, so each crate's dependencies are already on crates.io. The releases can be run back to back without waiting for the dependencies' GitHub Actions runs to complete: `mediasoup-crate-publish.yaml` runs are serialized through a single concurrency queue, so the `mediasoup` one stays queued until the sibling crates are published (see [Rust-crates.md](Rust-crates.md)). Requirements for it to work:
 
 - Must be called with a crate name and a SEMVER version as the two arguments.
 - Must be in the main branch.
@@ -165,11 +162,7 @@ Since `mediasoup` depends on `mediasoup-sys` and `mediasoup-types`, when several
 
 ## Rust
 
-The only special feature in Rust case is special environment variable "MEDIASOUP_LOCAL_DEV", that when set to "true" will allow incremental recompilation of changed C++ sources during hacking on mediasoup.
-
-It is not necessary for normal usage of mediasoup as a dependency.
-
-Other than that and normal `cargo` commands, see `npm run release:rust:check` and `npm run release:rust` above.
+Other than normal `cargo` commands, see `npm run release:rust:check` and `npm run release:rust` above.
 
 ## Python Invoke and `tasks.py` file
 

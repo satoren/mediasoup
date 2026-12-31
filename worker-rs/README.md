@@ -2,7 +2,7 @@
 
 Pure Rust implementation of the mediasoup worker. No C or C++ code is compiled: it depends on neither libuv, OpenSSL nor libsrtp.
 
-It implements everything that the C++ worker in `worker/` does, except what is listed in [Limitations](#limitations). The Node and Rust libraries use it by default, except in Windows.
+It implements everything that the C++ worker in `worker/` does, except what is listed in [Limitations](#limitations). It is the one that the Node and Rust libraries use. The C++ one is kept just as a reference.
 
 ## Design
 
@@ -14,14 +14,9 @@ It implements everything that the C++ worker in `worker/` does, except what is l
 - Protocols (ICE, DTLS, SRTP, SCTP, RTP streams, BWE...) do not perform any I/O nor read the clock. See [PORTING.md](PORTING.md) for the architecture, and [CPP_BUGS.md](CPP_BUGS.md) for the bugs found in the C++ worker.
 - Packets are copied once per Consumer rather than being modified and restored, so entities do not share mutable state.
 
-## Using the C++ worker instead
-
-- In Node, install mediasoup with the `MEDIASOUP_WORKER_IMPL=cpp` environment variable. If both are available, `MEDIASOUP_WORKER_BIN` tells which binary to run.
-- In Rust, enable the `cpp-worker` feature of the `mediasoup` crate.
-
 ## Limitations
 
-- **Only Unix platforms are supported.** The C++ worker is used in Windows.
+- **Only Unix platforms are supported.**
 - **DTLS certificates must be ECDSA (P-256 or P-384)**, both the ones given in `dtlsCertificateFile` and the ones of the remote endpoints. The Worker does not start if a RSA one is given. This comes from the [dimpl](https://crates.io/crates/dimpl) crate, as well as the following ones:
   - Just the ECDHE-ECDSA cipher suites with AES-GCM or ChaCha20-Poly1305 are available, and the Extended Master Secret extension is mandatory. Current browsers fulfil all this.
   - `SRTP_AES128_CM_SHA1_32` is not negotiated in WebRtcTransports, although PlainTransports can use it.

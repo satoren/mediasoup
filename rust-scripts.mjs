@@ -6,7 +6,7 @@ import fetch from 'node-fetch';
 const GH_OWNER = 'satoren';
 const GH_REPO = 'mediasoup';
 const MAIN_BRANCH = 'main';
-// The four publishable mediasoup Rust crates. For each one: `manifest` is the
+// The three publishable mediasoup Rust crates. For each one: `manifest` is the
 // Cargo.toml that holds its `[package].version`, `changelog` (if any) is the
 // CHANGELOG whose "### NEXT" section becomes the released version, and
 // `dependents` lists the workspace manifests that declare it as a dependency
@@ -20,11 +20,6 @@ const CRATES = [
 		name: 'mediasoup',
 		manifest: 'rust/Cargo.toml',
 		changelog: 'rust/CHANGELOG.md',
-	},
-	{
-		name: 'mediasoup-sys',
-		manifest: 'worker/Cargo.toml',
-		dependents: ['rust/Cargo.toml'],
 	},
 	{
 		name: 'mediasoup-worker',
@@ -106,7 +101,7 @@ function publishDryRun() {
 	logInfo('publishDryRun()');
 
 	executeCmd(
-		'cargo publish --dry-run -p mediasoup-types -p mediasoup-sys -p mediasoup-worker -p mediasoup'
+		'cargo publish --dry-run -p mediasoup-types -p mediasoup-worker -p mediasoup'
 	);
 }
 
@@ -125,7 +120,7 @@ async function checkRelease(crate = MEDIASOUP_CRATE) {
 
 	// Validate packaging only when the crate version is not yet on crates.io (i.e.
 	// it has been bumped and is about to be published). Otherwise Cargo resolves
-	// the dependencies among the four crates against the already-published copies
+	// the dependencies among the three crates against the already-published copies
 	// on crates.io and any schema/API change made since the last release fails
 	// verification spuriously even though nothing is being published.
 	let published;
@@ -208,7 +203,7 @@ async function release({ args = '' } = {}) {
 
 	// Keep every workspace manifest that depends on this crate pointing at the
 	// just-released version (the 'mediasoup' crate's `version` requirement on
-	// 'mediasoup-sys' / 'mediasoup-worker' / 'mediasoup-types' in rust/Cargo.toml). These are
+	// 'mediasoup-worker' / 'mediasoup-types' in rust/Cargo.toml). These are
 	// `path` + `version` dependencies, so the requirement must keep accepting the
 	// sibling's actual version (otherwise a breaking bump would fail the
 	// `cargo metadata` in syncCargoLock()); bumping it here also makes the next
@@ -247,7 +242,7 @@ async function release({ args = '' } = {}) {
 		executeCmd(`git push origin ${MAIN_BRANCH}`);
 		executeCmd(`git push origin '${tag}'`);
 	} else {
-		// The 'mediasoup-sys' / 'mediasoup-worker' / 'mediasoup-types' crates are released without a Git
+		// The 'mediasoup-worker' / 'mediasoup-types' crates are released without a Git
 		// tag or GitHub release. The commit message
 		// '<crate> <version> [crate-publish] [no-ci]' is the signal that
 		// 'mediasoup-crate-publish.yaml' parses on the branch push: the
@@ -431,8 +426,7 @@ function bumpCargoVersion(manifestPath, version) {
 /**
  * Rewrites the `version` key of every `[dependencies.<depName>]` table of the
  * given Cargo.toml (the table form used across the workspace, e.g.
- * `[dependencies.mediasoup-types]`, or
- * `[target.'cfg(windows)'.dependencies.mediasoup-sys]`), leaving its `path` and any other keys
+ * `[dependencies.mediasoup-types]`), leaving its `path` and any other keys
  * untouched. Used to keep the `mediasoup` crate's requirement on a sibling crate
  * in sync when that sibling is released.
  */
@@ -452,10 +446,7 @@ function updateDependencyVersion(manifestPath, depName, version) {
 		const trimmed = lines[idx].trim();
 
 		if (trimmed.startsWith('[')) {
-			inDepSection =
-				trimmed === `[${sectionName}]` ||
-				(trimmed.startsWith('[target.') &&
-					trimmed.endsWith(`.${sectionName}]`));
+			inDepSection = trimmed === `[${sectionName}]`;
 
 			continue;
 		}

@@ -1,4 +1,4 @@
-use mediasoup_sys::{
+use mediasoup_worker::{
     ChannelReadCtx, ChannelReadFn, ChannelReadFreeFn, ChannelWriteCtx, ChannelWriteFn, UvAsyncT,
 };
 use std::mem;

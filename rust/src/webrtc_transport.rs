@@ -25,7 +25,6 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_sys::fbs;
 use mediasoup_types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerOptions, DataConsumerOptions,
     DataConsumerType, DataProducerOptions, DataProducerType, DtlsParameters, DtlsState,
@@ -34,6 +33,7 @@ use mediasoup_types::{
     TransportId, TransportTraceEventData, TransportTraceEventType, TransportTuple, TransportType,
     WebRtcTransportDump, WebRtcTransportRemoteParameters,
 };
+use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -22,14 +22,14 @@ When creating a Pull Request against the `main` branch:
 - Test units must be added for both Node.js and Rust.
 - Changes in the Rust worker (`worker-rs` folder) need unit tests in the same module. See [worker-rs/PORTING.md](/worker-rs/PORTING.md) for its architecture.
 - Changes/additions in C++ code may need tests in `worker/test` folder.
-- Both workers share the FlatBuffers schemas in `worker/fbs`, so a change in them affects both.
+- The C++ worker (`worker` folder) is not used by the libraries, it is kept as the reference of the Rust one. Both share the FlatBuffers schemas in `worker/fbs`, so a change in them affects both.
 
 Once all changes are done, run the following commands to verify that the code in your PR conforms to the code syntax of the project, it does not break existing funtionality and tests pass:
 
 - `npm run lint`: Check TypeScript and C++ linting rules. Formating errors can be automatically fixed by running `npm run format`.
 - `npm run typescript:build`: Compile TypeScript code (under `src` folder) into JavaScript code (under `lib` folder).
 - `npm run test`: Run JavaScript and C++ test units.
-- Instead, you can run `npm run release:check` which will run all those steps.
+- Instead, you can run `npm run release:check` which will run all those steps, other than the C++ ones.
 - `cargo fmt`, `cargo clippy` and `cargo test` to ensure that everything is good in Rust side. Add `-p mediasoup-worker` to check the Rust worker.
 
 The full list of `npm` scripts, `invoke` tasks and `cargo` commands is available in the [doc/Building.md](/doc/Building.md) file.

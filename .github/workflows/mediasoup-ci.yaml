@@ -1,14 +1,17 @@
 name: mediasoup-ci
 
-# Tests both libraries with the workers that they use in each platform. The unit
-# tests of the C++ worker are in mediasoup-worker.yaml.
+# Tests both libraries and the Rust worker that they use. The unit tests of the
+# C++ worker, which is not used by them, are in mediasoup-worker.yaml.
 on:
   push:
     branches: [main]
     paths: &paths
       - 'node/**'
       - 'rust/**'
-      - 'worker/**'
+      - 'worker/fbs/**'
+      - 'worker/subprojects/**'
+      - 'worker/meson*'
+      - 'worker/tasks.py'
       - 'worker-rs/**'
       - '!**/*.md'
       - 'Cargo.toml'
@@ -36,7 +39,6 @@ env:
   MEDIASOUP_LOCAL_DEV: 'true'
 
 jobs:
-  # The Rust worker, which is the default one in these platforms.
   rust-worker:
     # Skip the release commits, which just bump versions.
     if: ${{ !contains(github.event.head_commit.message, '[no-ci]') }}
@@ -113,52 +115,3 @@ jobs:
         env:
           MEDIASOUP_LOCAL_DEV: ''
           MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD: 'true'
-
-  # The C++ worker, which is the only one in Windows and optional in others.
-  cpp-worker:
-    if: ${{ !contains(github.event.head_commit.message, '[no-ci]') }}
-    strategy:
-      # Here we want to see all errors, not just the first one.
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-
-    runs-on: ${{ matrix.os }}
-
-    timeout-minutes: 90
-
-    env:
-      MEDIASOUP_WORKER_IMPL: 'cpp'
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-
-      - name: Configure cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.npm
-          key: ${{ matrix.os }}-ci-${{ hashFiles('**/Cargo.lock', '**/package-lock.json') }}
-          restore-keys: |
-            ${{ matrix.os }}-ci-
-
-      - name: npm ci --foreground-scripts
-        run: npm ci --foreground-scripts
-
-      - name: npm run test:node
-        run: npm run test:node
-        env:
-          NODE_OPTIONS: '--experimental-vm-modules'
-
-      # NOTE: In release mode, since the C++ worker is always built like that in
-      # Windows.
-      - name: cargo test --release -p mediasoup --features cpp-worker
-        run: cargo test --release -p mediasoup --features cpp-worker

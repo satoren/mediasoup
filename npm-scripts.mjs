@@ -12,16 +12,9 @@ const MAIN_BRANCH = 'main';
 const PYTHON = getPython();
 const PIP_INVOKE_DIR = path.resolve('worker/pip_invoke');
 const WORKER_RELEASE_DIR = 'worker/out/Release';
-const WORKER_RELEASE_BIN = IS_WINDOWS
-	? 'mediasoup-worker.exe'
-	: 'mediasoup-worker';
+const WORKER_RELEASE_BIN = 'mediasoup-worker';
 const WORKER_RELEASE_BIN_PATH = `${WORKER_RELEASE_DIR}/${WORKER_RELEASE_BIN}`;
 const WORKER_PREBUILD_DIR = 'worker/prebuild';
-// Implementation of the worker to be built or downloaded: 'rust' (worker-rs
-// folder) or 'cpp' (worker folder). Both generate the binary in the same path.
-// NOTE: The Rust one does not support Windows.
-const WORKER_IMPL =
-	process.env.MEDIASOUP_WORKER_IMPL || (IS_WINDOWS ? 'cpp' : 'rust');
 // It is not the one of the Cargo workspace since it's removed after the
 // installation.
 const WORKER_CARGO_TARGET_DIR = 'worker/out/cargo';
@@ -77,14 +70,6 @@ void run();
 async function run() {
 	logInfo(taskArgs ? `[args:"${taskArgs}"]` : '');
 
-	if (!['rust', 'cpp'].includes(WORKER_IMPL)) {
-		logError(
-			`invalid MEDIASOUP_WORKER_IMPL environment variable '${WORKER_IMPL}', it must be 'rust' or 'cpp'`
-		);
-
-		exitWithError();
-	}
-
 	switch (task) {
 		// As per NPM documentation (https://docs.npmjs.com/cli/v9/using-npm/scripts)
 		// `prepare` script:
@@ -114,11 +99,14 @@ async function run() {
 
 				break;
 			}
+
+			checkWorkerPlatform();
+
 			// If MEDIASOUP_LOCAL_DEV is given, or if MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD
 			// env is given, or if mediasoup package is being installed via git+ssh
 			// (instead of via npm), and if MEDIASOUP_FORCE_PREBUILT_WORKER_DOWNLOAD
 			// env is not set, then skip mediasoup-worker prebuilt download.
-			else if (
+			if (
 				(process.env.MEDIASOUP_LOCAL_DEV ||
 					process.env.MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD ||
 					process.env.npm_package_resolved?.startsWith('git+ssh://')) &&
@@ -307,11 +295,7 @@ function getPython() {
 }
 
 function getWorkerPrebuildTarName() {
-	// The name tells the implementation, so the wrong one is never downloaded.
-	const name =
-		WORKER_IMPL === 'rust' ? 'mediasoup-worker-rs' : 'mediasoup-worker';
-
-	let workerPrebuildTarName = `${name}-${pkg.version}-${os.platform()}-${os.arch()}`;
+	let workerPrebuildTarName = `mediasoup-worker-rs-${pkg.version}-${os.platform()}-${os.arch()}`;
 
 	// In Linux we want to know about kernel version.
 	if (os.platform() === 'linux') {
@@ -374,26 +358,24 @@ function watchTypescript({ args = '' } = {}) {
 	executeCmd(`tsc --watch ${args}`);
 }
 
-function buildWorker() {
-	logInfo(`buildWorker() [impl:${WORKER_IMPL}]`);
+function checkWorkerPlatform() {
+	if (IS_WINDOWS) {
+		logError('checkWorkerPlatform() | the worker does not support Windows');
 
-	if (WORKER_IMPL === 'rust') {
-		buildRustWorker();
-
-		return;
+		exitWithError();
 	}
-
-	installInvoke();
-
-	executeCmd(`"${PYTHON}" -m invoke -r worker mediasoup-worker`);
 }
 
-function buildRustWorker() {
+function buildWorker() {
+	logInfo('buildWorker()');
+
+	checkWorkerPlatform();
+
 	try {
 		execSync('cargo --version', { stdio: ['ignore', 'ignore', 'ignore'] });
 	} catch (error) {
 		logError(
-			'buildRustWorker() | cargo not found: install Rust (https://rustup.rs) to build the Rust worker, or set the MEDIASOUP_WORKER_IMPL=cpp environment variable to use the C++ one'
+			'buildWorker() | cargo not found: install Rust (https://rustup.rs) to build the worker'
 		);
 
 		exitWithError();
@@ -425,22 +407,8 @@ function buildRustWorker() {
 function cleanWorkerArtifacts() {
 	logInfo('cleanWorkerArtifacts()');
 
-	if (WORKER_IMPL === 'rust') {
-		fs.rmSync(WORKER_CARGO_TARGET_DIR, { recursive: true, force: true });
-
-		return;
-	}
-
-	installInvoke();
-
 	// Clean build artifacts except `mediasoup-worker`.
-	executeCmd(`"${PYTHON}" -m invoke -r worker clean-build`);
-
-	// Clean downloaded dependencies.
-	executeCmd(`"${PYTHON}" -m invoke -r worker clean-subprojects`);
-
-	// Clean PIP/Meson/Ninja.
-	executeCmd(`"${PYTHON}" -m invoke -r worker clean-pip`);
+	fs.rmSync(WORKER_CARGO_TARGET_DIR, { recursive: true, force: true });
 }
 
 function lintNode() {
@@ -670,10 +638,8 @@ async function checkRelease() {
 	buildTypescript({ force: true });
 	buildWorker();
 	lintNode();
-	lintWorker();
 	testNode();
-	testWorker();
-	// Same with the Rust worker.
+	// Same with the worker.
 	executeCmd('cargo fmt -p mediasoup-worker -- --check');
 	executeCmd('cargo clippy -p mediasoup-worker --all-targets -- -D warnings');
 	executeCmd('cargo test -p mediasoup-worker');
@@ -864,7 +830,7 @@ async function downloadPrebuiltWorker() {
 	// run in current host. This is to prevent weird issues related to
 	// different versions of libc in the system and so on.
 	// So run mediasoup-worker without the required MEDIASOUP_VERSION env
-	// and expect exit code 41 (see main.cpp and main.rs).
+	// and expect exit code 41 (see main.rs).
 
 	logInfo(
 		'downloadPrebuiltWorker() | checking fetched mediasoup-worker prebuilt binary in current host'

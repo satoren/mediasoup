@@ -9,7 +9,7 @@
 ## About this repository
 
 - It is an independent fork of `versatica/mediasoup`, whose main branch is `main`. Never open issues nor pull requests in the original repository.
-- The worker used by default is the Rust one (`worker-rs/`). The C++ one (`worker/`) is used in Windows and can be chosen in other systems, and both share the schemas in `worker/fbs/`.
+- The worker is the Rust one (`worker-rs/`), which does not support Windows. The C++ one (`worker/`) is not used by the libraries nor included in their packages: its code is kept as the reference of the Rust one. Both share the schemas in `worker/fbs/`, and `flatc` is built from `worker/` to generate the TypeScript code.
 
 ## Worker (Rust)
 

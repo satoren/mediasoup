@@ -3,13 +3,7 @@ resolver = "2"
 members = [
     "rust",
     "rust/types",
-    "worker",
     "worker-rs"
 ]
-# NOTE: "worker-rs" does not support Windows, so it must be explicitly selected with
-# `-p mediasoup-worker`. In other systems it is built anyway as a dependency of "rust".
-default-members = [
-    "rust",
-    "rust/types",
-    "worker"
-]
+# The C++ worker, which is not used by any other crate.
+exclude = ["worker"]

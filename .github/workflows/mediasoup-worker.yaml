@@ -1,6 +1,7 @@
 name: mediasoup-worker
 
-# Unit tests of the C++ worker, which run just when it changes.
+# Unit tests of the C++ worker, which run just when it changes. It is not used by
+# the libraries, but its code is kept as the reference of the Rust one.
 on:
   push:
     branches: [main]
@@ -69,19 +70,6 @@ jobs:
             # Let's just compile with all Meson option flags enabled once with
             # clang.
             meson_args: '-Dms_log_trace=true -Dms_log_file_line=true -Dms_log_dev_level=3 -Dms_rtc_logger_rtp=true -Dms_rtc_logger_send_burst=true -Dms_dump_rtp_payload_descriptor=true -Dms_dump_rtp_shared_packet_memory_usage=true -Dms_werror=true'
-          - os: windows-2025
-            cc: cl
-            cxx: cl
-            build-type: Release
-            # No clang-format for Windows.
-            run-lint: false
-            # Address Sanitizer does not work on Windows.
-            run-test-asan-address: false
-            run-test-asan-undefined: false
-            # Let's just compile with all Meson option flags enabled once with
-            # MSVC. MESON_ARGS replaces the default `--vsenv` on Windows, so it
-            # must be given here.
-            meson_args: '--vsenv -Dms_log_trace=true -Dms_log_file_line=true -Dms_log_dev_level=3 -Dms_rtc_logger_rtp=true -Dms_rtc_logger_send_burst=true -Dms_dump_rtp_payload_descriptor=true -Dms_dump_rtp_shared_packet_memory_usage=true -Dms_werror=true'
 
     runs-on: ${{ matrix.build.os }}
 
