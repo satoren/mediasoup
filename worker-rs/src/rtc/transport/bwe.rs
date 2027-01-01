@@ -216,14 +216,10 @@ impl Bwe {
         self.apply_outgoing_limits(now_us);
     }
 
-    /// Bitrate that must not be exceeded no matter what the link delivers. REMB tells it if there is other
-    /// feedback to estimate the latter. Otherwise it is the estimate.
+    /// Bitrate that must not be exceeded no matter what the link delivers.
     pub(crate) fn max_bitrate_to_send(&self) -> i64 {
-        let has_other_feedback = self.send_support.transport_feedback() != TransportFeedback::None;
-
         self.sender
             .as_ref()
-            .filter(|_| has_other_feedback)
             .map_or(i64::MAX, |sender| sender.controller.receiver_limit())
             .min(self.max_outgoing_bitrate)
     }

@@ -111,6 +111,19 @@ impl Simulcast {
         );
     }
 
+    /// As if the link could not deliver more than that.
+    fn limit_estimate(&mut self, bitrate: i64) {
+        let key = self.tester.transport("plain");
+
+        self.tester.router.transports[key]
+            .bwe
+            .sender
+            .as_mut()
+            .unwrap()
+            .controller
+            .set_bitrate_limits(0, bitrate, self.tester.now_us);
+    }
+
     /// Changes of layers while the streams are sent for a while.
     fn layers(&mut self) -> Vec<String> {
         for _ in 0..2 {
@@ -157,14 +170,13 @@ fn layers_depend_on_the_available_bitrate() {
     assert_eq!(simulcast.layers(), ["consumer layers none"]);
 }
 
-/// The available bitrate is limited by the remote side, so it does not fall further.
 #[test]
 fn layers_that_almost_fit_are_sent_just_for_a_while() {
     let mut simulcast = Simulcast::new(200_000);
 
     simulcast.consume("consumer", CONSUMER_SSRC);
     assert_eq!(simulcast.layers(), ["consumer layers 0:0"]);
-    simulcast.receive_remb(80_000);
+    simulcast.limit_estimate(80_000);
 
     for _ in 0..7 {
         assert!(simulcast.layers().is_empty());
@@ -179,29 +191,9 @@ fn limits_are_never_exceeded() {
     for is_remb in [true, false] {
         let mut simulcast = Simulcast::new(200_000);
 
-        simulcast.consume_with_feedback("consumer", CONSUMER_SSRC, "transport-cc");
-        // It is paused, but otherwise REMB is ignored.
-        simulcast.consume("other", CONSUMER_SSRC + 10);
-        simulcast
-            .tester
-            .request("other", Body::ConsumerPause)
-            .unwrap();
-        assert!(simulcast
-            .layers()
-            .contains(&"consumer layers 0:0".to_owned()));
-
-        // As if it was the estimate.
-        let key = simulcast.tester.transport("plain");
-        let Tester { router, now_us, .. } = &mut simulcast.tester;
-
-        router.transports[key]
-            .bwe
-            .sender
-            .as_mut()
-            .unwrap()
-            .controller
-            .set_bitrate_limits(0, 70_000, *now_us);
-
+        simulcast.consume("consumer", CONSUMER_SSRC);
+        assert_eq!(simulcast.layers(), ["consumer layers 0:0"]);
+        simulcast.limit_estimate(70_000);
         assert!(simulcast.layers().is_empty());
 
         if is_remb {
@@ -248,7 +240,7 @@ fn nobody_is_stopped_because_of_the_one_that_is_kept() {
 
     simulcast.layers();
     // There is no key frame to switch to the lowest layer.
-    simulcast.receive_remb(180_000);
+    simulcast.limit_estimate(180_000);
     simulcast.send(500, false);
 
     let key = simulcast.tester.transport("plain");
