@@ -36,6 +36,7 @@ pub(super) struct Scenario {
     pub(super) duration_ms: i64,
     /// In each direction.
     pub(super) delay_ms: i64,
+    /// On average.
     pub(super) jitter_ms: i64,
     pub(super) loss_percent: usize,
     pub(super) max_queue_ms: i64,

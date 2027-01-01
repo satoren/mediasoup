@@ -487,6 +487,31 @@ impl ProducerStreamManager {
         }
     }
 
+    /// Bitrate in bps of the layers that are being sent, if they are higher than the ones that were chosen
+    /// but the latter cannot be sent until there is a key frame of them.
+    /// See [`ProducerStream::sent_bitrate()`] about `packet_overhead`.
+    pub(crate) fn bitrate_until_switch<S: ProducerStreams>(
+        &self,
+        state: ConsumerState<'_, S>,
+        packet_overhead: usize,
+    ) -> Option<i64> {
+        match &self.strategy {
+            Strategy::Simulcast(manager) => {
+                manager.bitrate_until_switch(&self.common, state, packet_overhead)
+            }
+            // The switch to a lower layer of the same stream needs no key frame.
+            Strategy::Simple(_) | Strategy::Svc(_) | Strategy::Pipe(_) => None,
+        }
+    }
+
+    /// Sends nothing until the switch. It must be called only if there is
+    /// [`Self::bitrate_until_switch()`].
+    pub(crate) fn stop_until_switch(&mut self) {
+        if let Strategy::Simulcast(manager) = &mut self.strategy {
+            manager.stop_until_switch();
+        }
+    }
+
     /// Bitrate in bps that would be sent if there was no limit.
     /// See [`ProducerStream::sent_bitrate()`] about `packet_overhead`.
     pub(crate) fn desired_bitrate<S: ProducerStreams>(

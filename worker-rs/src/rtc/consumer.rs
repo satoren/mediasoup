@@ -749,6 +749,29 @@ impl Consumer {
         });
     }
 
+    /// See [`ProducerStreamManager::bitrate_until_switch()`], and [`Self::bitrate_options()`] about
+    /// `packet_overhead`.
+    pub(crate) fn bitrate_until_switch(
+        &self,
+        producer: &Producer,
+        packet_overhead: usize,
+        now_us: i64,
+    ) -> Option<i64> {
+        let state = ConsumerState {
+            streams: &ProducerRef(producer),
+            is_active: self.is_active(),
+            now_us,
+        };
+
+        self.manager
+            .bitrate_until_switch(state, packet_overhead)
+            .filter(|_| self.is_active())
+    }
+
+    pub(crate) fn stop_until_switch(&mut self) {
+        self.manager.stop_until_switch();
+    }
+
     /// See [`Self::bitrate_options()`] about `packet_overhead`.
     pub(crate) fn desired_bitrate(
         &self,
