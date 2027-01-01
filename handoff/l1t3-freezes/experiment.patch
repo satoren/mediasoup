@@ -1,0 +1,110 @@
+diff --git a/worker-rs/src/rtc/bwe/pacer.rs b/worker-rs/src/rtc/bwe/pacer.rs
+index 0fbf68827..7aacf323d 100644
+--- a/worker-rs/src/rtc/bwe/pacer.rs
++++ b/worker-rs/src/rtc/bwe/pacer.rs
+@@ -73,7 +73,7 @@ impl<T> Pacer<T> {
+         }
+ 
+         let bitrate = (available_bitrate as f64 * PACING_FACTOR)
+-            .max(self.queued_bytes as f64 * 8_000_000.0 / MAX_QUEUE_TIME_US as f64)
++            .max(self.queued_bytes as f64 * 8_000_000.0 / crate::rtc::rtp::rtp_stream_recv::experiment("PQ").map_or(MAX_QUEUE_TIME_US, |it| it * 1000) as f64)
+             .max(1.0);
+         let Entry { packet, size } = self
+             .retransmissions
+diff --git a/worker-rs/src/rtc/rate_calculator.rs b/worker-rs/src/rtc/rate_calculator.rs
+index 089faa475..e53fc8f90 100644
+--- a/worker-rs/src/rtc/rate_calculator.rs
++++ b/worker-rs/src/rtc/rate_calculator.rs
+@@ -125,6 +125,16 @@ impl RateCalculator {
+         self.rate_with_overhead(0, now_us)
+     }
+ 
++    /// Same as [`Self::rate_with_overhead()`] but always over the whole window, no matter when the first
++    /// sample was. So it spreads bursts from the beginning.
++    pub(crate) fn rate_over_window(&mut self, overhead: i64, now_us: i64) -> i64 {
++        self.slide_window(time::us_to_ms(now_us));
++
++        let count = self.total_count as f64 + self.total_samples as f64 * overhead as f64;
++
++        (count * self.scale / self.window_ms as f64) as i64
++    }
++
+     /// Same as [`Self::rate()`] but as if every sample had been `overhead` larger.
+     pub(crate) fn rate_with_overhead(&mut self, overhead: i64, now_us: i64) -> Option<i64> {
+         let now_ms = time::us_to_ms(now_us);
+diff --git a/worker-rs/src/rtc/rtp/rtp_stream_recv.rs b/worker-rs/src/rtc/rtp/rtp_stream_recv.rs
+index 573b0d99e..0f0d37dba 100644
+--- a/worker-rs/src/rtc/rtp/rtp_stream_recv.rs
++++ b/worker-rs/src/rtc/rtp/rtp_stream_recv.rs
+@@ -69,6 +69,16 @@ struct LayersTransmission {
+     /// NOTE: Reading a rate expires old data, which must be possible with a shared reference since every
+     /// Consumer reads the ones of the Producer.
+     layers: Vec<Vec<RefCell<RtpRateCalculator>>>,
++    deltas: Vec<Vec<RefCell<RtpRateCalculator>>>,
++    keys: Vec<Vec<RefCell<crate::rtc::rate_calculator::RateCalculator>>>,
++    key_frame_ts: Option<u32>,
++}
++
++pub(crate) fn experiment(name: &str) -> Option<i64> {
++    static VALUES: std::sync::OnceLock<(Option<i64>, Option<i64>)> = std::sync::OnceLock::new();
++    let get = |name: &str| std::env::var(name).ok().map(|it| it.parse().unwrap());
++    let values = VALUES.get_or_init(|| (get("KFW"), get("PQ")));
++    if name == "KFW" { values.0 } else { values.1 }
+ }
+ 
+ impl LayersTransmission {
+@@ -79,7 +89,10 @@ impl LayersTransmission {
+         ];
+ 
+         Self {
++            deltas: vec![temporal.clone(); usize::from(spatial_layers.max(1))],
+             layers: vec![temporal; usize::from(spatial_layers.max(1))],
++            keys: vec![vec![RefCell::new(crate::rtc::rate_calculator::RateCalculator::with_window(experiment("KFW").unwrap_or(1).max(1) * 1_000_000)); usize::from(temporal_layers.max(1))]; usize::from(spatial_layers.max(1))],
++            key_frame_ts: None,
+         }
+     }
+ 
+@@ -92,6 +105,34 @@ impl LayersTransmission {
+         temporal_layers[temporal]
+             .get_mut()
+             .update(packet.len(), packet.payload_len(), now_us);
++
++        if packet.is_key_frame() {
++            self.key_frame_ts = Some(packet.timestamp());
++        }
++
++        if self.key_frame_ts == Some(packet.timestamp()) {
++            self.keys[spatial][temporal].get_mut().update(packet.len(), now_us);
++        } else {
++            self.deltas[spatial][temporal].get_mut().update(packet.len(), packet.payload_len(), now_us);
++        }
++    }
++
++    fn cost(&self, spatial_layers: RangeInclusive<u8>, temporal_layers: RangeInclusive<u8>, overhead: i64, now_us: i64) -> i64 {
++        let Some(window) = experiment("KFW") else {
++            return self.bitrate(spatial_layers, temporal_layers, overhead, now_us);
++        };
++        let mut total = 0;
++        for (s, (deltas, keys)) in self.deltas.iter().zip(&self.keys).enumerate() {
++            for (t, (delta, key)) in deltas.iter().zip(keys).enumerate() {
++                if spatial_layers.contains(&(s as u8)) && temporal_layers.contains(&(t as u8)) {
++                    total += delta.borrow_mut().bitrate_with_overhead(overhead, now_us).unwrap_or(0);
++                    if window > 0 {
++                        total += key.borrow_mut().rate_over_window(overhead, now_us);
++                    }
++                }
++            }
++        }
++        total
+     }
+ 
+     fn bitrate(
+@@ -1216,7 +1257,7 @@ impl ProducerStream for RtpStreamRecv {
+         temporal_layers: RangeInclusive<u8>,
+         packet_overhead: usize,
+     ) -> i64 {
+-        self.layers_transmission.bitrate(
++        self.layers_transmission.cost(
+             spatial_layers,
+             temporal_layers,
+             packet_overhead as i64 + self.header_growth,
