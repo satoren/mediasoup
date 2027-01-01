@@ -234,10 +234,10 @@ impl Tester {
         // Enough for what goes through all threads and comes back.
         for _ in 0..self.others.len() + 3 {
             for (worker, _) in &mut self.others {
-                worker.handle_thread_messages();
+                while worker.handle_thread_messages() {}
             }
 
-            self.worker.handle_thread_messages();
+            while self.worker.handle_thread_messages() {}
         }
 
         self.read_channel();

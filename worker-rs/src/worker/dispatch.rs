@@ -1,6 +1,6 @@
 //! Distribution of what the owner of the Worker sends among the threads.
 
-use super::Worker;
+use super::{Worker, MAX_MESSAGES_AT_ONCE};
 use crate::channel::{ChannelRequest, ChannelSocket, HandlerId};
 use crate::error::Error;
 use crate::logger::{ms_error, ms_warn_tag};
@@ -73,12 +73,18 @@ impl Worker {
         self.flush_threads();
     }
 
-    /// Handles what was sent by other threads.
-    pub(super) fn handle_thread_messages(&mut self) {
+    /// Handles some of what was sent by other threads. Returns `false` once there is nothing else.
+    pub(super) fn handle_thread_messages(&mut self) -> bool {
         let shared = Rc::clone(&self.shared);
-        let now_us = shared.clock.now_us();
+        let mut has_more = true;
 
-        for message in shared.threads.take() {
+        for _ in 0..MAX_MESSAGES_AT_ONCE {
+            let Some(message) = shared.threads.next() else {
+                has_more = false;
+
+                break;
+            };
+
             match message {
                 Message::Output(message) => shared.channel.send(message),
                 // Nothing else matters.
@@ -86,7 +92,7 @@ impl Worker {
                 Message::Link(id, message) => {
                     if let Some((router, transport)) = shared.threads.end(id) {
                         if let Some(router) = self.routers.get_mut(router) {
-                            router.handle_link_message(transport, message, now_us);
+                            router.handle_link_message(transport, message, shared.clock.now_us());
                         }
                     }
                 }
@@ -125,6 +131,8 @@ impl Worker {
                 "other threads are too busy, {dropped} packets dropped"
             );
         }
+
+        has_more
     }
 
     fn handle_barrier(&mut self) {
@@ -372,7 +380,8 @@ fn request_body(message: &OwnerMessage) -> Option<&RequestBody> {
     }
 }
 
-/// Whether it is a request that may need the port or the id of something that is being closed.
+/// Whether it is a request that may need the port or the id of something that is being closed, or that
+/// would show the Consumers that it has in other threads.
 fn uses_something_closed(message: &OwnerMessage, threads: &Threads) -> bool {
     use RequestBody as Body;
 
@@ -384,7 +393,10 @@ fn uses_something_closed(message: &OwnerMessage, threads: &Threads) -> bool {
         Some(
             Body::WorkerCreateWebRtcServer(_)
             | Body::RouterCreatePlainTransport(_)
-            | Body::RouterCreatePipeTransport(_),
+            | Body::RouterCreatePipeTransport(_)
+            | Body::WorkerDump
+            | Body::RouterDump
+            | Body::TransportDump,
         ) => return true,
         // NOTE: The ids of other entities are never chosen by the application.
         Some(Body::TransportProduce(body)) => &body.producer_id,

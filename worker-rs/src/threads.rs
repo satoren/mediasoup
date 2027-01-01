@@ -17,7 +17,7 @@ use crate::rtc::port_manager::PortManager;
 use mio::Waker;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -521,6 +521,8 @@ pub(crate) struct ThreadLinks {
     /// Ids of closed entities that are still in the directory.
     closed_entities: RefCell<HashSet<String>>,
     dropped: Cell<usize>,
+    /// Messages of other threads that have yet to be handled.
+    received: RefCell<VecDeque<Message>>,
 }
 
 impl ThreadLinks {
@@ -640,11 +642,21 @@ impl ThreadLinks {
         send(MAIN_THREAD);
     }
 
-    /// Takes everything sent by other threads.
+    /// Next message sent by other threads. Once there are no more the waker tells when there are.
+    pub(crate) fn next(&self) -> Option<Message> {
+        let member = self.member.as_ref()?;
+        let mut received = self.received.borrow_mut();
+
+        if received.is_empty() {
+            *received = member.threads.inboxes[member.index].take().into();
+        }
+
+        received.pop_front()
+    }
+
+    #[cfg(test)]
     pub(crate) fn take(&self) -> Vec<Message> {
-        self.member.as_ref().map_or_else(Vec::new, |member| {
-            member.threads.inboxes[member.index].take()
-        })
+        std::iter::from_fn(|| self.next()).collect()
     }
 
     /// Packets not sent because the other thread was too busy, since the last call.

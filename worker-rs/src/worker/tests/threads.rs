@@ -606,11 +606,11 @@ fn ports_are_released_before_rejecting() {
 
     // The last one fails.
     for (worker, _) in &mut tester.others {
-        worker.handle_thread_messages();
+        while worker.handle_thread_messages() {}
     }
 
     // Thread 1 is busy, so it still has the port.
-    tester.worker.handle_thread_messages();
+    while tester.worker.handle_thread_messages() {}
     tester.read_channel();
     assert!(tester.last_reply.is_none());
     UdpSocket::bind(("127.0.0.1", first_port + 1)).unwrap_err();
@@ -715,6 +715,123 @@ fn nothing_overtakes_what_is_closed() {
     }
 }
 
+/// The Consumers of what was closed are in other thread.
+#[test]
+fn closed_entities_are_not_dumped() {
+    for num_threads in [1, 2, 3] {
+        // So that the Producer is in each one of the threads.
+        for num_transports in 0..num_threads {
+            let mut tester = Tester::with_threads(num_threads);
+
+            for index in 0..num_transports {
+                tester.create_direct(&index.to_string());
+            }
+
+            for id in ["direct", "a", "b", "c"] {
+                tester.create_direct(id);
+            }
+
+            let dump = |tester: &mut Tester| {
+                let ResponseData::RouterDump(router) = tester.ok("router", Request::RouterDump)
+                else {
+                    panic!("not a dump");
+                };
+                let ResponseData::WorkerDump(worker) = tester.ok("", Request::WorkerDump) else {
+                    panic!("not a dump");
+                };
+
+                (
+                    router.map_consumer_id_producer_id.len(),
+                    worker
+                        .channel_message_handlers
+                        .channel_request_handlers
+                        .len(),
+                    tester.transport_base_dump("b").consumer_ids.len(),
+                )
+            };
+            let (_, num_handlers, _) = dump(&mut tester);
+
+            for request in [
+                Request::RouterDump,
+                Request::WorkerDump,
+                Request::TransportDump,
+            ] {
+                tester.produce("direct", "goog-remb");
+
+                for id in ["a", "b", "c"] {
+                    tester.consume(id, "pdirect", ConsumerType::Simple, "goog-remb");
+                }
+
+                assert_eq!(dump(&mut tester), (3, num_handlers + 4, 1));
+                tester.send_request(
+                    "direct",
+                    Request::TransportCloseProducer(ProducerIdRequest {
+                        producer_id: "pdirect".to_owned(),
+                    }),
+                );
+
+                // The first request after closing it.
+                match request {
+                    Request::TransportDump => {
+                        assert!(tester.transport_base_dump("b").consumer_ids.is_empty());
+                    }
+                    Request::WorkerDump => {
+                        let ResponseData::WorkerDump(worker) = tester.ok("", request) else {
+                            panic!("not a dump");
+                        };
+
+                        assert_eq!(
+                            worker
+                                .channel_message_handlers
+                                .channel_request_handlers
+                                .len(),
+                            num_handlers
+                        );
+                    }
+                    _ => {}
+                }
+
+                assert_eq!(dump(&mut tester), (0, num_handlers, 0));
+            }
+        }
+    }
+}
+
+/// Otherwise its sockets and timers would have to wait for all of them.
+#[test]
+fn messages_of_other_threads_are_handled_little_by_little() {
+    let mut tester = Tester::with_threads(2);
+    let num_messages = MAX_MESSAGES_AT_ONCE * 2 + 1;
+
+    for id in ["a", "b"] {
+        tester.create_direct(id);
+    }
+
+    tester.produce_data("a", produce_data("dp", None));
+    tester.consume_data("b", consume_data("dc", "dp", None));
+    tester.take_sent();
+
+    for _ in 0..num_messages {
+        tester.send(
+            "dp",
+            OwnerMessageBody::Notification(OwnerNotification::DataProducerSend(send_message(&[1]))),
+        );
+    }
+
+    let mut received = Vec::new();
+
+    for has_more in [true, true, false] {
+        assert_eq!(tester.others[0].0.handle_thread_messages(), has_more);
+
+        while tester.worker.handle_thread_messages() {}
+
+        tester.read_channel();
+        received.push(tester.take_notifications("dc").len());
+    }
+
+    assert_eq!(received, [MAX_MESSAGES_AT_ONCE, MAX_MESSAGES_AT_ONCE, 1]);
+}
+
 /// Same with the ids, which the application can choose.
 #[test]
 fn ids_can_be_used_once_closed() {
@@ -784,7 +901,7 @@ fn late_answer_about_a_closed_producer() {
         "b",
         Request::TransportConsumeData(Box::new(consume_data("old", "dp", None))),
     );
-    tester.others[0].0.handle_thread_messages();
+    while tester.others[0].0.handle_thread_messages() {}
 
     // Thread 2 has not answered yet.
     let mut messages = tester.others[1].0.shared.threads.take();
@@ -806,7 +923,7 @@ fn late_answer_about_a_closed_producer() {
         "b",
         Request::TransportConsumeData(Box::new(consume_data("new", "dp", None))),
     );
-    tester.others[0].0.handle_thread_messages();
+    while tester.others[0].0.handle_thread_messages() {}
 
     let threads = Arc::clone(tester.worker.shared.threads.threads().unwrap());
 

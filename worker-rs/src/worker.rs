@@ -43,8 +43,9 @@ const WAKER_TOKEN: Token = Token(0);
 
 const EVENTS_CAPACITY: usize = 1024;
 
-/// Messages of the owner handled before giving a chance to sockets and timers. Otherwise an
-/// application that sends a lot of data through direct transports would delay everything else.
+/// Messages of the owner, or of other threads, handled before giving a chance to sockets and timers. Otherwise an
+/// application that sends a lot of data through direct transports, or a thread that forwards more than
+/// this one can handle, would delay everything else.
 const MAX_MESSAGES_AT_ONCE: usize = 32;
 
 /// Runs a Worker until it is closed.
@@ -108,7 +109,8 @@ fn run_threads(
     let result = other_threads.join();
 
     // What they sent until the end.
-    event_loop.worker.handle_thread_messages();
+    while event_loop.worker.handle_thread_messages() {}
+
     channel.close();
 
     result
@@ -272,9 +274,11 @@ impl EventLoop {
         let mut load_meter = LoadMeter::new();
         // Whether there may be messages of the owner, about which the waker will not tell again.
         let mut has_messages = false;
+        // Same with those of other threads.
+        let mut has_thread_messages = false;
 
         while !worker.closed {
-            let timeout = if has_messages {
+            let timeout = if has_messages || has_thread_messages {
                 Some(Duration::ZERO)
             } else {
                 worker.poll_timeout()
@@ -293,8 +297,8 @@ impl EventLoop {
             for event in &events {
                 match event.token() {
                     WAKER_TOKEN => {
-                        worker.handle_thread_messages();
                         has_messages = true;
+                        has_thread_messages = true;
                     }
                     _ => worker.handle_net_event(event),
                 }
@@ -302,6 +306,10 @@ impl EventLoop {
                 if worker.closed {
                     break;
                 }
+            }
+
+            if has_thread_messages && !worker.closed {
+                has_thread_messages = worker.handle_thread_messages();
             }
 
             if has_messages && !worker.closed {
