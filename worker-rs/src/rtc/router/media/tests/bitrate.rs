@@ -173,43 +173,54 @@ fn layers_that_almost_fit_are_sent_just_for_a_while() {
     assert_eq!(simulcast.layers(), ["consumer layers none"]);
 }
 
+/// They stop what is kept even if the available bitrate remains the same.
 #[test]
 fn limits_are_never_exceeded() {
-    // If there is no other feedback, REMB is just an estimate.
-    for (feedback, layers_after_remb) in [
-        ("goog-remb", vec![]),
-        ("transport-cc", vec!["consumer layers none"]),
-    ] {
+    for is_remb in [true, false] {
         let mut simulcast = Simulcast::new(200_000);
 
-        simulcast.consume_with_feedback("consumer", CONSUMER_SSRC, feedback);
-
-        if feedback != "goog-remb" {
-            // It is taken into account just if somebody supports it.
-            simulcast.consume("other", CONSUMER_SSRC + 10);
-            simulcast
-                .tester
-                .request("other", Body::ConsumerPause)
-                .unwrap();
-        }
-
+        simulcast.consume_with_feedback("consumer", CONSUMER_SSRC, "transport-cc");
+        // It is paused, but otherwise REMB is ignored.
+        simulcast.consume("other", CONSUMER_SSRC + 10);
+        simulcast
+            .tester
+            .request("other", Body::ConsumerPause)
+            .unwrap();
         assert!(simulcast
             .layers()
             .contains(&"consumer layers 0:0".to_owned()));
-        simulcast.receive_remb(80_000);
-        assert_eq!(simulcast.layers(), layers_after_remb, "{feedback}");
 
-        if layers_after_remb.is_empty() {
-            // The available bitrate remains the same.
+        // As if it was the estimate.
+        let key = simulcast.tester.transport("plain");
+        let Tester { router, now_us, .. } = &mut simulcast.tester;
+
+        router.transports[key]
+            .bwe
+            .sender
+            .as_mut()
+            .unwrap()
+            .controller
+            .set_bitrate_limits(0, 70_000, *now_us);
+
+        assert!(simulcast.layers().is_empty());
+
+        if is_remb {
+            simulcast.receive_remb(80_000);
+        } else {
             simulcast
                 .tester
                 .request(
                     "plain",
-                    Body::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate: 90_000 }),
+                    Body::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate: 80_000 }),
                 )
                 .unwrap();
-            assert_eq!(simulcast.layers(), ["consumer layers none"]);
         }
+
+        assert_eq!(
+            simulcast.layers(),
+            ["consumer layers none"],
+            "REMB: {is_remb}"
+        );
     }
 }
 
@@ -240,33 +251,38 @@ fn nobody_is_stopped_because_of_the_one_that_is_kept() {
     simulcast.receive_remb(180_000);
     simulcast.send(500, false);
 
+    let key = simulcast.tester.transport("plain");
     let Tester { router, now_us, .. } = &mut simulcast.tester;
-    let (key, transport) = router
-        .transports
-        .iter()
-        .find(|(_, transport)| transport.consumers.len() == 2)
-        .unwrap();
+    let transport = &router.transports[key];
     let overhead = transport.packet_overhead();
-    let [kept, switching] = ["kept", "switching"].map(|id| {
-        *transport
-            .consumers
-            .iter()
-            .find(|key| router.consumers[**key].id() == id)
-            .unwrap()
-    });
+    let switching = *transport
+        .consumers
+        .iter()
+        .find(|key| router.consumers[**key].id() == "switching")
+        .unwrap();
 
-    assert!(transport.bwe.allocator.is_kept(router.consumers[kept].id()));
+    assert!(transport.bwe.allocator.is_kept("kept"));
 
     // They take about 100 and 500 kbps.
-    for (link_bitrate, is_sent) in [(560_000, true), (400_000, false)] {
+    for (link_bitrate, is_kept, is_switching) in [
+        (700_000, true, true),
+        (560_000, false, true),
+        (400_000, false, false),
+    ] {
         router.stop_layers_that_do_not_fit(key, link_bitrate, *now_us);
+        assert_eq!(
+            router.transports[key].bitrate_distribution_needed, !is_kept,
+            "{link_bitrate}"
+        );
 
         let consumer = &router.consumers[switching];
         let bitrate =
             consumer.bitrate_until_switch(&router.producers[consumer.producer], overhead, *now_us);
 
-        assert_eq!(bitrate.is_some(), is_sent, "{link_bitrate}");
+        assert_eq!(bitrate.is_some(), is_switching, "{link_bitrate}");
     }
+
+    assert!(simulcast.layers().contains(&"kept layers none".to_owned()));
 }
 
 /// NOTE: The available bitrate does not change, which would also make the Consumer choose its layers.

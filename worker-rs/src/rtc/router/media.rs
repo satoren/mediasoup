@@ -867,7 +867,13 @@ impl Router {
                 }
             }
             rtcp::Packet::Remb(_) | rtcp::Packet::TransportWideCc(_) | rtcp::Packet::Ccfb(_) => {
-                self.transports[key].bwe.receive_feedback(&packet, now_us);
+                let transport = &mut self.transports[key];
+                let max_bitrate = transport.bwe.max_bitrate_to_send();
+
+                transport.bwe.receive_feedback(&packet, now_us);
+                // What is sent may be above it even if the available bitrate is not.
+                transport.bitrate_distribution_needed |=
+                    transport.bwe.max_bitrate_to_send() != max_bitrate;
             }
             rtcp::Packet::Bye(bye) => {
                 for ssrc in bye.ssrcs {
@@ -1285,11 +1291,12 @@ impl Router {
     /// A Consumer that must switch to a lower spatial layer sends the current one until there is a key
     /// frame of the other. If the capacity of the link falls, that keeps its queue full, so the key
     /// frames are also lost and the switch takes seconds. Meanwhile nothing can be watched, so it is
-    /// better not to send it. Nobody is stopped because of the one that the allocator keeps.
+    /// better not to send it.
     fn stop_layers_that_do_not_fit(&mut self, key: TransportKey, link_bitrate: i64, now_us: i64) {
         let transport = &self.transports[key];
         let packet_overhead = transport.packet_overhead();
         let mut bitrate = 0;
+        let mut kept_bitrate = 0;
         let mut switching = Vec::new();
 
         for key in &transport.consumers {
@@ -1301,12 +1308,17 @@ impl Router {
             {
                 bitrate += layer_bitrate;
                 switching.push(*key);
-            } else if !transport.bwe.allocator.is_kept(consumer.id()) {
+            } else {
                 let options = consumer.bitrate_options(producer, packet_overhead, now_us);
-
-                bitrate += options
+                let layer_bitrate = options
                     .current_option
                     .map_or(0, |option| options.options[option].bitrate);
+
+                bitrate += layer_bitrate;
+
+                if transport.bwe.allocator.is_kept(consumer.id()) {
+                    kept_bitrate = layer_bitrate;
+                }
             }
         }
 
@@ -1314,7 +1326,17 @@ impl Router {
         // current layers can go on.
         let is_outage = link_bitrate < bitrate / OUTAGE_BITRATE_RATIO;
 
-        if bitrate <= link_bitrate || is_outage {
+        if bitrate <= link_bitrate || is_outage || switching.is_empty() {
+            return;
+        }
+
+        // Nobody else is stopped because of what one takes in excess.
+        if bitrate - kept_bitrate <= link_bitrate {
+            let transport = self.transports.get_mut_unmarked(key);
+
+            transport.bwe.allocator.stop_keeping(now_us);
+            transport.bitrate_distribution_needed = true;
+
             return;
         }
 

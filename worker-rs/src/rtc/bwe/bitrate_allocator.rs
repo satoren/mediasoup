@@ -103,6 +103,13 @@ impl BitrateAllocator {
         self.kept.as_ref().is_some_and(|kept| kept.id == id)
     }
 
+    /// The bitrate must be distributed again after it.
+    pub(crate) fn stop_keeping(&mut self, now_us: i64) {
+        if let Some(kept) = &mut self.kept {
+            kept.since_us = now_us - KEEP_TIME_US;
+        }
+    }
+
     /// Returns whether the bitrate must be distributed again even if nothing has changed.
     pub(crate) fn handle_timeout(&mut self, now_us: i64) -> bool {
         self.timeout_us
@@ -204,7 +211,14 @@ impl BitrateAllocator {
             }
         }
 
-        // Nobody else gets less because of the one that is kept.
+        // Nobody else gets less because of the one that is kept. If others with more priority are stopped,
+        // what it takes in excess would make it harder for them to fit.
+        let stopped_weight = entries
+            .iter()
+            .filter(|entry| entry.option == 0)
+            .map(|entry| entry.candidate.weight)
+            .max();
+
         for entry in &mut entries {
             let since_us = match &kept {
                 Some(kept) if kept.id == entry.candidate.id => kept.since_us,
@@ -213,6 +227,7 @@ impl BitrateAllocator {
             let timeout_us = since_us + KEEP_TIME_US;
 
             if entry.option == 0
+                && Some(entry.candidate.weight) == stopped_weight
                 && entry.candidate.can_keep_sending
                 && now_us < timeout_us
                 && entry.climb_bitrate().is_some_and(|climb_bitrate| {
@@ -472,6 +487,23 @@ mod tests {
                 expected,
                 "{available_bitrate} {max_bitrate}"
             );
+        }
+    }
+
+    /// The other one is stopped, and it almost fits.
+    #[test]
+    fn priority_while_keeping() {
+        for (weight, other_weight, is_kept) in [(1, 1, true), (2, 1, true), (1, 2, false)] {
+            let candidates = [
+                AllocationCandidate {
+                    options: &[0, 200],
+                    ..candidate("a", weight, Some(1))
+                },
+                candidate("b", other_weight, Some(0)),
+            ];
+            let changes = distribute(&mut BitrateAllocator::default(), 110, &candidates, 0);
+
+            assert_eq!(changes.is_empty(), is_kept, "{weight} {other_weight}");
         }
     }
 
