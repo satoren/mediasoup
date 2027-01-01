@@ -48,11 +48,11 @@ pub(crate) struct PortRangeKey {
 /// allows it with [`SocketFlags::udp_reuse_port`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SharedPort {
-    ip: ScopedIp,
-    ipv6_only: bool,
-    port: u16,
+    pub(crate) ip: ScopedIp,
+    pub(crate) ipv6_only: bool,
+    pub(crate) port: u16,
     /// Difference with the requested one, see [`PortManager::bind_shared()`].
-    offset: u16,
+    pub(crate) offset: u16,
 }
 
 impl SharedPort {
@@ -155,13 +155,14 @@ impl PortManager {
     }
 
     /// Binds on any free port of the given range (both limits included), which remains in use until
-    /// [`Self::unbind()`] is called with the returned key and port.
+    /// [`Self::unbind()`] is called with the returned key and port. The reserved ones are not used.
     pub(crate) fn bind_in_range(
         &mut self,
         protocol: Protocol,
         ip: ScopedIp,
         (min_port, max_port): (u16, u16),
         flags: SocketFlags,
+        reserved: &[(Protocol, SharedPort)],
     ) -> Result<(Socket, PortRangeKey, u16)> {
         const FUNC: &str = "Bind";
 
@@ -207,7 +208,11 @@ impl PortManager {
                 .iter()
                 .any(|other| other.offset != 0 && other.overlaps(&candidate));
 
-            if protocol == Protocol::Udp && is_shared {
+            let is_reserved = reserved
+                .iter()
+                .any(|(other, port)| *other == protocol && port.overlaps(&candidate));
+
+            if (protocol == Protocol::Udp && is_shared) || is_reserved {
                 continue;
             }
 
@@ -339,7 +344,7 @@ mod tests {
         let range = free_range(ip, 20000, 4);
         let mut manager = PortManager::default();
         let bind = |manager: &mut PortManager| {
-            manager.bind_in_range(Protocol::Udp, ip, range, SocketFlags::default())
+            manager.bind_in_range(Protocol::Udp, ip, range, SocketFlags::default(), &[])
         };
         let mut bound = (0..4)
             .map(|_| bind(&mut manager).unwrap())
@@ -372,7 +377,7 @@ mod tests {
         let _other = PortManager::bind(Protocol::Udp, ip, range.0, SocketFlags::default()).unwrap();
         let mut manager = PortManager::default();
         let (_socket, _, port) = manager
-            .bind_in_range(Protocol::Udp, ip, range, SocketFlags::default())
+            .bind_in_range(Protocol::Udp, ip, range, SocketFlags::default(), &[])
             .unwrap();
 
         assert_eq!(port, range.1);
@@ -480,7 +485,7 @@ mod tests {
         ] {
             for protocol in [Protocol::Udp, Protocol::Tcp] {
                 let error = manager
-                    .bind_in_range(protocol, ip, range, SocketFlags::default())
+                    .bind_in_range(protocol, ip, range, SocketFlags::default(), &[])
                     .unwrap_err();
 
                 assert_eq!(error.kind(), kind);
@@ -511,12 +516,12 @@ mod tests {
         }
 
         let (_socket, key, chosen) = manager
-            .bind_in_range(Protocol::Udp, ip, (port, next), flags)
+            .bind_in_range(Protocol::Udp, ip, (port, next), flags, &[])
             .unwrap();
 
         assert_eq!(chosen, port);
         manager
-            .bind_in_range(Protocol::Udp, ip, (port, next), flags)
+            .bind_in_range(Protocol::Udp, ip, (port, next), flags, &[])
             .unwrap_err();
         // And the other way around.
         manager.bind_shared(ip, port, 1, flags).unwrap_err();

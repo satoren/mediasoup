@@ -1430,6 +1430,31 @@ fn ports_of_a_range() {
     }
 }
 
+/// Otherwise it would fail just sometimes.
+#[test]
+fn ports_of_a_range_are_not_those_of_other_threads() {
+    let first_port = free_ports(4);
+
+    for protocol in [TransportProtocol::Udp, TransportProtocol::Tcp] {
+        for _ in 0..10 {
+            let mut tester = Tester::with_threads(2);
+            let range = ListenInfo {
+                port_range: PortRange {
+                    min: first_port,
+                    max: first_port + 3,
+                },
+                ..listen_info(protocol)
+            };
+            let fixed = ListenInfo {
+                port: first_port + 1,
+                ..listen_info(protocol)
+            };
+
+            tester.create_server(vec![range, fixed]);
+        }
+    }
+}
+
 #[test]
 fn routers_are_in_all_threads() {
     let mut tester = Tester::with_threads(2);

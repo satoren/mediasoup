@@ -58,11 +58,40 @@ impl ListenInfo {
         self.protocol
     }
 
-    /// Each thread needs its own port. If a single one is given, they use it and the next ones.
-    pub(crate) fn set_thread(&mut self, thread: usize) -> Result<()> {
+    fn has_fixed_port(&self) -> bool {
         let has_range = self.port_range.0 != 0 && self.port_range.1 != 0;
 
-        if self.port != 0 && !has_range {
+        self.port != 0 && !has_range
+    }
+
+    /// Those that will be used by the given number of threads, unless they are taken from a range. To
+    /// be called before [`Self::set_thread()`].
+    pub(crate) fn ports_of_threads(
+        &self,
+        num_threads: usize,
+    ) -> impl Iterator<Item = (Protocol, SharedPort)> + '_ {
+        (self.port..=u16::MAX)
+            .zip(0..)
+            .take(if self.has_fixed_port() {
+                num_threads
+            } else {
+                0
+            })
+            .map(|(port, offset)| {
+                let port = SharedPort {
+                    ip: self.ip,
+                    ipv6_only: self.flags.ipv6_only,
+                    port,
+                    offset,
+                };
+
+                (self.protocol, port)
+            })
+    }
+
+    /// Each thread needs its own port. If a single one is given, they use it and the next ones.
+    pub(crate) fn set_thread(&mut self, thread: usize) -> Result<()> {
+        if self.has_fixed_port() {
             (self.port, self.port_offset) = u16::try_from(thread)
                 .ok()
                 .and_then(|thread| Some((self.port.checked_add(thread)?, thread)))
@@ -92,7 +121,13 @@ pub(crate) struct ListenSocket {
 }
 
 impl ListenSocket {
-    pub(crate) fn new(shared: &Rc<Shared>, info: &ListenInfo, owner: SocketOwner) -> Result<Self> {
+    /// `reserved` are ports that must not be taken from a range.
+    pub(crate) fn new(
+        shared: &Rc<Shared>,
+        info: &ListenInfo,
+        owner: SocketOwner,
+        reserved: &[(Protocol, SharedPort)],
+    ) -> Result<Self> {
         const FUNC: &str = "ListenSocket";
 
         let ListenInfo {
@@ -111,8 +146,8 @@ impl ListenSocket {
         };
         let (socket, port_range_key, shared_port, local_port) = match port_range {
             Some(port_range) => {
-                let (socket, key, port) =
-                    lock(&shared.port_manager).bind_in_range(protocol, ip, port_range, flags)?;
+                let (socket, key, port) = lock(&shared.port_manager)
+                    .bind_in_range(protocol, ip, port_range, flags, reserved)?;
 
                 (socket, Some(key), None, port)
             }
