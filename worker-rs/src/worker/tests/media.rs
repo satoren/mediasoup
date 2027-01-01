@@ -380,7 +380,7 @@ impl Tester {
     }
 
     /// RTCP packets sent through the DirectTransport since the last call.
-    fn take_direct_rtcp(&mut self) -> Vec<rtcp::Packet> {
+    pub(super) fn take_direct_rtcp(&mut self) -> Vec<rtcp::Packet> {
         self.take_notifications("direct")
             .into_iter()
             .flat_map(|body| match body {

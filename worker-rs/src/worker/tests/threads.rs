@@ -610,6 +610,103 @@ fn ports_are_released_before_rejecting() {
     }
 }
 
+/// The sender must not be asked for key frames of layers that nobody needs.
+#[test]
+fn key_frame_requests_of_a_layer() {
+    for num_threads in [1, 2] {
+        let mut tester = Tester::with_threads(num_threads);
+
+        for id in ["direct", "r"] {
+            tester.create_direct(id);
+        }
+
+        let ssrcs = [PRODUCER_SSRC, PRODUCER_SSRC + 50];
+        let mut parameters = rtp_parameters(PRODUCER_SSRC, "goog-remb");
+
+        parameters.encodings = ssrcs
+            .iter()
+            .map(|ssrc| RtpEncodingParameters {
+                ssrc: Some(*ssrc),
+                ..Default::default()
+            })
+            .collect();
+
+        tester.ok(
+            "direct",
+            Request::TransportProduce(Box::new(rtc::TransportProduceRequest {
+                producer_id: "pdirect".to_owned(),
+                kind: MediaKind::Video,
+                rtp_parameters: parameters,
+                rtp_mapping: Box::new(rtc::ProducerRtpMapping {
+                    codecs: [PAYLOAD_TYPE, PAYLOAD_TYPE + 1]
+                        .map(|payload_type| rtc::ProducerRtpCodecMapping {
+                            payload_type,
+                            mapped_payload_type: payload_type,
+                        })
+                        .to_vec(),
+                    encodings: (MAPPED_SSRC..)
+                        .zip(ssrcs)
+                        .map(|(mapped_ssrc, ssrc)| rtc::ProducerRtpEncodingMapping {
+                            ssrc: Some(ssrc),
+                            mapped_ssrc,
+                            ..Default::default()
+                        })
+                        .collect(),
+                }),
+                ..Default::default()
+            })),
+        );
+
+        let mut parameters = rtp_parameters(CONSUMER_SSRC, "goog-remb");
+
+        parameters.encodings[0].scalability_mode = Some("L2T1".to_owned());
+        // It just uses the first layer.
+        tester.ok(
+            "r",
+            Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
+                consumer_id: "cr".to_owned(),
+                producer_id: "pdirect".to_owned(),
+                kind: MediaKind::Video,
+                rtp_parameters: parameters,
+                type_: RtpParametersType::Simulcast,
+                consumable_rtp_encodings: (MAPPED_SSRC..MAPPED_SSRC + 2)
+                    .map(|ssrc| RtpEncodingParameters {
+                        ssrc: Some(ssrc),
+                        ..Default::default()
+                    })
+                    .collect(),
+                preferred_layers: Some(Box::new(rtc::ConsumerLayers {
+                    spatial_layer: 0,
+                    temporal_layer: Some(0),
+                })),
+                ..Default::default()
+            })),
+        );
+
+        // So previous requests are fulfilled.
+        for ssrc in ssrcs {
+            let mut packet = key_frame(1, 500);
+
+            packet.set_ssrc(ssrc);
+            tester.send_through_direct(&packet);
+        }
+
+        tester.take_sent();
+        tester.ok("cr", Request::ConsumerRequestKeyFrame(Box::default()));
+
+        let requested: Vec<_> = tester
+            .take_direct_rtcp()
+            .iter()
+            .filter_map(|packet| match packet {
+                rtcp::Packet::Pli(pli) => Some(pli.media_ssrc),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(requested, [PRODUCER_SSRC], "{num_threads} threads");
+    }
+}
+
 /// Codecs of the endpoint that are the same one for the Router.
 #[test]
 fn repeated_codecs_go_through_links() {

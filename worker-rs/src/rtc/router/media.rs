@@ -835,9 +835,11 @@ impl Router {
         is_pli: bool,
         now_us: i64,
     ) {
+        let is_link = self.is_link(key);
+
         if let Some(consumer) = self.consumer_for_feedback(key, ssrc) {
             self.with_consumer(consumer, now_us, |consumer, producer| {
-                consumer.receive_key_frame_request(producer, ssrc, is_pli, now_us);
+                consumer.receive_key_frame_request(producer, ssrc, is_pli, is_link, now_us);
             });
         }
     }

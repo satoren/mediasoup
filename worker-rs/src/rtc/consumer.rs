@@ -1008,12 +1008,13 @@ impl Consumer {
         }
     }
 
-    /// `is_pli` is `false` if it is a FIR.
+    /// `is_pli` is `false` if it is a FIR. `is_link` tells whether it comes from other thread.
     pub(crate) fn receive_key_frame_request(
         &mut self,
         producer: &Producer,
         ssrc: u32,
         is_pli: bool,
+        is_link: bool,
         now_us: i64,
     ) {
         if self.kind != MediaKind::Video {
@@ -1046,7 +1047,15 @@ impl Consumer {
             }
         }
 
-        if self.is_active() {
+        if !self.is_active() {
+            return;
+        }
+
+        if is_link {
+            // The Consumers of that thread have already chosen the layer. Its SSRC is the mapped one.
+            self.events
+                .push_back(ConsumerEvent::KeyFrameRequested { mapped_ssrc: ssrc });
+        } else {
             self.with_manager(producer, now_us, |manager, state| {
                 manager.request_key_frame_for_current_spatial_layer(state);
             });
