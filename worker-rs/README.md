@@ -33,6 +33,7 @@ See `src/threads.rs`, `src/worker/dispatch.rs` and `src/rtc/router/links.rs`.
 
 - **DTLS certificates must be ECDSA (P-256 or P-384)**, both the ones given in `dtlsCertificateFile` and the ones of the remote endpoints. The Worker does not start if a RSA one is given. This comes from the [dimpl](https://crates.io/crates/dimpl) crate, as well as the following ones:
   - In DTLS 1.2 just the ECDHE-ECDSA cipher suites with AES-GCM or ChaCha20-Poly1305 are available, and the Extended Master Secret extension is mandatory. Current browsers fulfil all this.
+  - In DTLS 1.3 just the cipher suites with AES-GCM are available. Current browsers fulfil this too.
   - Keys can only be exchanged with X25519, P-256 and P-384, and also with X25519MLKEM768 in DTLS 1.3. P-521 and X448 are not available. Current browsers fulfil this too.
   - In DTLS 1.3 a failure of the Worker in the middle of the handshake is not told to the remote endpoint, which gives up once its own handshake times out.
   - When the Worker is the DTLS client, the post-quantum key exchange of DTLS 1.3 (X25519MLKEM768) takes another round trip, since its key share is only sent once the server asks for it with a HelloRetryRequest. As server, that just happens with clients that support it but do not send its key share at first.
