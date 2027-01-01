@@ -44,6 +44,7 @@
 - Match a H264 `profile-level-id` that was parsed as a number. Before, it was taken as if it was missing.
 - If the future that creates something is dropped before it completes, close what the worker created. Before, it was leaked.
 - Fix `paused()`, `priority()`, `subchannels()`, etc. being different from what the worker has after requests from many threads, or after cancelling a request.
+- Call the `on_pause()` and `on_resume()` callbacks in the order in which the state changed if `pause()` and `resume()` are called without waiting for each other, or if the `Producer` of a `Consumer` is paused or resumed in the meanwhile. Before, they could be swapped. They may still overlap if they are called from several threads at once.
 - Fix a deadlock if the last references to a `Worker` and its `WorkerManager` are dropped in the thread of the worker, for instance in a callback.
 - `Router::pipe_producer_to_router()`: Fix the pipe `Producer` remaining paused (or not) if the original one is paused or resumed in the meanwhile.
 - Reduce the memory taken by each transport in up to 64 KB, used to track its SCTP stream ids.

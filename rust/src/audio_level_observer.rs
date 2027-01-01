@@ -4,6 +4,7 @@
 mod tests;
 
 use crate::channel::{Channel, SubscriptionHandler};
+use crate::pause_events::PauseEvents;
 use crate::producer::Producer;
 use crate::router::Router;
 use crate::rtp_observer::RtpObserver;
@@ -28,8 +29,7 @@ pub type AudioLevelObserverVolume = mediasoup_worker::types::AudioLevelObserverV
 struct Handlers {
     volumes: Bag<Arc<dyn Fn(&[AudioLevelObserverVolume]) + Send + Sync>>,
     silence: Bag<Arc<dyn Fn() + Send + Sync>>,
-    pause: Bag<Arc<dyn Fn() + Send + Sync>>,
-    resume: Bag<Arc<dyn Fn() + Send + Sync>>,
+    pause_events: PauseEvents,
     add_producer: Bag<Arc<dyn Fn(&Producer) + Send + Sync>, Producer>,
     remove_producer: Bag<Arc<dyn Fn(&Producer) + Send + Sync>, Producer>,
     router_close: BagOnce<Box<dyn FnOnce() + Send>>,
@@ -150,18 +150,22 @@ impl RtpObserver for AudioLevelObserver {
     async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        let was_paused = self
+        let change = self
             .inner
             .channel
             .request_updating(RequestBody::RtpObserverPause, self.id(), {
                 let inner = Arc::clone(&self.inner);
 
-                move |_| inner.paused.swap(true, Ordering::SeqCst)
+                move |_| {
+                    let changed = !inner.paused.swap(true, Ordering::SeqCst);
+
+                    changed.then(|| inner.handlers.pause_events.add(true))
+                }
             })
             .await?;
 
-        if !was_paused {
-            self.inner.handlers.pause.call_simple();
+        if let Some(change) = change {
+            self.inner.handlers.pause_events.emit(change);
         }
 
         Ok(())
@@ -170,18 +174,22 @@ impl RtpObserver for AudioLevelObserver {
     async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        let was_paused = self
+        let change = self
             .inner
             .channel
             .request_updating(RequestBody::RtpObserverResume, self.id(), {
                 let inner = Arc::clone(&self.inner);
 
-                move |_| inner.paused.swap(false, Ordering::SeqCst)
+                move |_| {
+                    let changed = inner.paused.swap(false, Ordering::SeqCst);
+
+                    changed.then(|| inner.handlers.pause_events.add(false))
+                }
             })
             .await?;
 
-        if was_paused {
-            self.inner.handlers.resume.call_simple();
+        if let Some(change) = change {
+            self.inner.handlers.pause_events.emit(change);
         }
 
         Ok(())
@@ -239,11 +247,17 @@ impl RtpObserver for AudioLevelObserver {
     }
 
     fn on_pause(&self, callback: Box<dyn Fn() + Send + Sync + 'static>) -> HandlerId {
-        self.inner.handlers.pause.add(Arc::new(callback))
+        self.inner
+            .handlers
+            .pause_events
+            .on_pause(Arc::new(callback))
     }
 
     fn on_resume(&self, callback: Box<dyn Fn() + Send + Sync + 'static>) -> HandlerId {
-        self.inner.handlers.resume.add(Arc::new(callback))
+        self.inner
+            .handlers
+            .pause_events
+            .on_resume(Arc::new(callback))
     }
 
     fn on_add_producer(

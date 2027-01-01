@@ -9,10 +9,11 @@
 mod tests;
 
 use crate::channel::{expect_response, Channel, SubscriptionHandler};
+use crate::pause_events::PauseEvents;
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
-use event_listener_primitives::{Bag, BagOnce, HandlerId};
+use event_listener_primitives::{BagOnce, HandlerId};
 use log::{debug, error};
 use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
@@ -25,10 +26,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 #[derive(Default)]
-#[allow(clippy::type_complexity)]
 struct Handlers {
-    pause: Bag<Arc<dyn Fn() + Send + Sync>>,
-    resume: Bag<Arc<dyn Fn() + Send + Sync>>,
+    pause_events: PauseEvents,
     remote_close: BagOnce<Box<dyn FnOnce() + Send>>,
     transport_close: BagOnce<Box<dyn FnOnce() + Send>>,
     close: BagOnce<Box<dyn FnOnce() + Send>>,
@@ -359,18 +358,22 @@ impl DataProducer {
     pub async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        let was_paused = self
+        let change = self
             .inner()
             .channel
             .request_updating(RequestBody::DataProducerPause, self.id(), {
                 let inner = Arc::clone(self.inner());
 
-                move |_| inner.paused.swap(true, Ordering::SeqCst)
+                move |_| {
+                    let changed = !inner.paused.swap(true, Ordering::SeqCst);
+
+                    changed.then(|| inner.handlers.pause_events.add(true))
+                }
             })
             .await?;
 
-        if !was_paused {
-            self.inner().handlers.pause.call_simple();
+        if let Some(change) = change {
+            self.inner().handlers.pause_events.emit(change);
         }
 
         Ok(())
@@ -382,18 +385,22 @@ impl DataProducer {
     pub async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        let was_paused = self
+        let change = self
             .inner()
             .channel
             .request_updating(RequestBody::DataProducerResume, self.id(), {
                 let inner = Arc::clone(self.inner());
 
-                move |_| inner.paused.swap(false, Ordering::SeqCst)
+                move |_| {
+                    let changed = inner.paused.swap(false, Ordering::SeqCst);
+
+                    changed.then(|| inner.handlers.pause_events.add(false))
+                }
             })
             .await?;
 
-        if was_paused {
-            self.inner().handlers.resume.call_simple();
+        if let Some(change) = change {
+            self.inner().handlers.pause_events.emit(change);
         }
 
         Ok(())
@@ -421,12 +428,18 @@ impl DataProducer {
 
     /// Callback is called when the data producer is paused.
     pub fn on_pause<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
-        self.inner().handlers.pause.add(Arc::new(callback))
+        self.inner()
+            .handlers
+            .pause_events
+            .on_pause(Arc::new(callback))
     }
 
     /// Callback is called when the data producer is resumed.
     pub fn on_resume<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
-        self.inner().handlers.resume.add(Arc::new(callback))
+        self.inner()
+            .handlers
+            .pause_events
+            .on_resume(Arc::new(callback))
     }
 
     /// Callback is called when the producer is closed for whatever reason.

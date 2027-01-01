@@ -5,6 +5,7 @@
 mod tests;
 
 use crate::channel::{expect_response, Channel, SubscriptionHandler};
+use crate::pause_events::PauseEvents;
 use crate::producer::{Producer, WeakProducer};
 use crate::transport::TransportChildren;
 use async_executor::Executor;
@@ -25,8 +26,7 @@ use std::sync::{Arc, Weak};
 #[allow(clippy::type_complexity)]
 struct Handlers {
     rtp: Bag<Arc<dyn Fn(&[u8]) + Send + Sync>>,
-    pause: Bag<Arc<dyn Fn() + Send + Sync>>,
-    resume: Bag<Arc<dyn Fn() + Send + Sync>>,
+    pause_events: PauseEvents,
     producer_pause: Bag<Arc<dyn Fn() + Send + Sync>>,
     producer_resume: Bag<Arc<dyn Fn() + Send + Sync>>,
     score: Bag<Arc<dyn Fn(&ConsumerScore) + Send + Sync>, ConsumerScore>,
@@ -201,7 +201,7 @@ impl Consumer {
                     handlers.producer_pause.call_simple();
 
                     if !paused {
-                        handlers.pause.call_simple();
+                        handlers.pause_events.emit(handlers.pause_events.add(true));
                     }
                 }
                 WorkerNotification::ConsumerProducerResume => {
@@ -216,7 +216,7 @@ impl Consumer {
                     handlers.producer_resume.call_simple();
 
                     if !paused {
-                        handlers.resume.call_simple();
+                        handlers.pause_events.emit(handlers.pause_events.add(false));
                     }
                 }
                 WorkerNotification::ConsumerRtp { data } => {
@@ -401,7 +401,7 @@ impl Consumer {
     pub async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        let was_paused = self
+        let change = self
             .inner
             .channel
             .request_updating(RequestBody::ConsumerPause, self.id(), {
@@ -412,13 +412,13 @@ impl Consumer {
                     let was_paused = *paused || *inner.producer_paused.lock();
                     *paused = true;
 
-                    was_paused
+                    (!was_paused).then(|| inner.handlers.pause_events.add(true))
                 }
             })
             .await?;
 
-        if !was_paused {
-            self.inner.handlers.pause.call_simple();
+        if let Some(change) = change {
+            self.inner.handlers.pause_events.emit(change);
         }
 
         Ok(())
@@ -428,7 +428,7 @@ impl Consumer {
     pub async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        let (was_paused, producer_paused) = self
+        let change = self
             .inner
             .channel
             .request_updating(RequestBody::ConsumerResume, self.id(), {
@@ -439,13 +439,15 @@ impl Consumer {
                     let was_paused = *paused;
                     *paused = false;
 
-                    (was_paused, *inner.producer_paused.lock())
+                    let changed = was_paused && !*inner.producer_paused.lock();
+
+                    changed.then(|| inner.handlers.pause_events.add(false))
                 }
             })
             .await?;
 
-        if was_paused && !producer_paused {
-            self.inner.handlers.resume.call_simple();
+        if let Some(change) = change {
+            self.inner.handlers.pause_events.emit(change);
         }
 
         Ok(())
@@ -548,14 +550,24 @@ impl Consumer {
 
     /// Callback is called when the consumer or its associated producer is paused and, as result,
     /// the consumer becomes paused.
+    ///
+    /// It may be called in the thread of the worker, so it must not wait for the worker.
     pub fn on_pause<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
-        self.inner.handlers.pause.add(Arc::new(callback))
+        self.inner
+            .handlers
+            .pause_events
+            .on_pause(Arc::new(callback))
     }
 
     /// Callback is called when the consumer or its associated producer is resumed and, as result,
     /// the consumer is no longer paused.
+    ///
+    /// It may be called in the thread of the worker, so it must not wait for the worker.
     pub fn on_resume<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
-        self.inner.handlers.resume.add(Arc::new(callback))
+        self.inner
+            .handlers
+            .pause_events
+            .on_resume(Arc::new(callback))
     }
 
     /// Callback is called when the associated producer is paused.
