@@ -727,6 +727,7 @@ impl Consumer {
                 options: vec![BitrateOption::default()],
                 current_option: Some(0),
                 is_sending: false,
+                can_keep_sending: false,
             };
         }
 

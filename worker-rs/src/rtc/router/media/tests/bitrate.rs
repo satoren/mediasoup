@@ -111,6 +111,19 @@ impl Simulcast {
         );
     }
 
+    /// As if the link could not deliver more than that.
+    fn limit_estimate(&mut self, bitrate: i64) {
+        let key = self.tester.transport("plain");
+
+        self.tester.router.transports[key]
+            .bwe
+            .sender
+            .as_mut()
+            .unwrap()
+            .controller
+            .set_bitrate_limits(0, bitrate, self.tester.now_us);
+    }
+
     /// Changes of layers while the streams are sent for a while.
     fn layers(&mut self) -> Vec<String> {
         for _ in 0..2 {
@@ -155,6 +168,114 @@ fn layers_depend_on_the_available_bitrate() {
     // Neither this.
     simulcast.receive_remb(50_000);
     assert_eq!(simulcast.layers(), ["consumer layers none"]);
+}
+
+#[test]
+fn layers_that_almost_fit_are_sent_just_for_a_while() {
+    let mut simulcast = Simulcast::new(200_000);
+
+    simulcast.consume("consumer", CONSUMER_SSRC);
+    assert_eq!(simulcast.layers(), ["consumer layers 0:0"]);
+    simulcast.limit_estimate(80_000);
+
+    for _ in 0..7 {
+        assert!(simulcast.layers().is_empty());
+    }
+
+    assert_eq!(simulcast.layers(), ["consumer layers none"]);
+}
+
+/// They stop what is kept even if the available bitrate remains the same.
+#[test]
+fn limits_are_never_exceeded() {
+    for is_remb in [true, false] {
+        let mut simulcast = Simulcast::new(200_000);
+
+        simulcast.consume("consumer", CONSUMER_SSRC);
+        assert_eq!(simulcast.layers(), ["consumer layers 0:0"]);
+        simulcast.limit_estimate(70_000);
+        assert!(simulcast.layers().is_empty());
+
+        if is_remb {
+            simulcast.receive_remb(80_000);
+        } else {
+            simulcast
+                .tester
+                .request(
+                    "plain",
+                    Body::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate: 80_000 }),
+                )
+                .unwrap();
+        }
+
+        assert_eq!(
+            simulcast.layers(),
+            ["consumer layers none"],
+            "REMB: {is_remb}"
+        );
+    }
+}
+
+/// Otherwise what one takes in excess would be taken from others.
+#[test]
+fn nobody_is_stopped_because_of_the_one_that_is_kept() {
+    let mut simulcast = Simulcast::new(2_000_000);
+
+    for (id, ssrc, spatial_layer) in [
+        ("kept", CONSUMER_SSRC, 0),
+        ("switching", CONSUMER_SSRC + 10, 1),
+    ] {
+        simulcast.consume(id, ssrc);
+        simulcast
+            .tester
+            .request(
+                id,
+                Body::ConsumerSetPreferredLayers(ConsumerLayers {
+                    spatial_layer,
+                    temporal_layer: None,
+                }),
+            )
+            .unwrap();
+    }
+
+    simulcast.layers();
+    // There is no key frame to switch to the lowest layer.
+    simulcast.limit_estimate(180_000);
+    simulcast.send(500, false);
+
+    let key = simulcast.tester.transport("plain");
+    let Tester { router, now_us, .. } = &mut simulcast.tester;
+    let transport = &router.transports[key];
+    let overhead = transport.packet_overhead();
+    let switching = *transport
+        .consumers
+        .iter()
+        .find(|key| router.consumers[**key].id() == "switching")
+        .unwrap();
+
+    assert!(transport.bwe.allocator.is_kept("kept"));
+
+    // They take about 100 and 500 kbps.
+    for (link_bitrate, is_kept, is_switching) in [
+        (700_000, true, true),
+        (560_000, false, true),
+        (400_000, false, false),
+    ] {
+        router.transports[key].bitrate_distribution_needed = false;
+        router.stop_layers_that_do_not_fit(key, link_bitrate, *now_us);
+        assert_eq!(
+            router.transports[key].bitrate_distribution_needed, !is_kept,
+            "{link_bitrate}"
+        );
+
+        let consumer = &router.consumers[switching];
+        let bitrate =
+            consumer.bitrate_until_switch(&router.producers[consumer.producer], overhead, *now_us);
+
+        assert_eq!(bitrate.is_some(), is_switching, "{link_bitrate}");
+    }
+
+    assert!(simulcast.layers().contains(&"kept layers none".to_owned()));
 }
 
 /// NOTE: The available bitrate does not change, which would also make the Consumer choose its layers.

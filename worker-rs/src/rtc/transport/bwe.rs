@@ -216,6 +216,14 @@ impl Bwe {
         self.apply_outgoing_limits(now_us);
     }
 
+    /// Bitrate that must not be exceeded no matter what the link delivers.
+    pub(crate) fn max_bitrate_to_send(&self) -> i64 {
+        self.sender
+            .as_ref()
+            .map_or(i64::MAX, |sender| sender.controller.receiver_limit())
+            .min(self.max_outgoing_bitrate)
+    }
+
     fn apply_outgoing_limits(&mut self, now_us: i64) {
         self.fix_limits();
 
@@ -546,6 +554,7 @@ impl Bwe {
             .into_iter()
             .chain(receiver)
             .chain(self.pacer.next_timeout())
+            .chain(self.allocator.next_timeout())
             .min()
     }
 

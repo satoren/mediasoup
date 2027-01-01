@@ -158,6 +158,9 @@ pub(crate) struct BitrateOptions {
     pub(crate) current_option: Option<usize>,
     /// Whether there are layers to be sent, even if they are not an option anymore.
     pub(crate) is_sending: bool,
+    /// Whether the spatial layer of the lowest option that sends something is the one being sent, so going
+    /// on with it needs no key frame.
+    pub(crate) can_keep_sending: bool,
 }
 
 impl BitrateOptions {
@@ -170,6 +173,7 @@ impl BitrateOptions {
             }],
             current_option: Some(0),
             is_sending: false,
+            can_keep_sending: false,
         }
     }
 }
@@ -470,11 +474,20 @@ impl ProducerStreamManager {
             .iter()
             .position(|option| option.layers == target_layers)
             .filter(|_| self.common.bitrate_allocated);
+        let sent_spatial_layer = match &self.strategy {
+            Strategy::Simulcast(manager) => manager.sent_spatial_layer(),
+            Strategy::Svc(manager) => manager.sent_spatial_layer(),
+            Strategy::Simple(_) | Strategy::Pipe(_) => None,
+        };
+        let can_keep_sending = options
+            .get(1)
+            .is_some_and(|lowest| lowest.layers.spatial == sent_spatial_layer);
 
         BitrateOptions {
             options,
             current_option,
             is_sending: target_layers.spatial.is_some(),
+            can_keep_sending,
         }
     }
 
@@ -1039,6 +1052,11 @@ mod test_utils {
 
         pub(super) fn events(&mut self) -> Vec<ProducerStreamManagerEvent> {
             std::iter::from_fn(|| self.manager.poll_event()).collect()
+        }
+
+        pub(super) fn can_keep_sending(&mut self) -> bool {
+            self.call(|manager, state| manager.bitrate_options(state, 0))
+                .can_keep_sending
         }
 
         pub(super) fn set_target(&mut self, spatial: u8, temporal: u8) {

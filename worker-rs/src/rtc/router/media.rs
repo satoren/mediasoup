@@ -867,7 +867,13 @@ impl Router {
                 }
             }
             rtcp::Packet::Remb(_) | rtcp::Packet::TransportWideCc(_) | rtcp::Packet::Ccfb(_) => {
-                self.transports[key].bwe.receive_feedback(&packet, now_us);
+                let transport = &mut self.transports[key];
+                let max_bitrate = transport.bwe.max_bitrate_to_send();
+
+                transport.bwe.receive_feedback(&packet, now_us);
+                // What is sent may be above it even if the available bitrate is not.
+                transport.bitrate_distribution_needed |=
+                    transport.bwe.max_bitrate_to_send() != max_bitrate;
             }
             rtcp::Packet::Bye(bye) => {
                 for ssrc in bye.ssrcs {
@@ -1234,6 +1240,7 @@ impl Router {
         let Some(sender) = &transport.bwe.sender else {
             return;
         };
+        let max_bitrate = transport.bwe.max_bitrate_to_send();
         // NOTE: The available bitrate includes the overhead, so the one of the streams must do it too.
         let packet_overhead = transport.packet_overhead();
         let options: Vec<_> = transport
@@ -1260,12 +1267,15 @@ impl Router {
                 options: bitrates,
                 current_option: options.current_option,
                 is_sending: options.is_sending,
+                can_keep_sending: options.can_keep_sending,
             })
             .collect();
         let changes = transport.bwe.allocator.distribute(
             sender.controller.available_bitrate(),
             sender.controller.estimated_bitrate(),
+            max_bitrate,
             &candidates,
+            now_us,
         );
 
         for (candidate, option) in changes {
@@ -1288,6 +1298,7 @@ impl Router {
         let transport = &self.transports[key];
         let packet_overhead = transport.packet_overhead();
         let mut bitrate = 0;
+        let mut kept_bitrate = 0;
         let mut switching = Vec::new();
 
         for key in &transport.consumers {
@@ -1301,10 +1312,15 @@ impl Router {
                 switching.push(*key);
             } else {
                 let options = consumer.bitrate_options(producer, packet_overhead, now_us);
-
-                bitrate += options
+                let layer_bitrate = options
                     .current_option
                     .map_or(0, |option| options.options[option].bitrate);
+
+                bitrate += layer_bitrate;
+
+                if transport.bwe.allocator.is_kept(consumer.id()) {
+                    kept_bitrate = layer_bitrate;
+                }
             }
         }
 
@@ -1312,12 +1328,22 @@ impl Router {
         // current layers can go on.
         let is_outage = link_bitrate < bitrate / OUTAGE_BITRATE_RATIO;
 
-        if bitrate <= link_bitrate || is_outage {
+        if bitrate <= link_bitrate || is_outage || switching.is_empty() {
             return;
         }
 
-        for key in switching {
-            self.consumers.get_mut_unmarked(key).stop_until_switch();
+        // What is taken in excess goes first.
+        if kept_bitrate > 0 {
+            let transport = self.transports.get_mut_unmarked(key);
+
+            transport.bwe.allocator.stop_keeping(now_us);
+            transport.bitrate_distribution_needed = true;
+        }
+
+        if bitrate - kept_bitrate > link_bitrate {
+            for key in switching {
+                self.consumers.get_mut_unmarked(key).stop_until_switch();
+            }
         }
     }
 

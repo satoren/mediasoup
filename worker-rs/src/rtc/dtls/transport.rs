@@ -1,5 +1,6 @@
 use crate::logger::{ms_debug_tag, ms_error, ms_warn_tag};
 use crate::rtc::dtls::certificate::compute_fingerprint;
+use crate::rtc::dtls::isolated::{IsolatedDtls, IsolatedError};
 use crate::rtc::dtls::negotiation::{is_first_server_datagram, Negotiation};
 use crate::rtc::dtls::{DtlsCertificate, DtlsContext, DtlsFingerprint, DtlsRole, DtlsState};
 use crate::rtc::srtp::SrtpCryptoSuite;
@@ -76,7 +77,7 @@ pub(crate) struct DtlsTransport {
 }
 
 struct Session {
-    dtls: Dtls,
+    dtls: IsolatedDtls,
     role: DtlsRole,
     is_handshake_done: bool,
     peer_certificate: Vec<u8>,
@@ -208,13 +209,16 @@ impl DtlsTransport {
             Some(ProtocolVersion::DTLS1_3) => Dtls::new_13,
             _ => new_dtls,
         };
-        let mut dtls = new_dtls(
-            Arc::clone(&self.context.config),
-            self.context.key_pair.clone(),
-            now,
-        );
+        let mut dtls = IsolatedDtls::new(|| {
+            let mut dtls = new_dtls(
+                Arc::clone(&self.context.config),
+                self.context.key_pair.clone(),
+                now,
+            );
 
-        dtls.set_active(role == DtlsRole::Client);
+            dtls.set_active(role == DtlsRole::Client);
+            dtls
+        });
 
         // It sends the ClientHello if the role is 'client'.
         let result = dtls.handle_timeout(now);
@@ -310,7 +314,7 @@ impl DtlsTransport {
             return false;
         }
 
-        let result = session.dtls.send_application_data(data).map(drop);
+        let result = session.dtls.send_application_data(data);
         let is_sent = result.is_ok();
 
         self.process_output();
@@ -339,7 +343,12 @@ impl DtlsTransport {
         let mut has_application_data = false;
 
         while let Some(session) = &mut self.session {
-            match session.dtls.poll_output(&mut session.output_buffer) {
+            // If it panics `check_result()` ends the session.
+            let Some(output) = session.dtls.poll_output(&mut session.output_buffer) else {
+                break;
+            };
+
+            match output {
                 Output::Packet(packet) => {
                     if !session.is_handshake_done {
                         session.negotiation.inspect(packet);
@@ -404,8 +413,18 @@ impl DtlsTransport {
         has_application_data
     }
 
-    fn check_result(&mut self, result: Result<(), Error>) {
+    /// It must be called after `process_output()`.
+    fn check_result(&mut self, mut result: Result<(), IsolatedError>) {
         const FUNC: &str = "CheckStatus";
+
+        // It may have been while processing the output.
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.dtls.has_panicked())
+        {
+            result = Err(IsolatedError::Panicked);
+        }
 
         let Err(error) = result else {
             return;
@@ -420,13 +439,15 @@ impl DtlsTransport {
             .is_some_and(|session| !session.is_handshake_done)
             && !matches!(
                 error,
-                Error::Timeout(_)
-                    | Error::SecurityError(SecurityError::FatalAlert { .. })
-                    | Error::CertificateError(CertificateError::NoClientCertificateReceived)
-                    // It is an alert, see `is_first_server_datagram()`.
-                    | Error::UnexpectedMessage(
-                        UnexpectedMessageError::UnrecognizedAutoServerResponse
-                    )
+                IsolatedError::Dtls(
+                    Error::Timeout(_)
+                        | Error::SecurityError(SecurityError::FatalAlert { .. })
+                        | Error::CertificateError(CertificateError::NoClientCertificateReceived)
+                        // It is an alert, see `is_first_server_datagram()`.
+                        | Error::UnexpectedMessage(
+                            UnexpectedMessageError::UnrecognizedAutoServerResponse
+                        )
+                )
             )
         {
             self.events
@@ -513,8 +534,8 @@ impl DtlsTransport {
 
         // Send a close alert to the peer.
         if session.is_handshake_done && session.dtls.close().is_ok() {
-            loop {
-                match session.dtls.poll_output(&mut session.output_buffer) {
+            while let Some(output) = session.dtls.poll_output(&mut session.output_buffer) {
+                match output {
                     Output::Packet(packet) => {
                         self.events.push_back(DtlsEvent::SendData(packet.to_vec()))
                     }
@@ -1593,6 +1614,75 @@ mod tests {
     }
 
     #[test]
+    fn panics_are_isolated() {
+        use crate::rtc::dtls::isolated::tests::{cancel_panic, panic_after};
+
+        for versions in [Versions::All, Versions::Dtls12Client] {
+            let (client, server) = Peer::pair(versions);
+            let contexts = [client, server].map(|peer| peer.transport.context);
+            let new_pair = || {
+                let [client, server] = contexts
+                    .each_ref()
+                    .map(|context| Peer::new(Rc::clone(context)));
+
+                (client, server)
+            };
+
+            // In each one of the calls to dimpl, until there are no more.
+            for calls in 0.. {
+                let (mut client, mut server) = new_pair();
+
+                panic_after(calls);
+                start(&mut client, &mut server);
+                exchange(&mut client, &mut server);
+
+                if client.state() == DtlsState::Connected {
+                    client.send(b"data");
+                    exchange(&mut client, &mut server);
+                }
+
+                let is_pending = cancel_panic();
+                let ended = [&client, &server].map(|peer| peer.failed + peer.closed);
+
+                // It is notified just once.
+                assert!(ended.iter().all(|ended| *ended <= 1), "{calls}: {ended:?}");
+
+                if is_pending {
+                    assert_eq!(ended, [0, 0]);
+                    assert_eq!(server.application_data, [b"data"]);
+
+                    // Neither it happens when closing.
+                    for calls in 0..3 {
+                        let (mut client, mut server) = new_pair();
+
+                        start(&mut client, &mut server);
+                        exchange(&mut client, &mut server);
+                        check_connected(&client, &server);
+                        panic_after(calls);
+                        client.close();
+                        cancel_panic();
+                        assert_eq!(client.state(), DtlsState::Closed);
+                        assert_eq!((client.failed, client.closed), (0, 0));
+                    }
+
+                    assert!(calls > 10);
+
+                    break;
+                }
+
+                assert_ne!(ended, [0, 0], "{calls}");
+            }
+
+            // Other connections still work.
+            let (mut client, mut server) = new_pair();
+
+            start(&mut client, &mut server);
+            exchange(&mut client, &mut server);
+            check_connected(&client, &server);
+        }
+    }
+
+    #[test]
     fn negotiation() {
         use dimpl::crypto::{Dtls12CipherSuite as Suite, Dtls13CipherSuite as Suite13};
         use dimpl::{NamedGroup, SrtpProfile as Profile};
@@ -1673,6 +1763,14 @@ mod tests {
                     start(&mut client, &mut server);
                     exchange(&mut client, &mut server);
                 });
+
+                // Not available, see `DTLS13_CIPHER_SUITES`.
+                if is_dtls13 && suite13 == Suite13::CHACHA20_POLY1305_SHA256 {
+                    assert_eq!((server.state(), server.failed), (DtlsState::Failed, 1));
+                    assert_eq!((client.connected, server.connected), (0, 0));
+
+                    continue;
+                }
 
                 let Some((crypto_suite, ciphers, group)) = expected else {
                     assert_eq!((server.state(), server.failed), (DtlsState::Failed, 1));

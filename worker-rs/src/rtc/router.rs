@@ -579,7 +579,10 @@ impl Router {
 
         self.handle_media_timeout(key, now_us);
         self.may_update_desired_bitrate(key, now_us);
-        self.transports[key].bwe.handle_timeout(now_us);
+        let transport = &mut self.transports[key];
+
+        transport.bwe.handle_timeout(now_us);
+        transport.bitrate_distribution_needed |= transport.bwe.allocator.handle_timeout(now_us);
     }
 
     /// Sends the packets of a Transport and handles its events.
@@ -718,9 +721,11 @@ impl Router {
                 request.accept();
             }
             RequestBody::TransportSetMaxOutgoingBitrate(body) => {
-                self.transports[key]
-                    .bwe
-                    .set_max_outgoing_bitrate(body.bitrate, now_us);
+                let transport = &mut self.transports[key];
+
+                transport.bwe.set_max_outgoing_bitrate(body.bitrate, now_us);
+                // What is sent may be above it even if the available bitrate is not.
+                transport.bitrate_distribution_needed = true;
                 request.accept();
             }
             RequestBody::TransportSetMinOutgoingBitrate(body) => {

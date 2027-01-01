@@ -15,7 +15,7 @@ mod viewer;
 use super::*;
 use link::Link;
 use report::Report;
-use scenario::Scenario;
+use scenario::{Scenario, Source};
 use sender::Sender;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -193,7 +193,7 @@ impl Simulation {
             Event::Media(data) => self.tester.receive(&Packet::parse(data).unwrap()),
             Event::KeyFrameRequest(ssrc) => {
                 for sender in &mut self.senders {
-                    sender.request_key_frame(ssrc);
+                    sender.request_key_frame(ssrc, now_us);
                 }
             }
             Event::SenderReports => {
@@ -308,7 +308,7 @@ fn stable_links() {
         let scenario = Scenario {
             loss_percent: 0,
             jitter_ms: 0,
-            ..Scenario::random(seed)
+            ..Scenario::random(Source::Camera, seed)
         };
         let report = Simulation::run(&scenario);
 
@@ -330,7 +330,7 @@ fn outages() {
             loss_percent: 0,
             jitter_ms: 0,
             num_videos: 1,
-            ..Scenario::random(seed)
+            ..Scenario::random(Source::Camera, seed)
         };
         let report = Simulation::run(&scenario);
 
@@ -344,7 +344,7 @@ fn outages() {
 #[cfg_attr(not(target_os = "linux"), ignore)]
 fn sudden_falls() {
     // The estimate falls as much as in an outage if the second one is a tenth of the first one.
-    for (capacity, max_queue_s, max_freeze_s) in [(1_000_000, 0.3, 1.6), (600_000, 0.8, 3.0)] {
+    for (capacity, max_queue_s, max_freeze_s) in [(1_000_000, 0.3, 1.6), (600_000, 1.6, 2.0)] {
         let reports: Vec<_> = (0..6)
             .map(|seed| {
                 Simulation::run(&Scenario {
@@ -355,7 +355,7 @@ fn sudden_falls() {
                     max_queue_ms: 300,
                     num_videos: 3,
                     num_viewers: 1,
-                    ..Scenario::random(seed)
+                    ..Scenario::random(Source::Camera, seed)
                 })
             })
             .collect();
@@ -368,9 +368,32 @@ fn sudden_falls() {
     }
 }
 
+/// A screen must be seen if its lowest temporal layer fits in the link, even if its key frames take long
+/// to go through.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore)]
+fn screen_in_narrow_links() {
+    for (seed, capacity) in (0..).zip([1_500_000, 1_800_000, 2_100_000]) {
+        let scenario = Scenario {
+            kind: scenario::Kind::Stable,
+            capacities: vec![(0, capacity)],
+            loss_percent: 0,
+            jitter_ms: 0,
+            max_queue_ms: 300,
+            num_viewers: 1,
+            ..Scenario::random(Source::Screen, seed)
+        };
+        let report = Simulation::run(&scenario);
+
+        assert!(report.fps > 3.0, "{scenario:?} {report:?}");
+        assert!(report.frozen_s < 4.0, "{scenario:?} {report:?}");
+    }
+}
+
 /// Not a test, but a tool to compare changes. Set `SIMULATIONS` to the number of scenarios, and `KIND` to
-/// the index of a [`scenario::Kind`] to run just those ones. To see just one set `SIMULATION` to its seed,
-/// and `TRACE` to know what happens in it. `DETAILS` prints all of them:
+/// the index of a [`scenario::Kind`] to run just those ones. Set `SCREEN` to share a screen instead of
+/// cameras. To see just one set `SIMULATION` to its seed, and `TRACE` to know what happens in it.
+/// `DETAILS` prints all of them:
 ///
 ///     SIMULATIONS=300 cargo test --release -p mediasoup-worker --lib simulate_many -- --ignored --nocapture
 #[test]
@@ -380,6 +403,11 @@ fn simulate_many() {
         std::env::var(name)
             .ok()
             .map(|it| it.parse::<u64>().unwrap())
+    };
+    let source = if std::env::var_os("SCREEN").is_some() {
+        Source::Screen
+    } else {
+        Source::Camera
     };
     let seeds: Vec<_> = match number("SIMULATION") {
         Some(seed) => vec![seed],
@@ -400,7 +428,7 @@ fn simulate_many() {
                         .iter()
                         .skip(thread)
                         .step_by(num_threads)
-                        .map(|seed| Simulation::run(&Scenario::random(*seed)))
+                        .map(|seed| Simulation::run(&Scenario::random(source, *seed)))
                         .collect::<Vec<_>>()
                 })
             })
@@ -451,7 +479,7 @@ fn simulate_many() {
 
     if std::env::var_os("DETAILS").is_some() || seeds.len() == 1 {
         for report in &reports {
-            println!("{:?}", Scenario::random(report.seed));
+            println!("{:?}", Scenario::random(source, report.seed));
             print_row(format!("{:?} {}", report.kind, report.seed), &|column| {
                 column(report)
             });

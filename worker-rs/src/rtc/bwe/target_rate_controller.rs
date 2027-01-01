@@ -215,6 +215,10 @@ impl TargetRateController {
         self.apply_target_limits();
     }
 
+    pub(crate) fn receiver_limit(&self) -> i64 {
+        self.receiver_limit
+    }
+
     /// Limit asked by the receiver by means of REMB. 0 means that there is no limit.
     pub(crate) fn set_receiver_estimate(&mut self, bitrate: i64) {
         self.receiver_limit = if bitrate == 0 {

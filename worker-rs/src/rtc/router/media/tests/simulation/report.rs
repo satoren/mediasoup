@@ -1,7 +1,6 @@
 //! How the media was seen.
 
 use super::scenario::Kind;
-use super::viewer::Shown;
 use super::*;
 
 /// Nobody can know that the capacity went down before it happens, so what happens during this time is
@@ -60,6 +59,7 @@ impl Report {
             key_frames,
             layer_changes: 0.0,
         };
+        let bitrates = scenario.source.bitrates();
         let num_viewers = viewers.len() as f64;
         let seconds = (to_us - from_us) as f64 / 1e6;
 
@@ -128,11 +128,17 @@ impl Report {
                     .filter(|pair| pair[0].layer != pair[1].layer)
                     .count() as f64
                     * weight;
-                seen_bits += shown.iter().map(|it| bits(it)).sum::<f64>();
+                seen_bits += shown
+                    .iter()
+                    .map(|it| {
+                        // Average size of the frames of its layer.
+                        bitrates[usize::from(it.layer)] as f64 * sender::FRAME_INTERVAL_US as f64
+                            / 1e6
+                    })
+                    .sum::<f64>();
             }
 
-            let max_bitrate =
-                sender::LAYER_BITRATES.iter().max().unwrap() * viewer.videos.len() as i64;
+            let max_bitrate = bitrates.iter().max().unwrap() * viewer.videos.len() as i64;
             let possible_bits = link
                 .queue
                 .iter()
@@ -169,11 +175,6 @@ impl Report {
         ("key/s", |it| it.key_frames),
         ("changes", |it| it.layer_changes),
     ];
-}
-
-/// Average size of the frames of its layer.
-fn bits(shown: &Shown) -> f64 {
-    sender::LAYER_BITRATES[usize::from(shown.layer)] as f64 * sender::FRAME_INTERVAL_US as f64 / 1e6
 }
 
 fn percentile(values: impl Iterator<Item = i64>, percent: usize) -> f64 {
