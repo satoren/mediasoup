@@ -132,6 +132,15 @@ pub struct ProducerVideoOrientation {
     pub rotation: Rotation,
 }
 
+/// Layers of the producer that its consumers want.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ProducerLayers {
+    /// The highest spatial layer index (from 0 to N). The lower ones are also wanted.
+    pub spatial_layer: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]

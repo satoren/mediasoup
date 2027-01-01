@@ -49,6 +49,7 @@ impl Router {
         &mut self,
         transport_key: TransportKey,
         body: TransportProduceRequest,
+        now_us: i64,
     ) -> Result<ProducerKey> {
         use RtpHeaderExtensionUri as Uri;
 
@@ -76,6 +77,7 @@ impl Router {
                 transport.stats_id(),
                 transport.media.rtcp_ssrc,
                 body,
+                now_us,
             )?;
 
             transport
@@ -106,7 +108,7 @@ impl Router {
 
         transport
             .bwe
-            .producer_added(producer.bwe_support(), state, self.shared.clock.now_us());
+            .producer_added(producer.bwe_support(), state, now_us);
 
         Ok(key)
     }
@@ -235,7 +237,7 @@ impl Router {
         }
     }
 
-    pub(super) fn close_consumer(&mut self, key: ConsumerKey) {
+    pub(super) fn close_consumer(&mut self, key: ConsumerKey, now_us: i64) {
         let Some(consumer) = self.consumers.remove(key) else {
             return;
         };
@@ -246,6 +248,35 @@ impl Router {
         self.pending_link_work
             .push_back(LinkWork::MayCloseCopy(producer.transport));
         self.detach_consumer(key, &consumer);
+        self.update_wanted_layers(consumer.producer, now_us);
+    }
+
+    /// To be called when what any of the Consumers of the Producer wants may have changed.
+    pub(super) fn update_wanted_layers(&mut self, key: ProducerKey, now_us: i64) {
+        let producer = &self.producers[key];
+        let spatial_layer = producer
+            .consumers
+            .iter()
+            .filter_map(|key| {
+                let consumer = &self.consumers[*key];
+
+                match self.transports[consumer.transport].link() {
+                    Some(link) => link.wanted_layer(),
+                    None => consumer.wanted_spatial_layer(),
+                }
+            })
+            .max();
+
+        // It is a copy, so it is up to the Producer.
+        if let Some(link) = self.transports[producer.transport].link() {
+            if producer.kind == MediaKind::Video {
+                link.send_wanted_layer(spatial_layer);
+            }
+
+            return;
+        }
+
+        self.producers[key].set_wanted_spatial_layer(spatial_layer, now_us);
     }
 
     /// Removes a closed Consumer from its Transport.
@@ -381,7 +412,8 @@ impl Router {
         now_us: i64,
     ) -> Result<()> {
         let consumer = &mut self.consumers[key];
-        let producer = &self.producers[consumer.producer];
+        let producer_key = consumer.producer;
+        let producer = &self.producers[producer_key];
 
         match body {
             RequestBody::ConsumerDump => {
@@ -393,15 +425,18 @@ impl Router {
             RequestBody::ConsumerPause => {
                 consumer.pause(producer, now_us);
                 request.accept();
+                self.update_wanted_layers(producer_key, now_us);
             }
             RequestBody::ConsumerResume => {
                 consumer.resume(producer, now_us);
                 request.accept();
+                self.update_wanted_layers(producer_key, now_us);
             }
             RequestBody::ConsumerSetPreferredLayers(layers) => {
                 let layers = consumer.set_preferred_layers(producer, layers, now_us)?;
 
                 request.accept_with(ResponseData::ConsumerPreferredLayers(layers));
+                self.update_wanted_layers(producer_key, now_us);
             }
             RequestBody::ConsumerSetPriority(body) => {
                 consumer.set_priority(body.priority)?;
@@ -531,6 +566,7 @@ impl Router {
                         paced,
                         consumer.kind == MediaKind::Audio,
                         packet_overhead,
+                        now_us,
                     ) {
                         Some(packet) => send_consumer_packet(
                             transport,

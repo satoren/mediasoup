@@ -278,11 +278,12 @@ impl Bwe {
         paced: PacedPacket,
         is_audio: bool,
         packet_overhead: usize,
+        now_us: i64,
     ) -> Option<PacedPacket> {
         let must_pace = self
             .sender
             .as_ref()
-            .is_some_and(|sender| sender.controller.must_pace());
+            .is_some_and(|sender| sender.controller.must_pace(now_us));
 
         // Audio packets are small and they are not sent in bursts, so delaying them is useless.
         if is_audio || (!must_pace && self.pacer.is_empty()) {
@@ -326,10 +327,15 @@ impl Bwe {
 
     /// Next packet whose time has come.
     pub(crate) fn poll_paced_packet(&mut self, now_us: i64) -> Option<PacedPacket> {
-        let sender = self.sender.as_ref()?;
+        let controller = &self.sender.as_ref()?.controller;
+        let bitrate = if controller.must_pace(now_us) {
+            controller.available_bitrate()
+        } else {
+            // The feedback stopped, so send all those that remain.
+            i64::MAX
+        };
 
-        self.pacer
-            .pop(sender.controller.available_bitrate(), now_us)
+        self.pacer.pop(bitrate, now_us)
     }
 
     pub(crate) fn may_create_receiver(&mut self, state: TransportState, now_us: i64) -> bool {

@@ -66,6 +66,8 @@ struct Output {
     responses: Vec<ResponseData>,
     /// Descriptions of the notifications, along with the sent RTCP packets.
     events: Vec<String>,
+    /// Spatial layers that Producers tell as wanted.
+    wanted_layers: Vec<Option<u8>>,
     /// Transport wide sequence numbers of the packets traced by Consumers.
     traced_wide_seqs: Vec<u16>,
     /// SSRC and sequence number of the same ones.
@@ -517,6 +519,12 @@ impl Output {
                     .collect();
 
                 format!("score {}", scores.join(" "))
+            }
+            ProducerWantedLayersChange { layers } => {
+                self.wanted_layers
+                    .push(layers.map(|layers| layers.spatial_layer));
+
+                return;
             }
             ProducerVideoOrientationChange(orientation) => format!(
                 "orientation {} {} {}",
@@ -2055,6 +2063,182 @@ fn simulcast_layers() {
 
     tester.set_consumer_paused(true);
     assert_eq!(tester.events(), ["consumer layers none"]);
+}
+
+fn close_consumer_request(id: &str) -> Body {
+    Body::TransportCloseConsumer(ConsumerIdRequest {
+        consumer_id: id.to_owned(),
+    })
+}
+
+/// NOTE: No packet is received, as if the remote side had already stopped sending.
+#[test]
+fn wanted_layers() {
+    fn check(tester: &mut Tester, right_away: &[Option<u8>], later: &[Option<u8>]) {
+        assert_eq!(tester.take().wanted_layers, right_away);
+        tester.advance(1999);
+        assert_eq!(tester.take().wanted_layers, NO_LAYERS);
+        tester.advance(1);
+        assert_eq!(tester.take().wanted_layers, later);
+    }
+
+    const NO_LAYERS: [Option<u8>; 0] = [];
+
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request("video/VP8", encodings(3)));
+    assert_eq!(
+        tester.take().responses,
+        [ResponseData::TransportProduce {
+            r#type: ProducerType::Simulcast,
+            wanted_layers: Some(ProducerLayers { spatial_layer: 2 }),
+        }]
+    );
+    check(&mut tester, &[], &[None]);
+
+    let mut request = consume_request("video/VP8", 3);
+
+    request.preferred_layers = Some(ConsumerLayers {
+        spatial_layer: 1,
+        temporal_layer: None,
+    });
+    request.paused = true;
+    tester.consume(request);
+    check(&mut tester, &[], &[]);
+    tester.set_consumer_paused(false);
+    check(&mut tester, &[Some(1)], &[]);
+    // It does not matter, since the Consumer will want the same once it is resumed.
+    tester.set_producer_paused(true);
+    check(&mut tester, &[], &[]);
+
+    // The highest one among all the Consumers.
+    let mut request = consume_request("video/VP8", 3);
+
+    request.consumer_id = "other".to_owned();
+    request.rtp_parameters.encodings[0].ssrc = Some(CONSUMER_SSRC + 10);
+    tester.consume(request);
+    check(&mut tester, &[Some(2)], &[]);
+
+    for (spatial_layer, right_away, later) in [
+        (0, vec![], vec![Some(1)]),
+        (2, vec![Some(2)], vec![]),
+        (1, vec![], vec![Some(1)]),
+    ] {
+        tester
+            .request(
+                "other",
+                Body::ConsumerSetPreferredLayers(ConsumerLayers {
+                    spatial_layer,
+                    temporal_layer: None,
+                }),
+            )
+            .unwrap();
+        check(&mut tester, &right_away, &later);
+    }
+
+    tester
+        .request("recv", close_consumer_request("other"))
+        .unwrap();
+    check(&mut tester, &[], &[]);
+    tester.set_consumer_paused(true);
+    check(&mut tester, &[], &[None]);
+    tester.set_consumer_paused(false);
+    check(&mut tester, &[Some(1)], &[]);
+    tester
+        .request("recv", close_consumer_request("consumer"))
+        .unwrap();
+    check(&mut tester, &[], &[None]);
+}
+
+#[test]
+fn wanted_layers_by_type() {
+    for (mime_type, produced, consumed, type_, expected) in [
+        (
+            "audio/opus",
+            encodings(1),
+            1,
+            RtpParametersType::Simple,
+            [None; 2],
+        ),
+        (
+            "video/VP8",
+            encodings(1),
+            1,
+            RtpParametersType::Simple,
+            [Some(0); 2],
+        ),
+        (
+            "video/VP8",
+            encodings(3),
+            3,
+            RtpParametersType::Simulcast,
+            [Some(2), Some(0)],
+        ),
+        // Nobody knows what is wanted at the other side.
+        (
+            "video/VP8",
+            encodings(3),
+            3,
+            RtpParametersType::Pipe,
+            [Some(2); 2],
+        ),
+        (
+            "video/VP9",
+            vec![RtpEncodingParameters {
+                scalability_mode: Some("L3T3".to_owned()),
+                ..encoding(SSRC)
+            }],
+            1,
+            RtpParametersType::Svc,
+            [Some(2), Some(0)],
+        ),
+    ] {
+        let mut tester = Tester::new();
+
+        tester.produce(produce_request(mime_type, produced));
+
+        let [ResponseData::TransportProduce { wanted_layers, .. }] = tester.take().responses[..]
+        else {
+            panic!("not the expected response");
+        };
+
+        assert_eq!(
+            wanted_layers.map(|layers| layers.spatial_layer),
+            expected[0]
+        );
+
+        let mut request = consume_request(mime_type, consumed);
+
+        match type_ {
+            RtpParametersType::Pipe => {
+                request.rtp_parameters.encodings = (0..consumed as u32)
+                    .map(|index| encoding(CONSUMER_SSRC + 10 * index))
+                    .collect();
+            }
+            RtpParametersType::Svc => {
+                request.rtp_parameters.encodings[0].scalability_mode = Some("L3T3".to_owned());
+                request.consumable_rtp_encodings[0].scalability_mode = Some("L3T3".to_owned());
+            }
+            _ => {}
+        }
+
+        request.r#type = type_;
+        request.preferred_layers = Some(ConsumerLayers {
+            spatial_layer: 0,
+            temporal_layer: None,
+        });
+        tester.consume(request);
+        tester.advance(5000);
+        assert_eq!(
+            tester.take().wanted_layers,
+            expected[1..]
+                .iter()
+                .copied()
+                .filter(|layer| *layer != expected[0])
+                .collect::<Vec<_>>(),
+            "{mime_type} {type_:?}"
+        );
+    }
 }
 
 /// What a Consumer loses is only told to the stream of the Producer that it gets.

@@ -180,6 +180,7 @@ test('webRtcTransport1.produce() succeeds', async () => {
 	expect(typeof audioProducer.consumableRtpParameters).toBe('object');
 	expect(audioProducer.paused).toBe(false);
 	expect(audioProducer.score).toEqual([]);
+	expect(audioProducer.wantedLayers).toBeUndefined();
 	expect(audioProducer.appData).toEqual({ foo: 1, bar: '2' });
 
 	await expect(ctx.router!.dump()).resolves.toMatchObject({
@@ -214,6 +215,7 @@ test('webRtcTransport2.produce() succeeds', async () => {
 	expect(typeof videoProducer.consumableRtpParameters).toBe('object');
 	expect(videoProducer.paused).toBe(false);
 	expect(videoProducer.score).toEqual([]);
+	expect(videoProducer.wantedLayers).toEqual({ spatialLayer: 3 });
 	expect(videoProducer.appData).toEqual({ foo: 1, bar: '2' });
 
 	const dump = await ctx.router!.dump();
@@ -1147,6 +1149,63 @@ test('Producer emits "score"', async () => {
 		{ ssrc: 22, rid: undefined, score: 9, encodingIdx: 1 },
 	]);
 }, 2000);
+
+test('Producer emits "wantedlayerschange"', async () => {
+	const videoProducer = await ctx.webRtcTransport1!.produce(
+		ctx.videoProducerOptions
+	);
+	const onWantedLayersChange = jest.fn();
+	const onObserverWantedLayersChange = jest.fn();
+
+	videoProducer.on('wantedlayerschange', onWantedLayersChange);
+	videoProducer.observer.on('wantedlayerschange', onObserverWantedLayersChange);
+
+	const waitForWantedLayers = async (
+		layers?: mediasoup.types.ProducerLayers
+	): Promise<void> => {
+		await enhancedOnce<ProducerEvents>(videoProducer, 'wantedlayerschange');
+
+		expect(videoProducer.wantedLayers).toEqual(layers);
+	};
+
+	// Nobody consumes it.
+	await waitForWantedLayers(undefined);
+
+	// Higher layers are told right away.
+	let promise = waitForWantedLayers({ spatialLayer: 1 });
+	const videoConsumer = await ctx.webRtcTransport2!.consume({
+		producerId: videoProducer.id,
+		rtpCapabilities: ctx.router!.rtpCapabilities,
+		preferredLayers: { spatialLayer: 1 },
+	});
+
+	await promise;
+
+	promise = waitForWantedLayers({ spatialLayer: 3 });
+	await videoConsumer.setPreferredLayers({ spatialLayer: 3 });
+	await promise;
+
+	// Lower ones are not, so this is not noticed.
+	await videoConsumer.pause();
+	await videoConsumer.resume();
+
+	promise = waitForWantedLayers({ spatialLayer: 0 });
+	await videoConsumer.setPreferredLayers({ spatialLayer: 0 });
+
+	expect(videoProducer.wantedLayers).toEqual({ spatialLayer: 3 });
+
+	await promise;
+
+	expect(onWantedLayersChange.mock.calls).toEqual([
+		[undefined],
+		[{ spatialLayer: 1 }],
+		[{ spatialLayer: 3 }],
+		[{ spatialLayer: 0 }],
+	]);
+	expect(onObserverWantedLayersChange.mock.calls).toEqual(
+		onWantedLayersChange.mock.calls
+	);
+}, 10000);
 
 test('producer.close() succeeds', async () => {
 	const audioProducer = await ctx.webRtcTransport1!.produce(

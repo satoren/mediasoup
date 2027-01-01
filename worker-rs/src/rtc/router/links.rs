@@ -79,11 +79,11 @@ impl Router {
         let now_us = self.shared.clock.now_us();
         let transport = self.create_link_transport(Some(link_id), thread)?;
         let result = match copy {
-            ProducerCopy::Media { request, scores } => {
-                self.create_producer(transport, *request).map(|key| {
+            ProducerCopy::Media { request, scores } => self
+                .create_producer(transport, *request, now_us)
+                .map(|key| {
                     self.producers[key].set_remote_scores(scores, now_us);
-                })
-            }
+                }),
             ProducerCopy::Data(request) => self.create_data_producer(transport, *request).map(drop),
         };
 
@@ -238,6 +238,17 @@ impl Router {
             LinkMessage::Scores(scores) => {
                 if let Some(key) = producer {
                     self.producers[key].set_remote_scores(scores, now_us);
+                }
+            }
+            LinkMessage::WantedLayer(spatial_layer) => {
+                let consumer = transport.consumers.first().copied();
+
+                if let Some(link) = transport.link() {
+                    link.set_wanted_layer(spatial_layer);
+                }
+
+                if let Some(key) = consumer {
+                    self.update_wanted_layers(self.consumers[key].producer, now_us);
                 }
             }
             LinkMessage::Closed => self.close_transport(key, now_us),

@@ -74,6 +74,8 @@ pub(crate) enum LinkMessage {
     Paused(bool),
     /// New scores of the streams of the Producer, by encoding.
     Scores(Vec<u8>),
+    /// The highest spatial layer that the Consumers of the copy want, if any.
+    WantedLayer(Option<u8>),
     /// The other end has been closed.
     Closed,
 }

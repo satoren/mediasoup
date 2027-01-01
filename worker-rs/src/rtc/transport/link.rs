@@ -7,6 +7,7 @@ use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::shared::Shared;
 use crate::threads::{LinkId, LinkMessage, Message};
+use std::cell::Cell;
 use std::mem;
 use std::rc::Rc;
 
@@ -22,6 +23,8 @@ pub(crate) struct LinkTransport {
     /// The one of the other end.
     thread: usize,
     events: Vec<TransportEvent>,
+    /// The highest spatial layer wanted by the Consumers of the copy, if any. Both ends know it.
+    wanted_layer: Cell<Option<u8>>,
     shared: Rc<Shared>,
 }
 
@@ -43,12 +46,28 @@ impl LinkTransport {
             id,
             thread,
             events: Vec::new(),
+            wanted_layer: Cell::new(None),
             shared: Rc::clone(shared),
         })
     }
 
     pub(crate) fn id(&self) -> LinkId {
         self.id
+    }
+
+    pub(crate) fn wanted_layer(&self) -> Option<u8> {
+        self.wanted_layer.get()
+    }
+
+    pub(crate) fn set_wanted_layer(&self, spatial_layer: Option<u8>) {
+        self.wanted_layer.set(spatial_layer);
+    }
+
+    /// Tells it to the thread of the Producer.
+    pub(crate) fn send_wanted_layer(&self, spatial_layer: Option<u8>) {
+        if self.wanted_layer.replace(spatial_layer) != spatial_layer {
+            self.send(LinkMessage::WantedLayer(spatial_layer));
+        }
     }
 
     pub(crate) fn send(&self, message: LinkMessage) {

@@ -15,6 +15,23 @@ const STREAM_TIMEOUT_US: i64 = 2_000_000;
 /// A group has all packets sent within this time of the first one.
 const SEND_TIME_GROUP_LENGTH_US: i64 = 5000;
 
+/// Bitrate acknowledged by the receiver.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct AckedBitrate {
+    pub(crate) average: Option<i64>,
+    /// During the last frames.
+    pub(crate) recent: Option<i64>,
+}
+
+impl AckedBitrate {
+    /// What the link delivers during an overuse. Right after a higher layer is sent the average is still
+    /// the one of the previous layer, which says nothing about the link.
+    fn during_overuse(self) -> Option<i64> {
+        self.average
+            .map(|average| average.max(self.recent.unwrap_or(0)))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct DelayBasedBweResult {
     /// New target bitrate, if it was computed.
@@ -60,7 +77,7 @@ impl DelayBasedBwe {
         &mut self,
         packets: &[ReceivedPacket],
         feedback_time_us: i64,
-        acked_bitrate: Option<i64>,
+        acked_bitrate: AckedBitrate,
         probe_bitrate: Option<i64>,
         network_estimate: Option<NetworkStateEstimate>,
         in_alr: bool,
@@ -181,7 +198,7 @@ impl DelayBasedBwe {
 
     fn maybe_update_estimate(
         &mut self,
-        acked_bitrate: Option<i64>,
+        acked_bitrate: AckedBitrate,
         probe_bitrate: Option<i64>,
         recovered_from_overuse: bool,
         now_us: i64,
@@ -193,6 +210,8 @@ impl DelayBasedBwe {
         };
 
         if state == BandwidthUsage::Overusing {
+            let acked_bitrate = acked_bitrate.during_overuse();
+
             match acked_bitrate {
                 Some(bitrate) => {
                     if self.rate_control.is_time_to_reduce_further(now_us, bitrate) {
@@ -213,7 +232,7 @@ impl DelayBasedBwe {
             result.probe = true;
             result.target_bitrate = Some(self.rate_control.latest_estimate());
         } else {
-            result.target_bitrate = self.update_estimate(acked_bitrate, now_us);
+            result.target_bitrate = self.update_estimate(acked_bitrate.average, now_us);
             result.recovered_from_overuse = recovered_from_overuse;
         }
 
@@ -286,7 +305,10 @@ mod tests {
                 .handle_feedback(
                     packets,
                     self.now_us,
-                    self.throughput_estimator.bitrate(),
+                    AckedBitrate {
+                        average: self.throughput_estimator.bitrate(),
+                        recent: self.throughput_estimator.recent_bitrate(),
+                    },
                     None,
                     None,
                     false,
@@ -331,6 +353,19 @@ mod tests {
             self.now_us = next_us;
 
             self.updated && !std::mem::take(&mut self.first_update) && self.latest_bitrate < bitrate
+        }
+    }
+
+    #[test]
+    fn acked_bitrate_during_overuse() {
+        for (average, recent, expected) in [
+            (None, None, None),
+            (None, Some(1), None),
+            (Some(2), None, Some(2)),
+            (Some(1), Some(2), Some(2)),
+            (Some(2), Some(1), Some(2)),
+        ] {
+            assert_eq!(AckedBitrate { average, recent }.during_overuse(), expected);
         }
     }
 
@@ -530,7 +565,8 @@ mod tests {
                 receive_time_us: now_us,
             }];
             let previous = bwe.latest_estimate();
-            let result = bwe.handle_feedback(&packets, now_us, None, None, None, false);
+            let result =
+                bwe.handle_feedback(&packets, now_us, AckedBitrate::default(), None, None, false);
 
             if result.delay_detector_state == BandwidthUsage::Overusing {
                 if let Some(bitrate) = result.target_bitrate {

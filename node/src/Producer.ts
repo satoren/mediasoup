@@ -5,6 +5,7 @@ import type { ChannelNotification } from './channelTypes';
 import type {
 	ProducerType,
 	ProducerScore,
+	ProducerLayers,
 	ProducerDump,
 	ProducerTraceEventType,
 	ProducerTraceEventData,
@@ -62,6 +63,9 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	// Current score.
 	#score: ProducerScore[] = [];
 
+	// Layers wanted by the Consumers.
+	#wantedLayers?: ProducerLayers;
+
 	// Observer instance.
 	readonly #observer: ProducerObserver =
 		new EnhancedEventEmitter<ProducerObserverEvents>();
@@ -72,12 +76,14 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 		channel,
 		appData,
 		paused,
+		wantedLayers,
 	}: {
 		internal: ProducerInternal;
 		data: ProducerData;
 		channel: Channel;
 		appData?: ProducerAppData;
 		paused: boolean;
+		wantedLayers?: ProducerLayers;
 	}) {
 		super();
 
@@ -87,6 +93,7 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 		this.#data = data;
 		this.#channel = channel;
 		this.#paused = paused;
+		this.#wantedLayers = wantedLayers;
 		this.#appData = appData ?? ({} as ProducerAppData);
 
 		this.handleWorkerNotifications();
@@ -123,6 +130,10 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 
 	get score(): ProducerScore[] {
 		return utils.clone(this.#score);
+	}
+
+	get wantedLayers(): ProducerLayers | undefined {
+		return utils.clone(this.#wantedLayers);
 	}
 
 	get appData(): ProducerAppData {
@@ -306,6 +317,19 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 
 						// Emit observer event.
 						this.#observer.safeEmit('videoorientationchange', videoOrientation);
+
+						break;
+					}
+
+					case 'producer.wantedLayersChange': {
+						const layers: ProducerLayers | undefined = notification.data.layers;
+
+						this.#wantedLayers = layers;
+
+						this.safeEmit('wantedlayerschange', layers);
+
+						// Emit observer event.
+						this.#observer.safeEmit('wantedlayerschange', layers);
 
 						break;
 					}

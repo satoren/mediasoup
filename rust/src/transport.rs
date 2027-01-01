@@ -794,8 +794,10 @@ pub(crate) trait TransportImpl: Debug + Clone + Send + Sync + 'static {
             )
             .await
             .map_err(ProduceError::Request)?;
-        let r#type =
-            expect_response!(response, ResponseData::TransportProduce { r#type } => r#type);
+        let (r#type, wanted_layers) = expect_response!(
+            response,
+            ResponseData::TransportProduce { r#type, wanted_layers } => (r#type, wanted_layers)
+        );
 
         let producer_fut = Producer::new(
             producer_id,
@@ -804,6 +806,7 @@ pub(crate) trait TransportImpl: Debug + Clone + Send + Sync + 'static {
             rtp_parameters,
             consumable_rtp_parameters,
             paused,
+            wanted_layers,
             Arc::clone(self.executor()),
             self.channel().clone(),
             app_data,

@@ -7,6 +7,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::num::{NonZeroU32, NonZeroU8};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq)]
 struct CustomAppData {
@@ -316,6 +317,7 @@ fn webrtc_transport1_produce_succeeds() {
         assert_eq!(audio_producer.r#type(), ProducerType::Simple);
         assert!(!audio_producer.paused());
         assert_eq!(audio_producer.score(), vec![]);
+        assert_eq!(audio_producer.wanted_layers(), None);
         assert_eq!(
             audio_producer.app_data().downcast_ref::<CustomAppData>(),
             Some(&CustomAppData { foo: 1, bar: "2" }),
@@ -376,6 +378,10 @@ fn webrtc_transport2_produce_succeeds() {
         assert_eq!(video_producer.r#type(), ProducerType::Simulcast);
         assert!(!video_producer.paused());
         assert_eq!(video_producer.score(), vec![]);
+        assert_eq!(
+            video_producer.wanted_layers(),
+            Some(ProducerLayers { spatial_layer: 3 })
+        );
         assert_eq!(
             video_producer.app_data().downcast_ref::<CustomAppData>(),
             Some(&CustomAppData { foo: 1, bar: "2" }),
@@ -1487,6 +1493,100 @@ fn enable_trace_event_succeeds() {
             .expect("Failed to dump audio producer");
 
         assert_eq!(dump4.trace_event_types, vec![]);
+    });
+}
+
+#[test]
+fn wanted_layers_change_event() {
+    init();
+
+    future::block_on(async move {
+        let preferred_layers = |spatial_layer| ConsumerLayers {
+            spatial_layer,
+            temporal_layer: None,
+        };
+        let (_worker, router, webrtc_transport1, webrtc_transport2) = create_context().await;
+
+        let video_producer = webrtc_transport1
+            .produce(video_producer_options())
+            .await
+            .expect("Failed to produce video");
+        let changes = Arc::new(Mutex::new(Vec::new()));
+
+        let _handler = video_producer.on_wanted_layers_change({
+            let changes = Arc::clone(&changes);
+
+            move |layers| {
+                changes
+                    .lock()
+                    .push(layers.map(|layers| layers.spatial_layer));
+            }
+        });
+        let wait_for_wanted_layers = |expected: Vec<Option<u8>>| {
+            let (changes, video_producer) = (&changes, &video_producer);
+
+            async move {
+                let deadline = Instant::now() + Duration::from_secs(5);
+
+                while changes.lock().len() < expected.len() && Instant::now() < deadline {
+                    async_io::Timer::after(Duration::from_millis(10)).await;
+                }
+
+                assert_eq!(*changes.lock(), expected);
+                assert_eq!(
+                    video_producer
+                        .wanted_layers()
+                        .map(|layers| layers.spatial_layer),
+                    expected[expected.len() - 1]
+                );
+            }
+        };
+
+        // Nobody consumes it.
+        wait_for_wanted_layers(vec![None]).await;
+
+        // Higher layers are told right away.
+        let video_consumer = webrtc_transport2
+            .consume({
+                let mut options =
+                    ConsumerOptions::new(video_producer.id(), router.rtp_capabilities());
+
+                options.preferred_layers = Some(preferred_layers(1));
+
+                options
+            })
+            .await
+            .expect("Failed to consume video");
+
+        wait_for_wanted_layers(vec![None, Some(1)]).await;
+
+        video_consumer
+            .set_preferred_layers(preferred_layers(3))
+            .await
+            .expect("Failed to set preferred layers");
+
+        wait_for_wanted_layers(vec![None, Some(1), Some(3)]).await;
+
+        // Lower ones are not, so this is not noticed.
+        video_consumer
+            .pause()
+            .await
+            .expect("Failed to pause video consumer");
+        video_consumer
+            .resume()
+            .await
+            .expect("Failed to resume video consumer");
+        video_consumer
+            .set_preferred_layers(preferred_layers(0))
+            .await
+            .expect("Failed to set preferred layers");
+
+        assert_eq!(
+            video_producer.wanted_layers(),
+            Some(ProducerLayers { spatial_layer: 3 })
+        );
+
+        wait_for_wanted_layers(vec![None, Some(1), Some(3), Some(0)]).await;
     });
 }
 

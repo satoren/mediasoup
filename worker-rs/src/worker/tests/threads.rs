@@ -1109,6 +1109,64 @@ fn produce_and_consume_layers(tester: &mut Tester, r#type: ConsumerType) {
     tester.ok("r", Request::TransportConsume(Box::new(request)));
 }
 
+/// The sender must know the layers that Consumers of other threads want, and just those.
+#[test]
+fn wanted_layers_of_other_threads() {
+    for num_threads in [1, 2] {
+        let mut tester = Tester::with_threads(num_threads);
+        let wanted = |tester: &mut Tester| -> Vec<Option<u8>> {
+            tester.settle_threads();
+            tester
+                .take_notifications("pdirect")
+                .into_iter()
+                .filter_map(|it| match it {
+                    Notification::ProducerWantedLayersChange { layers } => {
+                        Some(layers.map(|it| it.spatial_layer))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let set_layer = |tester: &mut Tester, spatial_layer| {
+            tester.ok(
+                "cr",
+                Request::ConsumerSetPreferredLayers(ConsumerLayers {
+                    spatial_layer,
+                    temporal_layer: None,
+                }),
+            );
+        };
+
+        for id in ["direct", "r"] {
+            tester.create_direct(id);
+        }
+
+        produce_and_consume_layers(&mut tester, ConsumerType::Simulcast);
+        // All of them, as at first.
+        assert_eq!(wanted(&mut tester), []);
+
+        for (spatial_layer, expected) in [(0, Some(0)), (1, Some(1))] {
+            set_layer(&mut tester, spatial_layer);
+            tester.run_for(Duration::from_millis(2100));
+            assert_eq!(wanted(&mut tester), [expected], "{num_threads} threads");
+        }
+
+        tester.ok("cr", Request::ConsumerPause);
+        tester.run_for(Duration::from_millis(2100));
+        assert_eq!(wanted(&mut tester), [None]);
+        tester.ok("cr", Request::ConsumerResume);
+        assert_eq!(wanted(&mut tester), [Some(1)]);
+        tester.ok(
+            "r",
+            Request::TransportCloseConsumer(ConsumerIdRequest {
+                consumer_id: "cr".to_owned(),
+            }),
+        );
+        tester.run_for(Duration::from_millis(2100));
+        assert_eq!(wanted(&mut tester), [None]);
+    }
+}
+
 /// The sender must not be asked for key frames of layers that nobody needs.
 #[test]
 fn key_frame_requests_of_a_layer() {
