@@ -4,6 +4,7 @@
 mod bitrate;
 mod observers;
 mod rtcp_packets;
+mod simulation;
 mod stats;
 mod streams;
 mod timers;
