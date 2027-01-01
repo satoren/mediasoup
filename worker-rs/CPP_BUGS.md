@@ -25,6 +25,7 @@ The last column tells whether the Rust worker has the same problem.
 | 12 | AudioLevelObserver ignores Producers that send long packets ([#1022](https://github.com/versatica/mediasoup/issues/1022)) | `RTC/AudioLevelObserver.cpp` | By reading | Fixed |
 | 13 | A SVC Consumer never sends anything if there is no BWE and a single spatial layer | `RTC/SvcProducerStreamManager.cpp` | Reproduced | Fixed |
 | 14 | Retransmissions may keep a full link full | `RTC/RTP/RtpStreamSend.cpp` | By reading, reproduced in Rust | Fixed with transport feedback |
+| 15 | Consumers take turns in every distribution of the bitrate | `RTC/BWE/BitrateAllocator.cpp` | By reading, reproduced in Rust | Fixed |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -116,6 +117,12 @@ The last column tells whether the Rust worker has the same problem.
 - **What**: the only limit of the retransmissions is 2 packets every 10 ms per stream, almost 2 Mbps, no matter the available bitrate. In a full link they are lost as well, so they are requested again. The available bitrate does not go down because it is never lower than the bitrate that is received, which is the capacity of the link.
 - **Trigger**: the capacity of the link drops below what is being sent. Measured with Chromium and an emulated link whose queue holds 300 ms: usually it lasts 1 or 2 seconds, but with 3 videos it once took the whole 30 seconds that were measured, with 12000 packets dropped.
 - **Fix in Rust**: video retransmissions take what everything else leaves of the available bitrate, or 10% of it if that is more. Not without transport feedback (just REMB or nothing), since then the available bitrate may be well below the real one. The ones that do not fit are skipped, since they are requested again if they are still needed. With a 10% of random losses in a link that is not full, videos freeze as much as before. With 25% rather than 10%, they were not better.
+
+### 15. Consumers take turns in every distribution of the bitrate
+
+- **What**: in every distribution the order of the Consumers with the same priority is rotated, so that the first one does not always get what remains. If there is not enough for all of them, the one that goes first takes the bitrate of the one that had it. The hysteresis does not avoid it, since it is just a higher price.
+- **Consequence**: with 2 videos in a link where just one fits, they were stopped and resumed every 60 ms in turns. Resuming needs a key frame, which did not arrive on time, so none of them was properly seen. The same happens with the higher layers.
+- **Fix in Rust**: the ones with a higher current option go first. The others remain stopped, or with lower layers, until there is enough bitrate or those that had it lose it. The order is only rotated among those with the same option.
 
 ## Suspected or minor
 
