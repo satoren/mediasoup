@@ -1,11 +1,13 @@
 //! Benchmark of rooms whose participants join while there is media, with the whole Worker running by
 //! itself. It tells how well Transports are distributed among threads.
 
-use super::media::{key_frame, rtp_parameters, CONSUMER_SSRC, MAPPED_SSRC};
+use super::media::{feedback, key_frame, rtp_parameters, CONSUMER_SSRC, MAPPED_SSRC, PAYLOAD_TYPE};
 
 use super::web_rtc::{options, server, Client};
 use super::*;
-use rtc::rtp::types::{MediaKind, RtpEncodingParameters};
+use rtc::rtp::types::{
+    MediaKind, RtpEncodingParameters, RtpHeaderExtensionUriType as Uri, RtpParametersType,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::mem::MaybeUninit;
@@ -253,9 +255,12 @@ fn percentile(values: &mut [f32], percent: usize) -> f32 {
         .unwrap_or(f32::NAN)
 }
 
-/// A room and who joins it.
+/// A room and who joins it. It has a Router in each Worker, all of them with the same id and piped with
+/// the others, unless it is in a single Worker.
 struct Room {
     router: String,
+    workers: Vec<usize>,
+    participants: usize,
     /// Ids of the receiving Transports.
     receivers: Vec<String>,
     /// Ids of the Producers.
@@ -263,36 +268,39 @@ struct Room {
 }
 
 struct Bench {
-    tester: Tester,
+    testers: Vec<Tester>,
     cameras: mpsc::Sender<Camera>,
     sinks: mpsc::Sender<Sink>,
-    /// Those of the server in each thread.
+    /// Those of the server in each thread, of all Workers.
     ports: Vec<u16>,
     transports: Vec<usize>,
     consumers: Vec<usize>,
     /// Connected cameras not sending yet.
     pending_cameras: HashMap<String, Client>,
-    threads: HashMap<String, usize>,
+    /// Worker and thread of each Transport.
+    locations: HashMap<String, (usize, usize)>,
+    num_pipe_consumers: u32,
     request_times: Vec<f32>,
 }
 
 impl Bench {
-    fn request(&mut self, handler_id: &str, request: Request) -> Option<Response> {
+    fn request(&mut self, worker: usize, handler_id: &str, request: Request) -> Option<Response> {
         let start = Instant::now();
-        let response = self.tester.ok(handler_id, request);
+        let response = self.testers[worker].ok(handler_id, request);
 
         self.request_times
             .push(start.elapsed().as_secs_f32() * 1000.0);
         response
     }
 
-    fn connect(&mut self, router: &str, id: &str) -> Client {
+    fn connect(&mut self, worker: usize, router: &str, id: &str) -> Client {
         let mut options = options(server("server"));
 
         // NOTE: Clients just send a Binding Request when they connect.
         options.ice_consent_timeout = 0;
 
         let response = self.request(
+            worker,
             router,
             Request::RouterCreateWebRtcTransport(Box::new(
                 rtc::RouterCreateWebRtcTransportRequest {
@@ -309,8 +317,8 @@ impl Bench {
         let mut client = Client::new(&dump, Protocol::Udp);
 
         self.transports[thread] += 1;
-        self.threads.insert(id.to_owned(), thread);
-        self.tester.connect_client(id, &mut client);
+        self.locations.insert(id.to_owned(), (worker, thread));
+        self.testers[worker].connect_client(id, &mut client);
         client
     }
 
@@ -320,8 +328,12 @@ impl Bench {
 
         // NOTE: Otherwise those of RTX would be the ones of other Consumers.
         rtp_parameters.encodings[0].rtx.as_mut().unwrap().ssrc = 1_000_000 + ssrc;
-        self.consumers[self.threads[transport]] += 1;
+
+        let (worker, thread) = self.locations[transport];
+
+        self.consumers[thread] += 1;
         self.request(
+            worker,
             transport,
             Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
                 consumer_id: format!("{transport}<{producer}"),
@@ -339,15 +351,19 @@ impl Bench {
 
     /// `name` is unique in the Worker. As clients do, there is a Transport to send and other to receive.
     fn join(&mut self, room: &mut Room, name: &str, can_send: bool) {
+        let worker = room.workers[room.participants % room.workers.len()];
+
+        room.participants += 1;
+
         if can_send {
             let id = format!("s{name}");
-            let client = self.connect(&room.router, &id);
+            let client = self.connect(worker, &room.router, &id);
 
             self.pending_cameras.insert(name.to_owned(), client);
         }
 
         let id = format!("r{name}");
-        let client = self.connect(&room.router, &id);
+        let client = self.connect(worker, &room.router, &id);
 
         self.sinks.send(Sink::new(client.udp_socket())).unwrap();
 
@@ -364,7 +380,13 @@ impl Bench {
         let own_receiver = format!("r{name}");
         let client = self.pending_cameras.remove(name).unwrap();
 
-        self.tester.produce(&transport, "goog-remb");
+        let (worker, _) = self.locations[&transport];
+
+        self.testers[worker].produce(&transport, "goog-remb");
+
+        for other in room.workers.iter().filter(|it| **it != worker) {
+            self.pipe(&room.router, &producer, worker, *other);
+        }
 
         for receiver in &room.receivers {
             if *receiver != own_receiver {
@@ -383,14 +405,138 @@ impl Bench {
             .unwrap();
     }
 
+    /// In all Workers.
     fn create_room(&mut self, router: &str) -> Room {
-        self.tester.create_router(router);
+        self.create_room_in(router, (0..self.testers.len()).collect())
+    }
+
+    fn create_room_in(&mut self, router: &str, workers: Vec<usize>) -> Room {
+        for worker in &workers {
+            self.testers[*worker].create_router(router);
+        }
+
+        // As `router.pipeToRouter()` does, there is a pair for each two Routers.
+        for (index, first) in workers.iter().enumerate() {
+            for second in &workers[index + 1..] {
+                let ends = [(*first, *second), (*second, *first)];
+                let ports = ends.map(|(worker, other)| self.create_pipe(router, worker, other));
+
+                for ((worker, other), port) in ends.into_iter().zip([ports[1], ports[0]]) {
+                    self.request(
+                        worker,
+                        &pipe_id(router, other),
+                        Request::PipeTransportConnect(Box::new(rtc::PipeTransportConnectRequest {
+                            ip: "127.0.0.1".to_owned(),
+                            port: Some(port),
+                            srtp_parameters: None,
+                        })),
+                    );
+                }
+            }
+        }
 
         Room {
             router: router.to_owned(),
+            workers,
+            participants: 0,
             receivers: Vec::new(),
             producers: Vec::new(),
         }
+    }
+
+    /// Returns its port.
+    fn create_pipe(&mut self, router: &str, worker: usize, other: usize) -> u16 {
+        let response = self.request(
+            worker,
+            router,
+            Request::RouterCreatePipeTransport(Box::new(rtc::RouterCreatePipeTransportRequest {
+                transport_id: pipe_id(router, other),
+                options: Box::new(rtc::PipeTransportOptions {
+                    base: Box::default(),
+                    listen_info: Box::new(listen()),
+                    enable_rtx: false,
+                    enable_srtp: false,
+                }),
+            })),
+        );
+        let Some(Response::PipeTransportDump(dump)) = response else {
+            panic!("not a dump");
+        };
+
+        dump.tuple.local_port
+    }
+
+    /// Creates a Producer with the same id in other Worker.
+    fn pipe(&mut self, router: &str, producer: &str, worker: usize, other: usize) {
+        self.num_pipe_consumers += 1;
+
+        // As `ortc.getPipeConsumerRtpParameters()` does without RTX.
+        let ssrc = 2_000_000 + self.num_pipe_consumers;
+        let mut rtp_parameters = rtp_parameters(ssrc, "");
+
+        rtp_parameters.codecs.truncate(1);
+        rtp_parameters.codecs[0].rtcp_feedback =
+            Some(vec![feedback("nack", "pli"), feedback("ccm", "fir")]);
+        rtp_parameters.encodings[0].rtx = None;
+        rtp_parameters
+            .header_extensions
+            .retain(|it| !matches!(it.uri, Uri::Mid | Uri::AbsSendTime | Uri::TransportWideCc01));
+
+        let codec = rtc::ProducerRtpCodecMapping {
+            payload_type: PAYLOAD_TYPE,
+            mapped_payload_type: PAYLOAD_TYPE,
+        };
+        let encoding = rtc::ProducerRtpEncodingMapping {
+            ssrc: Some(ssrc),
+            mapped_ssrc: MAPPED_SSRC,
+            ..Default::default()
+        };
+
+        self.request(
+            worker,
+            &pipe_id(router, other),
+            Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
+                consumer_id: format!("{router}|{other}<{producer}"),
+                producer_id: producer.to_owned(),
+                kind: MediaKind::Video,
+                rtp_parameters: rtp_parameters.clone(),
+                type_: RtpParametersType::Pipe,
+                consumable_rtp_encodings: vec![RtpEncodingParameters {
+                    ssrc: Some(MAPPED_SSRC),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })),
+        );
+        self.request(
+            other,
+            &pipe_id(router, worker),
+            Request::TransportProduce(Box::new(rtc::TransportProduceRequest {
+                producer_id: producer.to_owned(),
+                kind: MediaKind::Video,
+                rtp_parameters,
+                rtp_mapping: Box::new(rtc::ProducerRtpMapping {
+                    codecs: vec![codec],
+                    encodings: vec![encoding],
+                }),
+                ..Default::default()
+            })),
+        );
+    }
+}
+
+/// The one that goes to other Worker.
+fn pipe_id(router: &str, other: usize) -> String {
+    format!("{router}|{other}")
+}
+
+/// With `RECV_BUFFER`, or the one of the system.
+fn listen() -> ListenInfo {
+    let recv_buffer_size = std::env::var("RECV_BUFFER").map_or(0, |size| size.parse().unwrap());
+
+    ListenInfo {
+        recv_buffer_size,
+        ..listen_info(Protocol::Udp)
     }
 }
 
@@ -456,7 +602,7 @@ impl Scenario {
                 const SIZE: usize = 5;
 
                 let mut rooms: Vec<_> = (0..participants * 2 / SIZE)
-                    .map(|i| bench.create_room(&format!("a{i}")))
+                    .map(|i| bench.create_room_in(&format!("a{i}"), vec![i % bench.testers.len()]))
                     .collect();
 
                 for i in 0..SIZE {
@@ -473,7 +619,12 @@ impl Scenario {
     }
 }
 
-fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Option<Limits>) {
+/// Runs a Worker by itself. `index` is the one of its first thread.
+fn start_worker(
+    index: usize,
+    num_threads: usize,
+    limits: Option<Limits>,
+) -> (Tester, thread::JoinHandle<()>) {
     let mut tester = Tester::with_options(false, 1, false);
     let (ours, theirs) = StdUnixStream::pair().unwrap();
 
@@ -481,7 +632,7 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
     theirs.set_nonblocking(true).unwrap();
 
     let worker = thread::Builder::new()
-        .name("mediasoup-0".to_owned())
+        .name(format!("mediasoup-{index}"))
         .spawn(move || {
             let args = [String::new()];
             let file = |stream| File::from(OwnedFd::from(stream));
@@ -500,20 +651,27 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
 
     tester.channel = ours;
     tester.is_remote = true;
+    tester.create_server(vec![listen()]);
 
-    let mut listen_info = listen_info(Protocol::Udp);
+    (tester, worker)
+}
 
-    // The one of the system by default.
-    if let Ok(size) = std::env::var("RECV_BUFFER") {
-        listen_info.recv_buffer_size = size.parse().unwrap();
-    }
+fn run(
+    scenario: Scenario,
+    participants: usize,
+    num_workers: usize,
+    num_threads: usize,
+    limits: Option<Limits>,
+) {
+    // NOTE: Otherwise some of their threads would have the same name.
+    assert!(num_workers == 1 || num_threads == 1);
 
-    tester.create_server(vec![listen_info]);
-
-    let ports: Vec<_> = tester
-        .server_dump()
-        .udp_sockets
-        .iter()
+    let (mut testers, workers): (Vec<_>, Vec<_>) = (0..num_workers)
+        .map(|index| start_worker(index, num_threads, limits))
+        .unzip();
+    let ports: Vec<_> = testers
+        .iter_mut()
+        .flat_map(|tester| tester.server_dump().udp_sockets)
         .map(|socket| socket.port)
         .collect();
     let is_done = AtomicBool::new(false);
@@ -521,14 +679,15 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
     let (sinks, new_sinks) = mpsc::channel();
     let start = epoch();
     let mut bench = Bench {
-        tester,
+        testers,
         cameras,
         sinks,
-        transports: vec![0; num_threads],
-        consumers: vec![0; num_threads],
+        transports: vec![0; num_workers * num_threads],
+        consumers: vec![0; num_workers * num_threads],
         ports,
         pending_cameras: HashMap::new(),
-        threads: HashMap::new(),
+        locations: HashMap::new(),
+        num_pipe_consumers: 0,
         request_times: Vec::new(),
     };
 
@@ -598,7 +757,7 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
             .collect();
 
         println!(
-            "{scenario:?} participants:{participants} limits:{} threads:{num_threads} joined:{joined_at}s | \
+            "{scenario:?} participants:{participants} limits:{} workers:{num_workers} threads:{num_threads} joined:{joined_at}s | \
              transports:{:?} consumers:{:?} | cpu:{cpu:?}={:.0} busy:{busy:?} | \
              lost joining:{joining:.2}% holding:{holding:.2}% (received {:.0}%) worst second:{worst:.2}% \
              drops at server:{dropped:?} | \
@@ -621,12 +780,14 @@ fn run(scenario: Scenario, participants: usize, num_threads: usize, limits: Opti
         );
     });
 
-    bench
-        .tester
-        .notify("", Notification::WorkerClose(Box::default()));
-    worker.join().unwrap();
+    for (tester, worker) in bench.testers.iter_mut().zip(workers) {
+        tester.notify("", Notification::WorkerClose(Box::default()));
+        worker.join().unwrap();
+    }
 }
 
+/// `WORKERS` are those among which rooms are piped, which needs `THREADS=1`.
+///
 /// `LIMITS` are the load and the Transports, or `rr` to give each Transport to the next thread.
 #[test]
 #[ignore = "benchmark"]
@@ -652,6 +813,7 @@ fn rooms_benchmark() {
             run(
                 scenario,
                 participants,
+                env("WORKERS", "1").parse().unwrap(),
                 env("THREADS", "4").parse().unwrap(),
                 limits,
             );

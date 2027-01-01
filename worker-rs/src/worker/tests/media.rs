@@ -13,7 +13,7 @@ use rtc::rtp::types::{
 };
 use rtc::srtp::types::SrtpParameters;
 
-const PAYLOAD_TYPE: u8 = 100;
+pub(super) const PAYLOAD_TYPE: u8 = 100;
 pub(super) const PRODUCER_SSRC: u32 = 1000;
 pub(super) const CONSUMER_SSRC: u32 = 7000;
 const CONSUMER_RTX_SSRC: u32 = 7001;
