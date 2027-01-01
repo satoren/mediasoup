@@ -66,8 +66,8 @@ impl Entry<'_> {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BitrateAllocator {
-    /// It rotates the candidates with the same weight, so that what remains is not always given to
-    /// the same one.
+    /// It rotates the candidates with the same weight and current option, so that what remains is not
+    /// always given to the same one.
     num_distributions: usize,
 }
 
@@ -110,6 +110,9 @@ impl BitrateAllocator {
 
         for group in entries.chunk_by_mut(|a, b| a.candidate.weight == b.candidate.weight) {
             group.rotate_left(self.num_distributions % group.len());
+            // Those with higher options keep them. Otherwise, if there is not enough for everybody, they
+            // would take turns in every distribution, and each change needs a key frame.
+            group.sort_by_key(|entry| Reverse(entry.candidate.current_option));
         }
 
         self.num_distributions = self.num_distributions.wrapping_add(1);
@@ -259,6 +262,99 @@ mod tests {
 
             result.sort_unstable();
             assert_eq!(result, expected);
+        }
+    }
+
+    /// Distributes the bitrate until nothing changes and returns the number of distributions that
+    /// changed something, along with the resulting options.
+    fn distribute_until_stable(
+        available_bitrate: i64,
+        weights: &[u8],
+        options: &[Vec<i64>],
+    ) -> (usize, Vec<Option<usize>>) {
+        const IDS: [&str; 5] = ["a", "b", "c", "d", "e"];
+
+        let mut allocator = BitrateAllocator::default();
+        let mut current_options = vec![None; options.len()];
+        let mut num_changes = 0;
+        let mut num_without_changes = 0;
+
+        // So that all orders are tried.
+        while num_without_changes <= options.len() {
+            let candidates: Vec<_> = (0..options.len())
+                .map(|index| AllocationCandidate {
+                    id: IDS[index],
+                    weight: weights[index],
+                    options: &options[index],
+                    current_option: current_options[index],
+                })
+                .collect();
+            let changes = allocator.distribute(available_bitrate, &candidates);
+
+            if changes.is_empty() {
+                num_without_changes += 1;
+            } else {
+                num_without_changes = 0;
+                num_changes += 1;
+            }
+
+            assert!(
+                num_changes < 20,
+                "{available_bitrate} {weights:?} {options:?} {current_options:?}"
+            );
+
+            for (index, option) in changes {
+                current_options[index] = Some(option);
+            }
+        }
+
+        (num_changes, current_options)
+    }
+
+    #[test]
+    fn candidates_do_not_take_turns() {
+        let options = vec![OPTIONS.to_vec(); 2];
+
+        for (available_bitrate, expected) in [
+            // Just enough for one of them.
+            (150, [Some(1), Some(0)]),
+            // Just one of them can take the second option.
+            (300, [Some(2), Some(1)]),
+        ] {
+            assert_eq!(
+                distribute_until_stable(available_bitrate, &[1, 1], &options),
+                (1, expected.to_vec())
+            );
+        }
+    }
+
+    /// No matter how different the candidates are.
+    #[test]
+    fn distributions_become_stable() {
+        let mut state = 1u32;
+        let mut random = |max: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % max
+        };
+
+        for _ in 0..2000 {
+            let num_candidates = 2 + random(4);
+            let weights: Vec<_> = (0..num_candidates).map(|_| 1 + random(2) as u8).collect();
+            let options: Vec<Vec<_>> = (0..num_candidates)
+                .map(|_| {
+                    let mut bitrate = 0;
+                    let mut options = vec![0];
+
+                    for _ in 0..1 + random(4) {
+                        bitrate += i64::from(20 + random(300));
+                        options.push(bitrate);
+                    }
+
+                    options
+                })
+                .collect();
+
+            distribute_until_stable(random(2500).into(), &weights, &options);
         }
     }
 }
