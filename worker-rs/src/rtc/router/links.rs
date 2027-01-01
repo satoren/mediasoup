@@ -180,6 +180,9 @@ impl Router {
         let request = producer.consume_request_for_copy(LINK_ID);
         let consumer = self.create_consumer(transport, request)?;
 
+        // So the copy has the same streams as the Producer. Otherwise its Consumers could neither choose
+        // layers nor request key frames until the first one comes, which may have been lost.
+        self.consumers[consumer].do_not_wait_for_key_frames();
         self.may_connect_consumer(consumer, now_us);
 
         Ok(Some(copy))

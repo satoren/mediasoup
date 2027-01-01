@@ -617,21 +617,27 @@ impl ThreadLinks {
             return;
         };
 
-        for (inbox, messages) in member
-            .threads
-            .inboxes
-            .iter()
-            .zip(&mut *self.outboxes.borrow_mut())
-        {
+        let mut outboxes = self.outboxes.borrow_mut();
+        let mut send = |thread: usize| {
+            let messages = &mut outboxes[thread];
+
             if !messages.is_empty() {
-                self.dropped
-                    .set(self.dropped.get() + inbox.push(messages.drain(..)));
+                let dropped = member.threads.inboxes[thread].push(messages.drain(..));
+
+                self.dropped.set(self.dropped.get() + dropped);
             }
-        }
+        };
+
+        (MAIN_THREAD + 1..member.threads.inboxes.len()).for_each(&mut send);
 
         for id in self.closed_entities.borrow_mut().drain() {
             member.threads.remove_entity(&id);
         }
+
+        // NOTE: The last one, since the owner of the Worker can use those ids again once it gets the
+        // replies. Its own copies are not a problem because after closing something it waits for all
+        // threads before handling the next request, see `Barrier`.
+        send(MAIN_THREAD);
     }
 
     /// Takes everything sent by other threads.
@@ -652,7 +658,8 @@ mod tests {
     use super::*;
     use mio::{Events, Poll, Token};
     use slotmap::KeyData;
-    use std::thread;
+    use std::sync::mpsc;
+    use std::{hint, thread};
 
     const TOKEN: Token = Token(5);
 
@@ -694,6 +701,45 @@ mod tests {
             ] if first == &[1] && second == &[2]
         ));
         assert!(sender.take().is_empty());
+    }
+
+    /// Once the main thread knows that something was closed its id can be used.
+    #[test]
+    fn ids_are_released_before_telling_the_main_thread() {
+        let (_polls, threads, _, _) = two_threads();
+        let (reuse, reused) = mpsc::channel::<()>();
+        let other = thread::spawn({
+            let threads = Arc::clone(&threads);
+
+            move || {
+                let links = ThreadLinks::new(threads, 1);
+
+                while reused.recv().is_ok() {
+                    // It may not be the first one who notices that it is not in use.
+                    while !links.add_entity("id") {
+                        thread::yield_now();
+                    }
+
+                    links.remove_entity("id");
+                    links.send(MAIN_THREAD, packet(LinkId(1), &[1]));
+                    links.flush();
+                }
+            }
+        });
+
+        for _ in 0..20_000 {
+            reuse.send(()).unwrap();
+
+            while threads.inboxes[MAIN_THREAD].take().is_empty() {
+                hint::spin_loop();
+            }
+
+            assert!(threads.add_entity("id", MAIN_THREAD));
+            threads.remove_entity("id");
+        }
+
+        drop(reuse);
+        other.join().unwrap();
     }
 
     #[test]

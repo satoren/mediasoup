@@ -279,6 +279,11 @@ impl ProducerStreamManager {
         self.common.params.preferred_layers = layers;
     }
 
+    /// By default nothing is sent until a key frame comes, if the codec has them.
+    pub(crate) fn do_not_wait_for_key_frames(&mut self) {
+        self.common.params.key_frame_supported = false;
+    }
+
     pub(crate) fn set_bwe_managed(&mut self, bwe_managed: bool) {
         self.common.bwe_managed = bwe_managed;
     }

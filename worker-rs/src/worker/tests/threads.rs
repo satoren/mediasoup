@@ -23,6 +23,23 @@ impl Tester {
         client
     }
 
+    /// SSRCs of the key frames requested to the Producer of the DirectTransport.
+    fn take_requested_ssrcs(&mut self) -> Vec<u32> {
+        self.take_direct_rtcp()
+            .iter()
+            .filter_map(|packet| match packet {
+                rtcp::Packet::Pli(pli) => Some(pli.media_ssrc),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn run_for(&mut self, duration: Duration) {
+        let start = Instant::now();
+
+        self.run_until(|_| (start.elapsed() >= duration).then_some(()));
+    }
+
     /// Transports of the first Router in each thread, including the ones of the links.
     fn transports_by_thread(&self) -> Vec<usize> {
         iter::once(&self.worker)
@@ -884,6 +901,58 @@ fn ids_are_used_again_and_again() {
     handle.join().unwrap();
 }
 
+/// Streams of a Producer with two layers.
+const LAYER_SSRCS: [u32; 2] = [PRODUCER_SSRC, PRODUCER_SSRC + 50];
+
+/// The Consumer, which just uses the first layer, is in the other DirectTransport.
+fn produce_and_consume_layers(tester: &mut Tester, r#type: ConsumerType) {
+    let ssrcs = if r#type == ConsumerType::Simulcast {
+        &LAYER_SSRCS[..]
+    } else {
+        &LAYER_SSRCS[..1]
+    };
+    let mut request = produce_request("pdirect", "goog-remb");
+
+    request.rtp_parameters.encodings = ssrcs
+        .iter()
+        .map(|ssrc| RtpEncodingParameters {
+            ssrc: Some(*ssrc),
+            ..Default::default()
+        })
+        .collect();
+    request.rtp_mapping.encodings = (MAPPED_SSRC..)
+        .zip(ssrcs)
+        .map(|(mapped_ssrc, ssrc)| RtpCodecsEncodingsMappingEncoding {
+            ssrc: Some(*ssrc),
+            mapped_ssrc,
+            ..Default::default()
+        })
+        .collect();
+    tester.ok("direct", Request::TransportProduce(Box::new(request)));
+
+    let mut request = TransportConsumeRequest {
+        r#type,
+        consumable_rtp_encodings: (MAPPED_SSRC..)
+            .take(ssrcs.len())
+            .map(|ssrc| RtpEncodingParameters {
+                ssrc: Some(ssrc),
+                ..Default::default()
+            })
+            .collect(),
+        // It just uses the first layer.
+        preferred_layers: Some(ConsumerLayers {
+            spatial_layer: 0,
+            temporal_layer: Some(0),
+        }),
+        ..consume_request("cr", "pdirect", "goog-remb")
+    };
+
+    if r#type == ConsumerType::Simulcast {
+        request.rtp_parameters.encodings[0].scalability_mode = Some("L2T1".to_owned());
+    }
+    tester.ok("r", Request::TransportConsume(Box::new(request)));
+}
+
 /// The sender must not be asked for key frames of layers that nobody needs.
 #[test]
 fn key_frame_requests_of_a_layer() {
@@ -894,47 +963,10 @@ fn key_frame_requests_of_a_layer() {
             tester.create_direct(id);
         }
 
-        let ssrcs = [PRODUCER_SSRC, PRODUCER_SSRC + 50];
-        let mut request = produce_request("pdirect", "goog-remb");
-
-        request.rtp_parameters.encodings = ssrcs
-            .iter()
-            .map(|ssrc| RtpEncodingParameters {
-                ssrc: Some(*ssrc),
-                ..Default::default()
-            })
-            .collect();
-        request.rtp_mapping.encodings = (MAPPED_SSRC..)
-            .zip(ssrcs)
-            .map(|(mapped_ssrc, ssrc)| RtpCodecsEncodingsMappingEncoding {
-                ssrc: Some(ssrc),
-                mapped_ssrc,
-                ..Default::default()
-            })
-            .collect();
-        tester.ok("direct", Request::TransportProduce(Box::new(request)));
-
-        let mut request = TransportConsumeRequest {
-            r#type: ConsumerType::Simulcast,
-            consumable_rtp_encodings: (MAPPED_SSRC..MAPPED_SSRC + 2)
-                .map(|ssrc| RtpEncodingParameters {
-                    ssrc: Some(ssrc),
-                    ..Default::default()
-                })
-                .collect(),
-            // It just uses the first layer.
-            preferred_layers: Some(ConsumerLayers {
-                spatial_layer: 0,
-                temporal_layer: Some(0),
-            }),
-            ..consume_request("cr", "pdirect", "goog-remb")
-        };
-
-        request.rtp_parameters.encodings[0].scalability_mode = Some("L2T1".to_owned());
-        tester.ok("r", Request::TransportConsume(Box::new(request)));
+        produce_and_consume_layers(&mut tester, ConsumerType::Simulcast);
 
         // So previous requests are fulfilled.
-        for ssrc in ssrcs {
+        for ssrc in LAYER_SSRCS {
             let mut packet = key_frame(1, 500);
 
             packet.set_ssrc(ssrc);
@@ -944,16 +976,57 @@ fn key_frame_requests_of_a_layer() {
         tester.take_sent();
         tester.ok("cr", Request::ConsumerRequestKeyFrame);
 
-        let requested: Vec<_> = tester
-            .take_direct_rtcp()
-            .iter()
-            .filter_map(|packet| match packet {
-                rtcp::Packet::Pli(pli) => Some(pli.media_ssrc),
-                _ => None,
-            })
-            .collect();
+        assert_eq!(
+            tester.take_requested_ssrcs(),
+            [PRODUCER_SSRC],
+            "{num_threads} threads"
+        );
+    }
+}
 
-        assert_eq!(requested, [PRODUCER_SSRC], "{num_threads} threads");
+/// Even if the one requested when the link was created never came.
+#[test]
+fn key_frame_requests_before_any_key_frame() {
+    let mut testers = [ConsumerType::Simple, ConsumerType::Simulcast].map(|r#type| {
+        let mut tester = Tester::with_threads(2);
+
+        for id in ["direct", "r"] {
+            tester.create_direct(id);
+        }
+
+        produce_and_consume_layers(&mut tester, r#type);
+        tester
+    });
+
+    // Until the request made by the link is given up, which is also retried once.
+    for seq in 1..=23 {
+        for tester in &mut testers {
+            for ssrc in LAYER_SSRCS {
+                // The second one is ignored if there is a single layer.
+                let mut packet = key_frame(seq, 500);
+                let mut payload = packet.payload().to_vec();
+
+                // It makes it an interframe.
+                payload[3] = 1;
+                assert!(packet.set_payload(&payload));
+                packet.set_ssrc(ssrc);
+                tester.send_through_direct(&packet);
+            }
+
+            tester.run_for(Duration::from_millis(50));
+        }
+    }
+
+    for tester in &mut testers {
+        tester.take_sent();
+        tester.ok("cr", Request::ConsumerRequestKeyFrame);
+        // It may have to wait for the previous one to be given up.
+        tester.run_until(|tester| {
+            tester
+                .take_requested_ssrcs()
+                .contains(&PRODUCER_SSRC)
+                .then_some(())
+        });
     }
 }
 

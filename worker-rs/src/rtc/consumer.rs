@@ -580,6 +580,11 @@ impl Consumer {
         Ok(())
     }
 
+    /// See [`ProducerStreamManager::do_not_wait_for_key_frames()`].
+    pub(crate) fn do_not_wait_for_key_frames(&mut self) {
+        self.manager.do_not_wait_for_key_frames();
+    }
+
     pub(crate) fn request_key_frame(&mut self, producer: &Producer, now_us: i64) {
         if self.is_active() && (!self.is_pipe() || self.kind == MediaKind::Video) {
             self.with_manager(producer, now_us, |manager, state| {
