@@ -133,6 +133,8 @@ export type ProducerIdRequest = { producerId: string, };
 
 export type ProducerKeyFrameTraceInfo = { rtpPacket: RtpPacketDump, isRtx: boolean, };
 
+export type ProducerLayers = { spatialLayer: number, };
+
 export type ProducerPliTraceInfo = { ssrc: number, };
 
 export type ProducerRtpTraceInfo = { rtpPacket: RtpPacketDump, isRtx: boolean, };
@@ -227,7 +229,7 @@ export type RequestBody = { "method": "worker.dump" }
 	| { "method": "rtpObserver.addProducer", "data": ProducerIdRequest }
 	| { "method": "rtpObserver.removeProducer", "data": ProducerIdRequest };
 
-export type ResponseData = null | WorkerDump | WorkerResourceUsage | WebRtcServerDump | RouterDump | WebRtcTransportDump | PlainTransportDump | PipeTransportDump | TransportBaseDump | ProducerDump | ConsumerDump | DataProducerDump | DataConsumerDump | Array<Stats> | { type: ProducerType, } | TransportConsumeResponse | { dtlsLocalRole: DtlsRole, } | IceParameters | PlainTransportConnectResponse | { tuple: TransportTuple, } | ConsumerLayers | null | number | number | Array<number>;
+export type ResponseData = null | WorkerDump | WorkerResourceUsage | WebRtcServerDump | RouterDump | WebRtcTransportDump | PlainTransportDump | PipeTransportDump | TransportBaseDump | ProducerDump | ConsumerDump | DataProducerDump | DataConsumerDump | Array<Stats> | { type: ProducerType, wantedLayers?: ProducerLayers, } | TransportConsumeResponse | { dtlsLocalRole: DtlsRole, } | IceParameters | PlainTransportConnectResponse | { tuple: TransportTuple, } | ConsumerLayers | null | number | number | Array<number>;
 
 export type Rotation = 0 | 90 | 180 | 270;
 
@@ -404,6 +406,7 @@ export type WorkerNotification = { "event": "worker.running" }
 	| { "event": "audioLevelObserver.silence" }
 	| { "event": "producer.score", "data": { scores: Array<ProducerScore>, } }
 	| { "event": "producer.videoOrientationChange", "data": ProducerVideoOrientation }
+	| { "event": "producer.wantedLayersChange", "data": { layers?: ProducerLayers, } }
 	| { "event": "producer.trace", "data": ProducerTraceEventData }
 	| { "event": "consumer.producerPause" }
 	| { "event": "consumer.producerResume" }

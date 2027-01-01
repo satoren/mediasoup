@@ -456,7 +456,7 @@ export abstract class TransportImpl<
 
 		const producerId = id ?? utils.generateUUIDv4();
 
-		const { type } = await this.channel.request(
+		const { type, wantedLayers } = await this.channel.request(
 			'transport.produce',
 			this.internal.transportId,
 			{
@@ -493,6 +493,7 @@ export abstract class TransportImpl<
 			channel: this.channel,
 			appData,
 			paused,
+			wantedLayers,
 		});
 
 		this.#producers.set(producer.id, producer);

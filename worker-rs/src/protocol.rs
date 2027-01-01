@@ -8,13 +8,13 @@ use crate::types::{
     ConsumerDump, ConsumerLayers, ConsumerScore, ConsumerTraceEventData, ConsumerTraceEventType,
     ConsumerType, DataConsumerDump, DataConsumerType, DataProducerDump, DataProducerType,
     DirectTransportDump, DtlsParameters, DtlsRole, DtlsState, IceParameters, IceState, MediaKind,
-    PipeTransportDump, PlainTransportDump, ProducerDump, ProducerScore, ProducerTraceEventData,
-    ProducerTraceEventType, ProducerType, ProducerVideoOrientation, RouterDump, RtcpParameters,
-    RtpCodecParametersParametersValue, RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec,
-    RtpEncodingParameters, RtpHeaderExtensionParameters, SctpNegotiatedCapabilities, SctpState,
-    SctpZeroChecksum, SrtpCryptoSuite, SrtpParameters, Stats, TransportProtocol,
-    TransportTraceEventData, TransportTraceEventType, TransportTuple, WebRtcServerDump,
-    WebRtcTransportDump, WorkerDump,
+    PipeTransportDump, PlainTransportDump, ProducerDump, ProducerLayers, ProducerScore,
+    ProducerTraceEventData, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
+    RouterDump, RtcpParameters, RtpCodecParametersParametersValue, RtpCodecsEncodingsMapping,
+    RtpCodecsEncodingsMappingCodec, RtpEncodingParameters, RtpHeaderExtensionParameters,
+    SctpNegotiatedCapabilities, SctpState, SctpZeroChecksum, SrtpCryptoSuite, SrtpParameters,
+    Stats, TransportProtocol, TransportTraceEventData, TransportTraceEventType, TransportTuple,
+    WebRtcServerDump, WebRtcTransportDump, WorkerDump,
 };
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -703,6 +703,10 @@ pub enum ResponseData {
     Stats(Vec<Stats>),
     TransportProduce {
         r#type: ProducerType,
+        /// `None` if it is audio.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        wanted_layers: Option<ProducerLayers>,
     },
     TransportConsume(TransportConsumeResponse),
     WebRtcTransportConnect {
@@ -813,6 +817,12 @@ pub enum WorkerNotification {
     ProducerScore { scores: Vec<ProducerScore> },
     #[serde(rename = "producer.videoOrientationChange")]
     ProducerVideoOrientationChange(ProducerVideoOrientation),
+    #[serde(rename = "producer.wantedLayersChange")]
+    ProducerWantedLayersChange {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        layers: Option<ProducerLayers>,
+    },
     #[serde(rename = "producer.trace")]
     ProducerTrace(Box<ProducerTraceEventData>),
     #[serde(rename = "consumer.producerPause")]

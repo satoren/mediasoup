@@ -48,6 +48,7 @@ impl Router {
         &mut self,
         transport_key: TransportKey,
         body: TransportProduceRequest,
+        now_us: i64,
     ) -> Result<ProducerKey> {
         use RtpHeaderExtensionUri as Uri;
 
@@ -78,6 +79,7 @@ impl Router {
                 transport.stats_id(),
                 transport.media.rtcp_ssrc,
                 body,
+                now_us,
             )?;
 
             transport
@@ -108,7 +110,7 @@ impl Router {
 
         transport
             .bwe
-            .producer_added(producer.bwe_support(), state, self.shared.clock.now_us());
+            .producer_added(producer.bwe_support(), state, now_us);
 
         Ok(key)
     }
@@ -237,7 +239,7 @@ impl Router {
         }
     }
 
-    pub(super) fn close_consumer(&mut self, key: ConsumerKey) {
+    pub(super) fn close_consumer(&mut self, key: ConsumerKey, now_us: i64) {
         let Some(consumer) = self.consumers.remove(key) else {
             return;
         };
@@ -246,6 +248,18 @@ impl Router {
             .consumers
             .retain(|other| *other != key);
         self.detach_consumer(key, &consumer);
+        self.update_wanted_layers(consumer.producer, now_us);
+    }
+
+    /// To be called when what any of the Consumers of the Producer wants may have changed.
+    pub(super) fn update_wanted_layers(&mut self, key: ProducerKey, now_us: i64) {
+        let spatial_layer = self.producers[key]
+            .consumers
+            .iter()
+            .filter_map(|key| self.consumers[*key].wanted_spatial_layer())
+            .max();
+
+        self.producers[key].set_wanted_spatial_layer(spatial_layer, now_us);
     }
 
     /// Removes a closed Consumer from its Transport.
@@ -374,7 +388,8 @@ impl Router {
         now_us: i64,
     ) -> Result<()> {
         let consumer = &mut self.consumers[key];
-        let producer = &self.producers[consumer.producer];
+        let producer_key = consumer.producer;
+        let producer = &self.producers[producer_key];
 
         match body {
             RequestBody::ConsumerDump => {
@@ -386,15 +401,18 @@ impl Router {
             RequestBody::ConsumerPause => {
                 consumer.pause(producer, now_us);
                 request.accept();
+                self.update_wanted_layers(producer_key, now_us);
             }
             RequestBody::ConsumerResume => {
                 consumer.resume(producer, now_us);
                 request.accept();
+                self.update_wanted_layers(producer_key, now_us);
             }
             RequestBody::ConsumerSetPreferredLayers(layers) => {
                 let layers = consumer.set_preferred_layers(producer, layers, now_us)?;
 
                 request.accept_with(ResponseData::ConsumerPreferredLayers(layers));
+                self.update_wanted_layers(producer_key, now_us);
             }
             RequestBody::ConsumerSetPriority(body) => {
                 consumer.set_priority(body.priority)?;

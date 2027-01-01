@@ -11,7 +11,7 @@ use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
 use mediasoup_worker::protocol::*;
 use mediasoup_worker::types::{
-    AppData, MediaKind, NotificationError, ProducerDump, ProducerId, ProducerScore,
+    AppData, MediaKind, NotificationError, ProducerDump, ProducerId, ProducerLayers, ProducerScore,
     ProducerTraceEventData, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
     RequestError, RtpParameters, Stats, TransportId,
 };
@@ -26,6 +26,7 @@ use std::sync::{Arc, Weak};
 struct Handlers {
     score: Bag<Arc<dyn Fn(&[ProducerScore]) + Send + Sync>>,
     video_orientation_change: Bag<Arc<dyn Fn(ProducerVideoOrientation) + Send + Sync>>,
+    wanted_layers_change: Bag<Arc<dyn Fn(Option<ProducerLayers>) + Send + Sync>>,
     pause: Bag<Arc<dyn Fn() + Send + Sync>>,
     resume: Bag<Arc<dyn Fn() + Send + Sync>>,
     trace: Bag<Arc<dyn Fn(&ProducerTraceEventData) + Send + Sync>, ProducerTraceEventData>,
@@ -42,6 +43,7 @@ struct Inner {
     direct: bool,
     paused: AtomicBool,
     score: Arc<Mutex<Vec<ProducerScore>>>,
+    wanted_layers: Arc<Mutex<Option<ProducerLayers>>>,
     executor: Arc<Executor<'static>>,
     channel: Channel,
     handlers: Arc<Handlers>,
@@ -123,6 +125,7 @@ impl fmt::Debug for RegularProducer {
             )
             .field("paused", &self.inner.paused)
             .field("score", &self.inner.score)
+            .field("wanted_layers", &self.inner.wanted_layers)
             .field("transport", &self.inner.transport)
             .field("closed", &self.inner.closed)
             .finish()
@@ -155,6 +158,7 @@ impl fmt::Debug for DirectProducer {
             )
             .field("paused", &self.inner.paused)
             .field("score", &self.inner.score)
+            .field("wanted_layers", &self.inner.wanted_layers)
             .field("transport", &self.inner.transport)
             .field("closed", &self.inner.closed)
             .finish()
@@ -198,6 +202,7 @@ impl Producer {
         rtp_parameters: RtpParameters,
         consumable_rtp_parameters: RtpParameters,
         paused: bool,
+        wanted_layers: Option<ProducerLayers>,
         executor: Arc<Executor<'static>>,
         channel: Channel,
         app_data: AppData,
@@ -208,10 +213,12 @@ impl Producer {
 
         let handlers = Arc::<Handlers>::default();
         let score = Arc::<Mutex<Vec<ProducerScore>>>::default();
+        let wanted_layers = Arc::new(Mutex::new(wanted_layers));
 
         let subscription_handler = {
             let handlers = Arc::clone(&handlers);
             let score = Arc::clone(&score);
+            let wanted_layers = Arc::clone(&wanted_layers);
 
             channel.subscribe_to_notifications(id.into(), move |notification| match notification {
                 WorkerNotification::ProducerScore { scores } => {
@@ -224,6 +231,13 @@ impl Producer {
                 WorkerNotification::ProducerVideoOrientationChange(orientation) => {
                     handlers.video_orientation_change.call(|callback| {
                         callback(*orientation);
+                    });
+                }
+                WorkerNotification::ProducerWantedLayersChange { layers } => {
+                    *wanted_layers.lock() = *layers;
+
+                    handlers.wanted_layers_change.call(|callback| {
+                        callback(*layers);
                     });
                 }
                 WorkerNotification::ProducerTrace(trace) => {
@@ -255,6 +269,7 @@ impl Producer {
             direct,
             paused: AtomicBool::new(paused),
             score,
+            wanted_layers,
             executor,
             channel,
             handlers,
@@ -316,6 +331,22 @@ impl Producer {
     #[must_use]
     pub fn score(&self) -> Vec<ProducerScore> {
         self.inner().score.lock().clone()
+    }
+
+    /// Just for video. Layers that the consumers want, so that the endpoint can stop sending the
+    /// others. It is `None` if none of them wants to receive anything.
+    ///
+    /// # Notes on usage
+    /// * They are the highest preferred layers among the consumers that are not paused, no matter
+    ///   whether they can receive them.
+    /// * The endpoint is supposed to send all of them when the producer is created, so that is the
+    ///   initial value.
+    /// * It changes as soon as a higher layer is wanted, and once a layer has not been wanted for 2
+    ///   seconds.
+    /// * Consumers in a [`PipeTransport`](crate::pipe_transport::PipeTransport) want all of them.
+    #[must_use]
+    pub fn wanted_layers(&self) -> Option<ProducerLayers> {
+        *self.inner().wanted_layers.lock()
     }
 
     /// Custom application data.
@@ -460,6 +491,17 @@ impl Producer {
         self.inner()
             .handlers
             .video_orientation_change
+            .add(Arc::new(callback))
+    }
+
+    /// Callback is called when [`Producer::wanted_layers`] changes.
+    pub fn on_wanted_layers_change<F: Fn(Option<ProducerLayers>) + Send + Sync + 'static>(
+        &self,
+        callback: F,
+    ) -> HandlerId {
+        self.inner()
+            .handlers
+            .wanted_layers_change
             .add(Arc::new(callback))
     }
 

@@ -563,6 +563,26 @@ impl Consumer {
         Ok(layers.dump())
     }
 
+    /// The highest spatial layer that it wants to get, if any.
+    ///
+    /// NOTE: It may not be getting it because of the available bitrate or because it is not being
+    /// received. If that were taken into account, a layer that the remote side of the Producer stopped
+    /// sending would never be wanted again.
+    pub(crate) fn wanted_spatial_layer(&self) -> Option<u8> {
+        if self.paused {
+            return None;
+        }
+
+        Some(match self.type_ {
+            RtpParametersType::Simple => 0,
+            RtpParametersType::Simulcast | RtpParametersType::Svc => {
+                self.manager.preferred_layers().spatial.unwrap_or(0)
+            }
+            // It sends everything, and nobody knows what is wanted at the other side.
+            RtpParametersType::Pipe => u8::MAX,
+        })
+    }
+
     pub(crate) fn set_priority(&mut self, priority: u8) -> Result<()> {
         if priority < 1 {
             return Err(ms_new_type_error!(
