@@ -200,9 +200,11 @@ impl TransmissionControlBlock {
         // those that advance are sent right away, since they may unblock messages in the peer.
         //
         // NOTE: It may also go back, if there is less room in this packet than in the previous one.
-        let advances = new_cumulative_tsn.is_higher_than(self.last_sent_forward_tsn);
-
-        if ctx.now_us < self.limit_forward_tsn_until_us && !advances {
+        // Once the limit is over the last one must not be looked at, since it may be so old that TSNs
+        // have wrapped.
+        if ctx.now_us < self.limit_forward_tsn_until_us
+            && !new_cumulative_tsn.is_higher_than(self.last_sent_forward_tsn)
+        {
             return;
         }
 
@@ -218,10 +220,7 @@ impl TransmissionControlBlock {
                 self.retransmission_queue.rto().srtt_us(),
             );
 
-            if advances {
-                self.last_sent_forward_tsn = new_cumulative_tsn;
-            }
-
+            self.last_sent_forward_tsn = new_cumulative_tsn;
             self.limit_forward_tsn_until_us = ctx.now_us + delay_us;
         }
     }
