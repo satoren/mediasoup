@@ -1,0 +1,91 @@
+name: mediasoup-fuzz
+
+# Fuzzes the worker every night. The corpus is kept in the cache, so each run
+# goes on from the inputs found by the previous ones.
+on:
+  schedule:
+    # 02:37 in Japan.
+    - cron: '37 17 * * *'
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Seconds to fuzz each target'
+        type: number
+        default: 7200
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    strategy:
+      # Here we want to see all errors, not just the first one.
+      fail-fast: false
+      matrix:
+        # All the ones in `worker-rs/fuzz/Cargo.toml`.
+        target: [router, dtls, sctp, srtp, rtcp, stun, subchannels]
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 180
+
+    env:
+      TARGET: ${{ matrix.target }}
+      DURATION: ${{ inputs.duration || 7200 }}
+
+    defaults:
+      run:
+        working-directory: worker-rs/fuzz
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # cargo-fuzz requires a nightly toolchain.
+      - name: Install cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Restore corpus
+        uses: actions/cache/restore@v6
+        with:
+          path: worker-rs/fuzz/corpus/${{ matrix.target }}
+          # Caches are immutable, so each run saves its own one and restores the
+          # latest one.
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.target }}-
+
+      - name: cargo fuzz build
+        run: cargo +nightly fuzz build "${TARGET}"
+
+      - id: fuzz
+        name: cargo fuzz run
+        run: cargo +nightly fuzz run "${TARGET}" -- -fork="$(nproc)" -max_total_time="${DURATION}" -timeout=20
+
+      # Remove the inputs that don't add coverage, so the corpus doesn't grow
+      # forever.
+      - name: cargo fuzz cmin
+        run: cargo +nightly fuzz cmin "${TARGET}"
+
+      # Also if it crashed, to not lose what was found until then.
+      - if: ${{ !cancelled() && steps.fuzz.outcome != 'skipped' }}
+        name: Save corpus
+        uses: actions/cache/save@v6
+        with:
+          path: worker-rs/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # To reproduce it: cargo +nightly fuzz run <target> <file>
+      - if: ${{ failure() && steps.fuzz.outcome == 'failure' }}
+        name: Upload crashing inputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: worker-rs/fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: warn
