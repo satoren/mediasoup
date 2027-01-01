@@ -98,6 +98,11 @@ impl BitrateAllocator {
         self.timeout_us
     }
 
+    /// Whether it was given something although it does not fit.
+    pub(crate) fn is_kept(&self, id: &str) -> bool {
+        self.kept.as_ref().is_some_and(|kept| kept.id == id)
+    }
+
     /// Returns whether the bitrate must be distributed again even if nothing has changed.
     pub(crate) fn handle_timeout(&mut self, now_us: i64) -> bool {
         self.timeout_us

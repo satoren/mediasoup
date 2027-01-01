@@ -1234,6 +1234,7 @@ impl Router {
         let Some(sender) = &transport.bwe.sender else {
             return;
         };
+        let max_bitrate = transport.bwe.max_bitrate_to_send();
         // NOTE: The available bitrate includes the overhead, so the one of the streams must do it too.
         let packet_overhead = transport.packet_overhead();
         let options: Vec<_> = transport
@@ -1264,7 +1265,7 @@ impl Router {
             .collect();
         let changes = transport.bwe.allocator.distribute(
             sender.controller.available_bitrate(),
-            transport.bwe.max_outgoing_bitrate,
+            max_bitrate,
             &candidates,
             now_us,
         );
@@ -1284,7 +1285,7 @@ impl Router {
     /// A Consumer that must switch to a lower spatial layer sends the current one until there is a key
     /// frame of the other. If the capacity of the link falls, that keeps its queue full, so the key
     /// frames are also lost and the switch takes seconds. Meanwhile nothing can be watched, so it is
-    /// better not to send it.
+    /// better not to send it. Nobody is stopped because of the one that the allocator keeps.
     fn stop_layers_that_do_not_fit(&mut self, key: TransportKey, link_bitrate: i64, now_us: i64) {
         let transport = &self.transports[key];
         let packet_overhead = transport.packet_overhead();
@@ -1300,7 +1301,7 @@ impl Router {
             {
                 bitrate += layer_bitrate;
                 switching.push(*key);
-            } else {
+            } else if !transport.bwe.allocator.is_kept(consumer.id()) {
                 let options = consumer.bitrate_options(producer, packet_overhead, now_us);
 
                 bitrate += options

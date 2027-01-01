@@ -545,6 +545,11 @@ impl SenderTransportCongestionController {
             .update_packets_lost(lost_packets, expected_packets, now_us);
     }
 
+    /// The last one given to [`Self::handle_remb()`].
+    pub(crate) fn receiver_limit(&self) -> i64 {
+        self.target_rate_controller.receiver_limit()
+    }
+
     /// Bitrate that the remote endpoint is willing to receive.
     pub(crate) fn handle_remb(&mut self, bitrate: i64) {
         self.target_rate_controller.set_receiver_estimate(bitrate);

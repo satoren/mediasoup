@@ -41,6 +41,11 @@ impl RtpRateCalculator {
         self.rate.rate_with_overhead(overhead, now_us)
     }
 
+    /// See [`RateCalculator::window_factor()`].
+    pub(crate) fn window_factor(&self, now_us: i64) -> f64 {
+        self.rate.window_factor(now_us)
+    }
+
     /// See [`RateCalculator::rate_over_window()`].
     pub(crate) fn bitrate_over_window(&mut self, overhead: i64, now_us: i64) -> i64 {
         self.rate.rate_over_window(overhead, now_us)

@@ -90,20 +90,18 @@ impl LayerTransmission {
     /// NOTE: The first key frame is much bigger than what follows. If it was measured just over the time
     /// elapsed since then, layers that fit in the link would seem not to.
     fn sustained_bitrate(&mut self, overhead: i64, now_us: i64) -> i64 {
-        let bitrate = self
-            .all
-            .bitrate_with_overhead(overhead, now_us)
-            .unwrap_or(0);
-        let over_window = self.all.bitrate_over_window(overhead, now_us);
         let key_frames = self.key_frames.bitrate_over_window(overhead, now_us);
-        let others = over_window - key_frames;
+        let others = self.all.bitrate_over_window(overhead, now_us) - key_frames;
 
         // There is nothing yet that tells how much follows the key frame.
-        if others <= 0 {
-            return bitrate;
+        if key_frames == 0 || others <= 0 {
+            return self
+                .all
+                .bitrate_with_overhead(overhead, now_us)
+                .unwrap_or(0);
         }
 
-        key_frames + (others as f64 * bitrate as f64 / over_window as f64) as i64
+        key_frames + (others as f64 * self.all.window_factor(now_us)) as i64
     }
 }
 
@@ -2211,6 +2209,39 @@ mod tests {
         // Once the window is filled it makes no difference.
         receive_frame(&mut stream, 401..=500, true);
         assert_bitrates(&stream, [140, 140, 280]);
+    }
+
+    /// The size of the key frame does not change what the rest takes.
+    #[test]
+    fn small_key_frames() {
+        for key_frame_len in [100, 1200] {
+            let mut stream = TestStream::new(params());
+
+            // 32 kbps.
+            for seq in 1..=10 {
+                let mut packet = packet(seq);
+                let mut payload = vec![1; if seq == 1 { key_frame_len } else { 200 - 12 }];
+
+                payload[0] = 0x10;
+                payload[1] = u8::from(seq != 1);
+                packet.set_timestamp(seq.into());
+                assert!(packet.set_payload(&payload));
+                assert!(stream.stream.receive_packet(&mut packet, stream.now_us));
+                stream.now_us += 50_000;
+            }
+
+            let bitrate = stream
+                .stream
+                .sent_bitrate(stream.now_us - 1000, 0..=0, 0..=0, 0);
+            let key_frame_bitrate = (key_frame_len as i64 + 12) * 8 * 2 / 5;
+            // There is a packet less than intervals.
+            let expected = 32_000 * 9 / 10 + key_frame_bitrate;
+
+            assert!(
+                (bitrate - expected).abs() < 100,
+                "{key_frame_len}: {bitrate} {expected}"
+            );
+        }
     }
 
     #[test]

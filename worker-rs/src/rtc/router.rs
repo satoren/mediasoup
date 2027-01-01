@@ -721,9 +721,11 @@ impl Router {
                 request.accept();
             }
             RequestBody::TransportSetMaxOutgoingBitrate(body) => {
-                self.transports[key]
-                    .bwe
-                    .set_max_outgoing_bitrate(body.bitrate, now_us);
+                let transport = &mut self.transports[key];
+
+                transport.bwe.set_max_outgoing_bitrate(body.bitrate, now_us);
+                // What is sent may be above it even if the available bitrate is not.
+                transport.bitrate_distribution_needed = true;
                 request.accept();
             }
             RequestBody::TransportSetMinOutgoingBitrate(body) => {

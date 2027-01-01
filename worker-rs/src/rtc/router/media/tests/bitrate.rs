@@ -173,6 +173,102 @@ fn layers_that_almost_fit_are_sent_just_for_a_while() {
     assert_eq!(simulcast.layers(), ["consumer layers none"]);
 }
 
+#[test]
+fn limits_are_never_exceeded() {
+    // If there is no other feedback, REMB is just an estimate.
+    for (feedback, layers_after_remb) in [
+        ("goog-remb", vec![]),
+        ("transport-cc", vec!["consumer layers none"]),
+    ] {
+        let mut simulcast = Simulcast::new(200_000);
+
+        simulcast.consume_with_feedback("consumer", CONSUMER_SSRC, feedback);
+
+        if feedback != "goog-remb" {
+            // It is taken into account just if somebody supports it.
+            simulcast.consume("other", CONSUMER_SSRC + 10);
+            simulcast
+                .tester
+                .request("other", Body::ConsumerPause)
+                .unwrap();
+        }
+
+        assert!(simulcast
+            .layers()
+            .contains(&"consumer layers 0:0".to_owned()));
+        simulcast.receive_remb(80_000);
+        assert_eq!(simulcast.layers(), layers_after_remb, "{feedback}");
+
+        if layers_after_remb.is_empty() {
+            // The available bitrate remains the same.
+            simulcast
+                .tester
+                .request(
+                    "plain",
+                    Body::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate: 90_000 }),
+                )
+                .unwrap();
+            assert_eq!(simulcast.layers(), ["consumer layers none"]);
+        }
+    }
+}
+
+/// Otherwise what one takes in excess would be taken from others.
+#[test]
+fn nobody_is_stopped_because_of_the_one_that_is_kept() {
+    let mut simulcast = Simulcast::new(2_000_000);
+
+    for (id, ssrc, spatial_layer) in [
+        ("kept", CONSUMER_SSRC, 0),
+        ("switching", CONSUMER_SSRC + 10, 1),
+    ] {
+        simulcast.consume(id, ssrc);
+        simulcast
+            .tester
+            .request(
+                id,
+                Body::ConsumerSetPreferredLayers(ConsumerLayers {
+                    spatial_layer,
+                    temporal_layer: None,
+                }),
+            )
+            .unwrap();
+    }
+
+    simulcast.layers();
+    // There is no key frame to switch to the lowest layer.
+    simulcast.receive_remb(180_000);
+    simulcast.send(500, false);
+
+    let Tester { router, now_us, .. } = &mut simulcast.tester;
+    let (key, transport) = router
+        .transports
+        .iter()
+        .find(|(_, transport)| transport.consumers.len() == 2)
+        .unwrap();
+    let overhead = transport.packet_overhead();
+    let [kept, switching] = ["kept", "switching"].map(|id| {
+        *transport
+            .consumers
+            .iter()
+            .find(|key| router.consumers[**key].id() == id)
+            .unwrap()
+    });
+
+    assert!(transport.bwe.allocator.is_kept(router.consumers[kept].id()));
+
+    // They take about 100 and 500 kbps.
+    for (link_bitrate, is_sent) in [(560_000, true), (400_000, false)] {
+        router.stop_layers_that_do_not_fit(key, link_bitrate, *now_us);
+
+        let consumer = &router.consumers[switching];
+        let bitrate =
+            consumer.bitrate_until_switch(&router.producers[consumer.producer], overhead, *now_us);
+
+        assert_eq!(bitrate.is_some(), is_sent, "{link_bitrate}");
+    }
+}
+
 /// NOTE: The available bitrate does not change, which would also make the Consumer choose its layers.
 #[test]
 fn streams_are_used_soon_after_they_start_again() {
