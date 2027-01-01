@@ -11,6 +11,7 @@ mod tests;
 
 use crate::channel::{expect_response, Channel, SubscriptionHandler};
 use crate::data_producer::{DataProducer, WeakDataProducer};
+use crate::pause_events::PauseEvents;
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
@@ -34,8 +35,7 @@ struct Handlers {
     buffered_amount_low: Bag<Arc<dyn Fn(u32) + Send + Sync>>,
     data_producer_close: BagOnce<Box<dyn FnOnce() + Send>>,
     remote_close: BagOnce<Box<dyn FnOnce() + Send>>,
-    pause: Bag<Arc<dyn Fn() + Send + Sync>>,
-    resume: Bag<Arc<dyn Fn() + Send + Sync>>,
+    pause_events: PauseEvents,
     data_producer_pause: Bag<Arc<dyn Fn() + Send + Sync>>,
     data_producer_resume: Bag<Arc<dyn Fn() + Send + Sync>>,
     transport_close: BagOnce<Box<dyn FnOnce() + Send>>,
@@ -278,7 +278,7 @@ impl DataConsumer {
                     handlers.data_producer_pause.call_simple();
 
                     if !paused {
-                        handlers.pause.call_simple();
+                        handlers.pause_events.emit(handlers.pause_events.add(true));
                     }
                 }
                 WorkerNotification::DataConsumerDataProducerResume => {
@@ -293,7 +293,7 @@ impl DataConsumer {
                     handlers.data_producer_resume.call_simple();
 
                     if !paused {
-                        handlers.resume.call_simple();
+                        handlers.pause_events.emit(handlers.pause_events.add(false));
                     }
                 }
                 WorkerNotification::DataConsumerSctpSendBufferFull => {
@@ -465,7 +465,7 @@ impl DataConsumer {
     pub async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        let was_paused = self
+        let change = self
             .inner()
             .channel
             .request_updating(RequestBody::DataConsumerPause, self.id(), {
@@ -476,13 +476,13 @@ impl DataConsumer {
                     let was_paused = *paused || *inner.data_producer_paused.lock();
                     *paused = true;
 
-                    was_paused
+                    (!was_paused).then(|| inner.handlers.pause_events.add(true))
                 }
             })
             .await?;
 
-        if !was_paused {
-            self.inner().handlers.pause.call_simple();
+        if let Some(change) = change {
+            self.inner().handlers.pause_events.emit(change);
         }
 
         Ok(())
@@ -492,7 +492,7 @@ impl DataConsumer {
     pub async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        let (was_paused, data_producer_paused) = self
+        let change = self
             .inner()
             .channel
             .request_updating(RequestBody::DataConsumerResume, self.id(), {
@@ -503,13 +503,15 @@ impl DataConsumer {
                     let was_paused = *paused;
                     *paused = false;
 
-                    (was_paused, *inner.data_producer_paused.lock())
+                    let changed = was_paused && !*inner.data_producer_paused.lock();
+
+                    changed.then(|| inner.handlers.pause_events.add(false))
                 }
             })
             .await?;
 
-        if was_paused && !data_producer_paused {
-            self.inner().handlers.resume.call_simple();
+        if let Some(change) = change {
+            self.inner().handlers.pause_events.emit(change);
         }
 
         Ok(())
@@ -616,13 +618,19 @@ impl DataConsumer {
     /// Callback is called when the data consumer or its associated data producer is
     /// paused and, as result, the data consumer becomes paused.
     pub fn on_pause<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
-        self.inner().handlers.pause.add(Arc::new(callback))
+        self.inner()
+            .handlers
+            .pause_events
+            .on_pause(Arc::new(callback))
     }
 
     /// Callback is called when the data consumer or its associated data producer is
     /// resumed and, as result, the data consumer is no longer paused.
     pub fn on_resume<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
-        self.inner().handlers.resume.add(Arc::new(callback))
+        self.inner()
+            .handlers
+            .pause_events
+            .on_resume(Arc::new(callback))
     }
 
     /// Callback is called when the associated data producer is paused.

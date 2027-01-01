@@ -57,6 +57,7 @@ pub mod consumer;
 pub mod data_consumer;
 pub mod data_producer;
 pub mod direct_transport;
+mod pause_events;
 pub mod pipe_transport;
 pub mod plain_transport;
 pub mod prelude;
