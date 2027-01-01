@@ -292,7 +292,7 @@ fn router_dump() {
         .is_err());
 }
 
-fn create_plain(listen_info: ListenInfo) -> Request {
+pub(super) fn create_plain(listen_info: ListenInfo) -> Request {
     Request::RouterCreatePlainTransport(Box::new(rtc::RouterCreatePlainTransportRequest {
         transport_id: "t".to_owned(),
         options: Box::new(rtc::PlainTransportOptions {

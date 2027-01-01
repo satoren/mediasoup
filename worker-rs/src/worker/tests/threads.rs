@@ -8,6 +8,7 @@ use super::gso::{media, thread_cpu, Pattern, FPS};
 use super::media::{
     key_frame, rtp_parameters, CONSUMER_SSRC, MAPPED_SSRC, PAYLOAD_TYPE, PRODUCER_SSRC,
 };
+use super::requests::create_plain;
 use super::web_rtc::{server, Client};
 use super::*;
 use crate::rtc::router::Router;
@@ -607,6 +608,73 @@ fn ports_are_released_before_rejecting() {
 
     for port in [first_port, first_port + 1] {
         UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    }
+}
+
+/// The owner of the Worker does not wait for the reply when it closes something, but its ports can be
+/// used at once.
+#[test]
+fn ports_can_be_used_once_closed() {
+    for num_threads in [1, 2, 3] {
+        let mut tester = Tester::with_threads(num_threads);
+        let port = free_ports(1);
+        let create = |tester: &mut Tester, id: &str| {
+            let mut request = create_plain(ListenInfo {
+                port,
+                ..listen_info(Protocol::Udp)
+            });
+
+            if let Request::RouterCreatePlainTransport(request) = &mut request {
+                request.transport_id = id.to_owned();
+            }
+
+            tester.request("router", request).map(drop)
+        };
+        // The other threads do not know it yet.
+        let send = |tester: &mut Tester, id, handler_id: &str, body| {
+            tester.last_reply = None;
+            tester.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
+                OwnedRequest {
+                    id,
+                    handler_id: handler_id.to_owned(),
+                    body,
+                },
+            )));
+        };
+
+        create(&mut tester, "0").unwrap();
+
+        // Each one is in the next thread.
+        for index in 1..6 {
+            create(&mut tester, "other").unwrap_err();
+            send(
+                &mut tester,
+                100,
+                "router",
+                Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
+                    transport_id: (index - 1).to_string(),
+                })),
+            );
+            create(&mut tester, &index.to_string()).unwrap();
+        }
+
+        send(
+            &mut tester,
+            101,
+            "",
+            Request::WorkerCloseRouter(Box::new(fbs::WorkerCloseRouterRequest {
+                router_id: "router".to_owned(),
+            })),
+        );
+        send(
+            &mut tester,
+            102,
+            "",
+            Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
+                router_id: "router".to_owned(),
+            })),
+        );
+        create(&mut tester, "last").unwrap();
     }
 }
 

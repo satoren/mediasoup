@@ -130,6 +130,9 @@ pub(crate) enum Message {
         producer: RemoteProducer,
         link: Option<(LinkId, ProducerCopy)>,
     },
+    /// Goes through all threads and comes back to the main one, once everything that the main one sent
+    /// before has been handled.
+    Barrier,
     /// To be written as is into the channel. Just for the main thread.
     Output(Vec<u8>),
     /// The Worker is being closed.

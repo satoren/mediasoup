@@ -7,6 +7,7 @@ use crate::fbs::channel::{
     ChannelNotificationBodyRef, ChannelRequestBodyRef, ChannelRequestRef,
     ChannelRequestResponseBody, ChannelSocketMessageBodyRef, ChannelSocketMessageRef,
 };
+use crate::fbs::rtc::WebRtcTransportListenRef;
 use crate::logger::{ms_error, ms_warn_tag};
 use crate::rtc::router::Router;
 use crate::threads::{
@@ -29,6 +30,28 @@ enum Destination {
 impl Worker {
     /// Handles a message received through the channel, or gives it to the thread that must do it.
     pub(super) fn dispatch_message(&mut self, message: &[u8]) {
+        if let Some(messages) = &mut self.waiting_messages {
+            messages.push(message.to_vec());
+
+            return;
+        }
+
+        if self.shared.threads.threads().is_some() {
+            match port_use(message) {
+                // The owner of the Worker does not wait for the reply when it closes something, so it
+                // expects that its ports can be used from then on.
+                Some(PortUse::Bind) if mem::take(&mut self.is_closing_sockets) => {
+                    self.waiting_messages = Some(vec![message.to_vec()]);
+                    self.shared.threads.send(MAIN_THREAD + 1, Message::Barrier);
+                    self.flush_threads();
+
+                    return;
+                }
+                Some(PortUse::Release) => self.is_closing_sockets = true,
+                Some(PortUse::Bind) | None => {}
+            }
+        }
+
         let destination = match self.shared.threads.threads() {
             // NOTE: Wrong messages are reported by the main thread.
             Some(threads) => {
@@ -81,6 +104,7 @@ impl Worker {
                 Message::Broadcast { message, response } => {
                     self.handle_broadcast(message, response);
                 }
+                Message::Barrier => self.handle_barrier(),
                 Message::Undo { message, error } => {
                     self.undo(&message);
                     self.reject_broadcast(message, error);
@@ -105,6 +129,30 @@ impl Worker {
                 "HandleThreadMessages",
                 "other threads are too busy, {dropped} packets dropped"
             );
+        }
+    }
+
+    fn handle_barrier(&mut self) {
+        let Some(threads) = self.shared.threads.threads() else {
+            return;
+        };
+        let index = self.shared.threads.index();
+
+        if index != MAIN_THREAD {
+            let next = (index + 1) % threads.count();
+
+            self.shared.threads.send(next, Message::Barrier);
+
+            return;
+        }
+
+        // NOTE: Any of them may make the following ones wait again.
+        for message in self.waiting_messages.take().unwrap_or_default() {
+            if self.closed {
+                return;
+            }
+
+            self.dispatch_message(&message);
         }
     }
 
@@ -339,6 +387,37 @@ fn parse_request(message: &[u8]) -> Option<ChannelRequestRef<'_>> {
         .ok()?
     {
         ChannelSocketMessageBodyRef::ChannelRequest(request) => Some(request),
+        _ => None,
+    }
+}
+
+/// What a request does with the ports in which something listens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortUse {
+    Bind,
+    Release,
+}
+
+fn port_use(message: &[u8]) -> Option<PortUse> {
+    use ChannelRequestBodyRef as Body;
+
+    match parse_request(message)?.body().ok()? {
+        Body::RouterCreateWebRtcTransport(body) => {
+            let listen = body.options().ok()?.listen().ok()?;
+
+            // Otherwise it uses a WebRtcServer.
+            matches!(
+                listen,
+                WebRtcTransportListenRef::WebRtcTransportListenIndividual(_)
+            )
+            .then_some(PortUse::Bind)
+        }
+        Body::WorkerCreateWebRtcServer(_)
+        | Body::RouterCreatePlainTransport(_)
+        | Body::RouterCreatePipeTransport(_) => Some(PortUse::Bind),
+        Body::WorkerCloseWebRtcServer(_)
+        | Body::WorkerCloseRouter(_)
+        | Body::RouterCloseTransport(_) => Some(PortUse::Release),
         _ => None,
     }
 }
