@@ -7,6 +7,7 @@ use super::ect1_policy::Ect1Policy;
 use super::feedback_adapter::FeedbackAdapter;
 use super::l4s_controller::{L4sController, L4sResponse};
 use super::loss_based_controller::LossBasedState;
+use super::outage_detector::{LinkReport, OutageDetector};
 use super::probe_bitrate_estimator::ProbeBitrateEstimator;
 use super::probe_controller::{BandwidthLimitedCause, ProbeController, ProbeControllerOptions};
 use super::probe_packet_generator::ProbePacket;
@@ -131,6 +132,7 @@ pub(crate) struct SenderTransportCongestionController {
     /// What the last feedbacks told that the link was delivering, and when they were received.
     delivered_bitrates: VecDeque<(i64, i64)>,
     target_rate_controller: TargetRateController,
+    outage_detector: OutageDetector,
     alr_detector: AlrDetector,
     probe_controller: ProbeController,
     probe_bitrate_estimator: ProbeBitrateEstimator,
@@ -164,6 +166,7 @@ impl SenderTransportCongestionController {
             acknowledged_bitrate_estimator: RobustThroughputEstimator::default(),
             delivered_bitrates: VecDeque::new(),
             target_rate_controller: TargetRateController::default(),
+            outage_detector: OutageDetector::default(),
             alr_detector: AlrDetector::default(),
             // An SFU cannot produce more media so usually it does not fill the link.
             probe_controller: ProbeController::new(ProbeControllerOptions {
@@ -520,6 +523,16 @@ impl SenderTransportCongestionController {
             self.request_probe(received_at_us);
         }
 
+        self.may_probe_after_outage(
+            LinkReport {
+                num_packets: feedback.packets.len(),
+                num_lost_packets: feedback.packets.len() - received_packets.len(),
+                delay_state: self.delay_based_bwe.last_state(),
+                target_bitrate: self.available_bitrate(),
+            },
+            received_at_us,
+        );
+
         // It goes after the target bitrate, so that the layers are already chosen according to it.
         if let Some(bitrate) = self.congested_link_bitrate() {
             self.events
@@ -527,6 +540,20 @@ impl SenderTransportCongestionController {
                     bitrate,
                 ));
         }
+    }
+
+    fn may_probe_after_outage(&mut self, report: LinkReport, now_us: i64) {
+        let Some(bitrate) = self.outage_detector.handle_report(report, now_us) else {
+            return;
+        };
+
+        // NOTE: They only get old as other packets are reported, which takes long if there is not enough
+        // bitrate to send much. They would prevail for some seconds over the result of the probe.
+        self.target_rate_controller.forget_losses();
+
+        let configs = self.probe_controller.probe_after_outage(bitrate, now_us);
+
+        self.add_probe_clusters(&configs, now_us);
     }
 
     /// Losses since the previous Receiver Report, added up over all the streams.

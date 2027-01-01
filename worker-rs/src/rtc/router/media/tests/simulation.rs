@@ -335,7 +335,7 @@ fn outages() {
         let report = Simulation::run(&scenario);
 
         // It includes the outage.
-        assert!(report.longest_freeze_s < 8.0, "{scenario:?} {report:?}");
+        assert!(report.longest_freeze_s < 3.0, "{scenario:?} {report:?}");
     }
 }
 

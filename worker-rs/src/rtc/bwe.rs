@@ -17,6 +17,7 @@ pub(crate) mod link_capacity_estimator;
 #[cfg(test)]
 mod link_simulator;
 pub(crate) mod loss_based_controller;
+pub(crate) mod outage_detector;
 pub(crate) mod overuse_detector;
 pub(crate) mod overuse_estimator;
 pub(crate) mod pacer;

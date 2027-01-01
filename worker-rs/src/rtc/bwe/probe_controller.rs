@@ -399,6 +399,19 @@ impl ProbeController {
         Vec::new()
     }
 
+    /// To be used once an outage is over, with a bitrate related to the one before it. What limited the
+    /// estimate does not matter anymore.
+    #[must_use]
+    pub(crate) fn probe_after_outage(
+        &mut self,
+        bitrate: i64,
+        now_us: i64,
+    ) -> Vec<ProbeClusterConfig> {
+        self.bandwidth_limited_cause = BandwidthLimitedCause::DelayBasedLimited;
+
+        self.initiate_probing(&[bitrate], /*probe_further*/ true, now_us)
+    }
+
     /// Capacity of the link measured by other means. `None` if unknown.
     #[cfg(test)]
     pub(crate) fn set_link_capacity_upper_bound(&mut self, upper_bound: Option<i64>) {
