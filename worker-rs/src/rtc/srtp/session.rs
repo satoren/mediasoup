@@ -131,6 +131,16 @@ impl SrtpSession {
         }
     }
 
+    /// Same as [`Self::remove_stream()`] but keeping what is known about its RTCP packets, if any.
+    pub(crate) fn remove_rtp_stream(&mut self, ssrc: u32) {
+        match self.streams.get_mut(&ssrc) {
+            Some(stream) if !stream.rtcp_window.is_empty() => {
+                stream.rtp_window = ReplayWindow::default();
+            }
+            _ => self.remove_stream(ssrc),
+        }
+    }
+
     /// Whether any RTP packet with the given SSRC was encrypted or decrypted.
     pub(crate) fn has_rtp_stream(&self, ssrc: u32) -> bool {
         self.streams

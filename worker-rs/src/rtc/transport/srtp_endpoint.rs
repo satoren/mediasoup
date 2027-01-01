@@ -183,7 +183,7 @@ pub(crate) fn receive_rtp(
 
         // Nobody else knows about its stream, so its state would never be removed.
         if let Some((session, ssrc)) = session.zip(new_ssrc) {
-            session.remove_stream(ssrc);
+            session.remove_rtp_stream(ssrc);
         }
     }
 
@@ -275,5 +275,27 @@ mod tests {
         // The stream goes on.
         assert_eq!(receive(3, true), (false, true));
         assert_eq!(receive(4, false), (true, true));
+    }
+
+    #[test]
+    fn invalid_rtp_packets_do_not_allow_to_repeat_rtcp_ones() {
+        let crypto_suite = SrtpCryptoSuite::AeadAes128Gcm;
+        let (key_len, salt_len) = crypto_suite.master_lens();
+        let key = vec![7; key_len + salt_len];
+        let mut sender = SrtpSession::new(crypto_suite, &key).unwrap();
+        let mut receiver = SrtpSession::new(crypto_suite, &key).unwrap();
+        let mut srtcp = vec![0x80, 201, 0, 1, 0, 0, 0, 5];
+        let mut srtp = vec![0xA0, 100, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5, 1, 0];
+
+        assert!(encrypt_rtcp(&mut sender, &mut srtcp));
+        assert!(receive_rtcp(Some(&mut receiver), &srtcp).is_some());
+
+        let len = srtp.len();
+
+        srtp.resize(len + sender.rtp_trailer_len(), 0);
+        sender.encrypt_rtp(&mut srtp, len).unwrap();
+        assert!(receive_rtp(Some(&mut receiver), &srtp, &mut Vec::new()).is_none());
+        assert!(!receiver.has_rtp_stream(5));
+        assert!(receive_rtcp(Some(&mut receiver), &srtcp).is_none());
     }
 }
