@@ -375,6 +375,16 @@ impl TargetRateController {
         }
     }
 
+    /// Previous losses do not describe the link anymore. The target does not change.
+    pub(crate) fn forget_losses(&mut self) {
+        self.loss_based_controller.forget_observations();
+        self.loss_based_state = LossBasedState::DelayBasedEstimate;
+        self.lost_packets_since_last_loss_update = 0;
+        self.expected_packets_since_last_loss_update = 0;
+        self.last_fraction_lost = 0;
+        self.last_loss_report_us = None;
+    }
+
     /// Results of a feedback packet, including lost packets.
     pub(crate) fn update_loss_based_controller(
         &mut self,
@@ -382,6 +392,16 @@ impl TargetRateController {
         in_alr: bool,
         now_us: i64,
     ) {
+        // NOTE: Losses get old as others are reported rather than over time. If the estimate is so low
+        // that nothing but a probe is sent from time to time, the losses that lowered it would prevail over
+        // the results of the probes for more than one minute.
+        if self
+            .loss_based_controller
+            .are_observations_outdated(packets)
+        {
+            self.forget_losses();
+        }
+
         self.loss_based_controller
             .update_bitrate_estimate(packets, self.delay_based_limit, in_alr);
         self.update(now_us);

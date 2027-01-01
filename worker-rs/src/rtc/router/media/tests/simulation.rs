@@ -319,6 +319,26 @@ fn stable_links() {
     }
 }
 
+/// The video must come back soon once the link does.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore)]
+fn outages() {
+    for seed in 0..5 {
+        let scenario = Scenario {
+            kind: scenario::Kind::Outage,
+            capacities: vec![(0, 2_300_000), (2000, 30_000), (3700, 2_300_000)],
+            loss_percent: 0,
+            jitter_ms: 0,
+            num_videos: 1,
+            ..Scenario::random(seed)
+        };
+        let report = Simulation::run(&scenario);
+
+        // It includes the outage.
+        assert!(report.longest_freeze_s < 8.0, "{scenario:?} {report:?}");
+    }
+}
+
 /// Not a test, but a tool to compare changes. Set `SIMULATIONS` to the number of scenarios. To see just
 /// one set `SIMULATION` to its seed, and `TRACE` to know what happens in it. `DETAILS` prints all of them:
 ///
