@@ -66,8 +66,6 @@ pub(crate) enum RtpStreamRecvEvent {
 struct LayerTransmission {
     all: RtpRateCalculator,
     key_frames: RtpRateCalculator,
-    /// Those that do not belong to key frames.
-    others: RtpRateCalculator,
 }
 
 impl LayerTransmission {
@@ -76,30 +74,36 @@ impl LayerTransmission {
 
         Self {
             all: calculator.clone(),
-            key_frames: calculator.clone(),
-            others: calculator,
+            key_frames: calculator,
         }
     }
 
     fn update(&mut self, packet: &Packet, is_key_frame: bool, now_us: i64) {
-        let calculator = if is_key_frame {
-            &mut self.key_frames
-        } else {
-            &mut self.others
-        };
-
-        calculator.update(packet.len(), packet.payload_len(), now_us);
         self.all.update(packet.len(), packet.payload_len(), now_us);
+
+        if is_key_frame {
+            self.key_frames
+                .update(packet.len(), packet.payload_len(), now_us);
+        }
     }
 
     /// NOTE: The first key frame is much bigger than what follows. If it was measured just over the time
     /// elapsed since then, layers that fit in the link would seem not to.
     fn sustained_bitrate(&mut self, overhead: i64, now_us: i64) -> i64 {
-        self.key_frames.bitrate_over_window(overhead, now_us)
-            + self
-                .others
-                .bitrate_with_overhead(overhead, now_us)
-                .unwrap_or(0)
+        let bitrate = self
+            .all
+            .bitrate_with_overhead(overhead, now_us)
+            .unwrap_or(0);
+        let over_window = self.all.bitrate_over_window(overhead, now_us);
+        let key_frames = self.key_frames.bitrate_over_window(overhead, now_us);
+        let others = over_window - key_frames;
+
+        // There is nothing yet that tells how much follows the key frame.
+        if others <= 0 {
+            return bitrate;
+        }
+
+        key_frames + (others as f64 * bitrate as f64 / over_window as f64) as i64
     }
 }
 
@@ -2159,14 +2163,6 @@ mod tests {
                 }
             };
 
-        // 100 kbits, and 1 kbit every 10 milliseconds.
-        receive_frame(&mut stream, 1..=100, true);
-
-        for seq in 101..=150 {
-            stream.now_us += 10_000;
-            receive_frame(&mut stream, seq..=seq, false);
-        }
-
         // In kbps, both the received one and what it takes to send it without and with overhead.
         let assert_bitrates = |stream: &TestStream, expected: [i64; 3]| {
             let (recv, now_us) = (&stream.stream, stream.now_us);
@@ -2184,7 +2180,26 @@ mod tests {
             }
         };
 
-        assert_bitrates(&stream, [297, 40 + 100, 80 + 200]);
+        // 100 kbits, and 1 kbit every 10 milliseconds.
+        receive_frame(&mut stream, 1..=100, true);
+        stream.now_us += 49_000;
+        // Nothing tells yet what it will take.
+        assert_bitrates(&stream, [1980, 1980, 3960]);
+
+        // The time that the packets of a frame take to arrive does not matter.
+        for seq in 101..=105 {
+            receive_frame(&mut stream, seq..=seq, false);
+            stream.now_us += 1000;
+        }
+
+        assert_bitrates(&stream, [1891, 40 + 90, 80 + 180]);
+
+        for seq in 106..=150 {
+            stream.now_us += 10_000;
+            receive_frame(&mut stream, seq..=seq, false);
+        }
+
+        assert_bitrates(&stream, [295, 40 + 98, 80 + 196]);
 
         for seq in 151..=400 {
             stream.now_us += 10_000;

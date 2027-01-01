@@ -16,7 +16,9 @@ const TARGET_QUEUE_TIME_US: i64 = 250_000;
 /// Otherwise a big key frame would be sent several times faster than what the link can deliver, which
 /// makes the available bitrate fall.
 const MAX_PACING_FACTOR: f64 = 2.0;
-/// Packets never wait for longer than this, since the available bitrate may be far below the real one.
+/// But they are sent as fast as needed not to wait for much longer than this, since the available bitrate
+/// may be far below the real one. The end of a big frame does wait for longer, up to about 3 times, since
+/// the bitrate falls along with the queue.
 const MAX_QUEUE_TIME_US: i64 = 500_000;
 /// Late timers are compensated by sending together what should have been sent during this time. It
 /// must be longer than the resolution of the event loop, which is a millisecond.

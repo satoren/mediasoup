@@ -1261,10 +1261,11 @@ impl Router {
                 current_option: options.current_option,
             })
             .collect();
-        let changes = transport
-            .bwe
-            .allocator
-            .distribute(sender.controller.available_bitrate(), &candidates);
+        let changes = transport.bwe.allocator.distribute(
+            sender.controller.available_bitrate(),
+            &candidates,
+            now_us,
+        );
 
         for (candidate, option) in changes {
             let (consumer, options, _) = &options[candidate];

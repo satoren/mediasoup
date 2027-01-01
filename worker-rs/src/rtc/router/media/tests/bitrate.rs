@@ -157,6 +157,22 @@ fn layers_depend_on_the_available_bitrate() {
     assert_eq!(simulcast.layers(), ["consumer layers none"]);
 }
 
+/// The available bitrate is limited by the remote side, so it does not fall further.
+#[test]
+fn layers_that_almost_fit_are_sent_just_for_a_while() {
+    let mut simulcast = Simulcast::new(200_000);
+
+    simulcast.consume("consumer", CONSUMER_SSRC);
+    assert_eq!(simulcast.layers(), ["consumer layers 0:0"]);
+    simulcast.receive_remb(80_000);
+
+    for _ in 0..5 {
+        assert!(simulcast.layers().is_empty());
+    }
+
+    assert_eq!(simulcast.layers(), ["consumer layers none"]);
+}
+
 /// NOTE: The available bitrate does not change, which would also make the Consumer choose its layers.
 #[test]
 fn streams_are_used_soon_after_they_start_again() {

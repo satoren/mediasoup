@@ -544,6 +544,7 @@ impl Bwe {
             .into_iter()
             .chain(receiver)
             .chain(self.pacer.next_timeout())
+            .chain(self.allocator.next_timeout())
             .min()
     }
 
