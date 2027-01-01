@@ -388,23 +388,6 @@ impl ProducerStreamManager {
         }
     }
 
-    /// Same but of the copy of a Producer, which does not request key frames by itself. If there are layers it
-    /// is requested when one of them is chosen.
-    pub(crate) fn request_key_frame_of_new_stream<S: ProducerStreams>(
-        &mut self,
-        state: ConsumerState<'_, S>,
-        mapped_ssrc: u32,
-    ) {
-        if self.is_active(state)
-            && !self.has_layers()
-            && self.common.params.kind == MediaKind::Video
-        {
-            self.common
-                .events
-                .push_back(ProducerStreamManagerEvent::KeyFrameRequested(mapped_ssrc));
-        }
-    }
-
     pub(crate) fn producer_rtp_stream_score<S: ProducerStreams>(
         &mut self,
         state: ConsumerState<'_, S>,

@@ -103,6 +103,8 @@ pub(crate) enum ProducerCopy {
     Media {
         request: Box<TransportProduceRequest>,
         scores: Vec<u8>,
+        /// Whether each encoding has a stream.
+        active_encodings: Vec<bool>,
     },
     Data(Box<TransportProduceDataRequest>),
 }

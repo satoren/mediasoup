@@ -79,10 +79,14 @@ impl Router {
         let now_us = self.shared.clock.now_us();
         let transport = self.create_link_transport(Some(link_id), thread)?;
         let result = match copy {
-            ProducerCopy::Media { request, scores } => self
+            ProducerCopy::Media {
+                request,
+                scores,
+                active_encodings,
+            } => self
                 .create_producer(transport, *request, now_us)
                 .map(|key| {
-                    self.producers[key].set_remote_scores(scores, now_us);
+                    self.producers[key].become_copy(scores, &active_encodings, now_us);
                 }),
             ProducerCopy::Data(request) => self.create_data_producer(transport, *request).map(drop),
         };
@@ -177,6 +181,7 @@ impl Router {
         let copy = ProducerCopy::Media {
             request: Box::new(producer.copy_request()),
             scores: producer.scores().to_vec(),
+            active_encodings: producer.active_encodings(),
         };
         let request = producer.consume_request_for_copy(LINK_ID);
         let consumer = self.create_consumer(transport, request)?;

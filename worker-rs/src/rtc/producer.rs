@@ -357,6 +357,27 @@ impl Producer {
         self.process_events(now_us);
     }
 
+    /// Whether each encoding has a stream.
+    pub(crate) fn active_encodings(&self) -> Vec<bool> {
+        self.streams.streams.iter().map(Option::is_some).collect()
+    }
+
+    /// Turns it into the copy of a Producer of other thread, which has the given scores and streams. Until
+    /// there is a stream the Consumers cannot request its key frame, and if it is silent nothing would
+    /// create it here.
+    pub(crate) fn become_copy(&mut self, scores: Vec<u8>, active_encodings: &[bool], now_us: i64) {
+        self.set_remote_scores(scores, now_us);
+
+        let mapped_ssrcs: Vec<_> = self.mapped_ssrcs().collect();
+
+        for (index, mapped_ssrc) in mapped_ssrcs.into_iter().enumerate() {
+            if active_encodings.get(index) == Some(&true) && self.streams.streams[index].is_none() {
+                // NOTE: In a copy they are also the ones of the packets.
+                self.create_stream(index, mapped_ssrc, now_us);
+            }
+        }
+    }
+
     /// Codecs of the packets given to Consumers. There is no RTX nor NACK since nothing is lost between
     /// threads.
     fn mapped_rtp_parameters(&self) -> protocol::RtpParameters {

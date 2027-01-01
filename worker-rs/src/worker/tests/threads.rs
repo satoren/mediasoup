@@ -1474,7 +1474,12 @@ fn key_frames_requested_when_consuming() {
             tester.take_sent();
             consume_layers(&mut tester, r#type, paused);
 
-            let mut requested = tester.take_requested_ssrcs();
+            // Right now, since the sender may be silent.
+            assert_eq!(
+                tester.take_requested_ssrcs(),
+                expected,
+                "{type:?}, paused: {paused}, {num_threads} threads"
+            );
 
             for seq in 2..=4 {
                 for ssrc in ssrcs {
@@ -1484,13 +1489,8 @@ fn key_frames_requested_when_consuming() {
                     tester.send_through_direct(&packet);
                 }
 
-                requested.extend(tester.take_requested_ssrcs());
+                assert_eq!(tester.take_requested_ssrcs(), []);
             }
-
-            assert_eq!(
-                requested, expected,
-                "{type:?}, paused: {paused}, {num_threads} threads"
-            );
         }
     }
 }

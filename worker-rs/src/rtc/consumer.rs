@@ -667,10 +667,6 @@ impl Consumer {
     ) {
         self.with_manager(producer, now_us, |manager, state| {
             manager.producer_new_rtp_stream(state, mapped_ssrc);
-
-            if producer.has_remote_scores() {
-                manager.request_key_frame_of_new_stream(state, mapped_ssrc);
-            }
         });
     }
 
