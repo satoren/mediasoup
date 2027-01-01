@@ -16,7 +16,9 @@ type Callback = Arc<dyn Fn() + Send + Sync>;
 /// waits for the response, since they may wait for the worker. Who waits for the response of a later
 /// request may be the first one that runs, so it also calls the callbacks of the previous changes.
 ///
-/// Nobody waits for the callbacks that are running in other threads, since it could be a deadlock.
+/// Nobody waits for the callbacks that are running in other threads, since it could be a deadlock. So
+/// callbacks called from several threads at once may overlap, and a request may complete while its
+/// callbacks are running in the thread of a later one.
 #[derive(Default)]
 pub(crate) struct PauseEvents {
     pause: Bag<Callback>,
