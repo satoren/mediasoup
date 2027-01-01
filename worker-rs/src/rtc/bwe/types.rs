@@ -116,6 +116,15 @@ pub(crate) struct TransportPacketsFeedback {
 }
 
 impl TransportPacketsFeedback {
+    /// When the last packet that did not reach the receiver was sent.
+    pub(crate) fn last_lost_sent_us(&self) -> Option<i64> {
+        self.packets
+            .iter()
+            .filter(|packet| !packet.received)
+            .map(|packet| packet.sent_packet.send_time_us)
+            .max()
+    }
+
     /// Packets that did not reach the receiver. The arrival time of the other ones may be unknown.
     pub(crate) fn num_lost_packets(&self) -> usize {
         self.packets

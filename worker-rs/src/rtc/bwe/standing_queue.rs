@@ -65,10 +65,11 @@ impl StandingQueue {
         self.in_flight.push_back((now_us, size));
     }
 
-    /// `packets` are sorted by arrival time.
+    /// `packets` are sorted by arrival time. Those that were lost are not in the queue anymore.
     pub(crate) fn handle_feedback(
         &mut self,
         packets: &[ReceivedPacket],
+        last_lost_sent_us: Option<i64>,
         link_bitrate: i64,
         is_congested: bool,
         now_us: i64,
@@ -103,10 +104,12 @@ impl StandingQueue {
         self.base_delays
             .retain(|(start_us, _)| now_us - start_us <= BASE_WINDOW_US);
 
+        let last_arrived_or_lost_us = self.last_reported_us.max(last_lost_sent_us);
+
         while self
             .in_flight
             .front()
-            .is_some_and(|(sent_us, _)| Some(*sent_us) <= self.last_reported_us)
+            .is_some_and(|(sent_us, _)| Some(*sent_us) <= last_arrived_or_lost_us)
         {
             self.in_flight.pop_front();
         }
@@ -236,7 +239,7 @@ mod tests {
             };
 
             self.queue
-                .handle_feedback(&[packet], BITRATE, is_congested, self.now_us);
+                .handle_feedback(&[packet], None, BITRATE, is_congested, self.now_us);
         }
 
         fn limit(&self) -> i64 {
@@ -333,6 +336,24 @@ mod tests {
         tester.run(100 * MS, false, 20);
         assert!(!tester.queue.is_long());
         tester.run(100 * MS, true, 30);
+        assert!(!tester.queue.is_draining());
+    }
+
+    #[test]
+    fn lost_packets_are_not_in_the_queue() {
+        let mut tester = Tester::new();
+
+        tester.now_us += 10 * MS;
+        // 100 ms.
+        tester
+            .queue
+            .packet_sent(BITRATE as usize / 8 / 10, tester.now_us);
+        tester.queue.update(tester.now_us);
+        assert!(tester.queue.is_long());
+        tester
+            .queue
+            .handle_feedback(&[], Some(tester.now_us), BITRATE, true, tester.now_us);
+        assert!(!tester.queue.is_long());
         assert!(!tester.queue.is_draining());
     }
 

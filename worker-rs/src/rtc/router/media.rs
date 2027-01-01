@@ -1261,14 +1261,11 @@ impl Router {
                 current_option: options.current_option,
             })
             .collect();
-        let bitrate = keep_lowest_layers(
+        let changes = transport.bwe.allocator.distribute(
             sender.controller.available_bitrate(),
             sender.controller.estimated_bitrate(),
-            options
-                .iter()
-                .map(|(_, options, bitrates)| (options.current_option, bitrates.as_slice())),
+            &candidates,
         );
-        let changes = transport.bwe.allocator.distribute(bitrate, &candidates);
 
         for (candidate, option) in changes {
             let (consumer, options, _) = &options[candidate];
@@ -1397,25 +1394,6 @@ pub(super) fn trace_events<T: PartialEq>(events: Vec<T>) -> Vec<T> {
     }
 
     unique_events
-}
-
-/// While the queue of the link is being drained the available bitrate is lower than the estimated one. The lowest
-/// layers that fit in the latter are kept. Otherwise a key frame, which is much larger than what was not sent, would
-/// be needed to resume them.
-fn keep_lowest_layers<'a>(
-    available_bitrate: i64,
-    estimated_bitrate: i64,
-    options: impl Iterator<Item = (Option<usize>, &'a [i64])>,
-) -> i64 {
-    let lowest_bitrate = options
-        // Nothing to keep, and the other ones would take its part for higher layers.
-        .filter(|(current_option, bitrates)| bitrates.len() < 2 || *current_option != Some(0))
-        // The first one is to send nothing, unless there is nothing to choose. The other ones may be cheaper, but
-        // they are only given after the second one.
-        .filter_map(|(_, bitrates)| bitrates.get(1).or(bitrates.first()))
-        .sum::<i64>();
-
-    available_bitrate.max(lowest_bitrate.min(estimated_bitrate))
 }
 
 #[cfg(test)]

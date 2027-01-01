@@ -167,9 +167,10 @@ impl DelayBasedBwe {
         Some(self.previous_bitrate)
     }
 
-    /// Raises the bitrate to one that the link is known to deliver. Returns whether it was lower.
+    /// Raises the bitrate to one that the link is known to deliver. Returns whether it was lower. Nothing is done
+    /// while the increase is inhibited.
     pub(crate) fn raise(&mut self, bitrate: i64, now_us: i64) -> bool {
-        if self.previous_bitrate >= bitrate {
+        if self.previous_bitrate >= bitrate || self.rate_control.is_increase_inhibited() {
             return false;
         }
 
@@ -609,5 +610,18 @@ mod tests {
 
         assert!(num_reductions > 1);
         assert_eq!(bwe.last_state(), BandwidthUsage::Overusing);
+    }
+
+    #[test]
+    fn it_is_not_raised_while_the_increase_is_inhibited() {
+        let mut bwe = DelayBasedBwe::default();
+
+        bwe.set_start_bitrate(400_000);
+        bwe.inhibit_increase(true);
+        assert!(!bwe.raise(1_000_000, START_US));
+        bwe.inhibit_increase(false);
+        assert!(bwe.raise(1_000_000, START_US));
+        assert_eq!(bwe.last_reported_estimate(), 1_000_000);
+        assert!(!bwe.raise(900_000, START_US));
     }
 }

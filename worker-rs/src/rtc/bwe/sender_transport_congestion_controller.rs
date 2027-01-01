@@ -139,8 +139,8 @@ pub(crate) struct SenderTransportCongestionController {
     target_rate_controller: TargetRateController,
     outage_detector: OutageDetector,
     standing_queue: StandingQueue,
-    /// Whether to check if the last drop was real as soon as the queue is drained.
-    must_probe_once_drained: bool,
+    /// Whether to check if the last drop was real as soon as it is possible.
+    is_probe_pending: bool,
     alr_detector: AlrDetector,
     probe_controller: ProbeController,
     probe_bitrate_estimator: ProbeBitrateEstimator,
@@ -176,7 +176,7 @@ impl SenderTransportCongestionController {
             target_rate_controller: TargetRateController::default(),
             outage_detector: OutageDetector::default(),
             standing_queue: StandingQueue::default(),
-            must_probe_once_drained: false,
+            is_probe_pending: false,
             alr_detector: AlrDetector::default(),
             // An SFU cannot produce more media so usually it does not fill the link.
             probe_controller: ProbeController::new(ProbeControllerOptions {
@@ -243,6 +243,7 @@ impl SenderTransportCongestionController {
         // Neither the delay nor the capacity have anything to do with the previous ones.
         self.outage_detector = OutageDetector::default();
         self.standing_queue.path_changed(now_us);
+        self.is_probe_pending = false;
         self.delay_based_bwe.inhibit_increase(false);
     }
 
@@ -349,7 +350,13 @@ impl SenderTransportCongestionController {
             ect1_policy.packet_sent(packet.ecn, sent_at_us);
         }
 
-        self.standing_queue.packet_sent(packet.size, sent_at_us);
+        // NOTE: Probes are sent faster than what the link is expected to deliver, precisely because that is not known.
+        // So it is not possible to tell how long they would wait for. If they were lost after an outage, it would
+        // look like a long queue for a while.
+        if packet.probe_cluster.is_none() {
+            self.standing_queue.packet_sent(packet.size, sent_at_us);
+        }
+
         self.alr_detector
             .on_bytes_sent(packet.size as i64, sent_at_us);
 
@@ -421,7 +428,7 @@ impl SenderTransportCongestionController {
                 }
             }
             // There may be room for more than before.
-            Some(L4sResponse::Recovered) => self.request_probe(now_us),
+            Some(L4sResponse::Recovered) => self.is_probe_pending = true,
             None => {}
         }
     }
@@ -557,15 +564,14 @@ impl SenderTransportCongestionController {
 
         let was_draining = self.standing_queue.is_draining();
 
-        self.update_standing_queue(&received_packets, recent_bitrate, received_at_us);
+        self.update_standing_queue(feedback, &received_packets, recent_bitrate, received_at_us);
 
         if result.target_bitrate.is_some() || was_draining || self.standing_queue.is_draining() {
             self.may_notify_target_bitrate(received_at_us);
         }
 
-        self.must_probe_once_drained |= result.recovered_from_overuse;
-        self.may_probe_once_drained(received_at_us);
-
+        self.is_probe_pending |= result.recovered_from_overuse;
+        self.may_send_pending_probe(received_at_us);
         self.may_probe_after_outage(received_at_us);
 
         // It goes after the target bitrate, so that the layers are already chosen according to it.
@@ -579,6 +585,7 @@ impl SenderTransportCongestionController {
 
     fn update_standing_queue(
         &mut self,
+        feedback: &TransportPacketsFeedback,
         received_packets: &[ReceivedPacket],
         recent_bitrate: Option<i64>,
         now_us: i64,
@@ -588,6 +595,7 @@ impl SenderTransportCongestionController {
 
         self.standing_queue.handle_feedback(
             received_packets,
+            feedback.last_lost_sent_us(),
             link_bitrate,
             self.is_congested(),
             now_us,
@@ -600,16 +608,22 @@ impl SenderTransportCongestionController {
         }
     }
 
-    /// It is not possible to probe while the queue is being drained.
-    fn may_probe_once_drained(&mut self, now_us: i64) {
-        if !self.standing_queue.is_draining() && std::mem::take(&mut self.must_probe_once_drained) {
+    /// The request would be lost if it was done while there is still congestion, such as when the queue is being
+    /// drained, and the next one would have to wait for some seconds.
+    fn may_send_pending_probe(&mut self, now_us: i64) {
+        let cause = self.bandwidth_limited_cause(now_us);
+
+        if cause != BandwidthLimitedCause::DelayBasedLimitedDelayIncreased
+            && std::mem::take(&mut self.is_probe_pending)
+        {
+            self.probe_controller.set_bandwidth_limited_cause(cause);
             self.request_probe(now_us);
         }
     }
 
     fn may_probe_after_outage(&mut self, now_us: i64) {
         // If the link was back its queue would be gone soon.
-        if self.standing_queue.is_long() {
+        if self.standing_queue.is_long() || self.l4s_controller.is_congested() {
             return;
         }
 
@@ -809,9 +823,8 @@ impl SenderTransportCongestionController {
             .set_alr_start_us(self.measured_alr_start_us());
         self.probe_controller.set_video_stalled(is_video_stalled);
 
-        // The queue may be drained just now, so it must not prevent the probes anymore.
         self.may_notify_target_bitrate(now_us);
-        self.may_probe_once_drained(now_us);
+        self.may_send_pending_probe(now_us);
         self.may_probe_after_outage(now_us);
 
         let configs = self.probe_controller.process(now_us);
@@ -1255,9 +1268,13 @@ mod tests {
                 receive_time_us: REMOTE_US + now_us + queue_us,
             };
 
-            controller
-                .standing_queue
-                .handle_feedback(&[packet], 1_000_000, index >= 100, now_us);
+            controller.standing_queue.handle_feedback(
+                &[packet],
+                None,
+                1_000_000,
+                index >= 100,
+                now_us,
+            );
             now_us += 10_000;
         }
 
@@ -1314,13 +1331,13 @@ mod tests {
 
         controller.may_notify_target_bitrate(now_us);
         controller.probe_controller.set_alr_ended_us(now_us);
-        controller.must_probe_once_drained = true;
-        controller.may_probe_once_drained(now_us);
-        assert!(controller.must_probe_once_drained);
+        controller.is_probe_pending = true;
+        controller.may_send_pending_probe(now_us);
+        assert!(controller.is_probe_pending);
 
         // Nothing else was sent, so it is empty.
         controller.process(now_us + 300_000);
-        assert!(!controller.must_probe_once_drained);
+        assert!(!controller.is_probe_pending);
         // It was already done.
         controller.probe_controller.set_alr_ended_us(now_us);
         assert!(controller
@@ -1340,6 +1357,27 @@ mod tests {
             .set_send_bitrate(1_000_000);
         fill_queue(controller, 400_000);
         assert_eq!(controller.available_bitrate(), 700_000);
+    }
+
+    #[test]
+    fn pending_probes_wait_until_there_is_no_congestion() {
+        let mut simulation = Simulation::new();
+        let controller = &mut simulation.controller;
+
+        controller.set_network_available(true, START_US);
+        controller.is_probe_pending = true;
+        controller.last_sent_us = Some(START_US);
+        fill_queue(controller, 250_000);
+        controller.may_send_pending_probe(START_US);
+        assert!(controller.is_probe_pending);
+        controller.standing_queue.stop_draining();
+        controller.may_send_pending_probe(START_US);
+        assert!(!controller.is_probe_pending);
+
+        // It was about the previous path.
+        controller.is_probe_pending = true;
+        controller.path_changed(START_US);
+        assert!(!controller.is_probe_pending);
     }
 
     #[test]
