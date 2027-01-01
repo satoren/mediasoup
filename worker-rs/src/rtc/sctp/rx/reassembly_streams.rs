@@ -202,6 +202,26 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_unordered_fragments_of_different_streams() {
+        let mut test = Test::new(false);
+        let first = fragments(1, 0, true, &[1, 2]);
+        let mut second = fragments(2, 0, true, &[3, 4]);
+
+        // The end of the second message follows the beginning of the first one.
+        for (tsn, data) in &mut second {
+            *tsn = 2;
+            data.stream_id = 2;
+        }
+
+        assert_eq!(test.add(&first[0]), 1);
+        assert_eq!(test.add(&second[1]), 1);
+        assert!(test.messages.is_empty());
+        assert_eq!(test.forward(1, &[]), 1);
+        assert_eq!(test.forward(2, &[]), 1);
+        assert_eq!(test.forward(3, &[]), 0);
+    }
+
+    #[test]
     fn unordered_messages_in_any_order() {
         // Two messages of 3 fragments.
         let all = [

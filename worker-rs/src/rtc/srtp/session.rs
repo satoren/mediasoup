@@ -131,6 +131,13 @@ impl SrtpSession {
         }
     }
 
+    /// Whether any RTP packet with the given SSRC was encrypted or decrypted.
+    pub(crate) fn has_rtp_stream(&self, ssrc: u32) -> bool {
+        self.streams
+            .get(&ssrc)
+            .is_some_and(|stream| !stream.rtp_window.is_empty())
+    }
+
     fn protect_rtp(&mut self, buffer: &mut [u8], len: usize) -> Result<usize, Reason> {
         let srtp_len = len + self.rtp_trailer_len();
         let packet = buffer.get_mut(..srtp_len).ok_or("buffer too small")?;

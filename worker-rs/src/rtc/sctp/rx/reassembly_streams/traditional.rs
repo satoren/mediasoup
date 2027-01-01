@@ -13,7 +13,7 @@ type ChunkMap = BTreeMap<i64, UserData>;
 
 #[derive(Debug, Clone, Default)]
 pub(in super::super) struct TraditionalReassemblyStreams {
-    unordered_streams: BTreeMap<u16, UnorderedStream>,
+    unordered_chunks: UnorderedChunks,
     ordered_streams: BTreeMap<u16, OrderedStream>,
 }
 
@@ -25,10 +25,7 @@ impl TraditionalReassemblyStreams {
         messages: &mut Vec<Message>,
     ) -> isize {
         if data.is_unordered {
-            self.unordered_streams
-                .entry(data.stream_id)
-                .or_default()
-                .add_data(tsn, data, messages)
+            self.unordered_chunks.add_data(tsn, data, messages)
         } else {
             self.ordered_streams
                 .entry(data.stream_id)
@@ -44,11 +41,7 @@ impl TraditionalReassemblyStreams {
         messages: &mut Vec<Message>,
     ) -> usize {
         // The skipped streams only cover ordered messages.
-        let unordered_bytes = self
-            .unordered_streams
-            .values_mut()
-            .map(|stream| stream.erase_to(new_cumulative_tsn))
-            .sum::<usize>();
+        let unordered_bytes = self.unordered_chunks.erase_to(new_cumulative_tsn);
         let ordered_bytes = skipped_streams
             .iter()
             .map(|skipped| {
@@ -77,8 +70,10 @@ impl TraditionalReassemblyStreams {
     }
 }
 
+/// Fragments of the unordered messages of all the streams, since nothing is shared by those of the same
+/// one. This way skipping messages does not depend on the number of streams.
 #[derive(Debug, Clone, Default)]
-struct UnorderedStream {
+struct UnorderedChunks {
     chunks: ChunkMap,
     /// First and last TSNs of the consecutive fragments of the same message. There is nothing in the
     /// chunks that identifies their message, so those that could be joined always are. This way there is
@@ -86,7 +81,7 @@ struct UnorderedStream {
     runs: BTreeMap<i64, i64>,
 }
 
-impl UnorderedStream {
+impl UnorderedChunks {
     fn add_data(&mut self, tsn: i64, data: UserData, messages: &mut Vec<Message>) -> isize {
         // There is no need to queue complete messages.
         if data.is_beginning && data.is_end {
@@ -99,12 +94,12 @@ impl UnorderedStream {
             && self
                 .chunks
                 .get(&(tsn - 1))
-                .is_some_and(|previous| !previous.is_end);
+                .is_some_and(|previous| !previous.is_end && previous.stream_id == data.stream_id);
         let is_followed = !data.is_end
             && self
                 .chunks
                 .get(&(tsn + 1))
-                .is_some_and(|next| !next.is_beginning);
+                .is_some_and(|next| !next.is_beginning && next.stream_id == data.stream_id);
         let len = data.payload.len();
 
         match self.chunks.entry(tsn) {
@@ -146,19 +141,24 @@ impl UnorderedStream {
     }
 
     fn erase_to(&mut self, tsn: i64) -> usize {
-        let remaining_runs = self.runs.split_off(&(tsn + 1));
-        let removed_runs = std::mem::replace(&mut self.runs, remaining_runs);
+        let mut last_tsn = tsn;
 
-        // The last one may go beyond the TSN.
-        if let Some(last_tsn) = removed_runs.into_values().next_back() {
-            if last_tsn > tsn {
-                self.runs.insert(tsn + 1, last_tsn);
-            }
+        while let Some(run) = self.runs.first_entry().filter(|run| *run.key() <= tsn) {
+            last_tsn = run.remove();
         }
 
-        let remaining_chunks = self.chunks.split_off(&(tsn + 1));
+        // The last one may go beyond the TSN.
+        if last_tsn > tsn {
+            self.runs.insert(tsn + 1, last_tsn);
+        }
 
-        payload_len(std::mem::replace(&mut self.chunks, remaining_chunks).values())
+        let mut removed_bytes = 0;
+
+        while let Some(chunk) = self.chunks.first_entry().filter(|it| *it.key() <= tsn) {
+            removed_bytes += chunk.remove().payload.len();
+        }
+
+        removed_bytes
     }
 }
 
