@@ -1049,8 +1049,11 @@ impl Producer {
         let encodings = &self.rtp_parameters.encodings;
         // NOTE: The codec of an encoding is never RED, but the stream carries it too.
         let is_red = self.red_payload_types.contains(&packet.payload_type());
+        // In a copy every packet is a media one that the Producer accepted. The codec of its stream may have
+        // changed before the link was created.
         let is_media = |index: usize| {
             is_red
+                || self.has_remote_scores
                 || self
                     .rtp_parameters
                     .codec_for_encoding(&encodings[index])

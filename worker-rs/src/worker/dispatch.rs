@@ -45,7 +45,7 @@ impl Worker {
 
         // The owner of the Worker does not wait for the reply when it closes something, so it expects
         // that its id and its ports can be used from then on.
-        let must_wait = (self.is_closing_entities && uses_something_closed(&message, threads))
+        let must_wait = (self.is_closing_entities && self.uses_something_closed(&message, threads))
             // It would overtake the previous one.
             || (self.is_closing_in_all_threads && !is_for_all_threads(&message));
 
@@ -71,6 +71,38 @@ impl Worker {
         }
 
         self.flush_threads();
+    }
+
+    /// Whether it is a request that may need the port or the id of something that is being closed, or that
+    /// would show the Consumers that it has in other threads.
+    fn uses_something_closed(&self, message: &OwnerMessage, threads: &Threads) -> bool {
+        use RequestBody as Body;
+
+        let (kind, id) = match request_body(message) {
+            // Otherwise it uses a WebRtcServer.
+            Some(Body::RouterCreateWebRtcTransport(body)) => {
+                return matches!(body.listen, WebRtcTransportListen::Individual { .. });
+            }
+            Some(
+                Body::WorkerCreateWebRtcServer(_)
+                | Body::RouterCreatePlainTransport(_)
+                | Body::RouterCreatePipeTransport(_)
+                | Body::WorkerDump
+                | Body::RouterDump
+                | Body::TransportDump,
+            ) => return true,
+            // NOTE: The ids of other entities are never chosen by the application.
+            Some(Body::TransportProduce(body)) => (ProducerKind::Media, &body.producer_id),
+            Some(Body::TransportProduceData(body)) => (ProducerKind::Data, &body.data_producer_id),
+            _ => return false,
+        };
+
+        threads.entity_thread(id).is_some()
+            // This thread may not know yet that the copy that it has must be closed.
+            || self
+                .routers
+                .values()
+                .any(|router| router.has_producer(kind, id))
     }
 
     /// Handles some of what was sent by other threads. Returns `false` once there is nothing else.
@@ -378,33 +410,6 @@ fn request_body(message: &OwnerMessage) -> Option<&RequestBody> {
         OwnerMessageBody::Request { body, .. } => Some(body),
         OwnerMessageBody::Notification(_) => None,
     }
-}
-
-/// Whether it is a request that may need the port or the id of something that is being closed, or that
-/// would show the Consumers that it has in other threads.
-fn uses_something_closed(message: &OwnerMessage, threads: &Threads) -> bool {
-    use RequestBody as Body;
-
-    let id = match request_body(message) {
-        // Otherwise it uses a WebRtcServer.
-        Some(Body::RouterCreateWebRtcTransport(body)) => {
-            return matches!(body.listen, WebRtcTransportListen::Individual { .. });
-        }
-        Some(
-            Body::WorkerCreateWebRtcServer(_)
-            | Body::RouterCreatePlainTransport(_)
-            | Body::RouterCreatePipeTransport(_)
-            | Body::WorkerDump
-            | Body::RouterDump
-            | Body::TransportDump,
-        ) => return true,
-        // NOTE: The ids of other entities are never chosen by the application.
-        Some(Body::TransportProduce(body)) => &body.producer_id,
-        Some(Body::TransportProduceData(body)) => &body.data_producer_id,
-        _ => return false,
-    };
-
-    threads.entity_thread(id).is_some()
 }
 
 /// Whether it is about the Worker rather than about something of a Router.

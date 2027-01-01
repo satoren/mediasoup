@@ -797,6 +797,45 @@ fn closed_entities_are_not_dumped() {
     }
 }
 
+/// The thread of the Producer has closed it, but the main one does not know it yet.
+#[test]
+fn copies_of_closed_producers_are_not_used() {
+    let mut tester = Tester::with_threads(2);
+
+    // The second one is in the other thread.
+    for id in ["a", "b", "c"] {
+        tester.create_direct(id);
+    }
+
+    tester.produce_data("b", produce_data("dp", None));
+    tester.consume_data("a", consume_data("dc", "dp", None));
+    tester.send_request(
+        "b",
+        Request::TransportCloseDataProducer(DataProducerIdRequest {
+            data_producer_id: "dp".to_owned(),
+        }),
+    );
+
+    while tester.others[0].0.handle_thread_messages() {}
+
+    tester.send_request(
+        "c",
+        Request::TransportProduceData(Box::new(produce_data("dp", None))),
+    );
+    tester.send_request(
+        "c",
+        Request::TransportConsumeData(Box::new(consume_data("dc2", "dp", None))),
+    );
+    tester.settle_threads();
+    tester.take_sent();
+    tester.send_data("dp", send_message(&[1]));
+    tester.settle_threads();
+    assert!(matches!(
+        tester.take_notifications("dc2").as_slice(),
+        [Notification::DataConsumerMessage { .. }]
+    ));
+}
+
 /// Otherwise its sockets and timers would have to wait for all of them.
 #[test]
 fn messages_of_other_threads_are_handled_little_by_little() {
@@ -1182,6 +1221,70 @@ fn repeated_codecs_go_through_links() {
             .take_notifications("cr")
             .iter()
             .any(|it| matches!(it, Notification::ConsumerRtp { .. })));
+    }
+}
+
+/// The sender may have changed it before the link is created. In video it would have no effect, since
+/// key frames of other codec than the one of the encoding are not detected.
+#[test]
+fn any_audio_codec_goes_through_links() {
+    for num_threads in [1, 2] {
+        let mut tester = Tester::with_threads(num_threads);
+
+        for id in ["direct", "r"] {
+            tester.create_direct(id);
+        }
+
+        let other_type = PAYLOAD_TYPE + 10;
+        let codecs: Vec<_> = [
+            (PAYLOAD_TYPE, "audio/opus", 48_000),
+            (other_type, "audio/PCMU", 8000),
+        ]
+        .into_iter()
+        .map(|(payload_type, mime_type, clock_rate)| RtpCodecParameters {
+            payload_type,
+            mime_type: mime_type.to_owned(),
+            clock_rate,
+            ..Default::default()
+        })
+        .collect();
+        let mut request = TransportProduceRequest {
+            kind: MediaKind::Audio,
+            ..produce_request("pdirect", "goog-remb")
+        };
+
+        request.rtp_parameters.codecs.clone_from(&codecs);
+        request.rtp_parameters.encodings[0].rtx = None;
+        request.rtp_mapping.codecs = [PAYLOAD_TYPE, other_type]
+            .map(|payload_type| RtpCodecsEncodingsMappingCodec {
+                payload_type,
+                mapped_payload_type: payload_type,
+            })
+            .to_vec();
+        tester.ok("direct", Request::TransportProduce(Box::new(request)));
+        tester.send_through_direct(&key_frame(1, 100));
+
+        let mut request = TransportConsumeRequest {
+            kind: MediaKind::Audio,
+            ..consume_request("cr", "pdirect", "goog-remb")
+        };
+
+        request.rtp_parameters.codecs = codecs;
+        request.rtp_parameters.encodings[0].rtx = None;
+        tester.ok("r", Request::TransportConsume(Box::new(request)));
+        tester.take_sent();
+
+        let mut packet = key_frame(2, 100);
+
+        packet.set_payload_type(other_type);
+        tester.send_through_direct(&packet);
+        assert!(
+            tester
+                .take_notifications("cr")
+                .iter()
+                .any(|it| matches!(it, Notification::ConsumerRtp { .. })),
+            "{num_threads} threads"
+        );
     }
 }
 
