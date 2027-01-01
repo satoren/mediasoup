@@ -2252,6 +2252,48 @@ fn messages_abandoned_in_many_streams() {
 }
 
 #[test]
+fn forward_tsn_is_not_repeated_with_less_room() {
+    let mut test = Test::connected_with(
+        SctpOptions {
+            initial_cwnd_mtus: 50,
+            max_burst: 50,
+            ..without_interleaving()
+        },
+        without_interleaving(),
+    );
+    let first_tsn = test.a_parameters().remote_initial_tsn;
+    let take_forward_tsns = |test: &mut Test| {
+        mem::take(&mut test.a.packets)
+            .iter()
+            .flat_map(|packet| Packet::parse(packet).unwrap().chunks)
+            .filter(|chunk| matches!(chunk, Chunk::ForwardTsn(_)))
+            .count()
+    };
+
+    for stream_id in 0..1000 {
+        test.send_with(stream_id, 1, 10, &rtx_limit(0));
+    }
+    test.a.packets.clear();
+
+    let timeout_us = test.a.association.next_timeout().unwrap();
+
+    test.advance(timeout_us - test.now_us);
+    assert_eq!(take_forward_tsns(&mut test), 1);
+
+    // The SACK of this data goes along with the message, so there is less room in that packet.
+    for index in 0..10 {
+        test.inject(&[data_chunk(
+            first_tsn.wrapping_add(index),
+            1,
+            index as u16,
+            &[1],
+        )]);
+        test.send(0, 2, 10);
+    }
+    assert_eq!(take_forward_tsns(&mut test), 0);
+}
+
+#[test]
 fn received_reset_requests() {
     for stream_ids in [vec![], vec![1]] {
         let mut test = Test::connected_with(without_interleaving(), without_interleaving());

@@ -136,6 +136,11 @@ impl SrtpSession {
         match self.streams.get_mut(&ssrc) {
             Some(stream) if !stream.rtcp_window.is_empty() => {
                 stream.rtp_window = ReplayWindow::default();
+
+                // From now on there is nothing else that limits how many there are.
+                if !self.rtcp_ssrcs.contains(&ssrc) {
+                    self.add_rtcp_ssrc(ssrc);
+                }
             }
             _ => self.remove_stream(ssrc),
         }
@@ -669,6 +674,31 @@ pub(super) mod tests {
 
             assert!(receiver.decrypt_srtp(&mut srtp).is_some());
         }
+    }
+
+    #[test]
+    fn many_ssrcs_without_rtp_anymore() {
+        let (mut sender, mut receiver) = sessions(AeadAes128Gcm);
+
+        for ssrc in 1..=MAX_RTCP_ONLY_SSRCS as u32 * 2 {
+            let mut packet = rtp(1);
+            let mut rtcp = hex("81C8000B00000000ABABABAB");
+
+            packet[8..12].copy_from_slice(&ssrc.to_be_bytes());
+            rtcp[4..8].copy_from_slice(&ssrc.to_be_bytes());
+
+            let mut srtp = encrypt_rtp(&mut sender, &packet).unwrap();
+            let srtcp = encrypt_rtcp(&mut sender, &rtcp).unwrap();
+
+            assert!(receiver.decrypt_srtp(&mut srtp).is_some());
+            assert!(receiver.decrypt_srtcp(&mut srtcp.clone()).is_some());
+            receiver.remove_rtp_stream(ssrc);
+            assert!(!receiver.has_rtp_stream(ssrc));
+            assert!(receiver.decrypt_srtcp(&mut srtcp.clone()).is_none());
+        }
+
+        assert_eq!(receiver.streams.len(), MAX_RTCP_ONLY_SSRCS);
+        assert_eq!(receiver.rtcp_ssrcs.len(), MAX_RTCP_ONLY_SSRCS);
     }
 
     #[test]
