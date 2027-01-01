@@ -139,6 +139,8 @@ pub(crate) struct SenderTransportCongestionController {
     target_rate_controller: TargetRateController,
     outage_detector: OutageDetector,
     standing_queue: StandingQueue,
+    /// Whether to check if the last drop was real as soon as the queue is drained.
+    must_probe_once_drained: bool,
     alr_detector: AlrDetector,
     probe_controller: ProbeController,
     probe_bitrate_estimator: ProbeBitrateEstimator,
@@ -174,6 +176,7 @@ impl SenderTransportCongestionController {
             target_rate_controller: TargetRateController::default(),
             outage_detector: OutageDetector::default(),
             standing_queue: StandingQueue::default(),
+            must_probe_once_drained: false,
             alr_detector: AlrDetector::default(),
             // An SFU cannot produce more media so usually it does not fill the link.
             probe_controller: ProbeController::new(ProbeControllerOptions {
@@ -239,7 +242,7 @@ impl SenderTransportCongestionController {
         self.l4s_controller = L4sController::default();
         // Neither the delay nor the capacity have anything to do with the previous ones.
         self.outage_detector = OutageDetector::default();
-        self.standing_queue = StandingQueue::default();
+        self.standing_queue.path_changed(now_us);
         self.delay_based_bwe.inhibit_increase(false);
     }
 
@@ -547,6 +550,7 @@ impl SenderTransportCongestionController {
                 num_lost_packets: feedback.num_lost_packets(),
                 delay_state: self.delay_based_bwe.last_state(),
                 target_bitrate: self.estimated_bitrate(),
+                max_bitrate: self.target_rate_controller.max_bitrate(),
             },
             received_at_us,
         );
@@ -559,9 +563,8 @@ impl SenderTransportCongestionController {
             self.may_notify_target_bitrate(received_at_us);
         }
 
-        if result.recovered_from_overuse {
-            self.request_probe(received_at_us);
-        }
+        self.must_probe_once_drained |= result.recovered_from_overuse;
+        self.may_probe_once_drained(received_at_us);
 
         self.may_probe_after_outage(received_at_us);
 
@@ -594,6 +597,13 @@ impl SenderTransportCongestionController {
         // recovery.
         if self.outage_detector.is_recovering(now_us) {
             self.standing_queue.stop_draining();
+        }
+    }
+
+    /// It is not possible to probe while the queue is being drained.
+    fn may_probe_once_drained(&mut self, now_us: i64) {
+        if !self.standing_queue.is_draining() && std::mem::take(&mut self.must_probe_once_drained) {
+            self.request_probe(now_us);
         }
     }
 
@@ -726,7 +736,9 @@ impl SenderTransportCongestionController {
     /// Latest target bitrate. It is lower than [`Self::estimated_bitrate()`] while the queue of the link is being
     /// drained.
     pub(crate) fn available_bitrate(&self) -> i64 {
-        self.standing_queue.limit_bitrate(self.estimated_bitrate())
+        self.standing_queue
+            .limit_bitrate(self.estimated_bitrate())
+            .max(self.target_rate_controller.min_bitrate())
     }
 
     /// What the link is expected to deliver.
@@ -797,6 +809,9 @@ impl SenderTransportCongestionController {
             .set_alr_start_us(self.measured_alr_start_us());
         self.probe_controller.set_video_stalled(is_video_stalled);
 
+        // The queue may be drained just now, so it must not prevent the probes anymore.
+        self.may_notify_target_bitrate(now_us);
+        self.may_probe_once_drained(now_us);
         self.may_probe_after_outage(now_us);
 
         let configs = self.probe_controller.process(now_us);
@@ -1280,6 +1295,51 @@ mod tests {
 
         assert_eq!(configs.len(), 1);
         assert_eq!(configs[0].target_bitrate, 1_700_000);
+    }
+
+    #[test]
+    fn it_probes_once_the_queue_is_drained() {
+        let mut simulation = Simulation::new();
+        let controller = &mut simulation.controller;
+
+        controller.set_network_available(true, START_US);
+
+        for bitrate in [2_000_000, 800_000] {
+            controller.target_rate_controller.set_send_bitrate(bitrate);
+            controller.may_notify_target_bitrate(START_US);
+        }
+
+        let now_us = fill_queue(controller, 250_000);
+        let _ = controller.probe_controller.process(now_us);
+
+        controller.may_notify_target_bitrate(now_us);
+        controller.probe_controller.set_alr_ended_us(now_us);
+        controller.must_probe_once_drained = true;
+        controller.may_probe_once_drained(now_us);
+        assert!(controller.must_probe_once_drained);
+
+        // Nothing else was sent, so it is empty.
+        controller.process(now_us + 300_000);
+        assert!(!controller.must_probe_once_drained);
+        // It was already done.
+        controller.probe_controller.set_alr_ended_us(now_us);
+        assert!(controller
+            .probe_controller
+            .request_probe(now_us + 300_000)
+            .is_empty());
+    }
+
+    #[test]
+    fn the_minimum_bitrate_is_kept_while_the_queue_is_drained() {
+        let mut simulation = Simulation::new();
+        let controller = &mut simulation.controller;
+
+        controller.set_bitrate_limits(700_000, 5_000_000, START_US);
+        controller
+            .target_rate_controller
+            .set_send_bitrate(1_000_000);
+        fill_queue(controller, 400_000);
+        assert_eq!(controller.available_bitrate(), 700_000);
     }
 
     #[test]

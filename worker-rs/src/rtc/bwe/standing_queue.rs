@@ -20,8 +20,9 @@ const EMPTY_QUEUE_US: i64 = 20_000;
 const DRAIN_TIME_US: i64 = 500_000;
 /// Fraction of the bitrate that is always kept.
 const MIN_FRACTION: f64 = 0.1;
-/// If there is still a queue after this time, it is not ours or it is not a queue.
-const DRAIN_TIMEOUT_US: i64 = 3_000_000;
+/// If there is still a queue after this time, either not draining it or doing it, it is not ours or it is not a
+/// queue. For instance because packets go through another route.
+const QUEUE_TIMEOUT_US: i64 = 3_000_000;
 
 #[derive(Debug, Default)]
 pub(crate) struct StandingQueue {
@@ -35,12 +36,22 @@ pub(crate) struct StandingQueue {
     last_reported_us: Option<i64>,
     /// Bitrate at which the queue is drained.
     link_bitrate: i64,
+    long_since_us: Option<i64>,
     draining_since_us: Option<i64>,
+    /// Those sent before it went through another path.
+    path_changed_us: Option<i64>,
     /// What a packet sent at the last update would wait for.
     queue_us: i64,
 }
 
 impl StandingQueue {
+    pub(crate) fn path_changed(&mut self, now_us: i64) {
+        *self = Self {
+            path_changed_us: Some(now_us),
+            ..Default::default()
+        };
+    }
+
     pub(crate) fn packet_sent(&mut self, size: usize, now_us: i64) {
         // Without feedback nobody would remove them.
         while self
@@ -66,6 +77,11 @@ impl StandingQueue {
 
         for packet in packets {
             let sent_us = packet.sent_packet.send_time_us;
+
+            if Some(sent_us) < self.path_changed_us {
+                continue;
+            }
+
             let delay_us = packet.receive_time_us - sent_us;
 
             self.last_reported_us = self.last_reported_us.max(Some(sent_us));
@@ -107,14 +123,19 @@ impl StandingQueue {
     pub(crate) fn update(&mut self, now_us: i64) {
         self.queue_us = self.expected_queue_us(now_us);
 
-        let Some(since_us) = self.draining_since_us else {
-            return;
-        };
-
         if self.queue_us < EMPTY_QUEUE_US {
+            self.long_since_us = None;
             self.draining_since_us = None;
-        } else if now_us - since_us > DRAIN_TIMEOUT_US {
+        } else if self.is_long() {
+            self.long_since_us.get_or_insert(now_us);
+        }
+
+        let since_us = self.draining_since_us.or(self.long_since_us);
+
+        if since_us.is_some_and(|since_us| now_us - since_us > QUEUE_TIMEOUT_US) {
+            self.long_since_us = None;
             self.draining_since_us = None;
+            self.queue_us = 0;
             self.base_delays.clear();
         }
     }
@@ -229,6 +250,7 @@ mod tests {
 
         tester.run(200 * MS, false, 30);
         assert_eq!(tester.limit(), BITRATE);
+        assert!(tester.queue.is_long());
         tester.run(200 * MS, true, 1);
         assert_eq!(tester.limit(), 600_000);
         // No matter whether it still looks like congestion, until it is empty.
@@ -300,5 +322,29 @@ mod tests {
         assert!(!tester.queue.is_draining());
         tester.run(200 * MS, true, 30);
         assert!(tester.queue.is_draining());
+    }
+
+    #[test]
+    fn a_delay_that_does_not_go_down_is_accepted_without_draining() {
+        let mut tester = Tester::new();
+
+        tester.run(100 * MS, false, 300);
+        assert!(tester.queue.is_long());
+        tester.run(100 * MS, false, 20);
+        assert!(!tester.queue.is_long());
+        tester.run(100 * MS, true, 30);
+        assert!(!tester.queue.is_draining());
+    }
+
+    #[test]
+    fn the_delay_of_the_previous_path_is_ignored() {
+        let mut tester = Tester::new();
+
+        tester.queue.path_changed(tester.now_us + 1);
+        // Sent before the change.
+        tester.report(0, false);
+        tester.now_us += 1;
+        tester.run(100 * MS, true, 30);
+        assert!(!tester.queue.is_long());
     }
 }

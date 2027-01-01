@@ -1264,7 +1264,9 @@ impl Router {
         let bitrate = keep_lowest_layers(
             sender.controller.available_bitrate(),
             sender.controller.estimated_bitrate(),
-            options.iter().map(|(.., bitrates)| bitrates.as_slice()),
+            options
+                .iter()
+                .map(|(_, options, bitrates)| (options.current_option, bitrates.as_slice())),
         );
         let changes = transport.bwe.allocator.distribute(bitrate, &candidates);
 
@@ -1403,12 +1405,14 @@ pub(super) fn trace_events<T: PartialEq>(events: Vec<T>) -> Vec<T> {
 fn keep_lowest_layers<'a>(
     available_bitrate: i64,
     estimated_bitrate: i64,
-    options: impl Iterator<Item = &'a [i64]>,
+    options: impl Iterator<Item = (Option<usize>, &'a [i64])>,
 ) -> i64 {
     let lowest_bitrate = options
+        // Nothing to keep, and the other ones would take its part for higher layers.
+        .filter(|(current_option, bitrates)| bitrates.len() < 2 || *current_option != Some(0))
         // The first one is to send nothing, unless there is nothing to choose. The other ones may be cheaper, but
         // they are only given after the second one.
-        .filter_map(|bitrates| bitrates.get(1).or(bitrates.first()))
+        .filter_map(|(_, bitrates)| bitrates.get(1).or(bitrates.first()))
         .sum::<i64>();
 
     available_bitrate.max(lowest_bitrate.min(estimated_bitrate))

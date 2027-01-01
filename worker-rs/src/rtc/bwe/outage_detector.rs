@@ -21,8 +21,11 @@ const PROBE_FRACTION: f64 = 0.85;
 const MIN_TIME_WITHOUT_CONGESTION_US: i64 = 100_000;
 /// Time until the next probe, since any of them may be lost. It is doubled every time.
 const PROBING_INTERVAL_US: i64 = 300_000;
-/// The link may have less capacity than before the outage, so its bitrate is no longer pursued.
+/// Time since the first probe. The link may have less capacity than before the outage, so its bitrate is no longer
+/// pursued.
 const RECOVERY_TIMEOUT_US: i64 = 10_000_000;
+/// Time since the bitrate fell if there is not even a chance to probe.
+const OUTAGE_TIMEOUT_US: i64 = 60_000_000;
 
 /// What the remote endpoint reported about some packets, and how the estimate is after that.
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +34,8 @@ pub(crate) struct LinkReport {
     pub(crate) num_lost_packets: usize,
     pub(crate) delay_state: BandwidthUsage,
     pub(crate) target_bitrate: i64,
+    /// The target cannot be higher, no matter how the link is.
+    pub(crate) max_bitrate: i64,
 }
 
 /// During an outage the estimate falls to almost nothing, and so does what is sent. Then it takes very
@@ -51,6 +56,7 @@ pub(crate) struct OutageDetector {
     last_outage_us: Option<i64>,
     /// `None` if there is congestion.
     uncongested_since_us: Option<i64>,
+    first_probe_us: Option<i64>,
     next_probe_us: i64,
     probing_interval_us: i64,
 }
@@ -63,6 +69,7 @@ impl Default for OutageDetector {
             dropped_at_us: None,
             last_outage_us: None,
             uncongested_since_us: None,
+            first_probe_us: None,
             next_probe_us: 0,
             probing_interval_us: PROBING_INTERVAL_US,
         }
@@ -71,18 +78,23 @@ impl Default for OutageDetector {
 
 impl OutageDetector {
     pub(crate) fn handle_report(&mut self, report: LinkReport, now_us: i64) {
+        // Otherwise a lower limit would look like a drop.
+        self.bitrate_before_drop = self.bitrate_before_drop.min(report.max_bitrate);
         self.update_drop(report.target_bitrate, now_us);
 
+        let is_huge_drop = report.target_bitrate
+            < apply_bitrate_factor(self.bitrate_before_drop, OUTAGE_BITRATE_RATIO);
+
+        // NOTE: The bitrate remains low until it recovers, so then it does not mean that the outage goes on.
         if self.is_almost_everything_lost(report, now_us)
-            || report.target_bitrate
-                < apply_bitrate_factor(self.bitrate_before_drop, OUTAGE_BITRATE_RATIO)
+            || (is_huge_drop && !self.is_recovering(now_us))
         {
             self.last_outage_us = Some(now_us);
         }
 
         // The link is not back if what was probed does not fit, so the capacity just fell.
         if report.delay_state == BandwidthUsage::Overusing
-            && self.probing_interval_us > PROBING_INTERVAL_US
+            && self.first_probe_us.is_some()
             && self.is_recovering(now_us)
         {
             self.accept_bitrate(report.target_bitrate);
@@ -105,10 +117,14 @@ impl OutageDetector {
     /// When the estimate fell because of an outage, if it has not recovered yet.
     pub(crate) fn recovering_since(&self, now_us: i64) -> Option<i64> {
         self.dropped_at_us.filter(|dropped_at_us| {
-            now_us - *dropped_at_us <= RECOVERY_TIMEOUT_US
-                && self
-                    .last_outage_us
-                    .is_some_and(|outage_us| *dropped_at_us - outage_us <= MAX_DROP_DELAY_US)
+            self.last_outage_us.is_some_and(|outage_us| {
+                let is_too_late = match self.first_probe_us {
+                    Some(probe_us) => now_us - probe_us.max(outage_us) > RECOVERY_TIMEOUT_US,
+                    None => now_us - *dropped_at_us > OUTAGE_TIMEOUT_US,
+                };
+
+                *dropped_at_us - outage_us <= MAX_DROP_DELAY_US && !is_too_late
+            })
         })
     }
 
@@ -127,6 +143,7 @@ impl OutageDetector {
             return None;
         }
 
+        self.first_probe_us.get_or_insert(now_us);
         self.next_probe_us = now_us + self.probing_interval_us;
         self.probing_interval_us *= 2;
 
@@ -156,6 +173,7 @@ impl OutageDetector {
     fn accept_bitrate(&mut self, bitrate: i64) {
         self.bitrate_before_drop = bitrate;
         self.dropped_at_us = None;
+        self.first_probe_us = None;
         self.next_probe_us = 0;
         self.probing_interval_us = PROBING_INTERVAL_US;
     }
@@ -190,6 +208,7 @@ mod tests {
     struct Tester {
         detector: OutageDetector,
         now_us: i64,
+        max_bitrate: i64,
     }
 
     impl Tester {
@@ -198,6 +217,7 @@ mod tests {
             let mut tester = Self {
                 detector: OutageDetector::default(),
                 now_us: 0,
+                max_bitrate: i64::MAX,
             };
 
             assert_eq!(tester.report(10, 0, BandwidthUsage::Normal, BITRATE), None);
@@ -220,6 +240,7 @@ mod tests {
                     num_lost_packets,
                     delay_state,
                     target_bitrate,
+                    max_bitrate: self.max_bitrate,
                 },
                 self.now_us,
             );
@@ -324,6 +345,34 @@ mod tests {
         tester.report(1, 0, BandwidthUsage::Overusing, 70_000);
         assert!(!tester.detector.is_recovering(tester.now_us));
         assert_eq!(tester.probes(70_000, 0), [0; 0]);
+    }
+
+    #[test]
+    fn outages_may_be_long() {
+        let mut tester = Tester::new();
+
+        for _ in 0..30_000_000 / INTERVAL_US {
+            assert_eq!(tester.report(10, 10, BandwidthUsage::Normal, 50_000), None);
+        }
+
+        assert!(!tester.probes(50_000, 0).is_empty());
+
+        // There may be no feedback at all.
+        let mut tester = Tester::new();
+
+        tester.report(50, 49, BandwidthUsage::Overusing, 50_000);
+        tester.now_us += 30_000_000;
+        assert!(!tester.probes(50_000, 0).is_empty());
+    }
+
+    #[test]
+    fn a_lower_limit_is_not_an_outage() {
+        let mut tester = Tester::new();
+
+        tester.max_bitrate = 50_000;
+        tester.report(10, 0, BandwidthUsage::Normal, 50_000);
+        assert!(!tester.detector.is_recovering(tester.now_us));
+        assert_eq!(tester.probes(50_000, 0), [0; 0]);
     }
 
     #[test]

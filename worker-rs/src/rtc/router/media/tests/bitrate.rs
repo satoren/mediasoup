@@ -735,20 +735,33 @@ fn lowest_layers_are_kept_while_the_queue_is_drained() {
     // Without the possibility of sending nothing.
     let single: &[i64] = &[900];
     let keep = |available, estimated| {
-        keep_lowest_layers(available, estimated, [simulcast, single].into_iter())
+        keep_lowest_layers(
+            available,
+            estimated,
+            [(Some(2), simulcast), (None, single)].into_iter(),
+        )
     };
 
     assert_eq!(keep(100, 2000), 1050);
     assert_eq!(keep(1200, 2000), 1200);
     // The second option is given before the third one, no matter which one is cheaper.
     assert_eq!(
-        keep_lowest_layers(100, 2000, std::iter::once(&[0, 150, 120][..])),
+        keep_lowest_layers(100, 2000, std::iter::once((Some(1), &[0, 150, 120][..]))),
         150
     );
     // They do not fit even without the queue.
     assert_eq!(keep(100, 800), 800);
     assert_eq!(
-        keep_lowest_layers(100, 2000, [&[][..], &[0]].into_iter()),
+        keep_lowest_layers(100, 2000, [(None, &[][..]), (None, &[0])].into_iter()),
         100
+    );
+    // It is not being sent, so there is nothing to keep.
+    assert_eq!(
+        keep_lowest_layers(
+            100,
+            2000,
+            [(Some(2), simulcast), (Some(0), &[0, 400][..])].into_iter()
+        ),
+        150
     );
 }
