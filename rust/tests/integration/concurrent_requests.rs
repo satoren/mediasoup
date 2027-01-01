@@ -5,6 +5,7 @@
 use futures_lite::future;
 use mediasoup::prelude::*;
 use std::future::Future;
+use std::mem;
 use std::num::{NonZeroU32, NonZeroU8};
 use std::pin::pin;
 use std::sync::{Arc, Barrier, Mutex};
@@ -287,7 +288,7 @@ fn events_are_emitted_in_the_order_of_the_changes() {
 }
 
 #[test]
-fn events_of_cancelled_requests_are_emitted_before_the_next_one() {
+fn events_of_cancelled_requests_are_not_emitted() {
     future::block_on(async move {
         let context = create_context().await;
         let events = Events::default();
@@ -296,10 +297,30 @@ fn events_of_cancelled_requests_are_emitted_before_the_next_one() {
             context.producer.on_resume(add_to(&events, "resume")),
         ];
 
-        cancel(&context, || context.producer.pause()).await;
-        context.producer.resume().await.expect("Failed to resume");
+        for cancel_before_response in [false, true] {
+            let mut pause = Some(Box::pin(context.producer.pause()));
+            let is_done = future::poll_once(pause.as_mut().unwrap()).await.is_some();
 
-        assert_eq!(*events.lock().unwrap(), ["pause", "resume"]);
+            if cancel_before_response {
+                pause.take();
+            }
+
+            // The worker replies to this one later.
+            context.producer.dump().await.expect("Failed to dump");
+            drop(pause);
+
+            // Unless it was cancelled before the worker took it.
+            let is_paused = context.producer.paused();
+
+            assert!(is_paused || cancel_before_response);
+
+            context.producer.resume().await.expect("Failed to resume");
+
+            let events = mem::take(&mut *events.lock().unwrap());
+
+            assert_eq!(events.contains(&"pause"), is_done);
+            assert_eq!(events.contains(&"resume"), is_paused);
+        }
     });
 }
 

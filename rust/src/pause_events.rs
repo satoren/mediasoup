@@ -4,9 +4,8 @@
 mod tests;
 
 use event_listener_primitives::{Bag, HandlerId};
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
@@ -16,36 +15,34 @@ type Callback = Arc<dyn Fn() + Send + Sync>;
 /// A request changes the state in the thread of the worker, but the callbacks are called by who
 /// waits for the response, since they may wait for the worker. Who waits for the response of a later
 /// request may be the first one that runs, so it also calls the callbacks of the previous changes.
+///
+/// Nobody waits for the callbacks that are running in other threads, since it could be a deadlock.
 #[derive(Default)]
 pub(crate) struct PauseEvents {
     pause: Bag<Callback>,
     resume: Bag<Callback>,
-    changes: Mutex<Changes>,
+    changes: Arc<Mutex<Changes>>,
 }
-
-/// A change of the state, by its position among all of them.
-#[derive(Copy, Clone)]
-pub(crate) struct Change(u64);
 
 #[derive(Default)]
 struct Changes {
     num_added: u64,
-    /// The callbacks of these first ones must be called.
-    num_to_emit: u64,
-    /// Whether it became paused or resumed in the last ones, whose callbacks were not called yet.
-    pending: VecDeque<bool>,
-    emitting: bool,
+    /// Changes whose callbacks were not called yet: position and whether it became paused.
+    pending: VecDeque<(u64, bool)>,
 }
 
-impl Changes {
-    fn next(&mut self) -> Option<bool> {
-        let num_emitted = self.num_added - self.pending.len() as u64;
+/// If it is dropped, because the request was cancelled, its callbacks are not called.
+pub(crate) struct Change {
+    position: u64,
+    changes: Arc<Mutex<Changes>>,
+}
 
-        if num_emitted < self.num_to_emit {
-            self.pending.pop_front()
-        } else {
-            None
-        }
+impl Drop for Change {
+    fn drop(&mut self) {
+        self.changes
+            .lock()
+            .pending
+            .retain(|(position, _)| *position != self.position);
     }
 }
 
@@ -63,45 +60,36 @@ impl PauseEvents {
         let mut changes = self.changes.lock();
 
         changes.num_added += 1;
-        changes.pending.push_back(paused);
 
-        Change(changes.num_added)
+        let position = changes.num_added;
+
+        changes.pending.push_back((position, paused));
+
+        Change {
+            position,
+            changes: Arc::clone(&self.changes),
+        }
     }
 
-    /// Calls the callbacks of the given change and of the previous ones, if not done yet.
-    ///
-    /// If other callbacks are running, in other thread or because one of them called this, they are
-    /// left to who is calling those. Waiting for it could be a deadlock.
-    pub(crate) fn emit(&self, Change(position): Change) {
-        let mut changes = self.changes.lock();
-
-        changes.num_to_emit = changes.num_to_emit.max(position);
-
-        if changes.emitting {
-            return;
-        }
-
-        let mut first_panic = None;
-
-        changes.emitting = true;
-
-        while let Some(paused) = changes.next() {
-            let event = if paused { &self.pause } else { &self.resume };
-            // Others may have left their changes to this.
-            let result = MutexGuard::unlocked(&mut changes, || {
-                panic::catch_unwind(AssertUnwindSafe(|| event.call_simple()))
-            });
-
-            if let Err(panic) = result {
-                first_panic.get_or_insert(panic);
+    /// Calls the callbacks of the previous changes, if nobody did it yet, and of the given one.
+    pub(crate) fn emit(&self, change: Change) {
+        while let Some(paused) = self.take_until(change.position) {
+            if paused {
+                self.pause.call_simple();
+            } else {
+                self.resume.call_simple();
             }
         }
+    }
 
-        changes.emitting = false;
-        drop(changes);
+    fn take_until(&self, last_position: u64) -> Option<bool> {
+        let mut changes = self.changes.lock();
+        let (position, _) = changes.pending.front()?;
 
-        if let Some(panic) = first_panic {
-            panic::resume_unwind(panic);
+        if *position > last_position {
+            return None;
         }
+
+        changes.pending.pop_front().map(|(_, paused)| paused)
     }
 }

@@ -618,9 +618,6 @@ impl DataConsumer {
     /// Callback is called when the data consumer or its associated data producer is
     /// paused and, as result, the data consumer becomes paused.
     ///
-    /// If callbacks of `on_pause()` or `on_resume()` are running in another thread, `pause()` may
-    /// complete before this one is called.
-    ///
     /// It may be called in the thread of the worker, so it must not wait for the worker.
     pub fn on_pause<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
         self.inner()
@@ -631,9 +628,6 @@ impl DataConsumer {
 
     /// Callback is called when the data consumer or its associated data producer is
     /// resumed and, as result, the data consumer is no longer paused.
-    ///
-    /// If callbacks of `on_pause()` or `on_resume()` are running in another thread, `resume()` may
-    /// complete before this one is called.
     ///
     /// It may be called in the thread of the worker, so it must not wait for the worker.
     pub fn on_resume<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
