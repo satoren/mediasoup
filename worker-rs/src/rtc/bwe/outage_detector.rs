@@ -76,6 +76,8 @@ pub(crate) struct OutageDetector {
     last_report_us: Option<i64>,
     /// Time with reports.
     reported_us: i64,
+    /// The one of the last report.
+    last_bitrate: i64,
     /// Last target bitrate that was not a consequence of a drop.
     bitrate_before_drop: i64,
     /// Since when the target bitrate is lower than that, in [`Self::reported_us`].
@@ -106,7 +108,9 @@ impl OutageDetector {
 
         // Otherwise a lower limit would look like a drop.
         self.bitrate_before_drop = self.bitrate_before_drop.min(report.max_bitrate);
+        self.last_bitrate = self.last_bitrate.min(report.max_bitrate);
         self.update_drop(report.target_bitrate, now_us);
+        self.last_bitrate = report.target_bitrate;
 
         if is_almost_everything_lost {
             self.last_losses_us = Some(now_us);
@@ -210,6 +214,17 @@ impl OutageDetector {
     }
 
     fn update_drop(&mut self, target_bitrate: i64, now_us: i64) {
+        // NOTE: The bitrate may fall in several steps, and then the one before all of them is what matters. If it has
+        // any other cause, or after so long, the lower one is normal. But not the one of this report, since it may be
+        // much lower.
+        if !self.is_recovering()
+            && self
+                .lower_since_us
+                .is_some_and(|since_us| self.reported_us - since_us > MAX_DROP_DELAY_US)
+        {
+            self.accept_bitrate(self.last_bitrate);
+        }
+
         let is_large_drop =
             target_bitrate < apply_bitrate_factor(self.bitrate_before_drop, BITRATE_DROP_THRESHOLD);
         let has_recovered = self.drop.is_some() && !is_large_drop;
@@ -218,13 +233,9 @@ impl OutageDetector {
             return self.accept_bitrate(target_bitrate);
         }
 
-        // NOTE: The bitrate may fall in several steps, and then the one before all of them is what matters. If it has
-        // any other cause, or after so long, it is the new normal one.
-        let lower_since_us = *self.lower_since_us.get_or_insert(self.reported_us);
+        self.lower_since_us.get_or_insert(self.reported_us);
 
-        if !self.is_recovering() && self.reported_us - lower_since_us > MAX_DROP_DELAY_US {
-            self.accept_bitrate(target_bitrate);
-        } else if is_large_drop {
+        if is_large_drop {
             self.drop.get_or_insert(Drop {
                 at_us: now_us,
                 reported_us: self.reported_us,
@@ -455,6 +466,21 @@ mod tests {
         tester.report(50, 49, BandwidthUsage::Normal, 70_000);
         // `PROBE_BITRATE` is checked.
         assert_eq!(tester.probes(70_000, 0)[0], 150);
+    }
+
+    #[test]
+    fn an_outage_may_start_at_any_time_after_a_small_drop() {
+        for num_reports in 0..50 {
+            let mut tester = Tester::new();
+
+            for _ in 0..num_reports {
+                tester.report(1, 0, BandwidthUsage::Normal, 950_000);
+            }
+
+            tester.report(50, 50, BandwidthUsage::Overusing, 70_000);
+            assert!(tester.detector.is_recovering(), "{num_reports}");
+            assert!(tester.detector.bitrate_before_drop >= 950_000);
+        }
     }
 
     #[test]
