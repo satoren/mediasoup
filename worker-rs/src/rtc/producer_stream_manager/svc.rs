@@ -38,6 +38,10 @@ impl SvcProducerStreamManager {
         self.encoding_context.current_layers()
     }
 
+    pub(super) fn is_ksvc(&self) -> bool {
+        self.encoding_context.is_ksvc()
+    }
+
     pub(super) fn bitrate_options<S: ProducerStreams>(
         &self,
         common: &Common,
@@ -546,7 +550,6 @@ mod tests {
         let options = tester.call(|manager, state| manager.bitrate_options(state, 0));
 
         assert_eq!(options.current_option, None);
-        assert!(!options.can_keep_sending);
         assert_eq!(
             tester.call(|manager, state| manager.desired_bitrate(state, 0)),
             777
@@ -557,8 +560,6 @@ mod tests {
         let options = tester.call(|manager, state| manager.bitrate_options(state, 0));
 
         assert_eq!(options.current_option, Some(4));
-        // Lower layers need no key frame.
-        assert!(options.can_keep_sending);
         // Not available anymore.
         set_bitrates(&mut tester, [[1; 3], [0; 3], [1; 3]]);
         assert_eq!(
@@ -572,5 +573,22 @@ mod tests {
             tester.call(|manager, state| manager.desired_bitrate(state, 0)),
             0
         );
+    }
+
+    #[test]
+    fn can_keep_sending() {
+        for ksvc in [false, true] {
+            let mut tester = tester(ksvc);
+
+            tester.set_target(0, 0);
+            assert!(!tester.can_keep_sending(), "it waits for a key frame");
+            tester.forward(&packet(1, true, 0, 0));
+            assert!(tester.can_keep_sending());
+            tester.set_target(2, 2);
+            tester.forward(&packet(2, true, 0, 0));
+            assert_eq!(tester.manager.current_layers().spatial, Some(2));
+            // Any other spatial layer needs a key frame in K-SVC.
+            assert_eq!(tester.can_keep_sending(), !ksvc);
+        }
     }
 }

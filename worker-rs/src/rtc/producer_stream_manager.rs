@@ -156,7 +156,7 @@ pub(crate) struct BitrateOptions {
     pub(crate) options: Vec<BitrateOption>,
     /// Index of the one in use. `None` if none was given yet.
     pub(crate) current_option: Option<usize>,
-    /// Whether something is being sent and the lowest option that does it needs no key frame.
+    /// Whether something is being sent, and the lowest option that does it needs no key frame.
     pub(crate) can_keep_sending: bool,
 }
 
@@ -470,20 +470,24 @@ impl ProducerStreamManager {
             .iter()
             .position(|option| option.layers == target_layers)
             .filter(|_| self.common.bitrate_allocated);
-        let can_keep_sending = self.common.bitrate_allocated
-            && target_layers.spatial.is_some()
-            && match &self.strategy {
-                // Each spatial layer is a stream.
-                Strategy::Simulcast(_) => options
-                    .get(1)
-                    .is_some_and(|lowest| lowest.layers.spatial == target_layers.spatial),
-                Strategy::Simple(_) | Strategy::Svc(_) | Strategy::Pipe(_) => true,
-            };
+        let can_keep_sending = options.get(1).is_some_and(|lowest| {
+            let (lowest, current) = (lowest.layers.spatial, self.current_layers().spatial);
+
+            current == lowest || (current > lowest && self.can_go_down_without_key_frame())
+        });
 
         BitrateOptions {
             options,
             current_option,
             can_keep_sending,
+        }
+    }
+
+    /// Whether lower spatial layers are already being sent along with the current one.
+    fn can_go_down_without_key_frame(&self) -> bool {
+        match &self.strategy {
+            Strategy::Svc(manager) => !manager.is_ksvc(),
+            Strategy::Simple(_) | Strategy::Simulcast(_) | Strategy::Pipe(_) => false,
         }
     }
 
@@ -1048,6 +1052,11 @@ mod test_utils {
 
         pub(super) fn events(&mut self) -> Vec<ProducerStreamManagerEvent> {
             std::iter::from_fn(|| self.manager.poll_event()).collect()
+        }
+
+        pub(super) fn can_keep_sending(&mut self) -> bool {
+            self.call(|manager, state| manager.bitrate_options(state, 0))
+                .can_keep_sending
         }
 
         pub(super) fn set_target(&mut self, spatial: u8, temporal: u8) {
