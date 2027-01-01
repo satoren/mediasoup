@@ -166,6 +166,10 @@ impl AimdRateControl {
         self.is_increase_inhibited = inhibit;
     }
 
+    pub(crate) fn is_increase_inhibited(&self) -> bool {
+        self.is_increase_inhibited
+    }
+
     pub(crate) fn set_network_state_estimate(&mut self, estimate: Option<NetworkStateEstimate>) {
         self.network_estimate = estimate;
     }

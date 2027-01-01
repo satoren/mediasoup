@@ -116,6 +116,23 @@ pub(crate) struct TransportPacketsFeedback {
 }
 
 impl TransportPacketsFeedback {
+    /// When the last packet that did not reach the receiver was sent.
+    pub(crate) fn last_lost_sent_us(&self) -> Option<i64> {
+        self.packets
+            .iter()
+            .filter(|packet| !packet.received)
+            .map(|packet| packet.sent_packet.send_time_us)
+            .max()
+    }
+
+    /// Packets that did not reach the receiver. The arrival time of the other ones may be unknown.
+    pub(crate) fn num_lost_packets(&self) -> usize {
+        self.packets
+            .iter()
+            .filter(|packet| !packet.received)
+            .count()
+    }
+
     /// Packets that reached the receiver at a known time, sorted by arrival time. Send time and sequence number
     /// break the ties, which are common since arrival times have a coarse resolution.
     pub(crate) fn received_packets(&self) -> Vec<ReceivedPacket> {
@@ -145,6 +162,26 @@ impl TransportPacketsFeedback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packets_received_at_an_unknown_time_are_not_lost() {
+        let result = |received, receive_time_us| PacketResult {
+            received,
+            receive_time_us,
+            ..Default::default()
+        };
+        let feedback = TransportPacketsFeedback {
+            feedback_time_us: 0,
+            packets: vec![
+                result(true, Some(1)),
+                result(true, None),
+                result(false, None),
+            ],
+        };
+
+        assert_eq!(feedback.num_lost_packets(), 1);
+        assert_eq!(feedback.received_packets().len(), 1);
+    }
 
     #[test]
     fn bitrate_factors() {

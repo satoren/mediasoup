@@ -1266,11 +1266,13 @@ impl Router {
                 weight: self.consumers[*key].bitrate_weight(),
                 options: bitrates,
                 current_option: options.current_option,
+                is_sending: options.is_sending,
                 can_keep_sending: options.can_keep_sending,
             })
             .collect();
         let changes = transport.bwe.allocator.distribute(
             sender.controller.available_bitrate(),
+            sender.controller.estimated_bitrate(),
             max_bitrate,
             &candidates,
             now_us,

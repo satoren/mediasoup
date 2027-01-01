@@ -335,7 +335,7 @@ fn outages() {
         let report = Simulation::run(&scenario);
 
         // It includes the outage.
-        assert!(report.longest_freeze_s < 8.0, "{scenario:?} {report:?}");
+        assert!(report.longest_freeze_s < 3.0, "{scenario:?} {report:?}");
     }
 }
 
@@ -343,25 +343,29 @@ fn outages() {
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore)]
 fn sudden_falls() {
-    let reports: Vec<_> = (0..6)
-        .map(|seed| {
-            Simulation::run(&Scenario {
-                kind: scenario::Kind::Fall,
-                capacities: vec![(0, 7_600_000), (2000, 1_000_000)],
-                loss_percent: 0,
-                jitter_ms: 0,
-                max_queue_ms: 300,
-                num_videos: 3,
-                num_viewers: 1,
-                ..Scenario::random(Source::Camera, seed)
+    // The estimate falls as much as in an outage if the second one is a tenth of the first one.
+    for (capacity, max_queue_s, max_freeze_s) in [(1_000_000, 0.3, 1.6), (600_000, 1.6, 2.0)] {
+        let reports: Vec<_> = (0..6)
+            .map(|seed| {
+                Simulation::run(&Scenario {
+                    kind: scenario::Kind::Fall,
+                    capacities: vec![(0, 7_600_000), (2000, capacity)],
+                    loss_percent: 0,
+                    jitter_ms: 0,
+                    max_queue_ms: 300,
+                    num_videos: 3,
+                    num_viewers: 1,
+                    ..Scenario::random(Source::Camera, seed)
+                })
             })
-        })
-        .collect();
-    let average =
-        |column: report::Column| reports.iter().map(column).sum::<f64>() / reports.len() as f64;
+            .collect();
+        let average =
+            |column: report::Column| reports.iter().map(column).sum::<f64>() / reports.len() as f64;
+        let (queue_s, freeze_s) = (average(|it| it.queue_s), average(|it| it.longest_freeze_s));
 
-    assert!(average(|it| it.queue_s) < 1.8, "{reports:?}");
-    assert!(average(|it| it.longest_freeze_s) < 2.6, "{reports:?}");
+        assert!(queue_s < max_queue_s, "{capacity} {reports:?}");
+        assert!(freeze_s < max_freeze_s, "{capacity} {reports:?}");
+    }
 }
 
 /// A screen must be seen if its lowest temporal layer fits in the link, even if its key frames take long

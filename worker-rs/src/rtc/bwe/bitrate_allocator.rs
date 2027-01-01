@@ -27,6 +27,8 @@ pub(crate) struct AllocationCandidate<'a> {
     pub(crate) options: &'a [i64],
     /// Index of the current option, or `None` if it was never given one.
     pub(crate) current_option: Option<usize>,
+    /// Whether it has an option other than the first one, even if it is not available anymore.
+    pub(crate) is_sending: bool,
     /// Whether it is already sending, and going on with its second option takes nothing else. Otherwise
     /// there is no reason to give it what does not fit.
     pub(crate) can_keep_sending: bool,
@@ -120,16 +122,21 @@ impl BitrateAllocator {
     /// All Consumers must be given, even if they have a single option. `max_bitrate` is never exceeded, no
     /// matter that the available one may be for a while.
     ///
+    /// The available bitrate is lower than the estimated one while the queue of the link is being drained. Then the
+    /// first option of those that are sending something is kept if it fits in the latter. Otherwise a key frame,
+    /// which is much larger than what was not sent, would be needed to resume it.
+    ///
     /// Returns the indexes of the candidates whose option must change, along with the indexes of
     /// their new options.
     pub(crate) fn distribute(
         &mut self,
         available_bitrate: i64,
+        estimated_bitrate: i64,
         max_bitrate: i64,
         candidates: &[AllocationCandidate<'_>],
         now_us: i64,
     ) -> Vec<(usize, usize)> {
-        let max_excess = max_bitrate.saturating_sub(available_bitrate);
+        let max_excess = max_bitrate.saturating_sub(estimated_bitrate);
         let kept = self.kept.take();
         let is_kept = |id: &str| kept.as_ref().is_some_and(|kept| kept.id == id);
 
@@ -155,6 +162,8 @@ impl BitrateAllocator {
             .filter_map(|candidate| candidate.options.first())
             .sum();
         let mut available_bitrate = available_bitrate.saturating_sub(fixed_bitrate).max(0);
+        let mut estimated_bitrate = estimated_bitrate.saturating_sub(fixed_bitrate).max(0);
+        let drained_bitrate = estimated_bitrate - available_bitrate;
         let total_weight: i64 = entries
             .iter()
             .map(|entry| i64::from(entry.candidate.weight))
@@ -179,11 +188,19 @@ impl BitrateAllocator {
 
         // First give one option to each one.
         for entry in &mut entries {
+            let bitrate = if entry.candidate.is_sending {
+                estimated_bitrate
+            } else {
+                available_bitrate.min(estimated_bitrate)
+            };
+
             if let Some(climb_bitrate) = entry
                 .climb_bitrate()
-                .filter(|climb_bitrate| *climb_bitrate <= available_bitrate)
+                .filter(|climb_bitrate| *climb_bitrate <= bitrate)
             {
                 entry.option += 1;
+                estimated_bitrate -= climb_bitrate;
+                // It may be exceeded, so there is nothing else to distribute.
                 available_bitrate -= climb_bitrate;
             }
         }
@@ -211,6 +228,8 @@ impl BitrateAllocator {
             }
         }
 
+        // What is not sent to drain the queue will be available again soon.
+        let available_bitrate = available_bitrate + drained_bitrate;
         // Nobody else gets less because of the one that is kept. If others with more priority are stopped,
         // what it takes in excess would make it harder for them to fit.
         let stopped_weight = entries
@@ -265,6 +284,7 @@ mod tests {
             weight,
             options: &OPTIONS,
             current_option,
+            is_sending: current_option.is_some_and(|option| option > 0),
             can_keep_sending: current_option > Some(0),
         }
     }
@@ -276,7 +296,13 @@ mod tests {
         candidates: &[AllocationCandidate<'_>],
         now_us: i64,
     ) -> Vec<(usize, usize)> {
-        allocator.distribute(available_bitrate, i64::MAX, candidates, now_us)
+        allocator.distribute(
+            available_bitrate,
+            available_bitrate,
+            i64::MAX,
+            candidates,
+            now_us,
+        )
     }
 
     fn fixed_candidate(options: &[i64]) -> AllocationCandidate<'_> {
@@ -335,6 +361,114 @@ mod tests {
                 ),
                 expected,
                 "{available_bitrate} {candidates:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_options_are_kept_while_the_queue_is_drained() {
+        let options = |options, current_option| AllocationCandidate {
+            options,
+            // They would have to switch to another spatial layer.
+            can_keep_sending: false,
+            ..candidate("a", 1, Some(current_option))
+        };
+        let simulcast = options(&[0, 150, 500, 1500], 3);
+
+        for (available_bitrate, estimated_bitrate, candidates, expected) in [
+            (100, 2000, vec![simulcast], vec![1]),
+            (700, 2000, vec![simulcast], vec![2]),
+            (
+                100,
+                2000,
+                vec![simulcast, fixed_candidate(&[900])],
+                vec![1, 0],
+            ),
+            // They do not fit even without the queue.
+            (
+                100,
+                800,
+                vec![simulcast, fixed_candidate(&[900])],
+                vec![0, 0],
+            ),
+            // What another one leaves is not for higher options.
+            (
+                100,
+                800,
+                vec![options(&[0, 150, 700], 2), options(&[0, 900], 1)],
+                vec![1, 0],
+            ),
+            // Neither is what it would take to resume another one.
+            (
+                100,
+                600,
+                vec![options(&[0, 100, 500], 2), options(&[0, 400], 0)],
+                vec![1, 0],
+            ),
+            (100, 600, vec![options(&[0, 150, 120], 2)], vec![1]),
+            // Its option is not available anymore.
+            (
+                50,
+                600,
+                vec![AllocationCandidate {
+                    current_option: None,
+                    ..simulcast
+                }],
+                vec![1],
+            ),
+            // It is not being sent yet.
+            (
+                50,
+                600,
+                vec![AllocationCandidate {
+                    current_option: None,
+                    is_sending: false,
+                    ..simulcast
+                }],
+                vec![0],
+            ),
+        ] {
+            let mut result: Vec<_> = candidates
+                .iter()
+                .map(|candidate| candidate.current_option.unwrap_or(usize::MAX))
+                .collect();
+
+            for (index, option) in BitrateAllocator::default().distribute(
+                available_bitrate,
+                estimated_bitrate,
+                i64::MAX,
+                &candidates,
+                0,
+            ) {
+                result[index] = option;
+            }
+
+            assert_eq!(
+                result, expected,
+                "{available_bitrate} {estimated_bitrate} {candidates:?}"
+            );
+        }
+    }
+
+    /// What matters is what will be available once the queue is empty.
+    #[test]
+    fn the_one_that_does_not_fit_is_also_kept_while_the_queue_is_drained() {
+        for (estimated_bitrate, max_bitrate, expected) in [
+            (60, i64::MAX, vec![]),
+            (60, 100, vec![]),
+            (60, 99, vec![(0, 0)]),
+            (40, i64::MAX, vec![(0, 0)]),
+        ] {
+            assert_eq!(
+                BitrateAllocator::default().distribute(
+                    10,
+                    estimated_bitrate,
+                    max_bitrate,
+                    &[candidate("a", 1, Some(1))],
+                    0
+                ),
+                expected,
+                "{estimated_bitrate} {max_bitrate}"
             );
         }
     }
@@ -479,6 +613,7 @@ mod tests {
         ] {
             assert_eq!(
                 BitrateAllocator::default().distribute(
+                    available_bitrate,
                     available_bitrate,
                     max_bitrate,
                     &candidates,
@@ -636,6 +771,7 @@ mod tests {
                     weight: weights[index],
                     options: &options[index],
                     current_option: current_options[index],
+                    is_sending: current_options[index].is_some_and(|option| option > 0),
                     can_keep_sending: current_options[index] > Some(0),
                 })
                 .collect();

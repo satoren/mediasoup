@@ -141,6 +141,15 @@ impl TargetRateController {
         .max(self.min_bitrate_configured)
     }
 
+    /// Limits that have nothing to do with how the link is.
+    pub(crate) fn min_bitrate(&self) -> i64 {
+        self.min_bitrate_configured
+    }
+
+    pub(crate) fn max_bitrate(&self) -> i64 {
+        self.max_bitrate_configured.min(self.receiver_limit)
+    }
+
     /// Last reported fraction of lost packets, in units of 1/256.
     pub(crate) fn fraction_lost(&self) -> u8 {
         self.last_fraction_lost
