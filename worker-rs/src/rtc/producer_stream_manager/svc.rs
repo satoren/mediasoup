@@ -546,18 +546,19 @@ mod tests {
         let options = tester.call(|manager, state| manager.bitrate_options(state, 0));
 
         assert_eq!(options.current_option, None);
+        assert!(!options.can_keep_sending);
         assert_eq!(
             tester.call(|manager, state| manager.desired_bitrate(state, 0)),
             777
         );
         tester.call(|manager, state| manager.set_bitrate_option(state, options.options[4]));
         assert_eq!(tester.manager.target_layers(), VideoLayers::new(1, 2));
-        assert_eq!(
-            tester
-                .call(|manager, state| manager.bitrate_options(state, 0))
-                .current_option,
-            Some(4)
-        );
+
+        let options = tester.call(|manager, state| manager.bitrate_options(state, 0));
+
+        assert_eq!(options.current_option, Some(4));
+        // Lower layers need no key frame.
+        assert!(options.can_keep_sending);
         // Not available anymore.
         set_bitrates(&mut tester, [[1; 3], [0; 3], [1; 3]]);
         assert_eq!(

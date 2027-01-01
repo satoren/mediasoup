@@ -1329,4 +1329,43 @@ mod tests {
         tester.streams.clear();
         assert_eq!(layers(&mut tester), [(VideoLayers::NONE, 0)]);
     }
+
+    #[test]
+    fn can_keep_sending() {
+        let mut tester = tester_with(2, true, VideoLayers::new(2, 2));
+        let can_keep_sending = |tester: &mut Tester, layers| {
+            tester.call(|manager, state| {
+                manager.set_bitrate_option(state, BitrateOption { bitrate: 0, layers });
+            });
+            tester
+                .call(|manager, state| manager.bitrate_options(state, 0))
+                .can_keep_sending
+        };
+
+        tester.stream(0).bitrates = vec![vec![1, 2, 4]];
+        tester.stream(1).bitrates = vec![vec![10, 20, 40]];
+        assert!(
+            !tester
+                .call(|manager, state| manager.bitrate_options(state, 0))
+                .can_keep_sending
+        );
+
+        for (layers, expected) in [
+            (VideoLayers::new(0, 0), true),
+            (VideoLayers::new(0, 2), true),
+            // The lowest stream needs a key frame.
+            (VideoLayers::new(1, 2), false),
+            (VideoLayers::NONE, false),
+        ] {
+            assert_eq!(
+                can_keep_sending(&mut tester, layers),
+                expected,
+                "{layers:?}"
+            );
+        }
+
+        // The current temporal layer is not available anymore.
+        tester.stream(0).bitrates = vec![vec![1, 2, 0]];
+        assert!(can_keep_sending(&mut tester, VideoLayers::new(0, 2)));
+    }
 }

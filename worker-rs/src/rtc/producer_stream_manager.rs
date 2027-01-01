@@ -156,6 +156,8 @@ pub(crate) struct BitrateOptions {
     pub(crate) options: Vec<BitrateOption>,
     /// Index of the one in use. `None` if none was given yet.
     pub(crate) current_option: Option<usize>,
+    /// Whether something is being sent and the lowest option that does it needs no key frame.
+    pub(crate) can_keep_sending: bool,
 }
 
 impl BitrateOptions {
@@ -167,6 +169,7 @@ impl BitrateOptions {
                 layers: VideoLayers::NONE,
             }],
             current_option: Some(0),
+            can_keep_sending: false,
         }
     }
 }
@@ -467,10 +470,20 @@ impl ProducerStreamManager {
             .iter()
             .position(|option| option.layers == target_layers)
             .filter(|_| self.common.bitrate_allocated);
+        let can_keep_sending = self.common.bitrate_allocated
+            && target_layers.spatial.is_some()
+            && match &self.strategy {
+                // Each spatial layer is a stream.
+                Strategy::Simulcast(_) => options
+                    .get(1)
+                    .is_some_and(|lowest| lowest.layers.spatial == target_layers.spatial),
+                Strategy::Simple(_) | Strategy::Svc(_) | Strategy::Pipe(_) => true,
+            };
 
         BitrateOptions {
             options,
             current_option,
+            can_keep_sending,
         }
     }
 

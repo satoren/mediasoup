@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 
 /// Cost factor of an option higher than the current one, to avoid going up and down.
 const HYSTERESIS_FACTOR: f64 = 1.2;
-/// A candidate that is already sending keeps the lowest option for a while if this part of its bitrate is
+/// Somebody that is already sending keeps the lowest option for a while if this part of its bitrate is
 /// available. The available bitrate falls for a while whenever the link is congested, and sending again
 /// after having stopped takes a key frame, which may congest it again.
 const KEEP_FACTOR: f64 = 0.5;
@@ -26,6 +26,9 @@ pub(crate) struct AllocationCandidate<'a> {
     pub(crate) options: &'a [i64],
     /// Index of the current option, or `None` if it was never given one.
     pub(crate) current_option: Option<usize>,
+    /// Whether it is already sending, and going on with its second option takes nothing else. Otherwise
+    /// there is no reason to give it what does not fit.
+    pub(crate) can_keep_sending: bool,
 }
 
 #[derive(Debug)]
@@ -71,14 +74,21 @@ impl Entry<'_> {
     }
 }
 
+/// Candidate that is given more than what is available.
+#[derive(Debug, Clone)]
+struct Kept {
+    id: String,
+    since_us: i64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BitrateAllocator {
     /// It rotates the candidates with the same weight and current option, so that what remains is not
     /// always given to the same one.
     num_distributions: usize,
-    /// Since when there are options that are kept although they do not fit.
-    keeping_since_us: Option<i64>,
-    /// When to stop keeping them.
+    /// There is never more than one, since nothing remains for others.
+    kept: Option<Kept>,
+    /// When to stop keeping it.
     timeout_us: Option<i64>,
 }
 
@@ -104,7 +114,8 @@ impl BitrateAllocator {
         candidates: &[AllocationCandidate<'_>],
         now_us: i64,
     ) -> Vec<(usize, usize)> {
-        let keeping_since_us = self.keeping_since_us.take().unwrap_or(now_us);
+        let kept = self.kept.take();
+        let is_kept = |id: &str| kept.as_ref().is_some_and(|kept| kept.id == id);
 
         self.timeout_us = None;
 
@@ -139,7 +150,13 @@ impl BitrateAllocator {
             group.rotate_left(self.num_distributions % group.len());
             // Those with higher options keep them. Otherwise, if there is not enough for everybody, they
             // would take turns in every distribution, and each change needs a key frame.
-            group.sort_by_key(|entry| Reverse(entry.candidate.current_option));
+            // For the same reason, the one that did not fit still goes after its equals.
+            group.sort_by_key(|entry| {
+                (
+                    Reverse(entry.candidate.current_option),
+                    is_kept(entry.candidate.id),
+                )
+            });
         }
 
         self.num_distributions = self.num_distributions.wrapping_add(1);
@@ -155,22 +172,29 @@ impl BitrateAllocator {
             }
         }
 
-        // Then keep the lowest one of those that are already sending something.
-        if now_us < keeping_since_us + KEEP_TIME_US {
-            for entry in entries
-                .iter_mut()
-                .filter(|entry| entry.option == 0 && entry.candidate.current_option > Some(0))
-            {
-                let Some(climb_bitrate) = entry.climb_bitrate() else {
-                    continue;
-                };
+        // Then let one of the others go on sending.
+        for entry in &mut entries {
+            let since_us = match &kept {
+                Some(kept) if kept.id == entry.candidate.id => kept.since_us,
+                _ => now_us,
+            };
+            let timeout_us = since_us + KEEP_TIME_US;
 
-                if apply_bitrate_factor(climb_bitrate, KEEP_FACTOR) <= available_bitrate {
-                    entry.option += 1;
-                    available_bitrate = (available_bitrate - climb_bitrate).max(0);
-                    self.keeping_since_us = Some(keeping_since_us);
-                    self.timeout_us = Some(keeping_since_us + KEEP_TIME_US);
-                }
+            if entry.option == 0
+                && entry.candidate.can_keep_sending
+                && now_us < timeout_us
+                && entry.climb_bitrate().is_some_and(|climb_bitrate| {
+                    apply_bitrate_factor(climb_bitrate, KEEP_FACTOR) <= available_bitrate
+                })
+            {
+                entry.option += 1;
+                available_bitrate = 0;
+                self.kept = Some(Kept {
+                    id: entry.candidate.id.to_owned(),
+                    since_us,
+                });
+                self.timeout_us = Some(timeout_us);
+                break;
             }
         }
 
@@ -217,6 +241,7 @@ mod tests {
             weight,
             options: &OPTIONS,
             current_option,
+            can_keep_sending: current_option > Some(0),
         }
     }
 
@@ -321,6 +346,24 @@ mod tests {
             // Nothing is being sent.
             (99, vec![candidate("a", 1, Some(0))], vec![]),
             (99, vec![candidate("a", 1, None)], vec![(0, 0)]),
+            // The one that is being sent is not available anymore.
+            (
+                50,
+                vec![AllocationCandidate {
+                    can_keep_sending: true,
+                    ..candidate("a", 1, None)
+                }],
+                vec![(0, 1)],
+            ),
+            // It would need something else.
+            (
+                99,
+                vec![AllocationCandidate {
+                    can_keep_sending: false,
+                    ..candidate("a", 1, Some(3))
+                }],
+                vec![(0, 0)],
+            ),
             (150, vec![sent, other_sent], vec![]),
             (149, vec![sent, other_sent], vec![(1, 0)]),
             // What is kept leaves nothing to start others.
@@ -365,6 +408,45 @@ mod tests {
                 expected_timeout_us.map(|timeout_us| START_US + timeout_us),
                 "{after_us}"
             );
+        }
+    }
+
+    #[test]
+    fn the_time_of_each_candidate_is_its_own() {
+        let with_cost = |id, options| AllocationCandidate {
+            options,
+            ..candidate(id, 1, Some(1))
+        };
+        let [a, b] = [with_cost("a", &[0, 100]), with_cost("b", &[0, 100])];
+        let [big_a, big_b] = [with_cost("a", &[0, 300]), with_cost("b", &[0, 300])];
+
+        for (available_bitrate, steps, expected_last) in [
+            // Just one of them fits. It is always the same one.
+            (199, [[a, b]; 6], vec![(1, 0)]),
+            // Until the end it was the other one.
+            (
+                299,
+                [
+                    [big_a, b],
+                    [big_a, b],
+                    [big_a, b],
+                    [big_a, b],
+                    [big_a, b],
+                    [a, big_b],
+                ],
+                vec![],
+            ),
+        ] {
+            let mut allocator = BitrateAllocator::default();
+            let results: Vec<_> = (0..)
+                .zip(&steps)
+                .map(|(now_s, candidates)| {
+                    allocator.distribute(available_bitrate, candidates, now_s * 1_000_000)
+                })
+                .collect();
+
+            assert!(results[..5].iter().all(Vec::is_empty), "{results:?}");
+            assert_eq!(results[5], expected_last);
         }
     }
 
@@ -422,6 +504,7 @@ mod tests {
                     weight: weights[index],
                     options: &options[index],
                     current_option: current_options[index],
+                    can_keep_sending: current_options[index] > Some(0),
                 })
                 .collect();
             let changes = allocator.distribute(available_bitrate, &candidates, 0);
