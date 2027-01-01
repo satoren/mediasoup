@@ -39,8 +39,13 @@ impl Worker {
         if let Some(threads) = self.shared.threads.threads() {
             // The owner of the Worker does not wait for the reply when it closes something, so it expects
             // that its id and its ports can be used from then on.
-            if self.is_closing_entities && uses_something_closed(message, threads) {
+            let must_wait = (self.is_closing_entities && uses_something_closed(message, threads))
+                // It would overtake the previous one.
+                || (self.is_closing_in_all_threads && !is_for_all_threads(message));
+
+            if must_wait {
                 self.is_closing_entities = false;
+                self.is_closing_in_all_threads = false;
                 self.waiting_messages = Some(vec![message.to_vec()]);
                 self.shared.threads.send(MAIN_THREAD + 1, Message::Barrier);
                 self.flush_threads();
@@ -48,7 +53,10 @@ impl Worker {
                 return;
             }
 
-            self.is_closing_entities |= closes_something(message);
+            if closes_something(message) {
+                self.is_closing_entities = true;
+                self.is_closing_in_all_threads |= is_for_all_threads(message);
+            }
         }
 
         let destination = match self.shared.threads.threads() {
@@ -423,6 +431,34 @@ fn uses_something_closed(message: &[u8], threads: &Threads) -> bool {
     };
 
     id.is_ok_and(|id| threads.entity_thread(id).is_some())
+}
+
+/// Whether it is about the Worker rather than about something of a Router.
+fn is_for_all_threads(message: &[u8]) -> bool {
+    use ChannelRequestBodyRef as Body;
+
+    let Ok(message) = ChannelSocketMessageRef::read_as_root(message).and_then(|it| it.data())
+    else {
+        return false;
+    };
+
+    match message {
+        ChannelSocketMessageBodyRef::ChannelRequest(request) => matches!(
+            request.body(),
+            Ok(Body::WorkerDump(_)
+                | Body::WorkerGetResourceUsage(_)
+                | Body::WorkerUpdateSettings(_)
+                | Body::WorkerCreateRouter(_)
+                | Body::WorkerCloseRouter(_)
+                | Body::WorkerCreateWebRtcServer(_)
+                | Body::WorkerCloseWebRtcServer(_))
+        ),
+        ChannelSocketMessageBodyRef::ChannelNotification(notification) => matches!(
+            notification.body(),
+            Ok(ChannelNotificationBodyRef::WorkerClose(_))
+        ),
+        _ => false,
+    }
 }
 
 fn closes_something(message: &[u8]) -> bool {

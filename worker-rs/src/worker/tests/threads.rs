@@ -10,7 +10,7 @@ use super::media::{
 };
 use super::requests::create_plain;
 use super::rooms::start_worker;
-use super::web_rtc::{server, Client};
+use super::web_rtc::{options, server, Client};
 use super::*;
 use crate::rtc::router::Router;
 use rtc::rtp::types::{MediaKind, RtpCodecParameters, RtpEncodingParameters, RtpParametersType};
@@ -652,6 +652,48 @@ fn ports_can_be_used_once_closed() {
             })),
         );
         create(&mut tester, "last").unwrap();
+    }
+}
+
+/// Nothing can be created in what is being closed in all threads, one after another.
+#[test]
+fn nothing_overtakes_what_is_closed() {
+    for num_threads in [1, 2, 3, 4] {
+        // So that it is in each one of the threads.
+        for num_transports in 0..num_threads {
+            let mut tester = Tester::with_threads(num_threads);
+
+            tester.create_server(vec![listen_info(Protocol::Udp)]);
+
+            for index in 0..num_transports {
+                tester.create_direct(&index.to_string());
+            }
+
+            tester.send_request(
+                "",
+                Request::WorkerCloseWebRtcServer(Box::new(fbs::WorkerCloseWebRtcServerRequest {
+                    web_rtc_server_id: "server".to_owned(),
+                })),
+            );
+            tester
+                .try_web_rtc("t", options(server("server")))
+                .unwrap_err();
+
+            // Also with something that existed.
+            tester.create_direct("last");
+            tester.send_request(
+                "",
+                Request::WorkerCloseRouter(Box::new(fbs::WorkerCloseRouterRequest {
+                    router_id: "router".to_owned(),
+                })),
+            );
+            tester
+                .request(
+                    "last",
+                    Request::TransportProduceData(Box::new(produce_data("dp", None))),
+                )
+                .unwrap_err();
+        }
     }
 }
 

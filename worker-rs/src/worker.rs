@@ -383,8 +383,10 @@ struct Worker {
     /// Requests waiting for a Producer of other thread.
     parked_messages: HashMap<RemoteProducer, Vec<Vec<u8>>>,
     /// Whether other threads may not have closed yet something that was requested to be closed. Just used
-    /// by the main thread, as the following one.
+    /// by the main thread, as the following ones.
     is_closing_entities: bool,
+    /// Same but of something that is in all threads, which one after another are closing it.
+    is_closing_in_all_threads: bool,
     /// Received through the channel after a request that waits for it, being that one the first one.
     /// `None` if nothing waits.
     waiting_messages: Option<Vec<Vec<u8>>>,
@@ -400,6 +402,7 @@ impl Worker {
             web_rtc_servers: SlotMap::default(),
             parked_messages: HashMap::new(),
             is_closing_entities: false,
+            is_closing_in_all_threads: false,
             waiting_messages: None,
             closed: false,
         }
