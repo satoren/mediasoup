@@ -7,7 +7,7 @@ use crate::utils::crypto::random_index;
 use base64ct::{Base64, Encoding};
 use der::DateTime;
 use dimpl::crypto::rust_crypto;
-use dimpl::crypto::{Buf, CryptoProvider, SignatureScheme};
+use dimpl::crypto::{Buf, CryptoProvider, Dtls13CipherSuite, SignatureScheme};
 use dimpl::{Config, NamedGroup};
 use sha1::{Digest, Sha1};
 use sha2::{Sha224, Sha256, Sha384, Sha512};
@@ -44,6 +44,12 @@ const KEY_EXCHANGE_GROUPS: [NamedGroup; 4] = [
     NamedGroup::X25519,
     NamedGroup::Secp256r1,
     NamedGroup::Secp384r1,
+];
+/// Those of DTLS 1.3. Just the ones with AES-GCM, which all endpoints support since
+/// TLS_AES_128_GCM_SHA256 is mandatory (RFC 8446 section 9.1).
+const DTLS13_CIPHER_SUITES: [Dtls13CipherSuite; 2] = [
+    Dtls13CipherSuite::AES_128_GCM_SHA256,
+    Dtls13CipherSuite::AES_256_GCM_SHA384,
 ];
 /// 10 years.
 const CERTIFICATE_VALIDITY: Duration = Duration::from_secs(315_360_000);
@@ -229,6 +235,7 @@ fn build_config(provider: CryptoProvider, groups: &[NamedGroup]) -> Result<Confi
         .flight_retries(MAX_RETRANSMISSIONS)
         .handshake_timeout(HANDSHAKE_TIMEOUT)
         .kx_groups(groups)
+        .dtls13_cipher_suites(&DTLS13_CIPHER_SUITES)
         .require_client_certificate(true)
         // ICE already proves that the peer owns its address.
         .use_server_cookie(false)

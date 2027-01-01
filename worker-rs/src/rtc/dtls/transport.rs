@@ -1674,6 +1674,14 @@ mod tests {
                     exchange(&mut client, &mut server);
                 });
 
+                // Not available, see `DTLS13_CIPHER_SUITES`.
+                if is_dtls13 && suite13 == Suite13::CHACHA20_POLY1305_SHA256 {
+                    assert_eq!((server.state(), server.failed), (DtlsState::Failed, 1));
+                    assert_eq!((client.connected, server.connected), (0, 0));
+
+                    continue;
+                }
+
                 let Some((crypto_suite, ciphers, group)) = expected else {
                     assert_eq!((server.state(), server.failed), (DtlsState::Failed, 1));
                     assert!(logs
