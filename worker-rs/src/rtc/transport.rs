@@ -394,6 +394,15 @@ impl Transport {
         }
     }
 
+    /// Nobody took a RTP packet with the given SSRC, so its stream is not kept.
+    pub(crate) fn recv_rtp_stream_ignored(&mut self, ssrc: u32) {
+        match &mut self.kind {
+            TransportKind::Direct => {}
+            TransportKind::Plain(plain) => plain.recv_rtp_stream_ignored(ssrc),
+            TransportKind::WebRtc(web_rtc) => web_rtc.recv_rtp_stream_ignored(ssrc),
+        }
+    }
+
     pub(crate) fn recv_stream_closed(&mut self, ssrc: u32) {
         match &mut self.kind {
             TransportKind::Direct => {}

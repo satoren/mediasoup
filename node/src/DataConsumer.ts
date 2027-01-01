@@ -149,6 +149,15 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 		return this.#observer;
 	}
 
+	/**
+	 * Just for testing purposes.
+	 *
+	 * @private
+	 */
+	get channelForTesting(): Channel {
+		return this.#channel;
+	}
+
 	close(): void {
 		if (this.#closed) {
 			return;
@@ -383,6 +392,25 @@ export class DataConsumerImpl<DataConsumerAppData extends AppData = AppData>
 
 						this.emit('@dataproducerclose');
 						this.safeEmit('dataproducerclose');
+
+						// Emit observer event.
+						this.#observer.safeEmit('close');
+
+						break;
+					}
+
+					case 'dataConsumer.remoteClose': {
+						if (this.#closed) {
+							break;
+						}
+
+						this.#closed = true;
+
+						// Remove notification subscriptions.
+						this.#channel.removeAllListeners(this.#internal.dataConsumerId);
+
+						this.emit('@remoteclose');
+						this.safeEmit('remoteclose');
 
 						// Emit observer event.
 						this.#observer.safeEmit('close');

@@ -10,7 +10,7 @@ use crate::rtc::sctp::packet::chunk::Chunk;
 use crate::rtc::sctp::packet::parameter::{
     OutgoingSsnResetRequest, Parameter, ReconfigurationResponse, ReconfigurationResult,
 };
-use crate::rtc::sctp::packet::{PacketBuilder, COMMON_HEADER_LEN};
+use crate::rtc::sctp::packet::PacketBuilder;
 use crate::rtc::sctp::timer::BackoffTimer;
 use crate::rtc::sctp::types::{AssociationEvent, ErrorKind};
 
@@ -98,40 +98,21 @@ impl TransmissionControlBlock {
             && ctx.send_queue.has_streams_ready_to_be_reset()
     }
 
-    /// Returns `false` if the request does not fit in the packet, so it must be sent in other one.
-    /// If it does not even fit in an empty one, the reset is cancelled.
+    /// Streams that do not fit in the packet are included in the next request, which is sent once
+    /// this one ends. It does nothing if there is not even space for one.
     ///
     /// `should_send_stream_reset_request()` must be checked before.
     pub(super) fn add_stream_reset_request(
         &mut self,
         ctx: &mut Context<'_>,
         packet: &mut PacketBuilder,
-    ) -> bool {
-        let chunk_len = RE_CONFIG_HEADER_LEN
-            + OutgoingSsnResetRequest::len_for(
-                ctx.send_queue.number_of_streams_ready_to_be_reset(),
-            );
+    ) {
+        let max_streams = OutgoingSsnResetRequest::max_streams_for(
+            packet.available_len().saturating_sub(RE_CONFIG_HEADER_LEN),
+        );
 
-        if chunk_len > packet.available_len() {
-            if COMMON_HEADER_LEN + chunk_len > self.options.max_packet_len() {
-                ms_warn_tag!(
-                    Sctp,
-                    "AddStreamResetRequest",
-                    "stream reset request too large to be sent, cancelling it [len:{chunk_len}]"
-                );
-
-                let stream_ids = ctx.send_queue.begin_reset_streams();
-
-                ctx.send_queue.rollback_reset_streams();
-                ctx.output
-                    .events
-                    .push_back(AssociationEvent::StreamsResetFailed {
-                        stream_ids,
-                        message: "stream reset request too large to be sent",
-                    });
-            }
-
-            return false;
+        if max_streams == 0 {
+            return;
         }
 
         let request_seq = self.stream_reset.next_outgoing_request_seq;
@@ -140,14 +121,12 @@ impl TransmissionControlBlock {
         self.stream_reset.current_request = Some(CurrentRequest {
             request_seq,
             sender_last_assigned_tsn: self.retransmission_queue.last_assigned_tsn(),
-            stream_ids: ctx.send_queue.begin_reset_streams(),
+            stream_ids: ctx.send_queue.begin_reset_streams(max_streams),
             is_deferred: false,
         });
         self.retransmission_queue.begin_reset_streams();
         self.start_stream_reset_timer(ctx.now_us);
         self.add_current_request(packet);
-
-        true
     }
 
     fn start_stream_reset_timer(&mut self, now_us: i64) {

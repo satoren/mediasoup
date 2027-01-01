@@ -4,7 +4,7 @@ use crate::rtc::srtp::cipher::Cipher;
 use crate::rtc::srtp::replay_window::{ReplayCheck, ReplayWindow};
 use crate::rtc::srtp::SrtpCryptoSuite;
 use crate::utils::bytes::{get_u16, get_u32, set_u32};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 const MS_CLASS: &str = "RTC::SRTP::SrtpSession";
 
@@ -16,6 +16,10 @@ const RTCP_ENCRYPTED_FLAG: u32 = 1 << 31;
 const RTCP_MAX_INDEX: u32 = RTCP_ENCRYPTED_FLAG - 1;
 /// Half of the sequence numbers space.
 const SEQ_MEDIAN: i32 = 1 << 15;
+
+/// Number of SSRCs whose state is kept although only RTCP packets were received from them. Nothing else
+/// tells when they are over, and the remote side can use as many as it wants.
+const MAX_RTCP_ONLY_SSRCS: usize = 1024;
 
 type Reason = &'static str;
 
@@ -42,6 +46,8 @@ pub(crate) struct SrtpSession {
     rtp_cipher: Cipher,
     rtcp_cipher: Cipher,
     streams: HashMap<u32, Stream>,
+    /// Those of the streams whose first received packet was a RTCP one, from the oldest to the newest.
+    rtcp_ssrcs: VecDeque<u32>,
 }
 
 impl SrtpSession {
@@ -64,6 +70,7 @@ impl SrtpSession {
             rtp_cipher: Cipher::new_rtp(crypto_suite, key, salt),
             rtcp_cipher: Cipher::new_rtcp(crypto_suite, key, salt),
             streams: HashMap::new(),
+            rtcp_ssrcs: VecDeque::new(),
         })
     }
 
@@ -115,7 +122,35 @@ impl SrtpSession {
 
     /// Forgets the state of the given SSRC, so its sequence numbers can start again.
     pub(crate) fn remove_stream(&mut self, ssrc: u32) {
-        self.streams.remove(&ssrc);
+        if self.streams.remove(&ssrc).is_none() {
+            return;
+        }
+
+        if let Some(index) = self.rtcp_ssrcs.iter().position(|it| *it == ssrc) {
+            self.rtcp_ssrcs.remove(index);
+        }
+    }
+
+    /// Same as [`Self::remove_stream()`] but keeping what is known about its RTCP packets, if any.
+    pub(crate) fn remove_rtp_stream(&mut self, ssrc: u32) {
+        match self.streams.get_mut(&ssrc) {
+            Some(stream) if !stream.rtcp_window.is_empty() => {
+                stream.rtp_window = ReplayWindow::default();
+
+                // From now on there is nothing else that limits how many there are.
+                if !self.rtcp_ssrcs.contains(&ssrc) {
+                    self.add_rtcp_ssrc(ssrc);
+                }
+            }
+            _ => self.remove_stream(ssrc),
+        }
+    }
+
+    /// Whether any RTP packet with the given SSRC was encrypted or decrypted.
+    pub(crate) fn has_rtp_stream(&self, ssrc: u32) -> bool {
+        self.streams
+            .get(&ssrc)
+            .is_some_and(|stream| !stream.rtp_window.is_empty())
     }
 
     fn protect_rtp(&mut self, buffer: &mut [u8], len: usize) -> Result<usize, Reason> {
@@ -288,9 +323,34 @@ impl SrtpSession {
         }
 
         // NOTE: The state must not be changed by packets that are not authentic.
+        if !self.streams.contains_key(&ssrc) {
+            self.add_rtcp_ssrc(ssrc);
+        }
+
         self.streams.entry(ssrc).or_default().rtcp_window.add(index);
 
         Ok(len)
+    }
+
+    /// Makes room for the state of a SSRC from which a RTCP packet was received.
+    fn add_rtcp_ssrc(&mut self, ssrc: u32) {
+        self.rtcp_ssrcs.push_back(ssrc);
+
+        if self.rtcp_ssrcs.len() <= MAX_RTCP_ONLY_SSRCS {
+            return;
+        }
+
+        if let Some(oldest_ssrc) = self.rtcp_ssrcs.pop_front() {
+            // NOTE: If there are RTP packets their rollover counter is needed, and the stream is removed once
+            // it is closed.
+            if self
+                .streams
+                .get(&oldest_ssrc)
+                .is_some_and(|stream| stream.rtp_window.is_empty())
+            {
+                self.streams.remove(&oldest_ssrc);
+            }
+        }
     }
 }
 
@@ -614,6 +674,86 @@ pub(super) mod tests {
 
             assert!(receiver.decrypt_srtp(&mut srtp).is_some());
         }
+    }
+
+    #[test]
+    fn many_ssrcs_without_rtp_anymore() {
+        let (mut sender, mut receiver) = sessions(AeadAes128Gcm);
+
+        for ssrc in 1..=MAX_RTCP_ONLY_SSRCS as u32 * 2 {
+            let mut packet = rtp(1);
+            let mut rtcp = hex("81C8000B00000000ABABABAB");
+
+            packet[8..12].copy_from_slice(&ssrc.to_be_bytes());
+            rtcp[4..8].copy_from_slice(&ssrc.to_be_bytes());
+
+            let mut srtp = encrypt_rtp(&mut sender, &packet).unwrap();
+            let srtcp = encrypt_rtcp(&mut sender, &rtcp).unwrap();
+
+            assert!(receiver.decrypt_srtp(&mut srtp).is_some());
+            assert!(receiver.decrypt_srtcp(&mut srtcp.clone()).is_some());
+            receiver.remove_rtp_stream(ssrc);
+            assert!(!receiver.has_rtp_stream(ssrc));
+            assert!(receiver.decrypt_srtcp(&mut srtcp.clone()).is_none());
+        }
+
+        assert_eq!(receiver.streams.len(), MAX_RTCP_ONLY_SSRCS);
+        assert_eq!(receiver.rtcp_ssrcs.len(), MAX_RTCP_ONLY_SSRCS);
+    }
+
+    #[test]
+    fn many_ssrcs_with_just_rtcp() {
+        let (mut sender, mut receiver) = sessions(AesCm128HmacSha180);
+        let mut receive_rtcp = |receiver: &mut SrtpSession, ssrc: u32| {
+            let mut packet = hex("81C8000B00000000ABABABAB");
+
+            packet[4..8].copy_from_slice(&ssrc.to_be_bytes());
+
+            let mut srtcp = encrypt_rtcp(&mut sender, &packet).unwrap();
+
+            assert_eq!(
+                receiver.decrypt_srtcp(&mut srtcp.clone()).unwrap(),
+                &packet[..]
+            );
+            // It is repeated.
+            assert_eq!(receiver.decrypt_srtcp(&mut srtcp), None);
+        };
+        let rtp_ssrc = get_u32(&rtp(0), 8);
+        let (mut rtp_sender, _) = sessions(AesCm128HmacSha180);
+
+        receive_rtcp(&mut receiver, rtp_ssrc);
+
+        // With a rollover.
+        for seq in [65_000, 100, 200] {
+            let mut srtp = encrypt_rtp(&mut rtp_sender, &rtp(seq)).unwrap();
+
+            assert!(receiver.decrypt_srtp(&mut srtp).is_some());
+        }
+
+        for ssrc in 1..=MAX_RTCP_ONLY_SSRCS as u32 * 2 {
+            receive_rtcp(&mut receiver, ssrc);
+        }
+
+        // The one with RTP packets does not count.
+        assert_eq!(receiver.streams.len(), MAX_RTCP_ONLY_SSRCS + 1);
+        assert_eq!(receiver.rtcp_ssrcs.len(), MAX_RTCP_ONLY_SSRCS);
+
+        let mut srtp = encrypt_rtp(&mut rtp_sender, &rtp(300)).unwrap();
+
+        assert!(receiver.decrypt_srtp(&mut srtp).is_some());
+        // The forgotten ones are still accepted.
+        receive_rtcp(&mut receiver, 1);
+
+        // A stream that is removed and comes back takes the place of a single one.
+        for _ in 0..MAX_RTCP_ONLY_SSRCS {
+            receiver.remove_stream(1);
+            receive_rtcp(&mut receiver, 1);
+        }
+
+        assert_eq!(receiver.rtcp_ssrcs.len(), MAX_RTCP_ONLY_SSRCS);
+        assert!(receiver
+            .streams
+            .contains_key(&(MAX_RTCP_ONLY_SSRCS as u32 * 2)));
     }
 
     #[test]

@@ -21,6 +21,11 @@ impl<const WORDS: usize> ReplayWindow<WORDS> {
         self.highest
     }
 
+    /// Whether nothing was added.
+    pub(super) fn is_empty(&self) -> bool {
+        self.bits == [0; WORDS]
+    }
+
     pub(super) fn check(&self, index: u64) -> ReplayCheck {
         if index > self.highest {
             return ReplayCheck::New;

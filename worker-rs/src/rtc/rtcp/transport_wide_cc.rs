@@ -4,6 +4,7 @@ use super::{RtcpPacket, COMMON_HEADER_LEN, FEEDBACK_SSRCS_LEN, FMT_TCC, RTPFB};
 use crate::logger::ms_warn_tag;
 use crate::utils::bytes;
 use crate::utils::number::SeqNumber;
+use std::ops::Range;
 
 const MS_CLASS: &str = "RTC::RTCP::TransportWideCcPacket";
 
@@ -42,20 +43,29 @@ pub(crate) struct TransportWideCc {
     deltas: Option<Vec<u8>>,
 }
 
-/// Symbols of a chunk, which are the length of the receive delta of each packet. It is 0 if the
-/// packet was not received.
-fn chunk_symbols(chunk: u16) -> impl ExactSizeIterator<Item = u8> {
-    let (len, bits, shift) = if chunk & 0x8000 == 0 {
-        // Run length.
-        (usize::from(chunk) & MAX_RUN_LENGTH_CAPACITY, 0, 13)
-    } else if chunk & 0x4000 == 0 {
-        (MAX_ONE_BIT_CAPACITY, 1, 13)
-    } else {
-        (MAX_TWO_BIT_CAPACITY, 2, 12)
-    };
-    let mask = if bits == 1 { 1 } else { 3 };
+/// Consecutive packets with the same status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PacketRun {
+    /// Distance from the first packet of the feedback.
+    pub(crate) offsets: Range<usize>,
+    /// Receive time relative to the reference time, or `None` if they were not received. If so, there may
+    /// be many of them. Otherwise there is just one.
+    pub(crate) received_us: Option<i64>,
+}
 
-    (0..len).map(move |idx| ((chunk >> (shift - bits * idx)) & mask) as u8)
+/// Symbols of a chunk along with how many times each one is repeated. They are the length of the receive
+/// delta of each packet, which is 0 if the packet was not received.
+fn chunk_runs(chunk: u16) -> impl Iterator<Item = (u8, usize)> {
+    let (num_runs, run_len, bits, shift) = if chunk & 0x8000 == 0 {
+        (1, usize::from(chunk) & MAX_RUN_LENGTH_CAPACITY, 2, 13)
+    } else if chunk & 0x4000 == 0 {
+        (MAX_ONE_BIT_CAPACITY, 1, 1, 13)
+    } else {
+        (MAX_TWO_BIT_CAPACITY, 1, 2, 12)
+    };
+    let mask = (1 << bits) - 1;
+
+    (0..num_runs).map(move |idx| (((chunk >> (shift - bits * idx)) & mask) as u8, run_len))
 }
 
 impl TransportWideCc {
@@ -83,16 +93,19 @@ impl TransportWideCc {
             };
             let chunk = bytes::get_u16(chunk, 0);
 
-            num_symbols += chunk_symbols(chunk).len();
+            num_symbols += chunk_runs(chunk).map(|(_, len)| len).sum::<usize>();
             packet.chunks.push(chunk);
             offset += CHUNK_LEN;
         }
 
-        let deltas_len = packet.symbols().map(usize::from).sum();
+        let deltas_len = packet
+            .runs()
+            .map(|(symbol, len)| usize::from(symbol) * len)
+            .sum();
 
         // Deltas are included if there is space for all of them.
         if let Some(deltas) = encoded[offset..].get(..deltas_len) {
-            if packet.symbols().any(|symbol| symbol > LARGE_DELTA_SIZE) {
+            if packet.runs().any(|(symbol, _)| symbol > LARGE_DELTA_SIZE) {
                 ms_warn_tag!(Rtcp, "ParseStrict", "invalid delta size");
 
                 return None;
@@ -104,7 +117,7 @@ impl TransportWideCc {
         Some(packet)
     }
 
-    #[cfg(test)]
+    /// Wide sequence number of the first packet.
     pub(crate) fn base_sequence_number(&self) -> u16 {
         self.base_sequence_number
     }
@@ -139,33 +152,64 @@ impl TransportWideCc {
         }
     }
 
-    fn symbols(&self) -> impl Iterator<Item = u8> + '_ {
+    /// Same as [`chunk_runs()`] for all the packets, without the symbols that are not about any of them.
+    fn runs(&self) -> impl Iterator<Item = (u8, usize)> + '_ {
+        let mut remaining = usize::from(self.packet_status_count);
+
         self.chunks
             .iter()
-            .flat_map(|chunk| chunk_symbols(*chunk))
-            .take(usize::from(self.packet_status_count))
+            .flat_map(|chunk| chunk_runs(*chunk))
+            .map(move |(symbol, len)| {
+                let len = len.min(remaining);
+
+                remaining -= len;
+
+                (symbol, len)
+            })
+            .filter(|(_, len)| *len > 0)
     }
 
-    /// Wide sequence number of each packet, along with the ticks of its receive delta or `None` if
-    /// it was not received. Ticks are 0 if deltas are not included.
-    fn statuses(&self) -> impl Iterator<Item = (u16, Option<i16>)> + '_ {
-        let mut sequence_number = self.base_sequence_number;
+    /// Runs of packets, along with the ticks of their receive delta or `None` if they were not received.
+    /// Ticks are 0 if deltas are not included.
+    fn statuses(&self) -> impl Iterator<Item = (Range<usize>, Option<i16>)> + '_ {
+        let mut offset = 0;
         let mut deltas = self.deltas.iter().flatten().copied();
 
-        self.symbols().map(move |symbol| {
-            let delta_ticks = match symbol {
-                0 => None,
-                1 => Some(i16::from(deltas.next().unwrap_or(0))),
-                _ => Some(i16::from_be_bytes([
-                    deltas.next().unwrap_or(0),
-                    deltas.next().unwrap_or(0),
-                ])),
-            };
-            let status = (sequence_number, delta_ticks);
+        self.runs()
+            // Each received packet has its own delta.
+            .flat_map(|(symbol, len)| match symbol {
+                0 => std::iter::repeat_n((symbol, len), 1),
+                _ => std::iter::repeat_n((symbol, 1), len),
+            })
+            .map(move |(symbol, len)| {
+                let delta_ticks = match symbol {
+                    0 => None,
+                    1 => Some(i16::from(deltas.next().unwrap_or(0))),
+                    _ => Some(i16::from_be_bytes([
+                        deltas.next().unwrap_or(0),
+                        deltas.next().unwrap_or(0),
+                    ])),
+                };
+                let offsets = offset..offset + len;
 
-            sequence_number = sequence_number.wrapping_add(1);
+                offset = offsets.end;
 
-            status
+                (offsets, delta_ticks)
+            })
+    }
+
+    /// All the packets in order.
+    ///
+    /// Those not received are not told one by one, since a few bytes can announce thousands of them.
+    pub(crate) fn packet_runs(&self) -> impl Iterator<Item = PacketRun> + '_ {
+        let mut since_base_us = 0;
+
+        self.statuses().map(move |(offsets, ticks)| PacketRun {
+            offsets,
+            received_us: ticks.map(|ticks| {
+                since_base_us += i64::from(ticks) * DELTA_TICK_US;
+                since_base_us
+            }),
         })
     }
 
@@ -173,22 +217,22 @@ impl TransportWideCc {
     #[cfg(test)]
     pub(crate) fn received_packets(&self) -> impl Iterator<Item = (u16, i16)> + '_ {
         self.statuses()
-            .filter_map(|(sequence_number, ticks)| Some((sequence_number, ticks?)))
+            .filter_map(|(offsets, ticks)| Some((self.sequence_number_at(offsets.start), ticks?)))
     }
 
     /// Wide sequence number of all packets, along with their receive time relative to the reference
     /// time or `None` if they were not received.
+    #[cfg(test)]
     pub(crate) fn packets(&self) -> impl Iterator<Item = (u16, Option<i64>)> + '_ {
-        let mut since_base_us = 0;
-
-        self.statuses().map(move |(sequence_number, ticks)| {
-            let received = ticks.map(|ticks| {
-                since_base_us += i64::from(ticks) * DELTA_TICK_US;
-                since_base_us
-            });
-
-            (sequence_number, received)
+        self.packet_runs().flat_map(move |run| {
+            run.offsets
+                .map(move |offset| (self.sequence_number_at(offset), run.received_us))
         })
+    }
+
+    #[cfg(test)]
+    fn sequence_number_at(&self, offset: usize) -> u16 {
+        self.base_sequence_number.wrapping_add(offset as u16)
     }
 }
 
@@ -1301,5 +1345,24 @@ mod tests {
                 0xAF, 0xCD, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0x20, 1, 0, 1,
             ],
         );
+    }
+
+    #[test]
+    fn symbols_that_are_not_about_any_packet() {
+        // A small delta and the invalid symbol, with two bits symbols or an empty run.
+        for chunks in [&[0b1101_1100_0000_0000][..], &[0x6000, 0xD000]] {
+            let mut content = vec![0; 8];
+
+            for value in [7, 1, 0, 0].iter().chain(chunks) {
+                content.extend_from_slice(&u16::to_be_bytes(*value));
+            }
+
+            content.push(4);
+
+            let packet = TransportWideCc::parse(&content).unwrap();
+
+            assert!(packet.has_deltas());
+            assert_eq!(packet.packets().collect::<Vec<_>>(), [(7, Some(1000))]);
+        }
     }
 }

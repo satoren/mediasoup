@@ -692,7 +692,7 @@ impl Router {
                 "no suitable Producer for received RTP packet [ssrc:{ssrc}, payloadType:{}]",
                 packet.payload_type()
             );
-            transport.recv_stream_closed(ssrc);
+            transport.recv_rtp_stream_ignored(ssrc);
 
             return;
         };
@@ -719,7 +719,7 @@ impl Router {
                 transport
                     .rtp_listener
                     .remove_ssrc(ssrc, &producer.rtp_parameters);
-                transport.recv_stream_closed(ssrc);
+                transport.recv_rtp_stream_ignored(ssrc);
             }
         }
 

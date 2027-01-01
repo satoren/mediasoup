@@ -629,20 +629,34 @@ test.each([
 				}
 			};
 			const pipeTransports: mediasoup.types.Transport[] = [];
-			const pipeTransportsCreated: Promise<void> = new Promise(resolve => {
+			const pipeTransportsConnecting: Promise<void> = new Promise(resolve => {
+				let numConnecting = 0;
+
 				const onNewTransport = (transport: mediasoup.types.Transport): void => {
-					if (pipeTransports.push(transport) === 2) {
-						// They are being connected at that time.
-						setImmediate(resolve);
-					}
+					pipeTransports.push(transport);
+
+					const connect = transport.connect.bind(transport);
+
+					// NOTE: Resolve it as soon as both requests are sent, since their
+					// responses cannot be handled until there are no more microtasks.
+					// Otherwise the pair may be already connected.
+					transport.connect = async (params: unknown): Promise<void> => {
+						const promise = connect(params);
+
+						if (++numConnecting === 2) {
+							resolve();
+						}
+
+						return promise;
+					};
 				};
 
-				ctx.router1!.observer.on('newtransport', onNewTransport);
-				router3.observer.on('newtransport', onNewTransport);
+				ctx.router1!.observer.once('newtransport', onNewTransport);
+				router3.observer.once('newtransport', onNewTransport);
 			});
 			const result1 = pipe();
 
-			await pipeTransportsCreated;
+			await pipeTransportsConnecting;
 
 			if (closed === 'Router') {
 				router3.close();

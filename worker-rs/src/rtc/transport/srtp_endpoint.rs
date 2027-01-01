@@ -7,7 +7,7 @@ use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
 use crate::types::SrtpParameters;
-use crate::utils::{base64, crypto};
+use crate::utils::{base64, bytes, crypto};
 use base64ct::{Base64, Encoding};
 
 const MS_CLASS: &str = "RTC::Transport";
@@ -135,15 +135,23 @@ pub(crate) fn encrypt_rtcp(session: &mut SrtpSession, data: &mut Vec<u8>) -> boo
 
 /// Decrypts, if there is a session, and parses a received RTP packet.
 pub(crate) fn receive_rtp(
-    session: Option<&mut SrtpSession>,
+    mut session: Option<&mut SrtpSession>,
     data: &[u8],
     events: &mut Vec<TransportEvent>,
 ) -> Option<Packet> {
     const FUNC: &str = "OnRtpDataReceived";
 
     let mut data = data.to_vec();
+    let new_ssrc = get_rtp_ssrc(&data).filter(|ssrc| {
+        session
+            .as_ref()
+            .is_some_and(|session| !session.has_rtp_stream(*ssrc))
+    });
 
-    if session.is_some_and(|session| !decrypt_srtp(session, &mut data)) {
+    if session
+        .as_mut()
+        .is_some_and(|session| !decrypt_srtp(session, &mut data))
+    {
         match Packet::parse(data) {
             Some(packet) => {
                 ms_warn_tag!(
@@ -172,9 +180,18 @@ pub(crate) fn receive_rtp(
 
     if packet.is_none() {
         ms_warn_tag!(Rtp, FUNC, "received data is not a valid RTP packet");
+
+        // Nobody else knows about its stream, so its state would never be removed.
+        if let Some((session, ssrc)) = session.zip(new_ssrc) {
+            session.remove_rtp_stream(ssrc);
+        }
     }
 
     packet
+}
+
+fn get_rtp_ssrc(data: &[u8]) -> Option<u32> {
+    (data.len() >= 12).then(|| bytes::get_u32(data, 8))
 }
 
 /// Same with a RTCP packet.
@@ -222,5 +239,63 @@ fn decrypt_srtcp(session: &mut SrtpSession, data: &mut Vec<u8>) -> bool {
             true
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_rtp_packets_leave_no_stream() {
+        let crypto_suite = SrtpCryptoSuite::AeadAes128Gcm;
+        let (key_len, salt_len) = crypto_suite.master_lens();
+        let key = vec![7; key_len + salt_len];
+        let mut sender = SrtpSession::new(crypto_suite, &key).unwrap();
+        let mut receiver = SrtpSession::new(crypto_suite, &key).unwrap();
+        // The one with padding is not valid, since its length is 0.
+        let mut receive = |seq: u8, has_padding: bool| {
+            let first_byte = if has_padding { 0xA0 } else { 0x80 };
+            let mut data = vec![first_byte, 100, 0, seq, 0, 0, 0, 0, 0, 0, 0, 5, 1, 0];
+            let len = data.len();
+
+            data.resize(len + sender.rtp_trailer_len(), 0);
+            sender.encrypt_rtp(&mut data, len).unwrap();
+
+            let mut events = Vec::new();
+            let is_valid = receive_rtp(Some(&mut receiver), &data, &mut events).is_some();
+
+            assert!(events.is_empty());
+
+            (is_valid, receiver.has_rtp_stream(5))
+        };
+
+        assert_eq!(receive(1, true), (false, false));
+        assert_eq!(receive(2, false), (true, true));
+        // The stream goes on.
+        assert_eq!(receive(3, true), (false, true));
+        assert_eq!(receive(4, false), (true, true));
+    }
+
+    #[test]
+    fn invalid_rtp_packets_do_not_allow_to_repeat_rtcp_ones() {
+        let crypto_suite = SrtpCryptoSuite::AeadAes128Gcm;
+        let (key_len, salt_len) = crypto_suite.master_lens();
+        let key = vec![7; key_len + salt_len];
+        let mut sender = SrtpSession::new(crypto_suite, &key).unwrap();
+        let mut receiver = SrtpSession::new(crypto_suite, &key).unwrap();
+        let mut srtcp = vec![0x80, 201, 0, 1, 0, 0, 0, 5];
+        let mut srtp = vec![0xA0, 100, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5, 1, 0];
+
+        assert!(encrypt_rtcp(&mut sender, &mut srtcp));
+        assert!(receive_rtcp(Some(&mut receiver), &srtcp).is_some());
+
+        let len = srtp.len();
+
+        srtp.resize(len + sender.rtp_trailer_len(), 0);
+        sender.encrypt_rtp(&mut srtp, len).unwrap();
+        assert!(receive_rtp(Some(&mut receiver), &srtp, &mut Vec::new()).is_none());
+        assert!(!receiver.has_rtp_stream(5));
+        assert!(receive_rtcp(Some(&mut receiver), &srtcp).is_none());
     }
 }

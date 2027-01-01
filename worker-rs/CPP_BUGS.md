@@ -26,7 +26,10 @@ The last column tells whether the Rust worker has the same problem.
 | 13 | A SVC Consumer never sends anything if there is no BWE and a single spatial layer | `RTC/SvcProducerStreamManager.cpp` | Reproduced | Fixed |
 | 14 | Retransmissions may keep a full link full | `RTC/RTP/RtpStreamSend.cpp` | By reading, reproduced in Rust | Fixed with transport feedback |
 | 15 | Consumers take turns in every distribution of the bitrate | `RTC/BWE/BitrateAllocator.cpp` | By reading, reproduced in Rust | Fixed |
-| 16 | The available bitrate is underestimated in a link that is almost full | BWE | By reading, reproduced in Rust | Fixed with transport feedback |
+| 16 | Late packets are judged by the layers of long ago | `RTC/RTP/Codecs/PayloadDescriptorHandler.hpp` | By reading, reproduced in Rust | Fixed |
+| 17 | The SCTP association is closed if messages of hundreds of streams are abandoned at once | `RTC/SCTP/tx/OutstandingData.cpp` | By reading, reproduced in Rust | Fixed |
+| 18 | Resetting hundreds of SCTP streams at once resets none of them | `RTC/SCTP/association/StreamResetHandler.cpp` | By reading, reproduced in Rust | Fixed |
+| 19 | The available bitrate is underestimated in a link that is almost full | BWE | By reading, reproduced in Rust | Fixed with transport feedback |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -125,7 +128,28 @@ The last column tells whether the Rust worker has the same problem.
 - **Consequence**: with 2 videos in a link where just one fits, they were stopped and resumed every 60 ms in turns. Resuming needs a key frame, which did not arrive on time, so none of them was properly seen. The same happens with the higher layers.
 - **Fix in Rust**: the ones with a higher current option go first. The others remain stopped, or with lower layers, until there is enough bitrate or those that had it lose it. The order is only rotated among those with the same option.
 
-### 16. The available bitrate is underestimated in a link that is almost full
+### 16. Late packets are judged by the layers of long ago
+
+- **What**: `FrameIdList` keeps the latest layer changes to know the layer that applies to a reordered frame, but old ones are only removed when there is another change. Half a cycle of frame ids later (about 9 minutes at 30 fps in VP8 and VP9), they look newer than any frame.
+- **Trigger**: a Consumer that got a lower layer and then a higher one, no more changes for that time, and a reordered or retransmitted packet of the higher layer.
+- **Consequence**: such packets are dropped for another half a cycle. If it got a higher layer and then a lower one, packets that it cannot decode are sent instead.
+- **Fix in Rust**: old changes are removed in every new frame, and all of them when the stream is replaced.
+
+### 17. The SCTP association is closed if messages of hundreds of streams are abandoned at once
+
+- **What**: `AddForwardTsn()` and `AddIForwardTsn()` skip all the abandoned messages in a single chunk, which has an entry per stream, and send nothing if it does not fit in the packet. It is then never sent.
+- **Trigger**: a transport with more than about 290 ordered streams (145 with message interleaving) that discard messages at once because of `maxRetransmits` or `maxPacketLifeTime`.
+- **Consequence**: the peer never acknowledges those messages, so the association is closed after too many retransmissions.
+- **Fix in Rust**: skip just the messages that fit. The others go in the next chunks.
+
+### 18. Resetting hundreds of SCTP streams at once resets none of them
+
+- **What**: `AddStreamResetRequest()` cancels the reset of all the streams if they do not fit in a single request.
+- **Trigger**: closing more than 578 DataConsumers of a transport at once.
+- **Consequence**: the remote side does not know that those data channels are closed.
+- **Fix in Rust**: as many streams as fit go in each request.
+
+### 19. The available bitrate is underestimated in a link that is almost full
 
 - **Cause 1**: `ProbeBitrateEstimator` just counts the packets generated for the burst, but the media sent in the meantime uses the same link, so the result is what the media leaves. It rarely happened since each frame was sent at once, but it does if the media is paced. With a pacer, in a link of 2.5 Mbps more than half of the probes measured less than 2 Mbps. **Fix in Rust**: the media sent during the burst counts for the bitrate, but not to tell whether enough of the burst came back.
 - **Cause 2**: an overuse reduces the estimation to 0.85 times the acknowledged bitrate, which is an average of 1 second or more. An overuse is usual right after sending a higher layer, when the average is still the one of the previous layer. **Fix in Rust**: use the bitrate acknowledged during the last 150 ms if it is higher. As in the average, the send rate limits it, since packets held by the network arrive together.

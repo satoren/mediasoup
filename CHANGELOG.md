@@ -37,6 +37,7 @@
 - Worker: If the available bitrate is not enough for all the Consumers with the same priority, keep sending the ones that are already being sent. Before, they took turns several times per second, so none of them was properly seen.
 - Worker: Fix sockets that receive packets faster than they are handled being read more and more times before giving a chance to others, which delayed RTCP feedback and requests, and increased the latency.
 - Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.
+- `DataConsumer`: Add `remoteclose` event, emitted when the remote endpoint closes the data channel, which also closes the DataConsumer. Before, it was closed in the worker without telling the application.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
   - **Breaking change:** `mediasoup.getSupportedRtpCapabilities()` and `mediasoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.
@@ -52,6 +53,11 @@
 - Creating something in a Worker, Router or Transport rejects if it (or the given `webRtcServer`) is closed in the meanwhile. Before, it resolved with something that was never closed.
 - `Worker`: Add `id`, which is also in the logs in place of `pid`, since all Workers have the same `pid` now that they run in threads.
 - `producer.enableTraceEvent()` and `consumer.enableTraceEvent()`: Tell which event is ignored in the warning logged about it.
+- Worker: Fix the SCTP association being closed if messages sent through hundreds of DataConsumers of a transport are discarded at once because of their `maxRetransmits` or `maxPacketLifeTime`.
+- Worker: Fix data channels not being closed in the remote side if more than 578 of them are closed at once.
+- Worker: Limit the CPU that an endpoint can take from the rest of the transports with fragments of SCTP messages that are never completed and with transport-wide congestion control feedback about packets that were never sent.
+- Worker: Limit the memory taken by an endpoint that sends SRTCP packets with lots of different SSRCs.
+- Worker: Fix packets that arrive late (reordered or retransmitted) being dropped, or sent when they should not, in Consumers of streams with several layers if the layers did not change for some minutes.
 
 ### 3.40.0
 
