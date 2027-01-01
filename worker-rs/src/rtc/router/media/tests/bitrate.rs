@@ -1115,6 +1115,22 @@ fn video_without_layers_may_exceed_the_maximum_a_bit() {
     assert_eq!(stream.send(3000), (0, vec![]));
 }
 
+/// Such as a shared screen that starts moving.
+#[test]
+fn video_without_layers_stops_if_its_bitrate_exceeds_the_maximum() {
+    let mut stream = SingleStream::new(true);
+
+    // About 100 kbps.
+    stream.payload_len = 238;
+    stream.set_max_bitrate(300_000);
+    stream.send(5000);
+    stream.assert_sent();
+    stream.payload_len = 1238;
+    stream.send(3000);
+
+    assert_eq!(stream.send(500), (0, vec![]));
+}
+
 /// Otherwise nothing would ever tell that it fits.
 #[test]
 fn video_without_layers_is_resumed_if_there_is_no_feedback_anymore() {

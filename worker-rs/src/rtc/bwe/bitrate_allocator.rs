@@ -286,10 +286,10 @@ impl BitrateAllocator {
             }
         }
 
-        if entries.iter().any(|entry| {
-            entry.candidate.is_all_or_nothing
-                && (entry.option == 0 || !entry.candidate.must_keep_sending)
-        }) {
+        if entries
+            .iter()
+            .any(|entry| entry.candidate.is_all_or_nothing)
+        {
             let retry_us = now_us + RETRY_INTERVAL_US;
 
             self.timeout_us = Some(self.timeout_us.map_or(retry_us, |it| it.min(retry_us)));
@@ -381,14 +381,10 @@ mod tests {
                 expected,
                 "{must_keep_sending} {max_bitrate}"
             );
-            // It must be checked as soon as the link is congested. Once it is stopped its bitrate may fall.
+            // It must be checked as soon as the link is congested, and every so often since its bitrate may change.
             assert_eq!(allocator.relies_on_free_link(), !is_stopped);
-            assert_eq!(
-                allocator.next_timeout(),
-                is_stopped.then_some(RETRY_INTERVAL_US)
-            );
-
-            // While it is congested, its bitrate may rise.
+            assert_eq!(allocator.next_timeout(), Some(RETRY_INTERVAL_US));
+            // Now the available bitrate is checked.
             let congested = candidates.map(|candidate| AllocationCandidate {
                 must_keep_sending: false,
                 ..candidate

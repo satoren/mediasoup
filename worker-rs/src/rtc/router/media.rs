@@ -1261,7 +1261,7 @@ impl Router {
         let Some(sender) = &transport.bwe.sender else {
             return;
         };
-        let is_link_full = sender.controller.is_link_full();
+        let is_link_full = sender.controller.is_link_full(now_us);
         let max_bitrate = transport.bwe.max_bitrate_to_send();
         // NOTE: The available bitrate includes the overhead, so the one of the streams must do it too.
         let packet_overhead = transport.packet_overhead();

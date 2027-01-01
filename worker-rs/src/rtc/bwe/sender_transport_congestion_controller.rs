@@ -759,10 +759,14 @@ impl SenderTransportCongestionController {
     }
 
     /// Whether there are signs of congestion other than the estimate, which may fall just because of jitter.
-    pub(crate) fn is_link_full(&self) -> bool {
-        self.standing_queue.is_draining()
-            || self.standing_queue.is_long()
-            || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing
+    ///
+    /// NOTE: [`StandingQueue::is_long()`] is not enough. A key frame that was just sent looks like a queue if the
+    /// estimate is low, no matter what the link delivers. And what is lost during an outage says nothing about the
+    /// capacity that the link will have once it is back.
+    pub(crate) fn is_link_full(&self, now_us: i64) -> bool {
+        !self.outage_detector.is_link_down(now_us)
+            && (self.standing_queue.is_draining()
+                || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing)
     }
 
     fn is_congested(&self) -> bool {
@@ -1296,27 +1300,34 @@ mod tests {
         assert!(targets[159] >= BWE_MIN_BITRATE);
     }
 
+    /// Of a packet that is sent now.
+    fn report_delay(
+        controller: &mut SenderTransportCongestionController,
+        queue_us: i64,
+        is_congested: bool,
+        now_us: i64,
+    ) {
+        let packet = ReceivedPacket {
+            sent_packet: SentPacket {
+                send_time_us: now_us,
+                ..Default::default()
+            },
+            receive_time_us: REMOTE_US + now_us + queue_us,
+        };
+
+        controller
+            .standing_queue
+            .handle_feedback(&[packet], None, 1_000_000, is_congested, now_us);
+    }
+
     /// Lets the controller know that there is a queue, after some seconds without it.
     fn fill_queue(controller: &mut SenderTransportCongestionController, queue_us: i64) -> i64 {
         let mut now_us = START_US;
 
         for index in 0..200 {
             let queue_us = if index < 100 { 0 } else { queue_us };
-            let packet = ReceivedPacket {
-                sent_packet: SentPacket {
-                    send_time_us: now_us,
-                    ..Default::default()
-                },
-                receive_time_us: REMOTE_US + now_us + queue_us,
-            };
 
-            controller.standing_queue.handle_feedback(
-                &[packet],
-                None,
-                1_000_000,
-                index >= 100,
-                now_us,
-            );
+            report_delay(controller, queue_us, index >= 100, now_us);
             now_us += 10_000;
         }
 
@@ -1424,13 +1435,55 @@ mod tests {
     }
 
     #[test]
+    fn a_burst_is_not_congestion() {
+        for (queue_us, is_link_full) in [(0, false), (250_000, true)] {
+            let mut simulation = Simulation::new();
+            let controller = &mut simulation.controller;
+            let mut now_us = START_US;
+
+            for _ in 0..100 {
+                report_delay(controller, 0, false, now_us);
+                now_us += 10_000;
+            }
+
+            for _ in 0..30 {
+                controller.standing_queue.packet_sent(1200, now_us);
+            }
+
+            report_delay(controller, queue_us, queue_us > 0, now_us - 1);
+            assert!(controller.standing_queue.is_long());
+            assert_eq!(controller.is_link_full(now_us), is_link_full);
+        }
+    }
+
+    #[test]
+    fn an_outage_is_not_congestion_unless_it_lasts() {
+        let mut simulation = Simulation::new();
+        let controller = &mut simulation.controller;
+        let now_us = fill_queue(controller, 250_000);
+
+        assert!(controller.is_link_full(now_us));
+        controller.outage_detector.handle_report(
+            LinkReport {
+                num_packets: 20,
+                num_lost_packets: 20,
+                delay_state: BandwidthUsage::Normal,
+                target_bitrate: 1_000_000,
+                max_bitrate: 5_000_000,
+            },
+            now_us,
+        );
+        assert!(!controller.is_link_full(now_us));
+        assert!(controller.is_link_full(now_us + 1_100_000));
+    }
+
+    #[test]
     fn what_was_measured_is_forgotten_if_the_path_changes() {
         let mut simulation = Simulation::new();
         let controller = &mut simulation.controller;
         let now_us = fill_queue(controller, 250_000);
 
         assert!(controller.available_bitrate() < controller.estimated_bitrate());
-        assert!(controller.is_link_full());
         controller.path_changed(now_us);
         assert_eq!(
             controller.available_bitrate(),

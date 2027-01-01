@@ -596,7 +596,7 @@ impl Router {
         let transport = self.transports.get_mut_unmarked(key);
 
         if mem::take(&mut transport.bitrate_distribution_needed)
-            || transport.bwe.must_check_congestion()
+            || transport.bwe.must_check_congestion(now_us)
         {
             self.distribute_bitrate(key, now_us);
         }
