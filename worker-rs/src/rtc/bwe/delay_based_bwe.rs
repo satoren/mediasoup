@@ -167,6 +167,18 @@ impl DelayBasedBwe {
         Some(self.previous_bitrate)
     }
 
+    /// Raises the bitrate to one that the link is known to deliver. Returns whether it was lower.
+    pub(crate) fn raise(&mut self, bitrate: i64, now_us: i64) -> bool {
+        if self.previous_bitrate >= bitrate {
+            return false;
+        }
+
+        self.rate_control.set_estimate(bitrate, now_us);
+        self.previous_bitrate = self.rate_control.latest_estimate();
+
+        true
+    }
+
     /// What the rate control holds, if it is valid.
     #[cfg(test)]
     pub(crate) fn latest_estimate(&self) -> Option<i64> {

@@ -8,14 +8,19 @@ const LOSSES_WINDOW_US: i64 = 300_000;
 /// Packets that must be sent meanwhile. A few ones may be lost for any other reason.
 const MIN_PACKETS: usize = 10;
 const MIN_LOSS_PERCENT: usize = 90;
+/// Fraction of the bitrate before the drop below which it is an outage no matter the losses, which are fewer
+/// if the queue of the link is long.
+const OUTAGE_BITRATE_RATIO: f64 = 0.1;
+/// Time until the estimate falls since almost everything is lost.
+const MAX_DROP_DELAY_US: i64 = 1_000_000;
 /// Fraction of the bitrate before the outage below which the current one is taken as a consequence of it.
 const BITRATE_DROP_THRESHOLD: f64 = 0.66;
 /// Fraction of the bitrate before the outage that is probed.
 const PROBE_FRACTION: f64 = 0.85;
 /// Time without congestion after which the outage may be over.
 const MIN_TIME_WITHOUT_CONGESTION_US: i64 = 100_000;
-/// Time until the next probe, which is doubled every time.
-const PROBING_INTERVAL_US: i64 = 1_000_000;
+/// Time until the next probe, since any of them may be lost. It is doubled every time.
+const PROBING_INTERVAL_US: i64 = 300_000;
 /// The link may have less capacity than before the outage, so its bitrate is no longer pursued.
 const RECOVERY_TIMEOUT_US: i64 = 10_000_000;
 
@@ -42,8 +47,9 @@ pub(crate) struct OutageDetector {
     bitrate_before_drop: i64,
     /// `None` if there was no large drop.
     dropped_at_us: Option<i64>,
-    /// Whether the drop is due to an outage.
-    is_outage: bool,
+    /// When almost everything was lost for the last time.
+    last_outage_us: Option<i64>,
+    /// `None` if there is congestion.
     uncongested_since_us: Option<i64>,
     next_probe_us: i64,
     probing_interval_us: i64,
@@ -55,7 +61,7 @@ impl Default for OutageDetector {
             reports: VecDeque::new(),
             bitrate_before_drop: 0,
             dropped_at_us: None,
-            is_outage: false,
+            last_outage_us: None,
             uncongested_since_us: None,
             next_probe_us: 0,
             probing_interval_us: PROBING_INTERVAL_US,
@@ -64,25 +70,44 @@ impl Default for OutageDetector {
 }
 
 impl OutageDetector {
-    /// Returns the bitrate to be probed if the outage seems to be over. The losses that were reported
-    /// during it must not be taken into account anymore.
-    pub(crate) fn handle_report(&mut self, report: LinkReport, now_us: i64) -> Option<i64> {
+    pub(crate) fn handle_report(&mut self, report: LinkReport, now_us: i64) {
         self.update_drop(report.target_bitrate, now_us);
-        self.is_outage |= self.is_almost_everything_lost(report, now_us);
+
+        if self.is_almost_everything_lost(report, now_us)
+            || report.target_bitrate
+                < apply_bitrate_factor(self.bitrate_before_drop, OUTAGE_BITRATE_RATIO)
+        {
+            self.last_outage_us = Some(now_us);
+        }
 
         // A single one may be lost for any other reason.
         if report.delay_state == BandwidthUsage::Overusing || report.num_lost_packets > 1 {
             self.uncongested_since_us = None;
-
-            return None;
+        } else {
+            self.uncongested_since_us.get_or_insert(now_us);
         }
+    }
 
-        let uncongested_since_us = *self.uncongested_since_us.get_or_insert(now_us);
+    /// Whether the estimate is low because of an outage, no matter whether it is over.
+    pub(crate) fn is_recovering(&self, now_us: i64) -> bool {
+        self.dropped_at_us.is_some_and(|dropped_at_us| {
+            now_us - dropped_at_us <= RECOVERY_TIMEOUT_US
+                && self
+                    .last_outage_us
+                    .is_some_and(|outage_us| dropped_at_us - outage_us <= MAX_DROP_DELAY_US)
+        })
+    }
 
-        if !self.is_outage
-            || self.dropped_at_us.is_none()
-            || report.delay_state != BandwidthUsage::Normal
-            || now_us - uncongested_since_us < MIN_TIME_WITHOUT_CONGESTION_US
+    /// Returns the bitrate to be probed if the outage seems to be over. The losses that were reported
+    /// during it must not be taken into account anymore.
+    ///
+    /// NOTE: It must also be called periodically. If a probe is lost the bitrate may be too low to send
+    /// anything else, so there would be no more reports.
+    pub(crate) fn bitrate_to_probe(&mut self, now_us: i64) -> Option<i64> {
+        if !self.is_recovering(now_us)
+            || self
+                .uncongested_since_us
+                .is_none_or(|since_us| now_us - since_us < MIN_TIME_WITHOUT_CONGESTION_US)
             || now_us < self.next_probe_us
         {
             return None;
@@ -100,17 +125,17 @@ impl OutageDetector {
     fn update_drop(&mut self, target_bitrate: i64, now_us: i64) {
         let has_recovered = target_bitrate
             >= apply_bitrate_factor(self.bitrate_before_drop, BITRATE_DROP_THRESHOLD);
-        let is_too_late = self
-            .dropped_at_us
-            .is_some_and(|dropped_at_us| now_us - dropped_at_us > RECOVERY_TIMEOUT_US);
+        // If it has any other cause, or after so long, it is the new normal bitrate.
+        let is_accepted = !self.is_recovering(now_us)
+            && self
+                .dropped_at_us
+                .is_some_and(|dropped_at_us| now_us - dropped_at_us > MAX_DROP_DELAY_US);
 
-        if has_recovered || is_too_late {
-            *self = Self {
-                reports: std::mem::take(&mut self.reports),
-                bitrate_before_drop: target_bitrate,
-                uncongested_since_us: self.uncongested_since_us,
-                ..Self::default()
-            };
+        if has_recovered || is_accepted {
+            self.bitrate_before_drop = target_bitrate;
+            self.dropped_at_us = None;
+            self.next_probe_us = 0;
+            self.probing_interval_us = PROBING_INTERVAL_US;
         } else {
             self.dropped_at_us.get_or_insert(now_us);
         }
@@ -178,7 +203,8 @@ mod tests {
                     target_bitrate,
                 },
                 self.now_us,
-            )
+            );
+            self.detector.bitrate_to_probe(self.now_us)
         }
 
         /// Reports for a while after a drop, and returns when the probes were requested.
@@ -211,7 +237,65 @@ mod tests {
         }
 
         // More and more separated, until it gives up.
-        assert_eq!(tester.probes(70_000, 0), [150, 1150, 3150, 7150]);
+        assert_eq!(tester.probes(70_000, 0), [150, 450, 1050, 2250, 4650, 9450]);
+    }
+
+    /// There are no more reports if the first probe is lost and nothing else can be sent.
+    #[test]
+    fn it_insists_without_reports() {
+        let mut tester = Tester::new();
+
+        tester.report(50, 49, BandwidthUsage::Overusing, 70_000);
+        tester.report(1, 0, BandwidthUsage::Normal, 70_000);
+
+        let probes: Vec<_> = (0..20)
+            .filter(|step| {
+                let now_us = tester.now_us + step * INTERVAL_US;
+
+                tester.detector.bitrate_to_probe(now_us).is_some()
+            })
+            .collect();
+
+        assert_eq!(probes, [2, 8]);
+    }
+
+    #[test]
+    fn the_estimate_may_fall_later_than_the_losses() {
+        for (delay_us, expected) in [(900_000, true), (1_100_000, false)] {
+            let mut tester = Tester::new();
+
+            tester.report(50, 49, BandwidthUsage::Normal, BITRATE);
+            tester.now_us += delay_us - INTERVAL_US;
+            tester.report(1, 0, BandwidthUsage::Overusing, 150_000);
+            assert_eq!(!tester.probes(150_000, 0).is_empty(), expected);
+        }
+    }
+
+    #[test]
+    fn other_drops_change_what_is_pursued() {
+        let mut tester = Tester::new();
+
+        for _ in 0..=MAX_DROP_DELAY_US / INTERVAL_US + 1 {
+            tester.report(10, 0, BandwidthUsage::Normal, 400_000);
+        }
+
+        tester.report(50, 50, BandwidthUsage::Overusing, 30_000);
+        tester.report(1, 0, BandwidthUsage::Normal, 30_000);
+        tester.report(1, 0, BandwidthUsage::Normal, 30_000);
+        assert_eq!(
+            tester.report(1, 0, BandwidthUsage::Normal, 30_000),
+            Some(340_000)
+        );
+    }
+
+    #[test]
+    fn a_huge_drop_is_an_outage() {
+        for (bitrate, expected) in [(99_000, true), (100_000, false)] {
+            let mut tester = Tester::new();
+
+            tester.report(50, 25, BandwidthUsage::Overusing, bitrate);
+            assert_eq!(!tester.probes(bitrate, 0).is_empty(), expected);
+        }
     }
 
     #[test]
@@ -228,7 +312,7 @@ mod tests {
         tester.report(10, 0, BandwidthUsage::Normal, 800_000);
         assert_eq!(tester.probes(800_000, 0), [0; 0]);
         // It was not due to the outage.
-        assert_eq!(tester.probes(70_000, 0), [0; 0]);
+        assert_eq!(tester.probes(150_000, 0), [0; 0]);
     }
 
     #[test]
@@ -262,9 +346,9 @@ mod tests {
                 num_packets,
                 num_lost_packets,
                 BandwidthUsage::Overusing,
-                70_000,
+                150_000,
             );
-            assert_eq!(tester.probes(70_000, 0), [0; 0]);
+            assert_eq!(tester.probes(150_000, 0), [0; 0]);
         }
 
         // The estimate did not fall.

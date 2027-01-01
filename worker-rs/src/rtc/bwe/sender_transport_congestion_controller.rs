@@ -37,6 +37,9 @@ const FEEDBACK_TIMEOUT_US: i64 = 2_000_000;
 const MEASURES_TIMEOUT_US: i64 = 2_000_000;
 /// Jitter reduces what is received during some instants, but not during all this time.
 const DELIVERED_BITRATE_WINDOW_US: i64 = 450_000;
+/// Time during which the link must deliver a bitrate to be sure that it can.
+const SUSTAINED_BITRATE_DURATION_US: i64 = 300_000;
+const MIN_SUSTAINED_BITRATE_MEASURES: usize = 4;
 /// A probe cannot reduce the estimate below this fraction of the throughput.
 const PROBE_DROP_THROUGHPUT_FRACTION: f64 = 0.85;
 
@@ -509,6 +512,19 @@ impl SenderTransportCongestionController {
                 .set_delay_based_estimate(target_bitrate);
         }
 
+        // NOTE: Otherwise it would have to wait until the queue that the outage left is drained.
+        if let Some(bitrate) = self
+            .sustained_delivered_bitrate(received_at_us)
+            .filter(|_| self.outage_detector.is_recovering(received_at_us))
+        {
+            let bitrate = apply_bitrate_factor(bitrate, PROBE_DROP_THROUGHPUT_FRACTION);
+
+            if self.delay_based_bwe.raise(bitrate, received_at_us) {
+                self.target_rate_controller
+                    .set_delay_based_estimate(self.delay_based_bwe.last_reported_estimate());
+            }
+        }
+
         self.target_rate_controller.update_loss_based_controller(
             &feedback.packets,
             in_alr,
@@ -523,7 +539,7 @@ impl SenderTransportCongestionController {
             self.request_probe(received_at_us);
         }
 
-        self.may_probe_after_outage(
+        self.outage_detector.handle_report(
             LinkReport {
                 num_packets: feedback.packets.len(),
                 num_lost_packets: feedback.packets.len() - received_packets.len(),
@@ -532,6 +548,7 @@ impl SenderTransportCongestionController {
             },
             received_at_us,
         );
+        self.may_probe_after_outage(received_at_us);
 
         // It goes after the target bitrate, so that the layers are already chosen according to it.
         if let Some(bitrate) = self.congested_link_bitrate() {
@@ -542,8 +559,8 @@ impl SenderTransportCongestionController {
         }
     }
 
-    fn may_probe_after_outage(&mut self, report: LinkReport, now_us: i64) {
-        let Some(bitrate) = self.outage_detector.handle_report(report, now_us) else {
+    fn may_probe_after_outage(&mut self, now_us: i64) {
+        let Some(bitrate) = self.outage_detector.bitrate_to_probe(now_us) else {
             return;
         };
 
@@ -642,6 +659,23 @@ impl SenderTransportCongestionController {
         })
     }
 
+    /// Lowest bitrate that the link delivered during the last instants. `None` if it was not measured for
+    /// long enough.
+    fn sustained_delivered_bitrate(&self, now_us: i64) -> Option<i64> {
+        let is_long_enough = self
+            .delivered_bitrates
+            .front()
+            .is_some_and(|(at_us, _)| now_us - at_us >= SUSTAINED_BITRATE_DURATION_US);
+
+        self.delivered_bitrates
+            .iter()
+            .map(|(_, bitrate)| *bitrate)
+            .min()
+            .filter(|_| {
+                is_long_enough && self.delivered_bitrates.len() >= MIN_SUSTAINED_BITRATE_MEASURES
+            })
+    }
+
     /// Latest target bitrate.
     pub(crate) fn available_bitrate(&self) -> i64 {
         self.target_rate_controller.target_bitrate()
@@ -708,6 +742,8 @@ impl SenderTransportCongestionController {
         self.probe_controller
             .set_alr_start_us(self.measured_alr_start_us());
         self.probe_controller.set_video_stalled(is_video_stalled);
+
+        self.may_probe_after_outage(now_us);
 
         let configs = self.probe_controller.process(now_us);
 
