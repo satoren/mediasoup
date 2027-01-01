@@ -19,6 +19,8 @@ pub(crate) struct AllocationCandidate<'a> {
     pub(crate) options: &'a [i64],
     /// Index of the current option, or `None` if it was never given one.
     pub(crate) current_option: Option<usize>,
+    /// Whether it has an option other than the first one, even if it is not available anymore.
+    pub(crate) is_sending: bool,
 }
 
 #[derive(Debug)]
@@ -125,10 +127,10 @@ impl BitrateAllocator {
 
         // First give one option to each one.
         for entry in &mut entries {
-            let bitrate = if entry.candidate.current_option == Some(0) {
-                available_bitrate.min(estimated_bitrate)
-            } else {
+            let bitrate = if entry.candidate.is_sending {
                 estimated_bitrate
+            } else {
+                available_bitrate.min(estimated_bitrate)
             };
 
             if let Some(climb_bitrate) = entry
@@ -185,6 +187,7 @@ mod tests {
             weight,
             options: &OPTIONS,
             current_option,
+            is_sending: current_option.is_some_and(|option| option > 0),
         }
     }
 
@@ -286,10 +289,31 @@ mod tests {
                 vec![1, 0],
             ),
             (100, 600, vec![options(&[0, 150, 120], 2)], vec![1]),
+            // Its option is not available anymore.
+            (
+                50,
+                600,
+                vec![AllocationCandidate {
+                    current_option: None,
+                    ..simulcast
+                }],
+                vec![1],
+            ),
+            // It is not being sent yet.
+            (
+                50,
+                600,
+                vec![AllocationCandidate {
+                    current_option: None,
+                    is_sending: false,
+                    ..simulcast
+                }],
+                vec![0],
+            ),
         ] {
             let mut result: Vec<_> = candidates
                 .iter()
-                .map(|candidate| candidate.current_option.unwrap())
+                .map(|candidate| candidate.current_option.unwrap_or(usize::MAX))
                 .collect();
 
             for (index, option) in BitrateAllocator::default().distribute(
@@ -368,6 +392,7 @@ mod tests {
                     weight: weights[index],
                     options: &options[index],
                     current_option: current_options[index],
+                    is_sending: current_options[index].is_some_and(|option| option > 0),
                 })
                 .collect();
             let changes = allocator.distribute(available_bitrate, available_bitrate, &candidates);

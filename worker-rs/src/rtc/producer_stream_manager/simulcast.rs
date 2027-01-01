@@ -1318,6 +1318,10 @@ mod tests {
         let options = tester.call(|manager, state| manager.bitrate_options(state, 0));
 
         assert_eq!(options.current_option, None);
+        assert_eq!(
+            options.is_sending,
+            tester.manager.target_layers().spatial.is_some()
+        );
         tester.call(|manager, state| manager.set_bitrate_option(state, options.options[1]));
         assert_eq!(tester.manager.target_layers(), VideoLayers::new(2, 0));
         assert_eq!(

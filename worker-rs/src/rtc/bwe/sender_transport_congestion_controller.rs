@@ -534,7 +534,7 @@ impl SenderTransportCongestionController {
         // NOTE: Otherwise it would have to wait until the queue that the outage left is drained.
         if let Some(bitrate) = self
             .outage_detector
-            .recovering_since(received_at_us)
+            .recovering_since()
             .and_then(|since_us| self.sustained_delivered_bitrate(since_us, received_at_us))
         {
             let bitrate = apply_bitrate_factor(bitrate, PROBE_DROP_THROUGHPUT_FRACTION);
@@ -601,9 +601,9 @@ impl SenderTransportCongestionController {
             now_us,
         );
 
-        // The queue of an outage is gone as soon as the link is back, so sending less would just delay the
-        // recovery.
-        if self.outage_detector.is_recovering(now_us) {
+        // The queue of an outage is gone as soon as the link is back. Until then hardly anything would be sent, and
+        // stopping the video would just delay the recovery.
+        if self.outage_detector.is_link_down(now_us) {
             self.standing_queue.stop_draining();
         }
     }
@@ -1301,7 +1301,7 @@ mod tests {
         assert_eq!(controller.estimated_bitrate(), 800_000);
         assert!(controller.available_bitrate() < 500_000);
 
-        controller.standing_queue.stop_draining();
+        controller.standing_queue.update(now_us + 1_000_000);
         controller.may_notify_target_bitrate(now_us);
         controller.probe_controller.set_alr_start_us(Some(now_us));
         // The initial probes are over.
@@ -1367,10 +1367,11 @@ mod tests {
         controller.set_network_available(true, START_US);
         controller.is_probe_pending = true;
         controller.last_sent_us = Some(START_US);
-        fill_queue(controller, 250_000);
+        let now_us = fill_queue(controller, 250_000);
+
         controller.may_send_pending_probe(START_US);
         assert!(controller.is_probe_pending);
-        controller.standing_queue.stop_draining();
+        controller.standing_queue.update(now_us + 1_000_000);
         controller.may_send_pending_probe(START_US);
         assert!(!controller.is_probe_pending);
 

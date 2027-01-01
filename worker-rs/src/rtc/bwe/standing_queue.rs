@@ -116,7 +116,13 @@ impl StandingQueue {
 
         self.update(now_us);
 
-        if is_congested && self.is_long() {
+        // NOTE: A burst that was just sent, such as a key frame, also counts. But if the delay did not grow there is no
+        // queue, so the congestion must be due to random losses.
+        let has_delay = self
+            .measured_queue_us()
+            .is_some_and(|queue_us| queue_us > EMPTY_QUEUE_US);
+
+        if is_congested && has_delay && self.is_long() {
             self.draining_since_us.get_or_insert(now_us);
         }
     }
@@ -170,18 +176,22 @@ impl StandingQueue {
     /// The feedback tells how the queue was a round trip ago. What was sent since then is known, and so is the time
     /// that the link had to deliver it.
     fn expected_queue_us(&self, now_us: i64) -> i64 {
-        let lowest = |delays: &VecDeque<(i64, i64)>| delays.iter().map(|(_, delay)| *delay).min();
-        let (Some(delay_us), Some(base_us), Some(last_reported_us)) = (
-            lowest(&self.delays),
-            lowest(&self.base_delays),
-            self.last_reported_us,
-        ) else {
+        let (Some(measured_us), Some(last_reported_us)) =
+            (self.measured_queue_us(), self.last_reported_us)
+        else {
             return 0;
         };
         let in_flight: usize = self.in_flight.iter().map(|(_, size)| size).sum();
         let in_flight_us = in_flight as i64 * 8_000_000 / self.link_bitrate.max(1);
 
-        (delay_us - base_us + in_flight_us - (now_us - last_reported_us)).max(0)
+        (measured_us + in_flight_us - (now_us - last_reported_us)).max(0)
+    }
+
+    /// The one that the last packets that were reported waited for.
+    fn measured_queue_us(&self) -> Option<i64> {
+        let lowest = |delays: &VecDeque<(i64, i64)>| delays.iter().map(|(_, delay)| *delay).min();
+
+        Some(lowest(&self.delays)? - lowest(&self.base_delays)?)
     }
 }
 
@@ -337,6 +347,22 @@ mod tests {
         assert!(!tester.queue.is_long());
         tester.run(100 * MS, true, 30);
         assert!(!tester.queue.is_draining());
+    }
+
+    #[test]
+    fn bursts_are_not_drained_if_the_delay_does_not_grow() {
+        for (queue_us, expected) in [(10 * MS, false), (30 * MS, true)] {
+            let mut tester = Tester::new();
+
+            tester.run(queue_us, false, 20);
+            // 100 ms.
+            tester
+                .queue
+                .packet_sent(BITRATE as usize / 8 / 10, tester.now_us + 1);
+            tester.report(queue_us, true);
+            assert!(tester.queue.is_long());
+            assert_eq!(tester.queue.is_draining(), expected);
+        }
     }
 
     #[test]

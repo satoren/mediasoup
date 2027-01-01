@@ -156,6 +156,8 @@ pub(crate) struct BitrateOptions {
     pub(crate) options: Vec<BitrateOption>,
     /// Index of the one in use. `None` if none was given yet.
     pub(crate) current_option: Option<usize>,
+    /// Whether there are layers to be sent, even if they are not an option anymore.
+    pub(crate) is_sending: bool,
 }
 
 impl BitrateOptions {
@@ -167,6 +169,7 @@ impl BitrateOptions {
                 layers: VideoLayers::NONE,
             }],
             current_option: Some(0),
+            is_sending: false,
         }
     }
 }
@@ -471,6 +474,7 @@ impl ProducerStreamManager {
         BitrateOptions {
             options,
             current_option,
+            is_sending: target_layers.spatial.is_some(),
         }
     }
 
