@@ -13,7 +13,7 @@ type ChunkMap = BTreeMap<i64, UserData>;
 
 #[derive(Debug, Clone, Default)]
 pub(in super::super) struct TraditionalReassemblyStreams {
-    unordered_streams: BTreeMap<u16, UnorderedStream>,
+    unordered_chunks: UnorderedChunks,
     ordered_streams: BTreeMap<u16, OrderedStream>,
 }
 
@@ -25,10 +25,7 @@ impl TraditionalReassemblyStreams {
         messages: &mut Vec<Message>,
     ) -> isize {
         if data.is_unordered {
-            self.unordered_streams
-                .entry(data.stream_id)
-                .or_default()
-                .add_data(tsn, data, messages)
+            self.unordered_chunks.add_data(tsn, data, messages)
         } else {
             self.ordered_streams
                 .entry(data.stream_id)
@@ -44,11 +41,7 @@ impl TraditionalReassemblyStreams {
         messages: &mut Vec<Message>,
     ) -> usize {
         // The skipped streams only cover ordered messages.
-        let unordered_bytes = self
-            .unordered_streams
-            .values_mut()
-            .map(|stream| stream.erase_to(new_cumulative_tsn))
-            .sum::<usize>();
+        let unordered_bytes = self.unordered_chunks.erase_to(new_cumulative_tsn);
         let ordered_bytes = skipped_streams
             .iter()
             .map(|skipped| {
@@ -77,12 +70,18 @@ impl TraditionalReassemblyStreams {
     }
 }
 
+/// Fragments of the unordered messages of all the streams, since nothing is shared by those of the same
+/// one. This way skipping messages does not depend on the number of streams.
 #[derive(Debug, Clone, Default)]
-struct UnorderedStream {
+struct UnorderedChunks {
     chunks: ChunkMap,
+    /// First and last TSNs of the consecutive fragments of the same message. There is nothing in the
+    /// chunks that identifies their message, so those that could be joined always are. This way there is
+    /// no need to walk the fragments to know whether the message is complete.
+    runs: BTreeMap<i64, i64>,
 }
 
-impl UnorderedStream {
+impl UnorderedChunks {
     fn add_data(&mut self, tsn: i64, data: UserData, messages: &mut Vec<Message>) -> isize {
         // There is no need to queue complete messages.
         if data.is_beginning && data.is_end {
@@ -91,6 +90,16 @@ impl UnorderedStream {
             return 0;
         }
 
+        let follows_previous = !data.is_beginning
+            && self
+                .chunks
+                .get(&(tsn - 1))
+                .is_some_and(|previous| !previous.is_end && previous.stream_id == data.stream_id);
+        let is_followed = !data.is_end
+            && self
+                .chunks
+                .get(&(tsn + 1))
+                .is_some_and(|next| !next.is_beginning && next.stream_id == data.stream_id);
         let len = data.payload.len();
 
         match self.chunks.entry(tsn) {
@@ -98,37 +107,58 @@ impl UnorderedStream {
             Entry::Occupied(_) => return 0,
         };
 
-        len as isize - self.try_to_assemble_message(tsn, messages) as isize
-    }
-
-    /// Assembles the message that the given chunk belongs to if it is complete.
-    ///
-    /// NOTE: It walks its fragments every time one of them is received.
-    fn try_to_assemble_message(&mut self, tsn: i64, messages: &mut Vec<Message>) -> usize {
-        let backward = self.chunks.range(..=tsn).rev().zip((i64::MIN..=tsn).rev());
-        let forward = self.chunks.range(tsn..).zip(tsn..);
-        let first_tsn = backward
-            .take_while(|((tsn, _), expected_tsn)| *tsn == expected_tsn)
-            .find(|((_, data), _)| data.is_beginning)
-            .map(|((tsn, _), _)| *tsn);
-        let last_tsn = forward
-            .take_while(|((tsn, _), expected_tsn)| *tsn == expected_tsn)
-            .find(|((_, data), _)| data.is_end)
-            .map(|((tsn, _), _)| *tsn);
-        let (Some(first_tsn), Some(last_tsn)) = (first_tsn, last_tsn) else {
-            return 0;
+        let first_tsn = self
+            .runs
+            .range(..tsn)
+            .next_back()
+            .filter(|_| follows_previous)
+            .map_or(tsn, |(first_tsn, _)| *first_tsn);
+        let last_tsn = if is_followed {
+            self.runs.remove(&(tsn + 1)).unwrap_or(tsn)
+        } else {
+            tsn
         };
+        let is_complete = self
+            .chunks
+            .get(&first_tsn)
+            .is_some_and(|first| first.is_beginning)
+            && self.chunks.get(&last_tsn).is_some_and(|last| last.is_end);
 
-        assemble_message(
+        if !is_complete {
+            self.runs.insert(first_tsn, last_tsn);
+
+            return len as isize;
+        }
+
+        self.runs.remove(&first_tsn);
+
+        let assembled_bytes = assemble_message(
             (first_tsn..=last_tsn).filter_map(|tsn| self.chunks.remove(&tsn)),
             messages,
-        )
+        );
+
+        len as isize - assembled_bytes as isize
     }
 
     fn erase_to(&mut self, tsn: i64) -> usize {
-        let remaining_chunks = self.chunks.split_off(&(tsn + 1));
+        let mut last_tsn = tsn;
 
-        payload_len(std::mem::replace(&mut self.chunks, remaining_chunks).values())
+        while let Some(run) = self.runs.first_entry().filter(|run| *run.key() <= tsn) {
+            last_tsn = run.remove();
+        }
+
+        // The last one may go beyond the TSN.
+        if last_tsn > tsn {
+            self.runs.insert(tsn + 1, last_tsn);
+        }
+
+        let mut removed_bytes = 0;
+
+        while let Some(chunk) = self.chunks.first_entry().filter(|it| *it.key() <= tsn) {
+            removed_bytes += chunk.remove().payload.len();
+        }
+
+        removed_bytes
     }
 }
 

@@ -580,6 +580,12 @@ impl PlainTransport {
         }
     }
 
+    pub(crate) fn recv_rtp_stream_ignored(&mut self, ssrc: u32) {
+        if let Some(session) = self.srtp.as_mut().and_then(SrtpEndpoint::recv_session) {
+            session.remove_rtp_stream(ssrc);
+        }
+    }
+
     pub(crate) fn recv_stream_closed(&mut self, ssrc: u32) {
         if let Some(session) = self.srtp.as_mut().and_then(SrtpEndpoint::recv_session) {
             session.remove_stream(ssrc);

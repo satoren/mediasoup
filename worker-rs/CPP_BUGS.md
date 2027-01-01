@@ -26,6 +26,9 @@ The last column tells whether the Rust worker has the same problem.
 | 13 | A SVC Consumer never sends anything if there is no BWE and a single spatial layer | `RTC/SvcProducerStreamManager.cpp` | Reproduced | Fixed |
 | 14 | Retransmissions may keep a full link full | `RTC/RTP/RtpStreamSend.cpp` | By reading, reproduced in Rust | Fixed with transport feedback |
 | 15 | Consumers take turns in every distribution of the bitrate | `RTC/BWE/BitrateAllocator.cpp` | By reading, reproduced in Rust | Fixed |
+| 16 | Late packets are judged by the layers of long ago | `RTC/RTP/Codecs/PayloadDescriptorHandler.hpp` | By reading, reproduced in Rust | Fixed |
+| 17 | The SCTP association is closed if messages of hundreds of streams are abandoned at once | `RTC/SCTP/tx/OutstandingData.cpp` | By reading, reproduced in Rust | Fixed |
+| 18 | Resetting hundreds of SCTP streams at once resets none of them | `RTC/SCTP/association/StreamResetHandler.cpp` | By reading, reproduced in Rust | Fixed |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -123,6 +126,27 @@ The last column tells whether the Rust worker has the same problem.
 - **What**: in every distribution the order of the Consumers with the same priority is rotated, so that the first one does not always get what remains. If there is not enough for all of them, the one that goes first takes the bitrate of the one that had it. The hysteresis does not avoid it, since it is just a higher price.
 - **Consequence**: with 2 videos in a link where just one fits, they were stopped and resumed every 60 ms in turns. Resuming needs a key frame, which did not arrive on time, so none of them was properly seen. The same happens with the higher layers.
 - **Fix in Rust**: the ones with a higher current option go first. The others remain stopped, or with lower layers, until there is enough bitrate or those that had it lose it. The order is only rotated among those with the same option.
+
+### 16. Late packets are judged by the layers of long ago
+
+- **What**: `FrameIdList` keeps the latest layer changes to know the layer that applies to a reordered frame, but old ones are only removed when there is another change. Half a cycle of frame ids later (about 9 minutes at 30 fps in VP8 and VP9), they look newer than any frame.
+- **Trigger**: a Consumer that got a lower layer and then a higher one, no more changes for that time, and a reordered or retransmitted packet of the higher layer.
+- **Consequence**: such packets are dropped for another half a cycle. If it got a higher layer and then a lower one, packets that it cannot decode are sent instead.
+- **Fix in Rust**: old changes are removed in every new frame, and all of them when the stream is replaced.
+
+### 17. The SCTP association is closed if messages of hundreds of streams are abandoned at once
+
+- **What**: `AddForwardTsn()` and `AddIForwardTsn()` skip all the abandoned messages in a single chunk, which has an entry per stream, and send nothing if it does not fit in the packet. It is then never sent.
+- **Trigger**: a transport with more than about 290 ordered streams (145 with message interleaving) that discard messages at once because of `maxRetransmits` or `maxPacketLifeTime`.
+- **Consequence**: the peer never acknowledges those messages, so the association is closed after too many retransmissions.
+- **Fix in Rust**: skip just the messages that fit. The others go in the next chunks.
+
+### 18. Resetting hundreds of SCTP streams at once resets none of them
+
+- **What**: `AddStreamResetRequest()` cancels the reset of all the streams if they do not fit in a single request.
+- **Trigger**: closing more than 578 DataConsumers of a transport at once.
+- **Consequence**: the remote side does not know that those data channels are closed.
+- **Fix in Rust**: as many streams as fit go in each request.
 
 ## Suspected or minor
 

@@ -1683,11 +1683,7 @@ mod tests {
             }
         };
         let is_known = |simulation: &mut Simulation, id| {
-            simulation
-                .controller
-                .send_packet_history
-                .retrieve_packet(id, false)
-                .is_some()
+            simulation.controller.send_packet_history.contains(id)
         };
 
         let first = simulation.send();

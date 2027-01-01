@@ -277,16 +277,16 @@ impl SendQueue {
         self.streams_in(PauseState::Paused).next().is_some()
     }
 
-    pub(crate) fn number_of_streams_ready_to_be_reset(&self) -> usize {
-        self.streams_in(PauseState::Paused).count()
-    }
-
-    /// Streams to be included in a reset request. `commit_reset_streams()` or
-    /// `rollback_reset_streams()` must be called before calling this again.
-    pub(crate) fn begin_reset_streams(&mut self) -> Vec<u16> {
+    /// Streams to be included in a reset request, at most the given number of them. The others
+    /// remain ready to be reset. `commit_reset_streams()` or `rollback_reset_streams()` must be
+    /// called before calling this again.
+    pub(crate) fn begin_reset_streams(&mut self, max_streams: usize) -> Vec<u16> {
         debug_assert_eq!(self.streams_in(PauseState::Resetting).count(), 0);
 
-        let stream_ids = self.streams_in(PauseState::Paused).collect::<Vec<_>>();
+        let stream_ids = self
+            .streams_in(PauseState::Paused)
+            .take(max_streams)
+            .collect::<Vec<_>>();
 
         for stream_id in &stream_ids {
             self.stream(*stream_id).pause_state = PauseState::Resetting;
@@ -858,12 +858,11 @@ mod tests {
             test.prepare_reset(1);
             assert_eq!(test.queue.total_buffered_amount(), 0);
             assert_eq!(test.take_events()[2..], expired(1));
-            assert_eq!(test.queue.number_of_streams_ready_to_be_reset(), 1);
 
             // Those added later have to wait.
             test.add(1, 3, 5);
             assert_eq!(test.produce(100), None);
-            assert_eq!(test.queue.begin_reset_streams(), [1]);
+            assert_eq!(test.queue.begin_reset_streams(usize::MAX), [1]);
             assert!(!test.queue.has_streams_ready_to_be_reset());
             assert_eq!(test.produce(100), None);
 
@@ -901,7 +900,7 @@ mod tests {
                 assert_eq!(test.produce_all(10), [(1, 1, 10), (1, 1, 10)]);
             }
             assert_eq!(test.produce(10), None);
-            assert_eq!(test.queue.begin_reset_streams(), [1]);
+            assert_eq!(test.queue.begin_reset_streams(usize::MAX), [1]);
             test.queue.commit_reset_streams();
             assert_eq!(test.produce_all(10), [(1, 3, 10)]);
         }
@@ -916,7 +915,7 @@ mod tests {
         test.add(3, 3, 10);
         test.prepare_reset(3);
         test.add(3, 4, 10);
-        assert_eq!(test.queue.begin_reset_streams(), [3]);
+        assert_eq!(test.queue.begin_reset_streams(usize::MAX), [3]);
         assert!(test.produce(10).is_some());
         assert!(test.produce(10).is_some());
         assert_eq!(test.queue.total_buffered_amount(), 30);
@@ -988,7 +987,7 @@ mod tests {
 
             if expected.0 == 1 {
                 test.prepare_reset(1);
-                assert_eq!(test.queue.begin_reset_streams(), [1]);
+                assert_eq!(test.queue.begin_reset_streams(usize::MAX), [1]);
                 test.queue.commit_reset_streams();
             }
         }

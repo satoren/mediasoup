@@ -648,6 +648,12 @@ impl WebRtcTransport {
         self.process(now_us);
     }
 
+    pub(crate) fn recv_rtp_stream_ignored(&mut self, ssrc: u32) {
+        if let Some(srtp) = &mut self.srtp {
+            srtp.recv.remove_rtp_stream(ssrc);
+        }
+    }
+
     pub(crate) fn recv_stream_closed(&mut self, ssrc: u32) {
         if let Some(srtp) = &mut self.srtp {
             srtp.recv.remove_stream(ssrc);

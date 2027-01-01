@@ -186,6 +186,8 @@ impl PayloadDescriptor {
         let mut current = context.current_layers().temporal;
 
         if is_new {
+            context.forget_old_layer_changes(picture_id);
+
             // Upgrade only if no dropped picture can be referenced. That is in a layer sync picture of
             // the target layer, which only depends on lower ones, or in a key frame.
             let can_upgrade = target > current
@@ -499,6 +501,35 @@ mod tests {
         // Reordered.
         assert_eq!(stream.sync_picture(3, 0, 1), Some((3, 1)));
         assert_eq!(stream.current(), Some(0));
+    }
+
+    /// Without the layers changing meanwhile, picture ids wrap and the last changes look newer than any
+    /// picture.
+    #[test]
+    fn reordered_pictures_long_after_a_layer_change() {
+        let mut stream = Stream::new(true, 2, 0);
+
+        stream.0.set_current_temporal_layer(Some(1));
+        assert!(stream.sync_picture(3, 1, 0).is_some());
+        stream.set_target(1);
+        assert!(stream.sync_picture(4, 1, 1).is_some());
+
+        for id in 5..u32::from(MAX_PICTURE_ID) * 2 {
+            // One out of 100 pictures, of the highest layer, comes after the next one.
+            let id = match id % 100 {
+                50 => id + 1,
+                51 => id - 1,
+                _ => id,
+            };
+            let temporal_layer = u8::from(matches!(id % 100, 50));
+
+            assert!(
+                stream
+                    .sync_picture(id as u16 & MAX_PICTURE_ID, 1, temporal_layer)
+                    .is_some(),
+                "{id}"
+            );
+        }
     }
 
     #[test]

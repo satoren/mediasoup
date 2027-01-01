@@ -428,8 +428,33 @@ impl OutstandingData {
             );
         }
 
-        for (tsn, item) in (self.last_cumulative_tsn_ack + 1..).zip(&mut self.items) {
-            if item.is_abandoned() || !item.is_of_message(stream_id, outgoing_message_id) {
+        // Just walk from the first to the last fragment. There can be fragments of other messages
+        // between them if message interleaving is used.
+        let Some(index) = self.index_of(tsn) else {
+            return;
+        };
+        let first_index = (0..=index)
+            .rev()
+            .find(|index| {
+                let item = &self.items[*index];
+
+                item.data.is_beginning && item.is_of_message(stream_id, outgoing_message_id)
+            })
+            .unwrap_or(0);
+        let first_tsn = self.last_cumulative_tsn_ack + 1 + first_index as i64;
+
+        for (tsn, item) in (first_tsn..).zip(self.items.range_mut(first_index..)) {
+            if !item.is_of_message(stream_id, outgoing_message_id) {
+                continue;
+            }
+
+            let is_end = item.data.is_end;
+
+            if item.is_abandoned() {
+                if is_end {
+                    break;
+                }
+
                 continue;
             }
 
@@ -450,6 +475,10 @@ impl OutstandingData {
             item.lifecycle = Lifecycle::Abandoned;
             self.to_be_fast_retransmitted.remove(&tsn);
             self.to_be_retransmitted.remove(&tsn);
+
+            if is_end {
+                break;
+            }
         }
     }
 
@@ -638,7 +667,10 @@ impl OutstandingData {
     }
 
     /// Creates a FORWARD-TSN or I-FORWARD-TSN, depending on whether message interleaving is used.
-    pub(crate) fn create_forward_tsn(&self) -> ForwardTsnChunk {
+    ///
+    /// It stops before the chunk whose stream would make it longer than `max_len` (RFC 3758 section
+    /// 3.5), and the remaining ones go in the next FORWARD-TSN. The first one is always included.
+    pub(crate) fn create_forward_tsn(&self, max_len: usize) -> ForwardTsnChunk {
         let mut new_cumulative_tsn = self.last_cumulative_tsn_ack;
         // Items are in TSN order, so the last SSN or MID of each stream is the highest one even if
         // it wraps around.
@@ -651,30 +683,42 @@ impl OutstandingData {
                 break;
             }
 
-            new_cumulative_tsn = tsn;
-
             let data = &item.data;
+            let skipped_stream = if self.use_message_interleaving {
+                Some(SkippedStream {
+                    unordered: data.is_unordered,
+                    stream_id: data.stream_id,
+                    mid: data.mid,
+                    ssn: 0,
+                })
+            } else if data.is_unordered {
+                None
+            } else {
+                Some(SkippedStream {
+                    stream_id: data.stream_id,
+                    ssn: data.ssn,
+                    ..Default::default()
+                })
+            };
 
-            if self.use_message_interleaving {
-                skipped_streams.insert(
-                    (data.is_unordered, data.stream_id),
-                    SkippedStream {
-                        unordered: data.is_unordered,
-                        stream_id: data.stream_id,
-                        mid: data.mid,
-                        ssn: 0,
-                    },
+            if let Some(skipped_stream) = skipped_stream {
+                let key = (skipped_stream.unordered, skipped_stream.stream_id);
+                let len = ForwardTsnChunk::len_for(
+                    self.use_message_interleaving,
+                    skipped_streams.len() + 1,
                 );
-            } else if !data.is_unordered {
-                skipped_streams.insert(
-                    (false, data.stream_id),
-                    SkippedStream {
-                        stream_id: data.stream_id,
-                        ssn: data.ssn,
-                        ..Default::default()
-                    },
-                );
+
+                if len > max_len
+                    && !skipped_streams.is_empty()
+                    && !skipped_streams.contains_key(&key)
+                {
+                    break;
+                }
+
+                skipped_streams.insert(key, skipped_stream);
             }
+
+            new_cumulative_tsn = tsn;
         }
 
         ForwardTsnChunk {
@@ -1016,16 +1060,22 @@ mod tests {
     fn three_nacks_result_in_abandoning() {
         let mut test = Test::new();
 
-        for flags in ["B", "", "E", "BE"] {
-            test.insert(flags, rtx_limit(0));
+        for (flags, outgoing_message_id) in [("B", 0), ("", 0), ("E", 0), ("BE", 1)] {
+            test.insert(
+                flags,
+                ItemOptions {
+                    outgoing_message_id,
+                    ..rtx_limit(0)
+                },
+            );
         }
 
         test.sack(9, &[(2, 2)]);
         test.sack(9, &[(2, 3)]);
         assert!(test.sack(9, &[(2, 4)]).has_packet_loss);
         assert!(!test.outstanding.has_data_to_be_fast_retransmitted());
-        // All of them have the same outgoing message id.
-        assert_eq!(test.states(), "XXXX");
+        // The last one is another message.
+        assert_eq!(test.states(), "XXXA");
         assert_eq!(test.outstanding.next_tsn(), 14);
         assert!(test.outstanding.should_send_forward_tsn());
 
@@ -1042,7 +1092,12 @@ mod tests {
         assert_eq!(test.states(), "XXXXX");
         assert_eq!(test.outstanding.next_tsn(), 15);
         assert_eq!(test.outstanding.unacked_items(), 0);
-        assert_eq!(test.outstanding.create_forward_tsn().new_cumulative_tsn, 14);
+        assert_eq!(
+            test.outstanding
+                .create_forward_tsn(usize::MAX)
+                .new_cumulative_tsn,
+            14
+        );
     }
 
     #[test]
@@ -1166,7 +1221,7 @@ mod tests {
 
             // It does not go beyond the stream reset.
             assert_eq!(
-                test.outstanding.create_forward_tsn(),
+                test.outstanding.create_forward_tsn(usize::MAX),
                 ForwardTsnChunk {
                     new_cumulative_tsn: 13,
                     skipped_streams,
@@ -1175,7 +1230,7 @@ mod tests {
 
             test.sack(13, &[]);
             assert_eq!(
-                test.outstanding.create_forward_tsn(),
+                test.outstanding.create_forward_tsn(usize::MAX),
                 ForwardTsnChunk {
                     new_cumulative_tsn: 14,
                     skipped_streams: vec![skipped(false, 1, 0, 0)],
@@ -1384,7 +1439,12 @@ mod tests {
             assert_eq!(test.states(), "XXXX");
             assert_eq!(test.queue.discarded, [(1, 0)]);
             assert!(test.outstanding.should_send_forward_tsn());
-            assert_eq!(test.outstanding.create_forward_tsn().new_cumulative_tsn, 13);
+            assert_eq!(
+                test.outstanding
+                    .create_forward_tsn(usize::MAX)
+                    .new_cumulative_tsn,
+                13
+            );
 
             let ack_info = test.sack(13, &[]);
 
@@ -1443,7 +1503,7 @@ mod tests {
             test.sack(cumulative_tsn_ack, &[]);
             assert!(test.outstanding.should_send_forward_tsn());
             assert_eq!(
-                test.outstanding.create_forward_tsn(),
+                test.outstanding.create_forward_tsn(usize::MAX),
                 ForwardTsnChunk {
                     new_cumulative_tsn,
                     skipped_streams: vec![SkippedStream {
@@ -1494,7 +1554,12 @@ mod tests {
         assert!(!test.outstanding.should_send_forward_tsn());
         test.sack(10, &[]);
         assert!(test.outstanding.should_send_forward_tsn());
-        assert_eq!(test.outstanding.create_forward_tsn().new_cumulative_tsn, 12);
+        assert_eq!(
+            test.outstanding
+                .create_forward_tsn(usize::MAX)
+                .new_cumulative_tsn,
+            12
+        );
 
         // Before the expiration.
         let mut test = new();

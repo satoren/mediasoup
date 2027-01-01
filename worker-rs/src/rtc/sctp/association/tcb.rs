@@ -15,6 +15,7 @@ use crate::rtc::sctp::timer::BackoffTimer;
 use crate::rtc::sctp::tx::retransmission_error_counter::RetransmissionErrorCounter;
 use crate::rtc::sctp::tx::retransmission_queue::RetransmissionQueue;
 use crate::rtc::sctp::tx::send_queue::SendQueue;
+use crate::utils::number::SeqNumber;
 use std::cmp::min;
 
 const MS_CLASS: &str = "RTC::SCTP::TransmissionControlBlock";
@@ -189,14 +190,20 @@ impl TransmissionControlBlock {
             return;
         }
 
-        let forward_tsn = self.retransmission_queue.create_forward_tsn();
+        let forward_tsn = self
+            .retransmission_queue
+            .create_forward_tsn(packet.available_len());
         let new_cumulative_tsn = forward_tsn.new_cumulative_tsn;
 
         // RFC 3758 section 3.5: "An implementation may wish to limit the number of duplicate
         // FORWARD TSN chunks it sends by [...] waiting a full RTT before sending a duplicate". But
         // those that advance are sent right away, since they may unblock messages in the peer.
+        //
+        // NOTE: It may also go back, if there is less room in this packet than in the previous one.
+        // Once the limit is over the last one must not be looked at, since it may be so old that TSNs
+        // have wrapped.
         if ctx.now_us < self.limit_forward_tsn_until_us
-            && new_cumulative_tsn == self.last_sent_forward_tsn
+            && !new_cumulative_tsn.is_higher_than(self.last_sent_forward_tsn)
         {
             return;
         }

@@ -481,6 +481,10 @@ impl SackChunk {
 }
 
 impl ForwardTsnChunk {
+    pub(crate) const fn len_for(interleaved: bool, num_skipped_streams: usize) -> usize {
+        8 + num_skipped_streams * if interleaved { 8 } else { 4 }
+    }
+
     fn parse(value: &[u8], interleaved: bool) -> Option<Self> {
         const FIXED_LEN: usize = 4;
 
