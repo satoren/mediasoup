@@ -241,6 +241,7 @@ mod tests {
             id: 7,
             min_probes: 5,
             min_bytes: 4000,
+            is_probe: true,
         });
 
         assert_eq!(history.add_packet(1000, probe_cluster, NOW_US), 0);

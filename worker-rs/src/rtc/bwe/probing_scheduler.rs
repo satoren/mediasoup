@@ -63,6 +63,11 @@ impl ProbingScheduler {
         self.bitrate_prober.is_probing()
     }
 
+    /// See [`BitrateProber::cluster_for_media()`].
+    pub(crate) fn cluster_for_media(&self) -> Option<ProbeCluster> {
+        self.bitrate_prober.cluster_for_media()
+    }
+
     pub(crate) fn next_timeout(&self) -> Option<i64> {
         self.next_probe_us
     }

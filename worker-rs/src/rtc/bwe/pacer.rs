@@ -1,7 +1,8 @@
 //! Spreads the packets over the time instead of sending each frame at once.
 //!
-//! The routers that support L4S mark packets if they wait for more than about a millisecond, so a
-//! burst gets marked even if there is plenty of room for the media.
+//! Otherwise each frame fills the queue of the link, which delays everything else, looks like congestion
+//! and loses packets if the queue is short. The routers that support L4S even mark packets that wait for
+//! more than about a millisecond.
 
 use std::collections::VecDeque;
 

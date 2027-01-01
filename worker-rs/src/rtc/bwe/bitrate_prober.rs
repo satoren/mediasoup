@@ -83,6 +83,7 @@ impl BitrateProber {
                 id: config.id,
                 min_probes: config.target_probe_count,
                 min_bytes: bytes_in(config.target_bitrate, config.target_duration_us),
+                is_probe: true,
             },
             send_bitrate: config.target_bitrate,
             min_probe_delta_us: config.min_probe_delta_us,
@@ -130,6 +131,17 @@ impl BitrateProber {
         self.clusters
             .front()
             .map(|cluster| (cluster.probe_cluster, cluster.sent_bytes))
+    }
+
+    /// The one for the media sent between the first and the last shots of a burst.
+    pub(crate) fn cluster_for_media(&self) -> Option<ProbeCluster> {
+        self.clusters
+            .front()
+            .filter(|cluster| cluster.started_at_us.is_some())
+            .map(|cluster| ProbeCluster {
+                is_probe: false,
+                ..cluster.probe_cluster
+            })
     }
 
     /// Bytes to be sent in the next shot, in one or more packets. 0 if there is no burst.
