@@ -1,7 +1,10 @@
 use crate::prelude::*;
 use futures_lite::future;
+use mediasoup_worker::protocol::WorkerNotification;
+use parking_lot::Mutex;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 
 #[derive(Debug, PartialEq)]
 struct CustomAppData {
@@ -155,6 +158,56 @@ fn data_producer_methods_fail_if_closed() {
         assert!(matches!(
             data_producer1.get_stats().await,
             Err(RequestError::NotFound { .. })
+        ));
+    });
+}
+
+#[test]
+fn remote_close_event() {
+    init();
+
+    future::block_on(async move {
+        let (_worker, _router, webrtc_transport1, webrtc_transport2) = create_context().await;
+        let data_producer = webrtc_transport1
+            .produce_data(data_producer_options1())
+            .await
+            .expect("Failed to produce data");
+        let events = Arc::new(Mutex::new(Vec::new()));
+
+        let _remote_close_handler = data_producer.on_remote_close({
+            let events = Arc::clone(&events);
+            let data_producer = data_producer.downgrade();
+
+            move || {
+                assert!(data_producer.upgrade().unwrap().closed());
+                events.lock().push("remote_close");
+            }
+        });
+        let _close_handler = data_producer.on_close({
+            let events = Arc::clone(&events);
+
+            move || events.lock().push("close")
+        });
+
+        // Simulate a notification coming through the channel.
+        for _ in 0..2 {
+            data_producer.inner().channel.emit_for_testing(
+                data_producer.id().into(),
+                &WorkerNotification::DataProducerRemoteClose,
+            );
+        }
+
+        data_producer.close();
+
+        assert_eq!(*events.lock(), ["remote_close", "close"]);
+        assert!(data_producer.closed());
+
+        // The transport and the router forgot it.
+        assert!(matches!(
+            webrtc_transport2
+                .consume_data(DataConsumerOptions::new_sctp(data_producer.id()))
+                .await,
+            Err(ConsumeDataError::DataProducerNotFound(_))
         ));
     });
 }

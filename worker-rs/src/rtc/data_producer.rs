@@ -1,6 +1,8 @@
 use crate::channel::Registration;
 use crate::error::{ms_new_type_error, Result};
-use crate::protocol::{DataProducerSendNotification, TransportProduceDataRequest};
+use crate::protocol::{
+    DataProducerSendNotification, TransportProduceDataRequest, WorkerNotification,
+};
 use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataConsumerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
@@ -147,5 +149,11 @@ impl DataProducer {
         self.bytes_received += message.payload.len() as u64;
 
         !self.paused
+    }
+
+    /// The remote endpoint closed the data channel. It must be closed after calling this.
+    pub(crate) fn remote_closed(&self) {
+        self.registration
+            .notify(WorkerNotification::DataProducerRemoteClose);
     }
 }

@@ -315,6 +315,8 @@ window.sendMessages = (count, binarySize) => {
 	channels.send.send(new Uint8Array(binarySize).buffer);
 };
 
+window.closeDataProducer = () => channels.send.close();
+
 window.getState = async () => {
 	const getInbound = async kind =>
 		[...(await tracks[kind].getStats()).values()].find(
@@ -328,6 +330,7 @@ window.getState = async () => {
 		framesDecoded: video?.framesDecoded ?? 0,
 		audioPackets: audio?.packetsReceived ?? 0,
 		audioEnergy: audio?.totalAudioEnergy ?? 0,
+		dataChannelStates: [channels.send.readyState, channels.recv.readyState],
 		messages,
 	};
 };

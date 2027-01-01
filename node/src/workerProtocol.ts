@@ -415,6 +415,7 @@ export type WorkerNotification = { "event": "worker.running" }
 	| { "event": "consumer.score", "data": ConsumerScore }
 	| { "event": "consumer.trace", "data": ConsumerTraceEventData }
 	| { "event": "consumer.rtp", "data": {  } }
+	| { "event": "dataProducer.remoteClose" }
 	| { "event": "dataConsumer.bufferedAmountLow", "data": { bufferedAmount: number, } }
 	| { "event": "dataConsumer.sctpSendBufferFull" }
 	| { "event": "dataConsumer.dataProducerPause" }

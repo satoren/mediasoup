@@ -31,6 +31,7 @@
 - `Producer`: Add `wanted_layers()` and `on_wanted_layers_change()`, with the highest spatial layer that its Consumers want, so that the endpoint can stop sending the layers that nobody is watching.
 - Use the layers of a `Producer` soon after they start again. It took up to 5 seconds if they had been stopped for longer than 2.5.
 - `DataConsumer`: Add `on_remote_close()`, whose callback is called when the remote endpoint closes the data channel, which also closes the DataConsumer. Before, it was closed in the worker without telling the application.
+- `DataProducer`: Add `on_remote_close()`, whose callback is called when the remote endpoint closes the data channel, which also closes the DataProducer. Before, the data channel remained in `closing` state in the remote endpoint until the application closed the DataProducer.
 - **Breaking change:** `ExitError` just has `Settings` and `Failure`, both with a `reason`, and `Unexpected` (which is also the one of a panic). Workers do not terminate with a status code.
 - **Breaking change:** `RtcpFeedback` is not `Copy`, since it keeps the feedback that mediasoup does not know. Before, it was announced to the endpoints as `unknown`.
 - `transport.consume()`: If the payload type of a codec in `rtp_capabilities` is not valid, just that codec uses the one of the Router. Before, all of them did.

@@ -202,11 +202,11 @@ async function startCall(
 			await consumers[kind].resume();
 		},
 		produceData: async ({ transportId, sctpStreamParameters }) => {
-			const { id } = await transports
+			producers.data = await transports
 				.get(transportId)
 				.produceData({ sctpStreamParameters });
 
-			return { id };
+			return { id: producers.data.id };
 		},
 		consumeData: async ({ transportId, dataProducerId }) => {
 			consumers.data = await transports
@@ -324,6 +324,32 @@ async function checkMessages({ page, getState }) {
 }
 
 /**
+ * Checks that the application is told that the browser closed a data channel.
+ */
+async function checkRemoteClosure({ page }, dataEntity, functionName) {
+	const remoteClosed = once(dataEntity, 'remoteclose', {
+		signal: AbortSignal.timeout(TIMEOUT_MS),
+	});
+
+	await page.evaluate(name => window[name](), functionName);
+	await remoteClosed;
+
+	assert.ok(dataEntity.closed);
+}
+
+/**
+ * Otherwise the worker did not close its side of them.
+ */
+async function checkDataChannelsAreClosed(getState) {
+	await waitFor(
+		getState,
+		'data channels to be closed',
+		({ dataChannelStates }) =>
+			dataChannelStates.every(state => state === 'closed')
+	);
+}
+
+/**
  * Checks that lost packets are retransmitted in both directions.
  */
 async function checkRetransmissions({ producers, consumers, getState }) {
@@ -407,14 +433,9 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 				assert.equal(transport.iceSelectedTuple.protocol, protocol);
 			}
 
-			const remoteClosed = once(consumers.data, 'remoteclose', {
-				signal: AbortSignal.timeout(TIMEOUT_MS),
-			});
-
-			await page.evaluate(() => window.closeDataConsumer());
-			await remoteClosed;
-
-			assert.ok(consumers.data.closed);
+			await checkRemoteClosure(call, consumers.data, 'closeDataConsumer');
+			await checkRemoteClosure(call, producers.data, 'closeDataProducer');
+			await checkDataChannelsAreClosed(getState);
 		});
 	}
 
@@ -589,7 +610,7 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 				encodings,
 				loss: 0.02,
 			});
-			const { transports, consumers, getState } = call;
+			const { transports, producers, consumers, getState } = call;
 			const [transport] = transports.values();
 
 			await checkMediaFlows(getState);
@@ -613,6 +634,10 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 				`availableOutgoingBitrate: ${availableOutgoingBitrate}`
 			);
 			await checkMediaFlows(getState);
+
+			// It closes the DataConsumer as well.
+			await checkRemoteClosure(call, producers.data, 'closeDataProducer');
+			await checkDataChannelsAreClosed(getState);
 		});
 	}
 });

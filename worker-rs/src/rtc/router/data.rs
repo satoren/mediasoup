@@ -55,9 +55,26 @@ impl Router {
 
     /// Closes it along with its DataConsumers.
     pub(super) fn close_data_producer(&mut self, key: DataProducerKey, now_us: i64) {
-        let Some(producer) = self.data_producers.remove(key) else {
+        let Some(producer) = self.remove_data_producer(key, now_us) else {
             return;
         };
+
+        if let (Some(sctp), Some(stream)) = (
+            &mut self.transports[producer.transport].sctp,
+            producer.stream_parameters,
+        ) {
+            // "Closing of a data channel MUST be signaled by resetting the corresponding outgoing
+            // streams" (RFC 8831 section 6.7).
+            if sctp.association.is_data_channel() {
+                sctp.reset_streams(&[stream.stream_id], now_us);
+            }
+        }
+    }
+
+    /// Same but without closing its data channel.
+    fn remove_data_producer(&mut self, key: DataProducerKey, now_us: i64) -> Option<DataProducer> {
+        let producer = self.data_producers.remove(key)?;
+
         self.pending_link_work
             .extend(producer.links.iter().copied().map(LinkWork::Close));
 
@@ -67,12 +84,6 @@ impl Router {
 
         if let (Some(sctp), Some(stream)) = (&mut transport.sctp, producer.stream_parameters) {
             sctp.stream_producers.remove(&stream.stream_id);
-
-            // "Closing of a data channel MUST be signaled by resetting the corresponding outgoing
-            // streams" (RFC 8831 section 6.7).
-            if sctp.association.is_data_channel() {
-                sctp.association.reset_streams(&[stream.stream_id], now_us);
-            }
         }
 
         for consumer_key in &producer.consumers {
@@ -81,6 +92,8 @@ impl Router {
                 self.detach_data_consumer(*consumer_key, &consumer, now_us);
             }
         }
+
+        Some(producer)
     }
 
     pub(super) fn create_data_consumer(
@@ -159,53 +172,74 @@ impl Router {
         Some(consumer)
     }
 
-    /// Closes the DataConsumers whose streams were reset by the remote side, which did it because it
-    /// closed those data channels, so ours must be reset too.
-    fn close_reset_data_consumers(&mut self, key: TransportKey, stream_ids: &[u16], now_us: i64) {
+    /// Closes what uses the streams reset by the remote side, which did it because it closed those data
+    /// channels, so ours must be reset too.
+    fn close_reset_data_channels(&mut self, key: TransportKey, stream_ids: &[u16], now_us: i64) {
         let mut streams_to_reset = Vec::new();
 
         for stream_id in stream_ids {
-            let consumer_key = self.transports[key]
-                .sctp
-                .as_mut()
-                .and_then(|sctp| sctp.stream_consumers.remove(stream_id));
+            let Some(sctp) = &self.transports[key].sctp else {
+                return;
+            };
+            let consumer = sctp.stream_consumers.get(stream_id).copied();
+            let producer = sctp.stream_producers.get(stream_id).copied();
 
-            if let Some(consumer_key) = consumer_key {
-                if let Some(consumer) = self.remove_data_consumer(consumer_key) {
-                    consumer.remote_closed();
-                }
-
-                self.transports[key]
-                    .data_consumers
-                    .retain(|other| *other != consumer_key);
+            if consumer.is_some() || producer.is_some() || sctp.is_in_band_stream(*stream_id) {
                 streams_to_reset.push(*stream_id);
             }
 
-            let is_unattended = self.transports[key]
-                .sctp
-                .as_mut()
-                .is_some_and(|sctp| sctp.close_in_band_stream(*stream_id));
+            if let Some(consumer) = consumer {
+                self.data_consumer_remote_closed(consumer);
+            }
 
-            if is_unattended && consumer_key.is_none() {
-                streams_to_reset.push(*stream_id);
+            if let Some(producer) = producer {
+                self.data_producer_remote_closed(producer, now_us);
             }
         }
 
         if let (Some(sctp), false) = (&mut self.transports[key].sctp, streams_to_reset.is_empty()) {
             // NOTE: All at once, so that they go in the same request.
-            sctp.association.reset_streams(&streams_to_reset, now_us);
+            sctp.reset_streams(&streams_to_reset, now_us);
         }
     }
 
-    /// Removes a closed DataConsumer from its Transport.
+    fn data_consumer_remote_closed(&mut self, key: DataConsumerKey) {
+        if let Some(consumer) = self.remove_data_consumer(key) {
+            consumer.remote_closed();
+            self.forget_data_consumer(key, &consumer);
+        }
+    }
+
+    fn data_producer_remote_closed(&mut self, key: DataProducerKey, now_us: i64) {
+        // NOTE: Before telling it, since the application can use its id again from then on, and nobody must
+        // take a copy of this one for the new one.
+        for link in self.data_producers[key].links.clone() {
+            self.close_transport(link, now_us);
+        }
+
+        self.data_producers[key].remote_closed();
+        self.remove_data_producer(key, now_us);
+    }
+
+    /// Removes a closed DataConsumer from its Transport, and closes its data channel.
     fn detach_data_consumer(&mut self, key: DataConsumerKey, consumer: &DataConsumer, now_us: i64) {
+        self.forget_data_consumer(key, consumer);
+
+        if let (Some(sctp), Some(stream_id)) = (
+            &mut self.transports[consumer.transport].sctp,
+            consumer.stream_id(),
+        ) {
+            sctp.reset_streams(&[stream_id], now_us);
+        }
+    }
+
+    fn forget_data_consumer(&mut self, key: DataConsumerKey, consumer: &DataConsumer) {
         let transport = &mut self.transports[consumer.transport];
 
         transport.data_consumers.retain(|other| *other != key);
 
         if let (Some(sctp), Some(stream_id)) = (&mut transport.sctp, consumer.stream_id()) {
             sctp.stream_consumers.remove(&stream_id);
-            sctp.association.reset_streams(&[stream_id], now_us);
         }
     }
 
@@ -562,7 +596,7 @@ impl Router {
             }
             AssociationEvent::InboundStreamsReset(stream_ids) => {
                 if sctp.association.is_data_channel() {
-                    self.close_reset_data_consumers(key, &stream_ids, now_us);
+                    self.close_reset_data_channels(key, &stream_ids, now_us);
                 }
             }
             AssociationEvent::StreamBufferedAmountLow(stream_id) => {

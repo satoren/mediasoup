@@ -212,6 +212,8 @@ window.sendMessages = (count, binarySize) => {
 	dataProducer.send(new Uint8Array(binarySize).buffer);
 };
 
+window.closeDataProducer = () => dataProducer.close();
+
 window.closeDataConsumer = () => dataConsumer.close();
 
 window.setMaxSpatialLayer = spatialLayer =>
@@ -250,6 +252,7 @@ window.getState = async () => {
 			sendTransportStats?.ccbfMessagesReceived ??
 			0,
 		packetsWithEct1: video?.packetsReceivedWithEct1 ?? 0,
+		dataChannelStates: [dataProducer.readyState, dataConsumer.readyState],
 		messages,
 	};
 };

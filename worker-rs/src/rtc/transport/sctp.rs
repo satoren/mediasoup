@@ -33,7 +33,8 @@ pub(crate) struct Sctp {
     pub(crate) association: Association,
     pub(crate) stream_producers: HashMap<u16, DataProducerKey>,
     pub(crate) stream_consumers: HashMap<u16, DataConsumerKey>,
-    /// Streams of the data channels that the remote side opened in-band and are not closed yet.
+    /// Streams of the data channels that the remote side opened in-band and whose side of the Worker has
+    /// not been closed yet.
     in_band_streams: HashSet<u16>,
     per_stream_send_queue_limit: u32,
 }
@@ -139,10 +140,17 @@ impl Sctp {
         );
     }
 
-    /// Returns whether the data channel closed by the remote side was opened in-band and nobody else is
-    /// going to reset our side of it, without which the remote one cannot reuse the stream.
-    pub(crate) fn close_in_band_stream(&mut self, stream_id: u16) -> bool {
-        self.in_band_streams.remove(&stream_id) && !self.stream_producers.contains_key(&stream_id)
+    pub(crate) fn is_in_band_stream(&self, stream_id: u16) -> bool {
+        self.in_band_streams.contains(&stream_id)
+    }
+
+    /// Closes our side of the given data channels, without which the remote one cannot reuse the streams.
+    pub(crate) fn reset_streams(&mut self, stream_ids: &[u16], now_us: i64) {
+        for stream_id in stream_ids {
+            self.in_band_streams.remove(stream_id);
+        }
+
+        self.association.reset_streams(stream_ids, now_us);
     }
 
     pub(super) fn stream_info(&self, stream_id: Option<u16>) -> SctpStreamInfo {

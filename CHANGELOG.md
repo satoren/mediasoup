@@ -41,6 +41,7 @@
 - `Producer`: Add `wantedLayers` and `wantedlayerschange` event, with the highest spatial layer that its Consumers want, so that the endpoint can stop sending the layers that nobody is watching.
 - Use the layers of a `Producer` soon after they start again. It took up to 5 seconds if they had been stopped for longer than 2.5.
 - `DataConsumer`: Add `remoteclose` event, emitted when the remote endpoint closes the data channel, which also closes the DataConsumer. Before, it was closed in the worker without telling the application.
+- `DataProducer`: Add `remoteclose` event, emitted when the remote endpoint closes the data channel, which also closes the DataProducer. Before, the data channel remained in `closing` state in the remote endpoint until the application closed the DataProducer.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
   - **Breaking change:** `mediasoup.getSupportedRtpCapabilities()` and `mediasoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.

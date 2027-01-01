@@ -53,8 +53,10 @@ export type DataProducerDump = {
 
 export type DataProducerEvents = {
 	transportclose: [];
+	remoteclose: [];
 	// Private events.
 	'@close': [];
+	'@remoteclose': [];
 };
 
 export type DataProducerObserver =

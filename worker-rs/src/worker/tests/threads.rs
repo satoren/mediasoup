@@ -41,7 +41,7 @@ impl Tester {
     }
 
     /// Transports of the first Router in each thread, including the ones of the links.
-    fn transports_by_thread(&self) -> Vec<usize> {
+    pub(super) fn transports_by_thread(&self) -> Vec<usize> {
         iter::once(&self.worker)
             .chain(self.others.iter().map(|(worker, _)| worker))
             .map(|worker| {

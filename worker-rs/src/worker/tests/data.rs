@@ -103,6 +103,15 @@ impl Tester {
         self.ok(transport, Request::TransportConsumeData(Box::new(data)));
     }
 
+    pub(super) fn close_data_producer(&mut self, transport: &str, id: &str) {
+        self.ok(
+            transport,
+            Request::TransportCloseDataProducer(DataProducerIdRequest {
+                data_producer_id: id.to_owned(),
+            }),
+        );
+    }
+
     pub(super) fn send_data(&mut self, producer: &str, data: DataProducerSendNotification) {
         self.notify(producer, OwnerNotification::DataProducerSend(data));
     }
