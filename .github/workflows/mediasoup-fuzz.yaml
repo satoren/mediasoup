@@ -26,8 +26,8 @@ jobs:
       # Here we want to see all errors, not just the first one.
       fail-fast: false
       matrix:
-        # The other targets are parsers, much faster to explore.
-        target: [router, dtls]
+        # All the ones in `worker-rs/fuzz/Cargo.toml`.
+        target: [router, dtls, sctp, srtp, rtcp, stun, subchannels]
 
     runs-on: ubuntu-24.04
 

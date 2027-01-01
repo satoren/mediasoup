@@ -63,7 +63,7 @@ cd worker-rs/fuzz
 cargo +nightly fuzz run router
 ```
 
-The `router` and `dtls` targets are also fuzzed every night by `.github/workflows/mediasoup-fuzz.yaml`. If it finds a crash, the input is in the artifacts of the run.
+All of them are also fuzzed every night by `.github/workflows/mediasoup-fuzz.yaml`. If it finds a crash, the input is in the artifacts of the run.
 
 There are benchmarks of the forwarding of RTP packets, which go through real sockets, of their encryption, and of the DTLS 1.3 handshake with and without the post-quantum key exchange. Run them with the same optimizations that `npm run worker:build` uses:
 
