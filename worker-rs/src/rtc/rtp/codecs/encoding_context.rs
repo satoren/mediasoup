@@ -139,14 +139,19 @@ impl EncodingContext {
     /// the frames seen so far does not apply.
     pub(crate) fn sync_required(&mut self) {
         self.max_frame_id = None;
+        self.spatial_layer_changes.0.clear();
+        self.temporal_layer_changes.0.clear();
         self.sync_required = true;
     }
 
     /// Changes the current spatial layer, taking note of the frame in which it happens.
     pub(super) fn change_spatial_layer(&mut self, layer: Option<u8>, frame_id: u16) {
         if self.current_layers.spatial != layer {
-            self.spatial_layer_changes
-                .push(frame_id, layer, self.frame_id_length);
+            self.spatial_layer_changes.push(
+                frame_id,
+                self.current_layers.spatial,
+                self.frame_id_length,
+            );
             self.current_layers.spatial = layer;
         }
     }
@@ -154,22 +159,29 @@ impl EncodingContext {
     /// Changes the current temporal layer, taking note of the frame in which it happens.
     pub(super) fn change_temporal_layer(&mut self, layer: Option<u8>, frame_id: u16) {
         if self.current_layers.temporal != layer {
-            self.temporal_layer_changes
-                .push(frame_id, layer, self.frame_id_length);
+            self.temporal_layer_changes.push(
+                frame_id,
+                self.current_layers.temporal,
+                self.frame_id_length,
+            );
             self.current_layers.temporal = layer;
         }
     }
 
     pub(super) fn spatial_layer_for_frame(&self, frame_id: u16) -> Option<u8> {
-        self.spatial_layer_changes
-            .layer(frame_id, self.frame_id_length)
-            .or(self.current_layers.spatial)
+        self.spatial_layer_changes.layer(
+            frame_id,
+            self.current_layers.spatial,
+            self.frame_id_length,
+        )
     }
 
     pub(super) fn temporal_layer_for_frame(&self, frame_id: u16) -> Option<u8> {
-        self.temporal_layer_changes
-            .layer(frame_id, self.frame_id_length)
-            .or(self.current_layers.temporal)
+        self.temporal_layer_changes.layer(
+            frame_id,
+            self.current_layers.temporal,
+            self.frame_id_length,
+        )
     }
 
     /// Whether the frame is older than the newest one, so its packet was reordered and the current
@@ -185,36 +197,46 @@ impl EncodingContext {
             .is_none_or(|max| is_higher(frame_id, max, self.frame_id_length))
         {
             self.max_frame_id = Some(frame_id);
+            self.forget_old_layer_changes(frame_id);
         }
+    }
+
+    /// To be called in every new frame. Otherwise, once frame ids wrap, old changes would look newer than
+    /// any frame.
+    pub(super) fn forget_old_layer_changes(&mut self, newest_frame_id: u16) {
+        self.spatial_layer_changes
+            .forget_old_ones(newest_frame_id, self.frame_id_length);
+        self.temporal_layer_changes
+            .forget_old_ones(newest_frame_id, self.frame_id_length);
     }
 }
 
-/// Spatial or temporal layer changes, and the frame in which each one happened.
+/// Frames in which the spatial or the temporal layer changed, along with the layer used until then.
 #[derive(Debug, Default, Clone)]
 struct LayerChanges(VecDeque<(u16, Option<u8>)>);
 
 impl LayerChanges {
-    fn push(&mut self, frame_id: u16, layer: Option<u8>, frame_id_length: u32) {
+    fn push(&mut self, frame_id: u16, previous_layer: Option<u8>, frame_id_length: u32) {
+        self.forget_old_ones(frame_id, frame_id_length);
+        self.0.push_back((frame_id, previous_layer));
+    }
+
+    fn forget_old_ones(&mut self, newest_frame_id: u16, frame_id_length: u32) {
         let mask = u16::MAX >> (u16::BITS - frame_id_length);
 
         while self.0.front().is_some_and(|(front, _)| {
-            frame_id.wrapping_sub(*front) & mask > MAX_CURRENT_LAYER_FRAME_ID_NUM
+            newest_frame_id.wrapping_sub(*front) & mask > MAX_CURRENT_LAYER_FRAME_ID_NUM
         }) {
             self.0.pop_front();
         }
-
-        self.0.push_back((frame_id, layer));
     }
 
-    /// Layer of the given frame. `None` if it is the current one.
-    fn layer(&self, frame_id: u16, frame_id_length: u32) -> Option<u8> {
-        let next = self
-            .0
+    /// Layer of the given frame, given the current one. `None` if nothing was being sent.
+    fn layer(&self, frame_id: u16, current_layer: Option<u8>, frame_id_length: u32) -> Option<u8> {
+        self.0
             .iter()
-            .skip(1)
-            .position(|(change, _)| is_higher(*change, frame_id, frame_id_length))?;
-
-        self.0[next].1
+            .find(|(change, _)| is_higher(*change, frame_id, frame_id_length))
+            .map_or(current_layer, |(_, previous_layer)| *previous_layer)
     }
 }
 
@@ -267,21 +289,31 @@ mod tests {
             );
         }
 
-        // The first change is forgotten.
+        // Nothing was sent before the first change.
+        assert_eq!(context.temporal_layer_for_frame(START - 1), None);
+        // Until it is forgotten.
         change_layers(&mut context, &[(1, START + 1000), (2, START + 1001)]);
         assert_eq!(context.temporal_layer_for_frame(START + 1000), Some(1));
-        assert_eq!(context.temporal_layer_for_frame(START), Some(1));
-        // And the ones up to START + 1000.
+        assert_eq!(context.temporal_layer_for_frame(START - 1), Some(0));
+        // All but the last one are forgotten.
         change_layers(&mut context, &[(0, 0)]);
         assert_eq!(context.temporal_layer_for_frame(0), Some(0));
-        assert_eq!(context.temporal_layer_for_frame(START), Some(2));
+        assert_eq!(context.temporal_layer_for_frame(START), Some(1));
+        // Also without more changes.
+        context.forget_old_layer_changes(1001);
+        assert_eq!(context.temporal_layer_for_frame(START), Some(0));
+
+        // The ones of other stream mean nothing.
+        change_layers(&mut context, &[(2, 1002)]);
+        context.sync_required();
+        assert_eq!(context.temporal_layer_for_frame(1001), Some(2));
     }
 
     #[test]
     fn layer_changes_are_forgotten_across_a_wrap() {
         const START: u16 = MAX_PICTURE_ID - 767;
 
-        for (frames, layer) in [(0, 0), (1000, 0), (1001, 1)] {
+        for (frames, layer) in [(0, 0), (1001, 0), (1002, 1)] {
             let mut context = vp9_context(false);
 
             change_layers(
