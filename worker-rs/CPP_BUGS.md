@@ -30,6 +30,7 @@ The last column tells whether the Rust worker has the same problem.
 | 17 | The SCTP association is closed if messages of hundreds of streams are abandoned at once | `RTC/SCTP/tx/OutstandingData.cpp` | By reading, reproduced in Rust | Fixed |
 | 18 | Resetting hundreds of SCTP streams at once resets none of them | `RTC/SCTP/association/StreamResetHandler.cpp` | By reading, reproduced in Rust | Fixed |
 | 19 | The available bitrate is underestimated in a link that is almost full | BWE | By reading, reproduced in Rust | Fixed with transport feedback |
+| 20 | Layers that start again are not used for some seconds | `RTC/SimulcastProducerStreamManager.cpp`, `RTC/SvcProducerStreamManager.cpp` | By reading, reproduced in Rust | Fixed |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -157,6 +158,15 @@ The last column tells whether the Rust worker has the same problem.
 - **Evidence**: measured with Chromium, 2 videos and an emulated link, with the previous Rust worker and with the fixed one (average of 8 runs of each). In a link of 2.5 Mbps it receives 1610 rather than 1389 kbps, each video shows 11.0 rather than 10.1 frames per second, and it is frozen during 3.7 rather than 4.4 of 14 seconds. Packets wait for more than 200 ms during 0.1 rather than 1.4 seconds. If the link then falls to 800 kbps they do it during 1.1 of 10 seconds in both cases. With 30 ms of jitter or 10% of losses there is no clear difference.
 - **Discarded**: just pacing. Videos freeze less, but because of the cause 1 less is received (1067 rather than 1336 kbps, average of 3 runs).
 - **Discarded**: during an overuse, use the bitrate of the last 150 ms even if it is lower than the average (always, if the trend is high or if the overuse lasts 100 or 200 ms), to react sooner if the link gets narrow. The waits were not clearly shorter.
+
+### 20. Layers that start again are not used for some seconds
+
+- **What**: `GetBitrateOptions()` ignores the layers whose measured bitrate is 0. The bitrate is distributed when a stream starts, with its first packet, and nothing was measured yet. It is then not distributed again until the available bitrate is updated, which may be 5 seconds later.
+- **Trigger**: a Transport with BWE, and streams or layers that did not send media for longer than the window in which their bitrate is measured (2.5 seconds). For instance, because the endpoint stops those that nobody wants, or because all the Consumers were paused and the endpoint stopped everything.
+- **Consequence**: the Consumer keeps a lower layer in the meantime, or gets nothing if all of them stopped.
+- **Fix in Rust**: once a stream starts after such a silence, the Consumers that do not have their best layers ask for bitrate every 250 ms until the whole window elapses.
+- **Evidence**: a layer stopped for 4 seconds or more comes back in 0.3 rather than 2.0 to 4.8 seconds with Chromium, and in 0.3 rather than 1.4 to 4.6 with Firefox. With Chromium and an emulated link of 1.3 Mbps, in which the layer fits, in 0.3 rather than 1.7 to 3.6 seconds.
+- **Side effect**: if the link is too narrow for the layer (700 kbps, and a layer of 800), it is tried for 1 or 2 seconds each time it starts. Before, just in some of them. The frames that are shown are about the same.
 
 ## Suspected or minor
 

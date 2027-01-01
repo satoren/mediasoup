@@ -39,6 +39,7 @@
 - Worker: Fix sockets that receive packets faster than they are handled being read more and more times before giving a chance to others, which delayed RTCP feedback and requests, and increased the latency.
 - Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.
 - `Producer`: Add `wantedLayers` and `wantedlayerschange` event, with the highest spatial layer that its Consumers want, so that the endpoint can stop sending the layers that nobody is watching.
+- Use the layers of a `Producer` soon after they start again. It took up to 5 seconds if they had been stopped for longer than 2.5.
 - `DataConsumer`: Add `remoteclose` event, emitted when the remote endpoint closes the data channel, which also closes the DataConsumer. Before, it was closed in the worker without telling the application.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.

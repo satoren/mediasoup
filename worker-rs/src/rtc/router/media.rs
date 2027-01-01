@@ -489,9 +489,9 @@ impl Router {
                         );
                     });
                 }
-                ProducerEvent::SpatialLayerActivityChanged => {
+                ProducerEvent::LayerBitratesChanged => {
                     self.with_consumers_of(key, now_us, |consumer, producer| {
-                        consumer.producer_spatial_layer_activity_changed(producer, now_us);
+                        consumer.producer_layer_bitrates_changed(producer, now_us);
                     });
                 }
                 ProducerEvent::SendRtcpPacket(packet) => {
