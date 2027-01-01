@@ -400,15 +400,8 @@ fn producers_are_removed_from_observers() {
 
             tester.take_sent();
 
-            for (id, body) in (1..).zip(bodies) {
-                tester.last_reply = None;
-                tester.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
-                    OwnedRequest {
-                        id,
-                        handler_id: "o".to_owned(),
-                        body,
-                    },
-                )));
+            for body in bodies {
+                tester.send_request("o", body);
             }
 
             tester.settle_threads();
@@ -630,26 +623,13 @@ fn ports_can_be_used_once_closed() {
 
             tester.request("router", request).map(drop)
         };
-        // The other threads do not know it yet.
-        let send = |tester: &mut Tester, id, handler_id: &str, body| {
-            tester.last_reply = None;
-            tester.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
-                OwnedRequest {
-                    id,
-                    handler_id: handler_id.to_owned(),
-                    body,
-                },
-            )));
-        };
 
         create(&mut tester, "0").unwrap();
 
         // Each one is in the next thread.
         for index in 1..6 {
             create(&mut tester, "other").unwrap_err();
-            send(
-                &mut tester,
-                100,
+            tester.send_request(
                 "router",
                 Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
                     transport_id: (index - 1).to_string(),
@@ -658,23 +638,74 @@ fn ports_can_be_used_once_closed() {
             create(&mut tester, &index.to_string()).unwrap();
         }
 
-        send(
-            &mut tester,
-            101,
+        tester.send_request(
             "",
             Request::WorkerCloseRouter(Box::new(fbs::WorkerCloseRouterRequest {
                 router_id: "router".to_owned(),
             })),
         );
-        send(
-            &mut tester,
-            102,
+        tester.send_request(
             "",
             Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
                 router_id: "router".to_owned(),
             })),
         );
         create(&mut tester, "last").unwrap();
+    }
+}
+
+/// Same with the ids, which the application can choose.
+#[test]
+fn ids_can_be_used_once_closed() {
+    for num_threads in [1, 2, 3] {
+        let mut tester = Tester::with_threads(num_threads);
+
+        for id in ["a", "b", "c"] {
+            tester.create_direct(id);
+        }
+
+        let produce = |tester: &mut Tester, transport: &str| {
+            tester.produce_audio(transport);
+            tester.produce_data(transport, produce_data("dp", None));
+        };
+
+        produce(&mut tester, "b");
+
+        // To other thread, and to the main one.
+        for [from, to] in [["b", "c"], ["c", "a"], ["a", "b"]] {
+            // It is still used.
+            tester
+                .request(
+                    to,
+                    Request::TransportProduceData(Box::new(produce_data("dp", None))),
+                )
+                .unwrap_err();
+
+            tester.send_request(
+                from,
+                Request::TransportCloseProducer(Box::new(rtc::TransportCloseProducerRequest {
+                    producer_id: "p".to_owned(),
+                })),
+            );
+            tester.send_request(
+                from,
+                Request::TransportCloseDataProducer(Box::new(
+                    rtc::TransportCloseDataProducerRequest {
+                        data_producer_id: "dp".to_owned(),
+                    },
+                )),
+            );
+            produce(&mut tester, to);
+        }
+
+        // Also if they are closed along with their Transport.
+        tester.send_request(
+            "router",
+            Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
+                transport_id: "b".to_owned(),
+            })),
+        );
+        produce(&mut tester, "a");
     }
 }
 

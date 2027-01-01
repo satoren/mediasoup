@@ -48,6 +48,9 @@ enum Sent {
     Notification(String, Notification),
 }
 
+/// Of the requests whose reply is not waited for.
+const NOT_AWAITED_ID: u32 = 99;
+
 struct Tester {
     worker: Worker,
     poll: Poll,
@@ -61,7 +64,6 @@ struct Tester {
     sent: Vec<Sent>,
     logs: Vec<String>,
     last_reply: Option<Reply<Option<Response>>>,
-    last_reply_id: u32,
 }
 
 impl Tester {
@@ -139,7 +141,6 @@ impl Tester {
             sent: Vec::new(),
             logs: Vec::new(),
             last_reply: None,
-            last_reply_id: 0,
         };
 
         this.create_router("router");
@@ -206,11 +207,12 @@ impl Tester {
                     self.sent.push(Sent::Reply(
                         error.as_ref().map(|(_, reason)| reason.clone()),
                     ));
-                    assert!(
-                        self.last_reply.is_none() || self.last_reply_id != response.id,
-                        "replied twice"
-                    );
-                    self.last_reply_id = response.id;
+
+                    if response.id == NOT_AWAITED_ID {
+                        continue;
+                    }
+
+                    assert!(self.last_reply.is_none(), "replied twice");
                     self.last_reply = Some(error.map_or(Ok(response.body), Err));
                 }
                 ChannelSocketMessageBody::ChannelNotification(notification) => {
@@ -262,6 +264,18 @@ impl Tester {
         }
 
         self.read_channel();
+    }
+
+    /// Sends a request without waiting for its reply, as the libraries do when something is closed. The
+    /// other threads do not know it yet.
+    fn send_request(&mut self, handler_id: &str, body: Request) {
+        self.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
+            OwnedRequest {
+                id: NOT_AWAITED_ID,
+                handler_id: handler_id.to_owned(),
+                body,
+            },
+        )));
     }
 
     /// Returns the body of the response, or the error.

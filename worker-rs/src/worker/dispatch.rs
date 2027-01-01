@@ -36,20 +36,19 @@ impl Worker {
             return;
         }
 
-        if self.shared.threads.threads().is_some() {
-            match port_use(message) {
-                // The owner of the Worker does not wait for the reply when it closes something, so it
-                // expects that its ports can be used from then on.
-                Some(PortUse::Bind) if mem::take(&mut self.is_closing_sockets) => {
-                    self.waiting_messages = Some(vec![message.to_vec()]);
-                    self.shared.threads.send(MAIN_THREAD + 1, Message::Barrier);
-                    self.flush_threads();
+        if let Some(threads) = self.shared.threads.threads() {
+            // The owner of the Worker does not wait for the reply when it closes something, so it expects
+            // that its id and its ports can be used from then on.
+            if self.is_closing_entities && uses_something_closed(message, threads) {
+                self.is_closing_entities = false;
+                self.waiting_messages = Some(vec![message.to_vec()]);
+                self.shared.threads.send(MAIN_THREAD + 1, Message::Barrier);
+                self.flush_threads();
 
-                    return;
-                }
-                Some(PortUse::Release) => self.is_closing_sockets = true,
-                Some(PortUse::Bind) | None => {}
+                return;
             }
+
+            self.is_closing_entities |= closes_something(message);
         }
 
         let destination = match self.shared.threads.threads() {
@@ -100,7 +99,12 @@ impl Worker {
                         };
                     }
                 }),
-                Message::Channel(message) => self.handle_or_park_message(&message),
+                Message::Channel(message) => {
+                    self.handle_or_park_message(&message);
+                    // If it closed a Producer, the threads that have a copy must know it before its id is
+                    // used again.
+                    self.flush_threads();
+                }
                 Message::Broadcast { message, response } => {
                     self.handle_broadcast(message, response);
                 }
@@ -391,35 +395,46 @@ fn parse_request(message: &[u8]) -> Option<ChannelRequestRef<'_>> {
     }
 }
 
-/// What a request does with the ports in which something listens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PortUse {
-    Bind,
-    Release,
-}
-
-fn port_use(message: &[u8]) -> Option<PortUse> {
+/// Whether it is a request that may need the port or the id of something that is being closed.
+fn uses_something_closed(message: &[u8], threads: &Threads) -> bool {
     use ChannelRequestBodyRef as Body;
 
-    match parse_request(message)?.body().ok()? {
+    let Some(Ok(body)) = parse_request(message).map(|request| request.body()) else {
+        return false;
+    };
+    let id = match &body {
         Body::RouterCreateWebRtcTransport(body) => {
-            let listen = body.options().ok()?.listen().ok()?;
+            let listens = body.options().and_then(|options| options.listen());
 
             // Otherwise it uses a WebRtcServer.
-            matches!(
-                listen,
-                WebRtcTransportListenRef::WebRtcTransportListenIndividual(_)
-            )
-            .then_some(PortUse::Bind)
+            return matches!(
+                listens,
+                Ok(WebRtcTransportListenRef::WebRtcTransportListenIndividual(_))
+            );
         }
         Body::WorkerCreateWebRtcServer(_)
         | Body::RouterCreatePlainTransport(_)
-        | Body::RouterCreatePipeTransport(_) => Some(PortUse::Bind),
-        Body::WorkerCloseWebRtcServer(_)
-        | Body::WorkerCloseRouter(_)
-        | Body::RouterCloseTransport(_) => Some(PortUse::Release),
-        _ => None,
-    }
+        | Body::RouterCreatePipeTransport(_) => return true,
+        // NOTE: The ids of other entities are never chosen by the application.
+        Body::TransportProduce(body) => body.producer_id(),
+        Body::TransportProduceData(body) => body.data_producer_id(),
+        _ => return false,
+    };
+
+    id.is_ok_and(|id| threads.entity_thread(id).is_some())
+}
+
+fn closes_something(message: &[u8]) -> bool {
+    use ChannelRequestBodyRef as Body;
+
+    matches!(
+        parse_request(message).map(|request| request.body()),
+        Some(Ok(Body::WorkerCloseWebRtcServer(_)
+            | Body::WorkerCloseRouter(_)
+            | Body::RouterCloseTransport(_)
+            | Body::TransportCloseProducer(_)
+            | Body::TransportCloseDataProducer(_)))
+    )
 }
 
 /// Fails if the message is wrong.
