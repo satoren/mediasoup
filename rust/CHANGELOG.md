@@ -37,6 +37,11 @@
 - Fix a deadlock if the last references to a `Worker` and its `WorkerManager` are dropped in the thread of the worker, for instance in a callback.
 - `Router::pipe_producer_to_router()`: Fix the pipe `Producer` remaining paused (or not) if the original one is paused or resumed in the meanwhile.
 - Reduce the memory taken by each transport in up to 64 KB, used to track its SCTP stream ids.
+- Worker: Fix the SCTP association being closed if messages sent through hundreds of DataConsumers of a transport are discarded at once because of their `max_retransmits` or `max_packet_life_time`.
+- Worker: Fix data channels not being closed in the remote side if more than 578 of them are closed at once.
+- Worker: Limit the CPU that an endpoint can take from the rest of the transports with fragments of SCTP messages that are never completed and with transport-wide congestion control feedback about packets that were never sent.
+- Worker: Limit the memory taken by an endpoint that sends SRTCP packets with lots of different SSRCs.
+- Worker: Fix packets that arrive late (reordered or retransmitted) being dropped, or sent when they should not, in Consumers of streams with several layers if the layers did not change for some minutes.
 
 ### 1.0.0
 
