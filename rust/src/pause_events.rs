@@ -4,8 +4,9 @@
 mod tests;
 
 use event_listener_primitives::{Bag, HandlerId};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
@@ -36,12 +37,15 @@ struct Changes {
     emitting: bool,
 }
 
-/// Lets others call callbacks when dropped, even if a callback panics.
-struct EmittingGuard<'a>(&'a Mutex<Changes>);
+impl Changes {
+    fn next(&mut self) -> Option<bool> {
+        let num_emitted = self.num_added - self.pending.len() as u64;
 
-impl Drop for EmittingGuard<'_> {
-    fn drop(&mut self) {
-        self.0.lock().emitting = false;
+        if num_emitted < self.num_to_emit {
+            self.pending.pop_front()
+        } else {
+            None
+        }
     }
 }
 
@@ -69,33 +73,35 @@ impl PauseEvents {
     /// If other callbacks are running, in other thread or because one of them called this, they are
     /// left to who is calling those. Waiting for it could be a deadlock.
     pub(crate) fn emit(&self, Change(position): Change) {
-        {
-            let mut changes = self.changes.lock();
-
-            changes.num_to_emit = changes.num_to_emit.max(position);
-        }
-
-        while let Some((paused, _guard)) = self.next() {
-            if paused {
-                self.pause.call_simple();
-            } else {
-                self.resume.call_simple();
-            }
-        }
-    }
-
-    fn next(&self) -> Option<(bool, EmittingGuard<'_>)> {
         let mut changes = self.changes.lock();
-        let num_emitted = changes.num_added - changes.pending.len() as u64;
 
-        if changes.emitting || num_emitted >= changes.num_to_emit {
-            return None;
+        changes.num_to_emit = changes.num_to_emit.max(position);
+
+        if changes.emitting {
+            return;
         }
 
-        let paused = changes.pending.pop_front()?;
+        let mut first_panic = None;
 
         changes.emitting = true;
 
-        Some((paused, EmittingGuard(&self.changes)))
+        while let Some(paused) = changes.next() {
+            let event = if paused { &self.pause } else { &self.resume };
+            // Others may have left their changes to this.
+            let result = MutexGuard::unlocked(&mut changes, || {
+                panic::catch_unwind(AssertUnwindSafe(|| event.call_simple()))
+            });
+
+            if let Err(panic) = result {
+                first_panic.get_or_insert(panic);
+            }
+        }
+
+        changes.emitting = false;
+        drop(changes);
+
+        if let Some(panic) = first_panic {
+            panic::resume_unwind(panic);
+        }
     }
 }

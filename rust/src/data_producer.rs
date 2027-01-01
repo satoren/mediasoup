@@ -427,6 +427,9 @@ impl DataProducer {
     }
 
     /// Callback is called when the data producer is paused.
+    ///
+    /// If callbacks of `on_pause()` or `on_resume()` are running in another thread, `pause()` may
+    /// complete before this one is called.
     pub fn on_pause<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
         self.inner()
             .handlers
@@ -435,6 +438,9 @@ impl DataProducer {
     }
 
     /// Callback is called when the data producer is resumed.
+    ///
+    /// If callbacks of `on_pause()` or `on_resume()` are running in another thread, `resume()` may
+    /// complete before this one is called.
     pub fn on_resume<F: Fn() + Send + Sync + 'static>(&self, callback: F) -> HandlerId {
         self.inner()
             .handlers

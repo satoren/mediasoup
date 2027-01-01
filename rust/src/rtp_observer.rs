@@ -50,9 +50,15 @@ pub trait RtpObserver {
     async fn remove_producer(&self, producer_id: ProducerId) -> Result<(), RequestError>;
 
     /// Callback is called when the RTP observer is paused.
+    ///
+    /// If callbacks of `on_pause()` or `on_resume()` are running in another thread, `pause()` may
+    /// complete before this one is called.
     fn on_pause(&self, callback: Box<dyn Fn() + Send + Sync + 'static>) -> HandlerId;
 
     /// Callback is called when the RTP observer is resumed.
+    ///
+    /// If callbacks of `on_pause()` or `on_resume()` are running in another thread, `resume()` may
+    /// complete before this one is called.
     fn on_resume(&self, callback: Box<dyn Fn() + Send + Sync + 'static>) -> HandlerId;
 
     /// Callback is called when a new producer is added into the RTP observer.

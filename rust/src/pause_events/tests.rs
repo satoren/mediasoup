@@ -1,5 +1,4 @@
 use super::*;
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::Barrier;
 use std::thread;
 
@@ -78,18 +77,40 @@ fn changes_in_a_callback() {
     assert_eq!(events[2], "resume");
 }
 
+/// The changes left to who calls the callback that panics are not lost.
 #[test]
 fn panic_in_a_callback() {
     let (pause_events, events) = create();
-    let handler_id = pause_events.on_pause(Arc::new(|| panic!("expected by the test")));
+
+    pause_events
+        .on_pause({
+            let pause_events = Arc::downgrade(&pause_events);
+
+            Arc::new(move || {
+                let pause_events = pause_events.upgrade().unwrap();
+
+                pause_events.emit(pause_events.add(false));
+                panic!("expected by the test");
+            })
+        })
+        .detach();
+
     let pause = pause_events.add(true);
 
     panic::catch_unwind(AssertUnwindSafe(|| pause_events.emit(pause))).unwrap_err();
-    drop(handler_id);
-    events.lock().clear();
+
+    assert_eq!(events.lock().last(), Some(&"resume"));
+
     pause_events.emit(pause_events.add(false));
 
-    assert_eq!(*events.lock(), ["resume"]);
+    assert_eq!(
+        events
+            .lock()
+            .iter()
+            .filter(|event| **event == "resume")
+            .count(),
+        2
+    );
 }
 
 #[test]
