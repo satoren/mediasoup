@@ -64,9 +64,11 @@ jobs:
       - name: cargo fuzz build
         run: cargo +nightly fuzz build "${TARGET}"
 
+      # By default libFuzzer starts with very short inputs and makes them longer
+      # slowly, which is too slow for the targets that run few times per second.
       - id: fuzz
         name: cargo fuzz run
-        run: cargo +nightly fuzz run "${TARGET}" -- -fork="$(nproc)" -max_total_time="${DURATION}" -timeout=20
+        run: cargo +nightly fuzz run "${TARGET}" -- -fork="$(nproc)" -max_total_time="${DURATION}" -timeout=20 -len_control=0
 
       # Remove the inputs that don't add coverage, so the corpus doesn't grow
       # forever.
