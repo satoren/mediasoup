@@ -161,6 +161,9 @@ pub(crate) struct BitrateOptions {
     /// Whether the spatial layer of the lowest option that sends something is the one being sent, so going
     /// on with it needs no key frame.
     pub(crate) can_keep_sending: bool,
+    /// Whether it is being sent and the alternative is not to send anything. That is too much for an estimate that
+    /// may fall for a moment, so there must be other signs of congestion.
+    pub(crate) is_all_or_nothing: bool,
 }
 
 impl BitrateOptions {
@@ -174,6 +177,7 @@ impl BitrateOptions {
             current_option: Some(0),
             is_sending: false,
             can_keep_sending: false,
+            is_all_or_nothing: false,
         }
     }
 }
@@ -195,6 +199,8 @@ struct Common {
     /// Whether there is a bitrate allocation. If so it chooses the layers. Otherwise nobody would do it,
     /// so the manager applies the best ones.
     bwe_managed: bool,
+    /// Whether the bitrate of the link is known from the feedback of the remote side.
+    bitrate_measured: bool,
     /// Whether the bitrate allocation gave any option.
     bitrate_allocated: bool,
     /// Whether to do it once connected, unless there are layers.
@@ -268,6 +274,7 @@ impl ProducerStreamManager {
             common: Common {
                 params,
                 bwe_managed: false,
+                bitrate_measured: false,
                 bitrate_allocated: false,
                 requests_key_frames: true,
                 events: VecDeque::new(),
@@ -300,6 +307,13 @@ impl ProducerStreamManager {
         self.common.bwe_managed = bwe_managed;
     }
 
+    /// From now on a video without layers is stopped if it does not fit in the available bitrate. Otherwise
+    /// that is just a guess that may never change, so the video could be stopped forever although the link
+    /// has enough capacity.
+    pub(crate) fn set_bitrate_measured(&mut self) {
+        self.common.bitrate_measured = true;
+    }
+
     pub(crate) fn target_layers(&self) -> VideoLayers {
         match &self.strategy {
             Strategy::Simple(_) | Strategy::Pipe(_) => VideoLayers::NONE,
@@ -310,7 +324,7 @@ impl ProducerStreamManager {
 
     pub(crate) fn current_layers(&self) -> VideoLayers {
         match &self.strategy {
-            Strategy::Simple(_) => VideoLayers::new(0, 0),
+            Strategy::Simple(manager) => manager.current_layers(),
             Strategy::Simulcast(manager) => manager.current_layers(),
             Strategy::Svc(manager) => manager.current_layers(),
             Strategy::Pipe(_) => VideoLayers::NONE,
@@ -447,7 +461,18 @@ impl ProducerStreamManager {
         &mut self,
         state: ConsumerState<'_, S>,
     ) {
-        if self.is_active(state) {
+        if !self.is_active(state) {
+            return;
+        }
+
+        if matches!(self.strategy, Strategy::Simple(_)) {
+            // Now it is known whether it fits.
+            if self.common.can_stop_single_stream() {
+                self.common
+                    .events
+                    .push_back(ProducerStreamManagerEvent::NeedBitrateChange);
+            }
+        } else {
             self.may_change_layers(state);
         }
     }
@@ -460,7 +485,11 @@ impl ProducerStreamManager {
         packet_overhead: usize,
     ) -> BitrateOptions {
         let options = match &self.strategy {
-            Strategy::Simple(_) | Strategy::Pipe(_) => {
+            Strategy::Simple(manager) => {
+                return manager
+                    .bitrate_options(&self.common, self.desired_bitrate(state, packet_overhead))
+            }
+            Strategy::Pipe(_) => {
                 return BitrateOptions::single(self.desired_bitrate(state, packet_overhead))
             }
             Strategy::Simulcast(manager) => {
@@ -488,6 +517,7 @@ impl ProducerStreamManager {
             current_option,
             is_sending: target_layers.spatial.is_some(),
             can_keep_sending,
+            is_all_or_nothing: false,
         }
     }
 
@@ -498,6 +528,12 @@ impl ProducerStreamManager {
         option: BitrateOption,
     ) {
         self.common.bitrate_allocated = true;
+
+        if let Strategy::Simple(manager) = &mut self.strategy {
+            manager.set_bitrate_option(&mut self.common, option);
+
+            return;
+        }
 
         if option.layers != self.target_layers() {
             self.update_target_layers(state, option.layers);
@@ -587,6 +623,8 @@ impl ProducerStreamManager {
     /// Requests a key frame of the streams being sent, and of the one that should be sent.
     pub(crate) fn request_key_frame<S: ProducerStreams>(&mut self, state: ConsumerState<'_, S>) {
         match &self.strategy {
+            // It will be requested once it is resumed.
+            Strategy::Simple(manager) if manager.is_stopped() => {}
             Strategy::Simulcast(manager) => manager.request_key_frame(&mut self.common, state),
             Strategy::Simple(_) | Strategy::Svc(_) | Strategy::Pipe(_) => {
                 self.common.request_key_frames();
@@ -600,6 +638,7 @@ impl ProducerStreamManager {
         state: ConsumerState<'_, S>,
     ) {
         match &self.strategy {
+            Strategy::Simple(manager) if manager.is_stopped() => {}
             Strategy::Simulcast(manager) => {
                 manager.request_key_frame_for_current_spatial_layer(&mut self.common, state);
             }
@@ -730,6 +769,11 @@ impl ProducerStreamManager {
 }
 
 impl Common {
+    /// Audio is never stopped, since it takes little and matters more than video.
+    fn can_stop_single_stream(&self) -> bool {
+        self.params.kind == MediaKind::Video && self.bwe_managed && self.bitrate_measured
+    }
+
     fn first_mapped_ssrc(&self) -> Option<u32> {
         self.params.mapped_ssrcs.first().copied()
     }

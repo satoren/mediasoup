@@ -781,8 +781,9 @@ fn video_is_paced_only_while_there_is_feedback() {
     tester.create_plain_transport(
         ("127.0.0.1", 9),
         TransportOptions {
-            initial_available_outgoing_bitrate: Some(500_000),
-            max_outgoing_bitrate: Some(500_000),
+            // The bursts take about 2 Mbps, and the video would be stopped if they did not fit.
+            initial_available_outgoing_bitrate: Some(3_000_000),
+            max_outgoing_bitrate: Some(3_000_000),
             ..Default::default()
         },
     );
@@ -848,4 +849,123 @@ fn video_is_paced_only_while_there_is_feedback() {
     }
 
     assert_eq!(burst(&mut tester).len(), BURST);
+}
+
+/// Otherwise it would keep the link full, so audio would be lost as well. But without feedback nobody knows
+/// what the link delivers.
+#[test]
+fn video_without_layers_stops_if_it_does_not_fit() {
+    for has_feedback in [true, false] {
+        let mut tester = Tester::new();
+        let mut request = consume_request("video/VP8", 1);
+        let mut seq = 0;
+
+        tester.produce(produce_request("video/VP8", encodings(1)));
+        tester.create_plain_transport(
+            ("127.0.0.1", 9),
+            TransportOptions {
+                initial_available_outgoing_bitrate: Some(1_000_000),
+                max_outgoing_bitrate: Some(1_000_000),
+                ..Default::default()
+            },
+        );
+        request.rtp_parameters.codecs[0]
+            .rtcp_feedback
+            .push(RtcpFeedback {
+                r#type: "transport-cc".to_owned(),
+                parameter: None,
+            });
+        tester
+            .request("plain", Body::TransportConsume(Box::new(request)))
+            .unwrap();
+        tester
+            .request(
+                "consumer",
+                Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                    events: vec![ConsumerTraceEventType::Rtp],
+                }),
+            )
+            .unwrap();
+
+        // About 500 kbps. Returns how many packets were sent and the changes of layers.
+        let mut send = |tester: &mut Tester, duration_ms: i64| {
+            let mut num_sent = 0;
+            let mut layers = Vec::new();
+
+            for index in 0..duration_ms / 20 {
+                let mut payload = [0; 1238];
+
+                seq += 1;
+                payload[..4].copy_from_slice(&vp8(index % 25 == 0));
+
+                let mut packet = packet(SSRC, seq, &payload);
+
+                packet.set_timestamp(u32::from(seq) * 1800);
+                tester.receive(&packet);
+                tester.advance(20);
+
+                let taken = tester.take();
+
+                num_sent += taken.traced_wide_seqs.len();
+                layers.extend(
+                    taken
+                        .events
+                        .into_iter()
+                        .filter(|event| event.contains("layers")),
+                );
+
+                if has_feedback {
+                    for wide_seq in taken.traced_wide_seqs {
+                        let received_at_us = 1_000_000 + i64::from(seq) * 20_000;
+                        let mut builder = rtcp::TransportWideCcBuilder::new(1200, true);
+
+                        builder.set_base(wide_seq, received_at_us);
+                        assert!(builder.add_received_packet(wide_seq, received_at_us));
+                        tester.receive_rtcp("plain", builder.build());
+                    }
+                }
+            }
+
+            (num_sent, layers)
+        };
+        let set_max_bitrate = |tester: &mut Tester, bitrate| {
+            tester
+                .request(
+                    "plain",
+                    Body::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate }),
+                )
+                .unwrap();
+        };
+
+        let (num_sent, layers) = send(&mut tester, 3000);
+
+        assert!(num_sent >= 145, "{num_sent}");
+        assert!(layers.is_empty(), "{layers:?}");
+
+        set_max_bitrate(&mut tester, 200_000);
+
+        let (num_sent, layers) = send(&mut tester, 2000);
+
+        if has_feedback {
+            assert!(num_sent < 5, "{num_sent}");
+            assert_eq!(layers, ["consumer layers none"]);
+        } else {
+            assert_eq!(num_sent, 100);
+            assert!(layers.is_empty(), "{layers:?}");
+        }
+
+        // A bit more than what it takes.
+        set_max_bitrate(&mut tester, 560_000);
+
+        let (_, layers) = send(&mut tester, 5000);
+        let (num_sent, _) = send(&mut tester, 1000);
+
+        assert!(num_sent >= 48, "{num_sent}");
+
+        if has_feedback {
+            assert_eq!(layers, ["consumer layers 0:0"]);
+        } else {
+            assert!(layers.is_empty(), "{layers:?}");
+        }
+    }
 }

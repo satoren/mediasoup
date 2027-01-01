@@ -224,6 +224,12 @@ impl Bwe {
             .min(self.max_outgoing_bitrate)
     }
 
+    pub(crate) fn is_bitrate_measured(&self) -> bool {
+        self.sender
+            .as_ref()
+            .is_some_and(|sender| sender.controller.is_bitrate_measured())
+    }
+
     fn apply_outgoing_limits(&mut self, now_us: i64) {
         self.fix_limits();
 

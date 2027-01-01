@@ -279,6 +279,11 @@ impl SenderTransportCongestionController {
                 .is_none_or(|since_us| now_us - since_us < FEEDBACK_TIMEOUT_US)
     }
 
+    /// Whether the remote side has ever told what reaches it, so the available bitrate is measured.
+    pub(crate) fn is_bitrate_measured(&self) -> bool {
+        self.first_transport_feedback_received
+    }
+
     fn must_mark(&self) -> bool {
         self.ect1_policy.as_ref().is_some_and(Ect1Policy::must_mark)
     }
@@ -726,6 +731,13 @@ impl SenderTransportCongestionController {
                 .map(|(_, bitrate)| *bitrate)
                 .fold(self.estimated_bitrate(), i64::max)
         })
+    }
+
+    /// Whether there are signs of congestion other than the estimate, which may fall just because of jitter.
+    pub(crate) fn is_link_full(&self) -> bool {
+        self.standing_queue.is_draining()
+            || self.standing_queue.is_long()
+            || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing
     }
 
     fn is_congested(&self) -> bool {
@@ -1393,6 +1405,7 @@ mod tests {
         let now_us = fill_queue(controller, 250_000);
 
         assert!(controller.available_bitrate() < controller.estimated_bitrate());
+        assert!(controller.is_link_full());
         controller.path_changed(now_us);
         assert_eq!(
             controller.available_bitrate(),

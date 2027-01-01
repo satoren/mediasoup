@@ -20,7 +20,7 @@ use crate::rtc::rtp::packet_pool::PacketPool;
 use crate::rtc::rtp::parameters::{MediaKind, RtpHeaderExtensionUri};
 use crate::rtc::rtp::rtp_stream_send::Loss;
 use crate::rtc::stats::stats_response;
-use crate::rtc::transport::{entity_not_found, PacedPacket, SendOutcome, Transport};
+use crate::rtc::transport::{entity_not_found, Bwe, PacedPacket, SendOutcome, Transport};
 use crate::threads::LinkMessage;
 use crate::utils::time::Ntp;
 use std::rc::Rc;
@@ -868,12 +868,12 @@ impl Router {
             }
             rtcp::Packet::Remb(_) | rtcp::Packet::TransportWideCc(_) | rtcp::Packet::Ccfb(_) => {
                 let transport = &mut self.transports[key];
-                let max_bitrate = transport.bwe.max_bitrate_to_send();
+                let limits = |bwe: &Bwe| (bwe.max_bitrate_to_send(), bwe.is_bitrate_measured());
+                let previous_limits = limits(&transport.bwe);
 
                 transport.bwe.receive_feedback(&packet, now_us);
-                // What is sent may be above it even if the available bitrate is not.
-                transport.bitrate_distribution_needed |=
-                    transport.bwe.max_bitrate_to_send() != max_bitrate;
+                // What is sent may be above them even if the available bitrate is the same.
+                transport.bitrate_distribution_needed |= limits(&transport.bwe) != previous_limits;
             }
             rtcp::Packet::Bye(bye) => {
                 for ssrc in bye.ssrcs {
@@ -1240,6 +1240,17 @@ impl Router {
         let Some(sender) = &transport.bwe.sender else {
             return;
         };
+
+        let is_link_full = sender.controller.is_link_full();
+
+        if sender.controller.is_bitrate_measured() {
+            for consumer in &transport.consumers {
+                self.consumers
+                    .get_mut_unmarked(*consumer)
+                    .set_bitrate_measured();
+            }
+        }
+
         let max_bitrate = transport.bwe.max_bitrate_to_send();
         // NOTE: The available bitrate includes the overhead, so the one of the streams must do it too.
         let packet_overhead = transport.packet_overhead();
@@ -1268,6 +1279,7 @@ impl Router {
                 current_option: options.current_option,
                 is_sending: options.is_sending,
                 can_keep_sending: options.can_keep_sending,
+                must_keep_sending: options.is_all_or_nothing && !is_link_full,
             })
             .collect();
         let changes = transport.bwe.allocator.distribute(

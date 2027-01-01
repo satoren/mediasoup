@@ -32,6 +32,9 @@ pub(crate) struct AllocationCandidate<'a> {
     /// Whether it is already sending, and going on with its second option takes nothing else. Otherwise
     /// there is no reason to give it what does not fit.
     pub(crate) can_keep_sending: bool,
+    /// Whether it is already sending, and its first option is not given because of the available bitrate but just
+    /// if `max_bitrate` does not allow the second one.
+    pub(crate) must_keep_sending: bool,
 }
 
 #[derive(Debug)]
@@ -163,6 +166,7 @@ impl BitrateAllocator {
             .sum();
         let mut available_bitrate = available_bitrate.saturating_sub(fixed_bitrate).max(0);
         let mut estimated_bitrate = estimated_bitrate.saturating_sub(fixed_bitrate).max(0);
+        let mut max_bitrate = max_bitrate.saturating_sub(fixed_bitrate);
         let drained_bitrate = estimated_bitrate - available_bitrate;
         let total_weight: i64 = entries
             .iter()
@@ -188,7 +192,9 @@ impl BitrateAllocator {
 
         // First give one option to each one.
         for entry in &mut entries {
-            let bitrate = if entry.candidate.is_sending {
+            let bitrate = if entry.candidate.must_keep_sending {
+                max_bitrate
+            } else if entry.candidate.is_sending {
                 estimated_bitrate
             } else {
                 available_bitrate.min(estimated_bitrate)
@@ -200,6 +206,7 @@ impl BitrateAllocator {
             {
                 entry.option += 1;
                 estimated_bitrate -= climb_bitrate;
+                max_bitrate = max_bitrate.saturating_sub(climb_bitrate);
                 // It may be exceeded, so there is nothing else to distribute.
                 available_bitrate -= climb_bitrate;
             }
@@ -286,6 +293,7 @@ mod tests {
             current_option,
             is_sending: current_option.is_some_and(|option| option > 0),
             can_keep_sending: current_option > Some(0),
+            must_keep_sending: false,
         }
     }
 
@@ -309,6 +317,42 @@ mod tests {
         AllocationCandidate {
             options,
             ..candidate("fixed", 1, Some(0))
+        }
+    }
+
+    #[test]
+    fn what_must_be_kept_is_just_stopped_by_the_maximum() {
+        let kept = AllocationCandidate {
+            options: &[0, 400],
+            can_keep_sending: false,
+            must_keep_sending: true,
+            ..candidate("kept", 1, Some(1))
+        };
+        let fixed = fixed_candidate(&[50]);
+
+        for (must_keep_sending, max_bitrate, is_stopped) in
+            [(true, 450, false), (true, 449, true), (false, 450, true)]
+        {
+            let candidates = [
+                AllocationCandidate {
+                    must_keep_sending,
+                    ..kept
+                },
+                fixed,
+                // There is nothing left for it.
+                candidate("other", 1, None),
+            ];
+            let mut expected = vec![(2, 0)];
+
+            if is_stopped {
+                expected = vec![(0, 0), (2, 1)];
+            }
+
+            assert_eq!(
+                BitrateAllocator::default().distribute(150, 150, max_bitrate, &candidates, 0),
+                expected,
+                "{must_keep_sending} {max_bitrate}"
+            );
         }
     }
 
@@ -773,6 +817,7 @@ mod tests {
                     current_option: current_options[index],
                     is_sending: current_options[index].is_some_and(|option| option > 0),
                     can_keep_sending: current_options[index] > Some(0),
+                    must_keep_sending: false,
                 })
                 .collect();
             let changes = distribute(&mut allocator, available_bitrate, &candidates, 0);
