@@ -2,9 +2,10 @@ use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::logger::ms_debug_tag;
 use crate::net::SocketId;
 use crate::protocol;
-use crate::rtc::port_manager::{PortManager, PortRangeKey, Protocol, SocketFlags};
+use crate::rtc::port_manager::{PortManager, PortRangeKey, Protocol, SharedPort, SocketFlags};
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
+use crate::threads::lock;
 use crate::utils::ip::{parse_ip, ScopedIp};
 use std::io;
 use std::net::IpAddr;
@@ -18,6 +19,8 @@ pub(crate) struct ListenInfo {
     protocol: Protocol,
     ip: ScopedIp,
     port: u16,
+    /// Difference between `port` and the requested one.
+    port_offset: u16,
     port_range: (u16, u16),
     flags: SocketFlags,
     send_buffer_size: u32,
@@ -33,6 +36,7 @@ impl ListenInfo {
             protocol: info.protocol.into(),
             ip: parse_ip(&info.ip)?,
             port: info.port,
+            port_offset: 0,
             port_range: (info.port_range.min, info.port_range.max),
             flags: SocketFlags {
                 ipv6_only: info.flags.ipv6_only,
@@ -53,6 +57,56 @@ impl ListenInfo {
     pub(crate) fn protocol(&self) -> Protocol {
         self.protocol
     }
+
+    fn has_fixed_port(&self) -> bool {
+        let has_range = self.port_range.0 != 0 && self.port_range.1 != 0;
+
+        self.port != 0 && !has_range
+    }
+
+    /// Those that will be used by the given number of threads, unless they are taken from a range. To
+    /// be called before [`Self::set_thread()`].
+    pub(crate) fn ports_of_threads(
+        &self,
+        num_threads: usize,
+    ) -> impl Iterator<Item = (Protocol, SharedPort)> + '_ {
+        (self.port..=u16::MAX)
+            .zip(0..)
+            .take(if self.has_fixed_port() {
+                num_threads
+            } else {
+                0
+            })
+            .map(|(port, offset)| {
+                let port = SharedPort {
+                    ip: self.ip,
+                    ipv6_only: self.flags.ipv6_only,
+                    port,
+                    offset,
+                    is_from_range: false,
+                };
+
+                (self.protocol, port)
+            })
+    }
+
+    /// Each thread needs its own port. If a single one is given, they use it and the next ones.
+    pub(crate) fn set_thread(&mut self, thread: usize) -> Result<()> {
+        if self.has_fixed_port() {
+            (self.port, self.port_offset) = u16::try_from(thread)
+                .ok()
+                .and_then(|thread| Some((self.port.checked_add(thread)?, thread)))
+                .ok_or_else(|| {
+                    ms_new_type_error!(
+                        "ListenInfo",
+                        "no port for all threads [port:{}, thread:{thread}]",
+                        self.port
+                    )
+                })?;
+        }
+
+        Ok(())
+    }
 }
 
 /// UDP socket or TCP server, which is closed when dropped.
@@ -63,17 +117,25 @@ pub(crate) struct ListenSocket {
     local_ip: IpAddr,
     local_port: u16,
     port_range_key: Option<PortRangeKey>,
+    shared_port: Option<SharedPort>,
     shared: Rc<Shared>,
 }
 
 impl ListenSocket {
-    pub(crate) fn new(shared: &Rc<Shared>, info: &ListenInfo, owner: SocketOwner) -> Result<Self> {
+    /// `reserved` are ports that must not be taken from a range.
+    pub(crate) fn new(
+        shared: &Rc<Shared>,
+        info: &ListenInfo,
+        owner: SocketOwner,
+        reserved: &[(Protocol, SharedPort)],
+    ) -> Result<Self> {
         const FUNC: &str = "ListenSocket";
 
         let ListenInfo {
             protocol,
             ip,
             port,
+            port_offset,
             flags,
             ..
         } = *info;
@@ -83,16 +145,24 @@ impl ListenSocket {
             // NOTE: This is to allow deprecated usage of worker port range.
             _ => Some(settings::rtc_port_range()),
         };
-        let (socket, port_range_key, local_port) = match port_range {
+        let (socket, port_range_key, shared_port, local_port) = match port_range {
             Some(port_range) => {
-                let (socket, key, port) = shared
-                    .port_manager
-                    .borrow_mut()
-                    .bind_in_range(protocol, ip, port_range, flags)?;
+                let (socket, key, port) = lock(&shared.port_manager)
+                    .bind_in_range(protocol, ip, port_range, flags, reserved)?;
 
-                (socket, Some(key), port)
+                (socket, Some(key), None, port)
             }
-            None => (PortManager::bind(protocol, ip, port, flags)?, None, port),
+            None if protocol == Protocol::Udp && flags.udp_reuse_port => {
+                let (socket, shared_port) = PortManager::bind_shared(ip, port, port_offset, flags)?;
+
+                (socket, None, Some(shared_port), port)
+            }
+            None => (
+                PortManager::bind(protocol, ip, port, flags)?,
+                None,
+                None,
+                port,
+            ),
         };
         // From now on, the port is released in case of failure.
         let mut this = Self {
@@ -101,6 +171,7 @@ impl ListenSocket {
             local_ip: ip.ip,
             local_port,
             port_range_key,
+            shared_port,
             shared: Rc::clone(shared),
         };
         let socket_error =
@@ -166,10 +237,11 @@ impl Drop for ListenSocket {
         }
 
         if let Some(key) = &self.port_range_key {
-            self.shared
-                .port_manager
-                .borrow_mut()
-                .unbind(key, self.local_port);
+            lock(&self.shared.port_manager).unbind(key, self.local_port);
+        }
+
+        if let Some(port) = self.shared_port {
+            PortManager::unbind_shared(port);
         }
     }
 }

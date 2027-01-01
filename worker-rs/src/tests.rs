@@ -217,6 +217,61 @@ fn worker_in_a_thread() {
 }
 
 #[test]
+fn worker_with_threads() {
+    let mut tester = Tester::new(
+        Settings {
+            num_threads: 3,
+            ..debug_settings()
+        },
+        vec![create_router(0, "r0")],
+    );
+    let receive = |tester: &Tester| loop {
+        match tester.receive() {
+            WorkerMessage::Log(_) => {}
+            message => break message,
+        }
+    };
+
+    assert_running(&receive(&tester));
+    assert_eq!(response(receive(&tester)), (0, ResponseData::Empty));
+
+    // Each one goes through all threads.
+    for request_id in 1..=100 {
+        tester.give(create_router(request_id, &format!("r{request_id}")));
+    }
+
+    tester.give(create_router(101, "r1"));
+    tester.give(request(102, Request::WorkerDump));
+    assert!(tester.wake());
+
+    let mut responses: Vec<_> = (0..102)
+        .map(|_| match receive(&tester) {
+            WorkerMessage::Response { id, result } => (id, result),
+            message => panic!("unexpected message: {message:?}"),
+        })
+        .collect();
+
+    // Those that fail in the first thread are replied before.
+    responses.sort_by_key(|(id, _)| *id);
+    assert!(responses[..100].iter().all(|(_, result)| result.is_ok()));
+    assert!(responses[100].1.is_err());
+
+    let Ok(ResponseData::WorkerDump(dump)) = &responses[101].1 else {
+        panic!("not a dump");
+    };
+
+    assert_eq!(dump.router_ids.len(), 101);
+    assert_eq!(
+        dump.channel_message_handlers.channel_request_handlers.len(),
+        101
+    );
+
+    tester.give(close());
+    assert!(tester.wake());
+    assert_eq!(tester.exit_result(), Ok(()));
+}
+
+#[test]
 fn logs_go_through_the_channel() {
     let mut tester = Tester::new(debug_settings(), vec![close()]);
 
@@ -230,6 +285,7 @@ fn logs_go_through_the_channel() {
         "  logTags: info",
         "  rtcMinPort: 10000",
         "  rtcMaxPort: 59999",
+        "  numThreads: 1",
     ] {
         assert!(
             logs.iter()
@@ -282,6 +338,20 @@ fn exit_results() {
                 ..Default::default()
             },
             is_settings_error as fn(&Result<(), ExitError>) -> bool,
+        ),
+        (
+            Settings {
+                num_threads: 0,
+                ..Default::default()
+            },
+            is_settings_error,
+        ),
+        (
+            Settings {
+                num_threads: 2,
+                ..Default::default()
+            },
+            Result::is_ok,
         ),
         (with_files(certificate, "/notfound"), is_settings_error),
         (with_files(not_a_certificate, private_key), |result| {

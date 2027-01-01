@@ -53,6 +53,10 @@ impl<K: Key, V> Tracked<K, V> {
         self.entries.contains_key(key)
     }
 
+    pub(super) fn get(&self, key: K) -> Option<&V> {
+        self.entries.get(key).map(|entry| &entry.entity)
+    }
+
     pub(super) fn get_mut(&mut self, key: K) -> Option<&mut V> {
         let entry = self.entries.get_mut(key)?;
 

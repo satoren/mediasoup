@@ -1,7 +1,7 @@
 //! RTP and RTCP: what goes through Producers, Consumers and RtpObservers.
 
-use super::{unknown_method, Router};
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use super::{unknown_method, LinkWork, Router};
+use crate::channel::{ChannelRequest, RouterEntity};
 use crate::error::{ms_new_not_found_error, Error, Result};
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::protocol::{
@@ -21,6 +21,7 @@ use crate::rtc::rtp::parameters::{MediaKind, RtpHeaderExtensionUri};
 use crate::rtc::rtp::rtp_stream_send::Loss;
 use crate::rtc::stats::stats_response;
 use crate::rtc::transport::{entity_not_found, PacedPacket, SendOutcome, Transport};
+use crate::threads::LinkMessage;
 use crate::utils::time::Ntp;
 use std::rc::Rc;
 
@@ -64,14 +65,11 @@ impl Router {
             Uri::SsrcAudioLevel,
         ];
 
+        let register = self.registrar(transport_key);
         let transport = &mut self.transports[transport_key];
-        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
+        let shared = Rc::clone(&self.shared);
         let key = self.producers.try_insert_with_key(|key| {
-            let registration = Registration::new(
-                &shared,
-                &body.producer_id,
-                HandlerId::RouterEntity(router_key, RouterEntity::Producer(key)),
-            )?;
+            let registration = register(&body.producer_id, RouterEntity::Producer(key))?;
             let producer = Producer::new(
                 &shared,
                 registration,
@@ -98,12 +96,17 @@ impl Router {
             }
         }
 
+        // NOTE: The other Producers of the sender are in other links, so a copy cannot know whether they have
+        // it. The Sender Reports of the link already have the capture time told by the chosen source.
+        let has_abs_capture_time =
+            producer.extension_mapping.id(Uri::AbsCaptureTime) != 0 && transport.link().is_none();
+
         transport
             .media
             .capture_time_estimators
             .entry(producer.rtp_parameters.rtcp.cname.clone())
             .or_default()
-            .update_source(producer.extension_mapping.id(Uri::AbsCaptureTime) != 0);
+            .update_source(has_abs_capture_time);
         transport.producers.push(key);
 
         let state = transport.state_for_bwe();
@@ -125,6 +128,11 @@ impl Router {
             if let Some(consumer) = self.consumers.remove(*consumer_key) {
                 consumer.producer_closed();
                 self.detach_consumer(*consumer_key, &consumer);
+
+                if self.is_link(consumer.transport) {
+                    self.pending_link_work
+                        .push_back(LinkWork::Close(consumer.transport));
+                }
             }
         }
 
@@ -132,9 +140,7 @@ impl Router {
             let observer = &mut self.rtp_observers[*observer_key];
 
             if let Some(body) = observer.inner.remove_producer(key, now_us) {
-                self.shared
-                    .channel
-                    .notify(observer.registration.id().to_owned(), body);
+                observer.registration.notify(body);
             }
         }
 
@@ -184,14 +190,11 @@ impl Router {
                     body.producer_id
                 )
             })?;
+        let register = self.registrar(transport_key);
         let transport = &mut self.transports[transport_key];
-        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
+        let shared = Rc::clone(&self.shared);
         let key = self.consumers.try_insert_with_key(|key| {
-            let registration = Registration::new(
-                &shared,
-                &body.consumer_id,
-                HandlerId::RouterEntity(router_key, RouterEntity::Consumer(key)),
-            )?;
+            let registration = register(&body.consumer_id, RouterEntity::Consumer(key))?;
 
             Consumer::new(
                 &shared,
@@ -244,20 +247,39 @@ impl Router {
             return;
         };
 
-        self.producers[consumer.producer]
-            .consumers
-            .retain(|other| *other != key);
+        let producer = &mut self.producers[consumer.producer];
+
+        producer.consumers.retain(|other| *other != key);
+        self.pending_link_work
+            .push_back(LinkWork::MayCloseCopy(producer.transport));
         self.detach_consumer(key, &consumer);
         self.update_wanted_layers(consumer.producer, now_us);
     }
 
     /// To be called when what any of the Consumers of the Producer wants may have changed.
     pub(super) fn update_wanted_layers(&mut self, key: ProducerKey, now_us: i64) {
-        let spatial_layer = self.producers[key]
+        let producer = &self.producers[key];
+        let spatial_layer = producer
             .consumers
             .iter()
-            .filter_map(|key| self.consumers[*key].wanted_spatial_layer())
+            .filter_map(|key| {
+                let consumer = &self.consumers[*key];
+
+                match self.transports[consumer.transport].link() {
+                    Some(link) => link.wanted_layer(),
+                    None => consumer.wanted_spatial_layer(),
+                }
+            })
             .max();
+
+        // It is a copy, so it is up to the Producer.
+        if let Some(link) = self.transports[producer.transport].link() {
+            if producer.kind == MediaKind::Video {
+                link.send_wanted_layer(spatial_layer);
+            }
+
+            return;
+        }
 
         self.producers[key].set_wanted_spatial_layer(spatial_layer, now_us);
     }
@@ -338,18 +360,11 @@ impl Router {
                 request.accept_with(stats_response(producer.stats(now_us)));
             }
             RequestBody::ProducerPause => {
-                if producer.pause() {
-                    self.producer_paused_changed(key, true, now_us);
-                }
-
+                self.set_producer_paused(key, true, now_us);
                 request.accept();
             }
             RequestBody::ProducerResume => {
-                if producer.resume(now_us) {
-                    self.producer_paused_changed(key, false, now_us);
-                    self.producers[key].request_key_frames_after_resumed(now_us);
-                }
-
+                self.set_producer_paused(key, false, now_us);
                 request.accept();
             }
             RequestBody::ProducerEnableTraceEvent(body) => {
@@ -362,7 +377,21 @@ impl Router {
         Ok(())
     }
 
+    pub(super) fn set_producer_paused(&mut self, key: ProducerKey, paused: bool, now_us: i64) {
+        let producer = &mut self.producers[key];
+
+        if paused {
+            if producer.pause() {
+                self.producer_paused_changed(key, true, now_us);
+            }
+        } else if producer.resume(now_us) {
+            self.producer_paused_changed(key, false, now_us);
+            self.producers[key].request_key_frames_after_resumed(now_us);
+        }
+    }
+
     fn producer_paused_changed(&mut self, key: ProducerKey, paused: bool, now_us: i64) {
+        self.tell_copies(key, || LinkMessage::Paused(paused));
         self.with_consumers_of(key, now_us, |consumer, producer| {
             consumer.set_producer_paused(producer, paused, now_us);
         });
@@ -470,6 +499,7 @@ impl Router {
         while let Some(event) = self.producers.get_mut_unmarked(key).poll_event() {
             match event {
                 ProducerEvent::NewRtpStream { mapped_ssrc } => {
+                    self.tell_scores_to_copies(key);
                     self.with_consumers_of(key, now_us, |consumer, producer| {
                         consumer.producer_new_rtp_stream(producer, mapped_ssrc, now_us);
                     });
@@ -479,6 +509,7 @@ impl Router {
                     score,
                     previous_score,
                 } => {
+                    self.tell_scores_to_copies(key);
                     self.with_consumers_of(key, now_us, |consumer, producer| {
                         consumer.producer_rtp_stream_score(
                             producer,
@@ -879,9 +910,11 @@ impl Router {
         is_pli: bool,
         now_us: i64,
     ) {
+        let is_link = self.is_link(key);
+
         if let Some(consumer) = self.consumer_for_feedback(key, ssrc) {
             self.with_consumer(consumer, now_us, |consumer, producer| {
-                consumer.receive_key_frame_request(producer, ssrc, is_pli, now_us);
+                consumer.receive_key_frame_request(producer, ssrc, is_pli, is_link, now_us);
             });
         }
     }

@@ -8,9 +8,8 @@ use crate::rtc::consumer_types::VideoLayers;
 use crate::rtc::keys::{ProducerKey, TransportKey};
 use crate::rtc::producer::{bwe_support, is_rtcp_due, stream_params, type_name, Producer};
 use crate::rtc::producer_stream_manager::{
-    BitrateOption, BitrateOptions, ConsumerState, ProcessResult, ProducerStream,
-    ProducerStreamManager, ProducerStreamManagerEvent, ProducerStreamManagerParams,
-    ProducerStreams, SentState,
+    BitrateOption, BitrateOptions, ConsumerState, ProcessResult, ProducerStreamManager,
+    ProducerStreamManagerEvent, ProducerStreamManagerParams, ProducerStreams, SentState,
 };
 use crate::rtc::rtcp;
 use crate::rtc::rtp::codecs::{CodecKind, EncodingContext, EncodingContextParams};
@@ -389,6 +388,8 @@ impl Consumer {
                 ProducerStreamManagerEvent::ClearRetransmissionBuffer => {
                     self.clear_pending_packets();
                 }
+                // The ones of other threads are told when they change, which is before their packets come.
+                ProducerStreamManagerEvent::Score if producer.has_remote_scores() => {}
                 ProducerStreamManagerEvent::Score => self.notify_score(producer),
             }
         }
@@ -489,8 +490,7 @@ impl Consumer {
                 self.streams[0].stream.score(),
                 self.manager
                     .current_mapped_ssrc()
-                    .and_then(|ssrc| producer.streams().stream(ssrc))
-                    .map_or(0, ProducerStream::score),
+                    .map_or(0, |ssrc| producer.score(ssrc)),
             )
         };
 
@@ -598,6 +598,11 @@ impl Consumer {
         }
 
         Ok(())
+    }
+
+    /// See [`ProducerStreamManager::ignore_key_frames()`].
+    pub(crate) fn ignore_key_frames(&mut self) {
+        self.manager.ignore_key_frames();
     }
 
     pub(crate) fn request_key_frame(&mut self, producer: &Producer, now_us: i64) {
@@ -1075,12 +1080,13 @@ impl Consumer {
         }
     }
 
-    /// `is_pli` is `false` if it is a FIR.
+    /// `is_pli` is `false` if it is a FIR. `is_link` tells whether it comes from other thread.
     pub(crate) fn receive_key_frame_request(
         &mut self,
         producer: &Producer,
         ssrc: u32,
         is_pli: bool,
+        is_link: bool,
         now_us: i64,
     ) {
         if self.kind != MediaKind::Video {
@@ -1115,7 +1121,15 @@ impl Consumer {
             }
         }
 
-        if self.is_active() {
+        if !self.is_active() {
+            return;
+        }
+
+        if is_link {
+            // The Consumers of that thread have already chosen the layer. Its SSRC is the mapped one.
+            self.events
+                .push_back(ConsumerEvent::KeyFrameRequested { mapped_ssrc: ssrc });
+        } else {
             self.with_manager(producer, now_us, |manager, state| {
                 manager.request_key_frame_for_current_spatial_layer(state);
             });
@@ -1242,7 +1256,7 @@ impl Consumer {
     }
 
     fn notify(&self, body: WorkerNotification) {
-        self.shared.channel.notify(self.id().to_owned(), body);
+        self.registration.notify(body);
     }
 }
 

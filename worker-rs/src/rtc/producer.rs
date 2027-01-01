@@ -1,7 +1,7 @@
 use crate::channel::Registration;
 use crate::error::{ms_new_type_error, Result};
 use crate::logger::{ms_debug_tag, ms_warn_tag};
-use crate::protocol::{TransportProduceRequest, WorkerNotification};
+use crate::protocol::{self, TransportConsumeRequest, TransportProduceRequest, WorkerNotification};
 use crate::rtc::consts::{
     MAX_AUDIO_RTCP_INTERVAL_US, MAX_VIDEO_RTCP_INTERVAL_US, MID_RTP_EXTENSION_MAX_LENGTH,
     OUTGOING_RTP_PACKET_MAX_SIZE, RTX_OVERHEAD, SRTP_MAX_OVERHEAD,
@@ -28,12 +28,14 @@ use crate::types::{
     ProducerDump, ProducerFirTraceInfo, ProducerKeyFrameTraceInfo, ProducerLayers,
     ProducerPliTraceInfo, ProducerRtpTraceInfo, ProducerScore, ProducerSrTraceInfo,
     ProducerTraceEventData, ProducerTraceEventDirection, ProducerTraceEventType, ProducerType,
-    ProducerVideoOrientation, RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec,
-    RtpCodecsEncodingsMappingEncoding,
+    ProducerVideoOrientation, RtcpParameters, RtpCodecsEncodingsMapping,
+    RtpCodecsEncodingsMappingCodec, RtpCodecsEncodingsMappingEncoding, RtpEncodingParameters,
+    RtpHeaderExtensionParameters,
 };
 use crate::utils::bytes::get_u64;
 use crate::utils::time::us_to_q32x32;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::mem;
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::Producer";
@@ -116,6 +118,8 @@ pub(crate) struct Producer {
     rtx_ssrcs: HashMap<u32, usize>,
     /// By encoding, being 0 for those without stream.
     scores: Vec<u8>,
+    /// Whether it is a copy of one in other thread, which tells the scores.
+    has_remote_scores: bool,
     key_frame_request_manager: Option<KeyFrameRequestManager>,
     enable_mediasoup_packet_id: bool,
     /// Sender SSRC of the RTCP packets of its Transport.
@@ -264,6 +268,7 @@ impl Producer {
             ssrcs: HashMap::new(),
             rtx_ssrcs: HashMap::new(),
             scores: vec![0; num_encodings],
+            has_remote_scores: false,
             key_frame_request_manager,
             enable_mediasoup_packet_id: data.enable_mediasoup_packet_id_header_extension,
             rtcp_ssrc,
@@ -312,6 +317,213 @@ impl Producer {
     /// By encoding.
     pub(crate) fn scores(&self) -> &[u8] {
         &self.scores
+    }
+
+    /// Same but of a single encoding, or 0 if there is no such.
+    pub(crate) fn score(&self, mapped_ssrc: u32) -> u8 {
+        self.mapped_ssrcs()
+            .position(|other| other == mapped_ssrc)
+            .map_or(0, |index| self.scores[index])
+    }
+
+    /// Whether it is a copy of a Producer of other thread.
+    pub(crate) fn has_remote_scores(&self) -> bool {
+        self.has_remote_scores
+    }
+
+    /// From now on the scores are just the given ones, by encoding.
+    pub(crate) fn set_remote_scores(&mut self, scores: Vec<u8>, now_us: i64) {
+        self.has_remote_scores = true;
+
+        let previous_scores = mem::replace(&mut self.scores, scores);
+
+        self.scores.resize(self.streams.streams.len(), 0);
+
+        for (index, previous_score) in previous_scores.into_iter().enumerate() {
+            let score = self.scores[index];
+
+            if let Some(stream) = &mut self.streams.streams[index] {
+                stream.set_remote_score(score);
+            } else if score != previous_score {
+                // Nothing has come through the link yet, so there is no stream that tells it.
+                self.events.push_back(ProducerEvent::RtpStreamScore {
+                    mapped_ssrc: self.streams.encodings[index].mapped_ssrc,
+                    score,
+                    previous_score,
+                });
+            }
+        }
+
+        self.process_events(now_us);
+    }
+
+    /// Whether each encoding has a stream.
+    pub(crate) fn active_encodings(&self) -> Vec<bool> {
+        self.streams.streams.iter().map(Option::is_some).collect()
+    }
+
+    /// Turns it into the copy of a Producer of other thread, which has the given scores and streams. Until
+    /// there is a stream the Consumers cannot request its key frame, and if it is silent nothing would
+    /// create it here.
+    pub(crate) fn become_copy(&mut self, scores: Vec<u8>, active_encodings: &[bool], now_us: i64) {
+        self.set_remote_scores(scores, now_us);
+
+        let mapped_ssrcs: Vec<_> = self.mapped_ssrcs().collect();
+
+        for (index, mapped_ssrc) in mapped_ssrcs.into_iter().enumerate() {
+            if active_encodings.get(index) == Some(&true) && self.streams.streams[index].is_none() {
+                // NOTE: In a copy they are also the ones of the packets.
+                self.create_stream(index, mapped_ssrc, now_us);
+            }
+        }
+    }
+
+    /// Codecs of the packets given to Consumers. There is no RTX nor NACK since nothing is lost between
+    /// threads.
+    fn mapped_rtp_parameters(&self) -> protocol::RtpParameters {
+        use mapped_extension_id::*;
+        use RtpHeaderExtensionUri as Uri;
+
+        /// The rest are written by Transports.
+        const EXTENSIONS: [(Uri, u8); 6] = [
+            (Uri::SsrcAudioLevel, SSRC_AUDIO_LEVEL),
+            (Uri::DependencyDescriptor, DEPENDENCY_DESCRIPTOR),
+            (Uri::VideoOrientation, VIDEO_ORIENTATION),
+            (Uri::AbsCaptureTime, ABS_CAPTURE_TIME),
+            (Uri::PlayoutDelay, PLAYOUT_DELAY),
+            (Uri::MediasoupPacketId, MEDIASOUP_PACKET_ID),
+        ];
+
+        let map = |payload_type| self.codecs_mapping.get(&payload_type).copied();
+        let is_used = |codec: &RtpCodecParameters| {
+            self.rtp_parameters
+                .encodings
+                .iter()
+                .any(|encoding| encoding.codec_payload_type == codec.payload_type)
+        };
+        let codecs = &self.rtp_parameters.codecs;
+        let (used, unused): (Vec<_>, Vec<_>) = codecs.iter().partition(|codec| is_used(codec));
+        // Several codecs of the endpoint may be the same one of the Router.
+        let mut payload_types = HashSet::new();
+
+        protocol::RtpParameters {
+            mid: None,
+            codecs: used
+                .into_iter()
+                .chain(unused)
+                .filter(|codec| !codec.mime_type.is_rtx())
+                .filter_map(|codec| {
+                    let payload_type = map(codec.payload_type)?;
+
+                    payload_types
+                        .insert(payload_type)
+                        .then(|| protocol::RtpCodecParameters {
+                            mime_type: codec.mime_type.to_string(),
+                            payload_type,
+                            clock_rate: codec.clock_rate,
+                            channels: Some(codec.channels),
+                            parameters: codec.parameters.clone(),
+                            rtcp_feedback: codec
+                                .rtcp_feedback
+                                .iter()
+                                .filter(|feedback| {
+                                    matches!(
+                                        (feedback.r#type.as_str(), feedback.parameter.as_deref()),
+                                        ("nack", Some("pli")) | ("ccm", Some("fir"))
+                                    )
+                                })
+                                .cloned()
+                                .collect(),
+                        })
+                })
+                .collect(),
+            encodings: self
+                .rtp_parameters
+                .encodings
+                .iter()
+                .zip(self.mapped_ssrcs())
+                .map(|(encoding, mapped_ssrc)| RtpEncodingParameters {
+                    ssrc: Some(mapped_ssrc),
+                    rid: None,
+                    codec_payload_type: Some(
+                        map(encoding.codec_payload_type).unwrap_or(encoding.codec_payload_type),
+                    ),
+                    rtx: None,
+                    ..encoding.dump()
+                })
+                .collect(),
+            header_extensions: EXTENSIONS
+                .into_iter()
+                .filter(|(uri, _)| {
+                    self.extension_mapping.id(*uri) != 0
+                        || (*uri == Uri::MediasoupPacketId && self.enable_mediasoup_packet_id)
+                })
+                .map(|(uri, id)| RtpHeaderExtensionParameters {
+                    uri,
+                    id,
+                    encrypt: None,
+                    parameters: Default::default(),
+                })
+                .collect(),
+            rtcp: RtcpParameters {
+                cname: Some(self.rtp_parameters.rtcp.cname.clone()),
+                reduced_size: Some(self.rtp_parameters.rtcp.reduced_size),
+            },
+            msid: None,
+        }
+    }
+
+    /// Request that creates a Consumer whose packets are the ones that its copy in other thread must
+    /// receive.
+    pub(crate) fn consume_request_for_copy(&self, consumer_id: &str) -> TransportConsumeRequest {
+        let rtp_parameters = self.mapped_rtp_parameters();
+
+        TransportConsumeRequest {
+            consumer_id: consumer_id.to_owned(),
+            producer_id: self.id().to_owned(),
+            kind: self.kind,
+            r#type: RtpParametersType::Pipe,
+            consumable_rtp_encodings: rtp_parameters.encodings.clone(),
+            rtp_parameters,
+            paused: false,
+            preferred_layers: None,
+            ignore_dtx: false,
+            codecs_mapping: Vec::new(),
+        }
+    }
+
+    /// Request that creates a copy of it in other thread. It takes the packets of the Consumer created
+    /// with [`Self::consume_request_for_copy()`], whose payload types and SSRCs are already mapped.
+    pub(crate) fn copy_request(&self) -> TransportProduceRequest {
+        let rtp_parameters = self.mapped_rtp_parameters();
+
+        TransportProduceRequest {
+            producer_id: self.id().to_owned(),
+            kind: self.kind,
+            rtp_mapping: RtpCodecsEncodingsMapping {
+                codecs: rtp_parameters
+                    .codecs
+                    .iter()
+                    .map(|codec| RtpCodecsEncodingsMappingCodec {
+                        payload_type: codec.payload_type,
+                        mapped_payload_type: codec.payload_type,
+                    })
+                    .collect(),
+                encodings: self
+                    .mapped_ssrcs()
+                    .map(|mapped_ssrc| RtpCodecsEncodingsMappingEncoding {
+                        ssrc: Some(mapped_ssrc),
+                        rid: None,
+                        mapped_ssrc,
+                    })
+                    .collect(),
+            },
+            rtp_parameters,
+            paused: self.paused,
+            // The original one already limits them.
+            key_frame_request_delay: Some(0),
+            enable_mediasoup_packet_id_header_extension: false,
+        }
     }
 
     fn active_streams(&self) -> impl Iterator<Item = &RtpStreamRecv> {
@@ -582,8 +794,9 @@ impl Producer {
                 );
                 manager.key_frame_received(ssrc);
             }
-            // The first packets of the stream may have been lost.
-            else if is_new_stream && !self.paused {
+            // The first packets of the stream may have been lost. In a copy nothing is lost, and just the
+            // Consumers know which streams they need.
+            else if is_new_stream && !self.paused && !self.has_remote_scores {
                 manager.force_key_frame_needed(ssrc, now_us);
             }
         }
@@ -930,8 +1143,11 @@ impl Producer {
         let encodings = &self.rtp_parameters.encodings;
         // NOTE: The codec of an encoding is never RED, but the stream carries it too.
         let is_red = self.red_payload_types.contains(&packet.payload_type());
+        // In a copy every packet is a media one that the Producer accepted. The codec of its stream may have
+        // changed before the link was created.
         let is_media = |index: usize| {
             is_red
+                || self.has_remote_scores
                 || self
                     .rtp_parameters
                     .codec_for_encoding(&encodings[index])
@@ -1042,7 +1258,12 @@ impl Producer {
             stream.pause();
         }
 
-        self.scores[index] = stream.score();
+        if self.has_remote_scores {
+            stream.set_remote_score(self.scores[index]);
+        } else {
+            self.scores[index] = stream.score();
+        }
+
         self.streams.streams[index] = Some(stream);
         self.ssrcs.insert(ssrc, index);
         self.notify_score();
@@ -1333,7 +1554,7 @@ impl Producer {
     }
 
     fn notify(&self, body: WorkerNotification) {
-        self.shared.channel.notify(self.id().to_owned(), body);
+        self.registration.notify(body);
     }
 }
 

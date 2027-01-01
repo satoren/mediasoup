@@ -6,11 +6,9 @@ use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{DataProducerKey, TransportKey};
 use crate::rtc::sctp::SctpStreamParameters;
 use crate::rtc::stats::Stats;
-use crate::shared::Shared;
 use crate::types::{DataConsumerDump, DataConsumerStats, DataConsumerType, SctpState};
 use std::collections::BTreeSet;
 use std::mem;
-use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::DataConsumer";
 
@@ -22,7 +20,6 @@ pub(crate) struct DataConsumer {
     pub(crate) paused: bool,
     pub(crate) subchannels: BTreeSet<u16>,
     registration: Registration,
-    shared: Rc<Shared>,
     producer_id: String,
     label: String,
     protocol: String,
@@ -47,7 +44,6 @@ pub(crate) struct SctpStreamInfo {
 impl DataConsumer {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        shared: &Rc<Shared>,
         registration: Registration,
         transport: TransportKey,
         producer: DataProducerKey,
@@ -74,7 +70,6 @@ impl DataConsumer {
             paused: data.paused,
             subchannels: data.subchannels.into_iter().collect(),
             registration,
-            shared: Rc::clone(shared),
             producer_id: data.data_producer_id,
             label: data.label,
             protocol: data.protocol,
@@ -158,7 +153,7 @@ impl DataConsumer {
         })
     }
 
-    fn is_active(&self) -> bool {
+    pub(crate) fn is_active(&self) -> bool {
         !self.paused && !self.producer_paused && !self.sctp_closed
     }
 
@@ -287,6 +282,6 @@ impl DataConsumer {
     }
 
     fn notify(&self, body: WorkerNotification) {
-        self.shared.channel.notify(self.id().to_owned(), body);
+        self.registration.notify(body);
     }
 }

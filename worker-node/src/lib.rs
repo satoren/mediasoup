@@ -323,6 +323,7 @@ pub struct WorkerSettings {
     pub rtc_max_port: Option<f64>,
     pub dtls_certificate_file: Option<String>,
     pub dtls_private_key_file: Option<String>,
+    pub num_threads: Option<f64>,
 }
 
 impl TryFrom<WorkerSettings> for Settings {
@@ -363,6 +364,16 @@ impl TryFrom<WorkerSettings> for Settings {
                 (None, None) => None,
                 (Some(_), None) => return Err(error("missing dtlsPrivateKeyFile".to_owned())),
                 (None, Some(_)) => return Err(error("missing dtlsCertificateFile".to_owned())),
+            },
+            num_threads: match settings.num_threads {
+                None => default.num_threads,
+                // The Worker checks the limits.
+                Some(threads) if threads >= 0.0 && threads.fract() == 0.0 => threads as usize,
+                Some(threads) => {
+                    return Err(error(format!(
+                        "numThreads must be a positive integer [value:{threads}]"
+                    )));
+                }
             },
         })
     }

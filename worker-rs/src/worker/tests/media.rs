@@ -13,11 +13,11 @@ use socket2::SockRef;
 use std::ops::Deref;
 use RtpHeaderExtensionUri as Uri;
 
-const PAYLOAD_TYPE: u8 = 100;
+pub(super) const PAYLOAD_TYPE: u8 = 100;
 pub(super) const PRODUCER_SSRC: u32 = 1000;
 pub(super) const CONSUMER_SSRC: u32 = 7000;
 const CONSUMER_RTX_SSRC: u32 = 7001;
-const MAPPED_SSRC: u32 = 5000;
+pub(super) const MAPPED_SSRC: u32 = 5000;
 /// Header extensions of the packets of the remote side.
 pub(super) const EXTENSIONS: [(Uri, u8); 2] =
     [(Uri::AbsSendTime, 4), (Uri::TransportWideCcDraft01, 5)];
@@ -132,7 +132,7 @@ fn to_non_blocking(socket: UdpSocket) -> mio::net::UdpSocket {
 }
 
 /// `bwe_feedback` is the type and the optional parameter.
-fn rtp_parameters(ssrc: u32, bwe_feedback: &str) -> RtpParameters {
+pub(super) fn rtp_parameters(ssrc: u32, bwe_feedback: &str) -> RtpParameters {
     let mut codec = codec("video/VP8", PAYLOAD_TYPE);
     let (type_, parameter) = bwe_feedback.split_once(' ').unwrap_or((bwe_feedback, ""));
 
@@ -178,6 +178,56 @@ fn rtp_parameters(ssrc: u32, bwe_feedback: &str) -> RtpParameters {
     }
 }
 
+pub(super) fn produce_request(id: &str, bwe_feedback: &str) -> TransportProduceRequest {
+    TransportProduceRequest {
+        producer_id: id.to_owned(),
+        kind: MediaKind::Video,
+        rtp_parameters: rtp_parameters(PRODUCER_SSRC, bwe_feedback),
+        rtp_mapping: RtpCodecsEncodingsMapping {
+            codecs: vec![
+                RtpCodecsEncodingsMappingCodec {
+                    payload_type: PAYLOAD_TYPE,
+                    mapped_payload_type: PAYLOAD_TYPE,
+                },
+                RtpCodecsEncodingsMappingCodec {
+                    payload_type: PAYLOAD_TYPE + 1,
+                    mapped_payload_type: PAYLOAD_TYPE + 1,
+                },
+            ],
+            encodings: vec![RtpCodecsEncodingsMappingEncoding {
+                ssrc: Some(PRODUCER_SSRC),
+                mapped_ssrc: MAPPED_SSRC,
+                ..Default::default()
+            }],
+        },
+        paused: false,
+        key_frame_request_delay: None,
+        enable_mediasoup_packet_id_header_extension: false,
+    }
+}
+
+pub(super) fn consume_request(
+    id: &str,
+    producer: &str,
+    bwe_feedback: &str,
+) -> TransportConsumeRequest {
+    TransportConsumeRequest {
+        consumer_id: id.to_owned(),
+        producer_id: producer.to_owned(),
+        kind: MediaKind::Video,
+        rtp_parameters: rtp_parameters(CONSUMER_SSRC, bwe_feedback),
+        r#type: ConsumerType::Simple,
+        consumable_rtp_encodings: vec![RtpEncodingParameters {
+            ssrc: Some(MAPPED_SSRC),
+            ..Default::default()
+        }],
+        paused: false,
+        preferred_layers: None,
+        ignore_dtx: false,
+        codecs_mapping: Vec::new(),
+    }
+}
+
 /// Whole key frame of VP8 with the given sequence number.
 pub(super) fn key_frame(seq: u16, len: usize) -> Packet {
     let mut packet = Packet::new();
@@ -212,8 +262,12 @@ impl Tester {
     }
 
     pub(super) fn create_direct(&mut self, id: &str) {
+        self.create_direct_in("router", id);
+    }
+
+    pub(super) fn create_direct_in(&mut self, router_id: &str, id: &str) {
         self.ok(
-            "router",
+            router_id,
             direct_request(
                 id,
                 TransportOptions {
@@ -342,34 +396,9 @@ impl Tester {
 
     /// Creates a Producer whose id is that of its Transport preceded by 'p'.
     pub(super) fn produce(&mut self, transport: &str, bwe_feedback: &str) {
-        self.ok(
-            transport,
-            Request::TransportProduce(Box::new(TransportProduceRequest {
-                producer_id: format!("p{transport}"),
-                kind: MediaKind::Video,
-                rtp_parameters: rtp_parameters(PRODUCER_SSRC, bwe_feedback),
-                rtp_mapping: RtpCodecsEncodingsMapping {
-                    codecs: vec![
-                        RtpCodecsEncodingsMappingCodec {
-                            payload_type: PAYLOAD_TYPE,
-                            mapped_payload_type: PAYLOAD_TYPE,
-                        },
-                        RtpCodecsEncodingsMappingCodec {
-                            payload_type: PAYLOAD_TYPE + 1,
-                            mapped_payload_type: PAYLOAD_TYPE + 1,
-                        },
-                    ],
-                    encodings: vec![RtpCodecsEncodingsMappingEncoding {
-                        ssrc: Some(PRODUCER_SSRC),
-                        mapped_ssrc: MAPPED_SSRC,
-                        ..Default::default()
-                    }],
-                },
-                paused: false,
-                key_frame_request_delay: None,
-                enable_mediasoup_packet_id_header_extension: false,
-            })),
-        );
+        let request = produce_request(&format!("p{transport}"), bwe_feedback);
+
+        self.ok(transport, Request::TransportProduce(Box::new(request)));
     }
 
     /// Creates a Consumer whose id is that of its Transport preceded by 'c'.
@@ -380,24 +409,12 @@ impl Tester {
         r#type: ConsumerType,
         bwe_feedback: &str,
     ) {
-        self.ok(
-            transport,
-            Request::TransportConsume(Box::new(TransportConsumeRequest {
-                consumer_id: format!("c{transport}"),
-                producer_id: producer.to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters: rtp_parameters(CONSUMER_SSRC, bwe_feedback),
-                r#type,
-                consumable_rtp_encodings: vec![RtpEncodingParameters {
-                    ssrc: Some(MAPPED_SSRC),
-                    ..Default::default()
-                }],
-                paused: false,
-                preferred_layers: None,
-                ignore_dtx: false,
-                codecs_mapping: Vec::new(),
-            })),
-        );
+        let request = TransportConsumeRequest {
+            r#type,
+            ..consume_request(&format!("c{transport}"), producer, bwe_feedback)
+        };
+
+        self.ok(transport, Request::TransportConsume(Box::new(request)));
     }
 
     /// Gives a packet to the Producer of the DirectTransport.
@@ -411,7 +428,7 @@ impl Tester {
     }
 
     /// RTCP packets sent through the DirectTransport since the last call.
-    fn take_direct_rtcp(&mut self) -> Vec<rtcp::Packet> {
+    pub(super) fn take_direct_rtcp(&mut self) -> Vec<rtcp::Packet> {
         self.take_notifications("direct")
             .into_iter()
             .flat_map(|body| match body {

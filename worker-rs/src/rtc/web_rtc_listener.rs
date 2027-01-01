@@ -86,13 +86,27 @@ impl WebRtcListener {
             ));
         }
 
-        let sockets = infos
+        let infos = infos
             .iter()
-            .map(|info| {
-                let info = ListenInfo::new(info)?;
+            .map(ListenInfo::new)
+            .collect::<Result<Vec<_>>>()?;
+        // The other threads will listen later, so a port taken from a range may be one of theirs.
+        let reserved: Vec<_> = match (owner, shared.threads.threads()) {
+            (SocketOwner::WebRtcServer(_), Some(threads)) => infos
+                .iter()
+                .flat_map(|info| info.ports_of_threads(threads.count()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let sockets = infos
+            .into_iter()
+            .map(|mut info| {
+                if matches!(owner, SocketOwner::WebRtcServer(_)) {
+                    info.set_thread(shared.threads.index())?;
+                }
 
                 Ok(Socket {
-                    socket: ListenSocket::new(shared, &info, owner)?,
+                    socket: ListenSocket::new(shared, &info, owner, &reserved)?,
                     announced_address: info.announced_address.as_deref().map(Rc::from),
                     expose_internal_ip: info.expose_internal_ip,
                 })

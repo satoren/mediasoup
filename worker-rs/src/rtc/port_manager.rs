@@ -2,12 +2,14 @@
 
 use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::sys;
+use crate::threads::lock;
 use crate::utils::crypto::random_index;
 use crate::utils::ip::ScopedIp;
 use socket2::{Domain, Socket, Type};
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
+use std::sync::Mutex;
 
 const MS_CLASS: &str = "RTC::PortManager";
 
@@ -44,6 +46,43 @@ pub(crate) struct PortRangeKey {
     max_port: u16,
 }
 
+/// UDP port in use that others can also bind, since the operating system allows it with
+/// [`SocketFlags::udp_reuse_port`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SharedPort {
+    pub(crate) ip: ScopedIp,
+    pub(crate) ipv6_only: bool,
+    pub(crate) port: u16,
+    /// Difference with the requested one, see [`PortManager::bind_shared()`].
+    pub(crate) offset: u16,
+    pub(crate) is_from_range: bool,
+}
+
+/// Those of all the Workers of the process, which may also have several threads.
+static SHARED_PORTS: Mutex<Vec<SharedPort>> = Mutex::new(Vec::new());
+
+fn remove_shared_port(is_it: impl Fn(&SharedPort) -> bool) {
+    let mut ports = lock(&SHARED_PORTS);
+
+    if let Some(index) = ports.iter().position(is_it) {
+        ports.swap_remove(index);
+    }
+}
+
+impl SharedPort {
+    /// Whether what is sent to one of them may be received by the other.
+    fn overlaps(&self, other: &Self) -> bool {
+        // NOTE: The unspecified IPv6 address also receives what is sent to IPv4 ones.
+        let includes = |a: &Self, b: &Self| {
+            a.ip.ip.is_unspecified()
+                && (a.ip.ip.is_ipv4() == b.ip.ip.is_ipv4() || (a.ip.ip.is_ipv6() && !a.ipv6_only))
+        };
+
+        self.port == other.port
+            && (self.ip == other.ip || includes(self, other) || includes(other, self))
+    }
+}
+
 struct PortRange {
     /// Whether each port in the range is in use.
     ports: Vec<bool>,
@@ -73,14 +112,57 @@ impl PortManager {
         })
     }
 
+    /// Same but for a port that is allowed to be in use, which is known until [`Self::unbind_shared()`] is called.
+    ///
+    /// `offset` is the difference between it and the port that was requested. Who requested different
+    /// ports does not expect them to be the same, so it fails in that case rather than silently not
+    /// receiving anything.
+    pub(crate) fn bind_shared(
+        ip: ScopedIp,
+        port: u16,
+        offset: u16,
+        flags: SocketFlags,
+    ) -> Result<(Socket, SharedPort)> {
+        let shared_port = SharedPort {
+            ip,
+            ipv6_only: flags.ipv6_only,
+            port,
+            offset,
+            is_from_range: false,
+        };
+        let mut ports = lock(&SHARED_PORTS);
+        // NOTE: The ones of a range have no offset.
+        let is_used = ports
+            .iter()
+            .any(|other| other.offset != offset && other.overlaps(&shared_port));
+
+        if is_used {
+            return Err(ms_new_error!(
+                "Bind",
+                "port already used by other thread [protocol:udp, ip:'{ip}', port:{port}]"
+            ));
+        }
+
+        let socket = Self::bind(Protocol::Udp, ip, port, flags)?;
+
+        ports.push(shared_port);
+
+        Ok((socket, shared_port))
+    }
+
+    pub(crate) fn unbind_shared(port: SharedPort) {
+        remove_shared_port(|other| *other == port);
+    }
+
     /// Binds on any free port of the given range (both limits included), which remains in use until
-    /// [`Self::unbind()`] is called with the returned key and port.
+    /// [`Self::unbind()`] is called with the returned key and port. The reserved ones are not used.
     pub(crate) fn bind_in_range(
         &mut self,
         protocol: Protocol,
         ip: ScopedIp,
         (min_port, max_port): (u16, u16),
         flags: SocketFlags,
+        reserved: &[(Protocol, SharedPort)],
     ) -> Result<(Socket, PortRangeKey, u16)> {
         const FUNC: &str = "Bind";
 
@@ -104,6 +186,8 @@ impl PortManager {
         };
         let num_ports = usize::from(max_port - min_port) + 1;
         let used_ports = self.port_ranges.get(&key).map(|range| &range.ports);
+        let is_shared = protocol == Protocol::Udp && flags.udp_reuse_port;
+        let mut shared_ports = lock(&SHARED_PORTS);
         let first_idx = random_index(num_ports as u32) as usize;
 
         for attempt in 0..num_ports {
@@ -115,6 +199,24 @@ impl PortManager {
 
             // NOTE: It cannot overflow since `idx` is at most `max_port - min_port`.
             let port = min_port + idx as u16;
+            let candidate = SharedPort {
+                ip,
+                ipv6_only: flags.ipv6_only,
+                port,
+                offset: 0,
+                is_from_range: true,
+            };
+            let is_of_other_thread = shared_ports
+                .iter()
+                .any(|other| other.offset != 0 && other.overlaps(&candidate));
+
+            let is_reserved = reserved
+                .iter()
+                .any(|(other, port)| *other == protocol && port.overlaps(&candidate));
+
+            if (protocol == Protocol::Udp && is_of_other_thread) || is_reserved {
+                continue;
+            }
 
             // The port may still be in use by others.
             match bind_socket(protocol, ip, port, flags) {
@@ -126,6 +228,10 @@ impl PortManager {
 
                     range.ports[idx] = true;
                     range.num_used_ports += 1;
+
+                    if is_shared {
+                        shared_ports.push(candidate);
+                    }
 
                     return Ok((socket, key, port));
                 }
@@ -161,6 +267,14 @@ impl PortManager {
         assert!(*used, "port {port} is not used");
 
         *used = false;
+
+        if key.protocol == Protocol::Udp {
+            // NOTE: It is not there unless it was bound with `udp_reuse_port`.
+            remove_shared_port(|other| {
+                other.is_from_range && other.ip == key.ip && other.port == port
+            });
+        }
+
         range.num_used_ports -= 1;
 
         if range.num_used_ports == 0 {
@@ -244,7 +358,7 @@ mod tests {
         let range = free_range(ip, 20000, 4);
         let mut manager = PortManager::default();
         let bind = |manager: &mut PortManager| {
-            manager.bind_in_range(Protocol::Udp, ip, range, SocketFlags::default())
+            manager.bind_in_range(Protocol::Udp, ip, range, SocketFlags::default(), &[])
         };
         let mut bound = (0..4)
             .map(|_| bind(&mut manager).unwrap())
@@ -277,7 +391,7 @@ mod tests {
         let _other = PortManager::bind(Protocol::Udp, ip, range.0, SocketFlags::default()).unwrap();
         let mut manager = PortManager::default();
         let (_socket, _, port) = manager
-            .bind_in_range(Protocol::Udp, ip, range, SocketFlags::default())
+            .bind_in_range(Protocol::Udp, ip, range, SocketFlags::default(), &[])
             .unwrap();
 
         assert_eq!(port, range.1);
@@ -385,7 +499,7 @@ mod tests {
         ] {
             for protocol in [Protocol::Udp, Protocol::Tcp] {
                 let error = manager
-                    .bind_in_range(protocol, ip, range, SocketFlags::default())
+                    .bind_in_range(protocol, ip, range, SocketFlags::default(), &[])
                     .unwrap_err();
 
                 assert_eq!(error.kind(), kind);
@@ -393,6 +507,84 @@ mod tests {
         }
 
         assert!(manager.port_ranges.is_empty());
+    }
+
+    #[test]
+    fn shared_ports_of_different_requests() {
+        let ip = ScopedIp::from(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let any = ScopedIp::from(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let (port, next) = free_range(ip, 50000, 2);
+        let flags = SocketFlags {
+            udp_reuse_port: true,
+            ..SocketFlags::default()
+        };
+        let mut manager = PortManager::default();
+        let (_first, first) = PortManager::bind_shared(ip, next, 1, flags).unwrap();
+
+        // The same one was requested.
+        let (_same, same) = PortManager::bind_shared(ip, next, 1, flags).unwrap();
+
+        // This one requested the next one, or any.
+        for ip in [ip, any] {
+            PortManager::bind_shared(ip, next, 0, flags).unwrap_err();
+        }
+
+        let (_socket, key, chosen) = manager
+            .bind_in_range(Protocol::Udp, ip, (port, next), flags, &[])
+            .unwrap();
+
+        assert_eq!(chosen, port);
+        manager
+            .bind_in_range(Protocol::Udp, ip, (port, next), flags, &[])
+            .unwrap_err();
+        // And the other way around.
+        PortManager::bind_shared(ip, port, 1, flags).unwrap_err();
+        // It was explicitly requested.
+        let (_explicit, explicit) = PortManager::bind_shared(ip, port, 0, flags).unwrap();
+
+        PortManager::unbind_shared(first);
+        PortManager::bind_shared(ip, next, 0, flags).unwrap_err();
+        PortManager::unbind_shared(same);
+
+        let (_other, other) = PortManager::bind_shared(ip, next, 0, flags).unwrap();
+
+        PortManager::unbind_shared(other);
+        PortManager::unbind_shared(explicit);
+        manager.unbind(&key, port);
+        assert!(manager.port_ranges.is_empty());
+        // NOTE: There may be others of other tests.
+        assert!(!lock(&SHARED_PORTS)
+            .iter()
+            .any(|other| [port, next].contains(&other.port)));
+    }
+
+    #[test]
+    fn overlapping_ips() {
+        let shared_port = |ip: &str, ipv6_only, port| SharedPort {
+            ip: parse_ip(ip).unwrap(),
+            ipv6_only,
+            port,
+            offset: 0,
+            is_from_range: false,
+        };
+
+        for (a, b, expected) in [
+            (("127.0.0.1", false), ("127.0.0.1", false), true),
+            (("127.0.0.1", false), ("127.0.0.2", false), false),
+            (("0.0.0.0", false), ("127.0.0.1", false), true),
+            (("::", false), ("::1", false), true),
+            (("::", true), ("::1", false), true),
+            (("0.0.0.0", false), ("::1", false), false),
+            (("::", false), ("0.0.0.0", false), true),
+            (("::", false), ("127.0.0.1", false), true),
+            (("::", true), ("0.0.0.0", false), false),
+        ] {
+            let (a, b) = (shared_port(a.0, a.1, 5), shared_port(b.0, b.1, 5));
+
+            assert_eq!(a.overlaps(&b), expected, "{a:?} {b:?}");
+            assert_eq!(b.overlaps(&a), expected, "{a:?} {b:?}");
+            assert!(!a.overlaps(&SharedPort { port: 6, ..b }));
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
-use super::{unknown_method, Router};
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use super::{unknown_method, LinkWork, Router};
+use crate::channel::{ChannelRequest, Registration, RouterEntity};
 use crate::error::{ms_new_not_found_error, Error, Result};
 use crate::protocol::{RequestBody, WorkerNotification};
 use crate::rtc::keys::{ProducerKey, RtpObserverKey};
@@ -23,10 +23,11 @@ impl Router {
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
         let key = self.rtp_observers.try_insert_with_key(|key| {
             Ok::<_, Error>(RegisteredRtpObserver {
-                registration: Registration::new(
+                registration: Registration::new_entity(
                     &shared,
                     id,
-                    HandlerId::RouterEntity(router_key, RouterEntity::RtpObserver(key)),
+                    (self.registration.id(), router_key),
+                    RouterEntity::RtpObserver(key),
                 )?,
                 inner: create()?,
             })
@@ -53,7 +54,11 @@ impl Router {
         self.rtp_observers.remove(key);
 
         for producer in self.producers.values_mut_unmarked() {
-            producer.observers.retain(|other| *other != key);
+            if producer.observers.contains(&key) {
+                producer.observers.retain(|other| *other != key);
+                self.pending_link_work
+                    .push_back(LinkWork::MayCloseCopy(producer.transport));
+            }
         }
 
         Ok(())
@@ -98,9 +103,12 @@ impl Router {
                     .remove_producer(producer_key, now_us);
 
                 self.notify_from_rtp_observer(key, notification);
-                self.producers[producer_key]
-                    .observers
-                    .retain(|other| *other != key);
+
+                let producer = &mut self.producers[producer_key];
+
+                producer.observers.retain(|other| *other != key);
+                self.pending_link_work
+                    .push_back(LinkWork::MayCloseCopy(producer.transport));
             }
             _ => return Err(unknown_method(request.method)),
         }
@@ -142,9 +150,7 @@ impl Router {
         notification: Option<WorkerNotification>,
     ) {
         if let Some(body) = notification {
-            self.shared
-                .channel
-                .notify(self.rtp_observers[key].registration.id().to_owned(), body);
+            self.rtp_observers[key].registration.notify(body);
         }
     }
 }

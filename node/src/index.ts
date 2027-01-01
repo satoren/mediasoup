@@ -103,6 +103,7 @@ export async function createWorker<WorkerAppData extends AppData = AppData>({
 	rtcMaxPort = 59999,
 	dtlsCertificateFile,
 	dtlsPrivateKeyFile,
+	numThreads,
 	// eslint-disable-next-line no-shadow
 	workerBin,
 	appData,
@@ -120,6 +121,7 @@ export async function createWorker<WorkerAppData extends AppData = AppData>({
 		rtcMaxPort,
 		dtlsCertificateFile,
 		dtlsPrivateKeyFile,
+		numThreads,
 		workerBin,
 		appData,
 	});

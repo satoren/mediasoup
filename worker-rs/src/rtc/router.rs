@@ -1,9 +1,10 @@
 mod data;
+mod links;
 mod media;
 mod observers;
 mod tracked;
 
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::channel::{ChannelRequest, Registration, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, Result};
 use crate::logger::ms_warn_tag;
 use crate::net::NetEvent;
@@ -37,6 +38,15 @@ use tracked::Tracked;
 
 const MS_CLASS: &str = "RTC::Router";
 
+/// Something that must be done once the Router is finished with what it is doing.
+#[derive(Debug, Clone, Copy)]
+enum LinkWork {
+    /// The Producer that goes through it has been closed.
+    Close(TransportKey),
+    /// Close it if nobody uses the copy of the Producer that comes through it.
+    MayCloseCopy(TransportKey),
+}
+
 /// Owns all its entities, since it moves media and data from the Transport of a Producer to those
 /// of its Consumers.
 pub(crate) struct Router {
@@ -50,13 +60,14 @@ pub(crate) struct Router {
     data_consumers: SlotMap<DataConsumerKey, DataConsumer>,
     rtp_observers: SlotMap<RtpObserverKey, RegisteredRtpObserver>,
     packet_pool: PacketPool,
+    pending_link_work: VecDeque<LinkWork>,
 }
 
 impl Router {
     pub(crate) fn new(shared: &Rc<Shared>, key: RouterKey, id: &str) -> Result<Self> {
         Ok(Self {
             key,
-            registration: Registration::new(shared, id, HandlerId::Router(key))?,
+            registration: Registration::new_router(shared, id, key)?,
             shared: Rc::clone(shared),
             transports: Tracked::default(),
             producers: Tracked::default(),
@@ -65,7 +76,26 @@ impl Router {
             data_consumers: SlotMap::default(),
             rtp_observers: SlotMap::default(),
             packet_pool: PacketPool::default(),
+            pending_link_work: VecDeque::new(),
         })
+    }
+
+    /// Including the ones of the links with other threads.
+    /// Of its Producers, being each one the only one of its sender.
+    #[cfg(test)]
+    pub(crate) fn capture_time_sources(
+        &self,
+    ) -> Vec<Option<crate::rtc::remote_capture_time_estimator::CaptureTimeSource>> {
+        self.transports
+            .values()
+            .flat_map(|transport| transport.media.capture_time_estimators.values())
+            .map(|estimator| estimator.source())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn num_transports(&self) -> usize {
+        self.transports.values().count()
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -85,7 +115,7 @@ impl Router {
                 request.accept_with(ResponseData::RouterDump(Box::new(self.dump())));
             }
             RequestBody::RouterCreateDirectTransport(body) => {
-                let key = self.create_transport(&body.transport_id, &body.base, |_| {
+                let key = self.create_transport(Some(&body.transport_id), &body.base, |_| {
                     Ok(TransportKind::Direct)
                 })?;
 
@@ -93,7 +123,7 @@ impl Router {
             }
             RequestBody::RouterCreatePlainTransport(body) => {
                 let shared = Rc::clone(&self.shared);
-                let key = self.create_transport(&body.transport_id, &body.base, |owner| {
+                let key = self.create_transport(Some(&body.transport_id), &body.base, |owner| {
                     PlainTransport::new_plain(&shared, owner, &body)
                         .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
@@ -102,7 +132,7 @@ impl Router {
             }
             RequestBody::RouterCreatePipeTransport(body) => {
                 let shared = Rc::clone(&self.shared);
-                let key = self.create_transport(&body.transport_id, &body.base, |owner| {
+                let key = self.create_transport(Some(&body.transport_id), &body.base, |owner| {
                     PlainTransport::new_pipe(&shared, owner, &body)
                         .map(|plain| TransportKind::Plain(Box::new(plain)))
                 })?;
@@ -129,7 +159,7 @@ impl Router {
             RequestBody::RouterCreateWebRtcTransport(body) => {
                 let shared = Rc::clone(&self.shared);
                 let router_key = self.key;
-                let key = self.create_transport(&body.transport_id, &body.base, |owner| {
+                let key = self.create_transport(Some(&body.transport_id), &body.base, |owner| {
                     let SocketOwner::Transport(_, key) = owner else {
                         unreachable!("Transports own their sockets");
                     };
@@ -144,7 +174,9 @@ impl Router {
                 let key = self
                     .transports
                     .iter()
-                    .find(|(_, transport)| transport.id() == body.transport_id)
+                    .find(|(_, transport)| {
+                        transport.link().is_none() && transport.id() == body.transport_id
+                    })
                     .map(|(key, _)| key)
                     .ok_or_else(|| {
                         ms_new_not_found_error!(
@@ -263,6 +295,16 @@ impl Router {
                 self.flush_consumer(key, now_us);
             } else if let Some(key) = self.transports.pop_pending() {
                 self.flush_transport(key, now_us);
+            } else if let Some(work) = self.pending_link_work.pop_front() {
+                match work {
+                    // It may have been closed in the meantime.
+                    LinkWork::Close(key) => {
+                        if self.transports.contains_key(key) {
+                            self.close_transport(key, now_us);
+                        }
+                    }
+                    LinkWork::MayCloseCopy(key) => self.close_copy_if_unused(key, now_us),
+                }
             } else {
                 break;
             }
@@ -275,6 +317,8 @@ impl Router {
             transport_ids: self
                 .transports
                 .values()
+                // NOTE: Links are internal.
+                .filter(|transport| transport.link().is_none())
                 .map(|transport| transport.id().to_owned())
                 .collect(),
             rtp_observer_ids: self
@@ -290,13 +334,16 @@ impl Router {
                     values: producer
                         .consumers
                         .iter()
-                        .map(|key| self.consumers[*key].id().to_owned())
+                        .map(|key| &self.consumers[*key])
+                        .filter(|consumer| !self.is_link(consumer.transport))
+                        .map(|consumer| consumer.id().to_owned())
                         .collect(),
                 })
                 .collect(),
             map_consumer_id_producer_id: self
                 .consumers
                 .values()
+                .filter(|consumer| !self.is_link(consumer.transport))
                 .map(|consumer| DumpEntry {
                     key: consumer.id().to_owned(),
                     value: self.producers[consumer.producer].id().to_owned(),
@@ -340,9 +387,10 @@ impl Router {
 
 /// Transports.
 impl Router {
+    /// `id` is `None` if it is the one of a link.
     fn create_transport(
         &mut self,
-        id: &str,
+        id: Option<&str>,
         options: &TransportOptions,
         create_kind: impl FnOnce(SocketOwner) -> Result<TransportKind>,
     ) -> Result<TransportKey> {
@@ -350,11 +398,15 @@ impl Router {
 
         let key = self.transports.try_insert_with_key(|key| {
             // NOTE: First of all, so no sockets are created if the id already exists.
-            let registration = Registration::new(
-                &shared,
-                id,
-                HandlerId::RouterEntity(router_key, RouterEntity::Transport(key)),
-            )?;
+            let registration = match id {
+                Some(id) => Registration::new_entity(
+                    &shared,
+                    id,
+                    (self.registration.id(), router_key),
+                    RouterEntity::Transport(key),
+                )?,
+                None => Registration::new_internal(&shared, links::LINK_ID),
+            };
             let kind = create_kind(SocketOwner::Transport(router_key, key))?;
 
             Transport::new(&shared, registration, options, kind)
@@ -365,6 +417,12 @@ impl Router {
         }
 
         Ok(key)
+    }
+
+    fn transport_removed(&self, transport: &Transport) {
+        if let (Some(threads), None) = (self.shared.threads.threads(), transport.link()) {
+            threads.transport_removed(self.id(), self.shared.threads.index());
+        }
     }
 
     /// To be called when its WebRtcServer is being closed.
@@ -383,6 +441,10 @@ impl Router {
 
         for transport in self.transports.values_mut_unmarked() {
             transport.close(now_us);
+        }
+
+        for transport in self.transports.values() {
+            self.transport_removed(transport);
         }
     }
 
@@ -418,7 +480,14 @@ impl Router {
             self.close_data_consumer(key, now_us);
         }
 
-        self.transports.remove(key);
+        for producer in self.data_producers.values_mut() {
+            producer.links.retain(|link| *link != key);
+        }
+
+        if let Some(transport) = self.transports.remove(key) {
+            self.transport_removed(&transport);
+        }
+
         self.schedule(RouterEntity::Transport(key), None);
     }
 

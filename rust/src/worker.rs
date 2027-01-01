@@ -119,6 +119,7 @@ impl Inner {
             log_level,
             log_tags,
             dtls_files,
+            num_threads,
             thread_initializer,
             app_data,
             ..
@@ -132,6 +133,7 @@ impl Inner {
             log_level,
             log_tags,
             dtls_files,
+            num_threads: num_threads.get(),
             ..Default::default()
         };
         let id = WorkerId::new();

@@ -1,4 +1,4 @@
-use crate::channel::{ChannelRequest, HandlerId, Registration};
+use crate::channel::{ChannelRequest, Registration};
 use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::protocol::{ListenInfo, RequestBody, ResponseData};
 use crate::rtc::keys::WebRtcServerKey;
@@ -32,7 +32,7 @@ impl WebRtcServer {
         }
 
         // NOTE: Before the listener, so no sockets are created if the id already exists.
-        let registration = Registration::new(shared, id, HandlerId::WebRtcServer(key))?;
+        let registration = Registration::new_web_rtc_server(shared, id, key)?;
         let listener = Rc::new(WebRtcListener::new(
             shared,
             listen_infos,

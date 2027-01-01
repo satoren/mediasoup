@@ -121,6 +121,68 @@ test('mediasoup.createWorker() succeeds', async () => {
 	expect(worker2.died).toBe(false);
 }, 2000);
 
+test('mediasoup.createWorker() with numThreads succeeds', async () => {
+	const worker = await mediasoup.createWorker({ numThreads: 3 });
+	const webRtcServer = await worker.createWebRtcServer({
+		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
+	});
+
+	// Each thread has its own port.
+	const { udpSockets } = await webRtcServer.dump();
+	const ports = udpSockets.map(({ port }) => port);
+
+	expect(new Set(ports).size).toBe(3);
+
+	for (let i = 0; i < 3; ++i) {
+		const router = await worker.createRouter();
+		const transport = await router.createWebRtcTransport({ webRtcServer });
+
+		expect(ports).toContain(transport.iceCandidates[0]!.port);
+	}
+
+	const { routerIds, webRtcServerIds } = await worker.dump();
+
+	expect(routerIds.length).toBe(3);
+	expect(webRtcServerIds).toEqual([webRtcServer.id]);
+
+	// Enough Transports to need several threads.
+	const router = await worker.createRouter();
+	const transports = await Promise.all(
+		Array.from({ length: 60 }, () => router.createDirectTransport())
+	);
+	const dataProducer = await transports[0]!.produceData();
+	const dataConsumers = await Promise.all(
+		transports.map(transport =>
+			transport.consumeData({ dataProducerId: dataProducer.id })
+		)
+	);
+	const messages = Promise.all(
+		dataConsumers.map(
+			dataConsumer =>
+				new Promise<string>(resolve => {
+					dataConsumer.on('message', message => resolve(message.toString()));
+				})
+		)
+	);
+
+	dataProducer.send('hello');
+
+	expect(new Set(await messages)).toEqual(new Set(['hello']));
+
+	const dump = await router.dump();
+
+	// Nothing else than what was created.
+	expect(dump.transportIds.length).toBe(60);
+	expect(dump.mapDataProducerIdDataConsumerIds.length).toBe(1);
+	expect(dump.mapDataProducerIdDataConsumerIds[0]!.values.length).toBe(60);
+
+	worker.close();
+
+	await enhancedOnce<WorkerEvents>(worker, 'subprocessclose');
+
+	expect(worker.died).toBe(false);
+}, 2000);
+
 test('mediasoup.createWorker() with wrong settings rejects with TypeError', async () => {
 	// @ts-expect-error --- Testing purposes.
 	await expect(mediasoup.createWorker({ logLevel: 'chicken' })).rejects.toThrow(
@@ -143,6 +205,14 @@ test('mediasoup.createWorker() with wrong settings rejects with TypeError', asyn
 	await expect(
 		mediasoup.createWorker({ dtlsPrivateKeyFile: '/notfound/priv.pem' })
 	).rejects.toThrow(TypeError);
+
+	await expect(mediasoup.createWorker({ numThreads: 0 })).rejects.toThrow(
+		/numThreads/
+	);
+
+	await expect(mediasoup.createWorker({ numThreads: 1.5 })).rejects.toThrow(
+		/numThreads/
+	);
 
 	// The error tells what is wrong.
 	await expect(

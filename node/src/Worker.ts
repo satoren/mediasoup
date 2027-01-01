@@ -75,6 +75,7 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		rtcMaxPort,
 		dtlsCertificateFile,
 		dtlsPrivateKeyFile,
+		numThreads,
 		workerBin,
 		appData,
 	}: WorkerSettings<WorkerAppData>) {
@@ -106,6 +107,10 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 
 		if (typeof dtlsPrivateKeyFile === 'string' && dtlsPrivateKeyFile) {
 			settings.dtlsPrivateKeyFile = dtlsPrivateKeyFile;
+		}
+
+		if (typeof numThreads === 'number') {
+			settings.numThreads = numThreads;
 		}
 
 		logger.debug(

@@ -6,11 +6,13 @@ use crate::rtc::dtls::DtlsContext;
 use crate::rtc::keys::{RouterKey, TransportKey, WebRtcServerKey};
 use crate::rtc::port_manager::PortManager;
 use crate::rtc::web_rtc_listener::WebRtcListener;
+use crate::threads::ThreadLinks;
 use crate::timers::Timers;
 use mio::Registry;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// Who receives what comes through a socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,8 +25,10 @@ pub(crate) enum SocketOwner {
 pub(crate) struct Shared {
     pub(crate) channel: Rc<ChannelSocket>,
     pub(crate) registrator: ChannelMessageRegistrator,
-    pub(crate) port_manager: RefCell<PortManager>,
+    /// The one of all threads, since each port can only be used by one of them.
+    pub(crate) port_manager: Arc<Mutex<PortManager>>,
     pub(crate) net: Net<SocketOwner>,
+    pub(crate) threads: Rc<ThreadLinks>,
     pub(crate) clock: Clock,
     pub(crate) dtls_context: Rc<DtlsContext>,
     /// Those of the WebRtcServers, by id.
@@ -38,12 +42,17 @@ impl Shared {
         channel: Rc<ChannelSocket>,
         registry: Registry,
         dtls_context: DtlsContext,
+        threads: Rc<ThreadLinks>,
     ) -> Self {
         Self {
             channel,
             registrator: ChannelMessageRegistrator::default(),
-            port_manager: RefCell::default(),
+            port_manager: threads
+                .threads()
+                .map(|threads| Arc::clone(&threads.port_manager))
+                .unwrap_or_default(),
             net: Net::new(registry),
+            threads,
             clock: Clock::new(),
             dtls_context: Rc::new(dtls_context),
             web_rtc_listeners: RefCell::default(),
@@ -65,6 +74,7 @@ impl Shared {
             Rc::new(channel),
             poll.registry().try_clone().expect("cannot clone registry"),
             DtlsContext::generate().expect("cannot generate certificate"),
+            Rc::default(),
         )
     }
 }

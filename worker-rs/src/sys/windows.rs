@@ -56,6 +56,19 @@ pub(crate) fn set_udp_reuse(socket: &Socket) -> io::Result<()> {
     socket.set_reuse_address(true)
 }
 
+/// Resources used by two threads of this process, given the ones of each one of them.
+pub(crate) fn merge_resource_usage(
+    usage: &WorkerResourceUsage,
+    other: &WorkerResourceUsage,
+) -> WorkerResourceUsage {
+    WorkerResourceUsage {
+        ru_utime: usage.ru_utime + other.ru_utime,
+        ru_stime: usage.ru_stime + other.ru_stime,
+        // The rest are the ones of the process.
+        ..*other
+    }
+}
+
 /// CPU time used by the current thread, and the other resources used by the process. Those which do
 /// not exist here are 0, same as in libuv.
 // The standard library has no safe way to call these functions.

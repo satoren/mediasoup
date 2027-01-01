@@ -25,6 +25,7 @@ export type NativeWorkerSettings = {
 	rtcMaxPort?: number;
 	dtlsCertificateFile?: string;
 	dtlsPrivateKeyFile?: string;
+	numThreads?: number;
 };
 
 /**

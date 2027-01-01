@@ -63,6 +63,22 @@ export type WorkerSettings<WorkerAppData extends AppData = AppData> = {
 	dtlsPrivateKeyFile?: string;
 
 	/**
+	 * Number of threads of the Worker, so it can use up to that many CPU cores.
+	 * Default 1.
+	 *
+	 * Transports, even those of the same Router, are automatically distributed
+	 * among them depending on their load. A single Transport never uses more than
+	 * one thread.
+	 *
+	 * Each thread needs its own ports to run a WebRtcServer. For each entry in
+	 * |listenInfos| with a |port| and without |portRange|, thread N (from 0)
+	 * listens on |port| + N, so |numThreads| consecutive ports must be free and
+	 * reachable. If |portRange| is given it must have at least |numThreads| free
+	 * ports.
+	 */
+	numThreads?: number;
+
+	/**
 	 * Absolute path to the mediasoup-worker native addon (`.node` file). If given
 	 * it overrides the default location of the addon and the MEDIASOUP_WORKER_BIN
 	 * environment variable.
@@ -254,7 +270,7 @@ export interface Worker<
 	dump(): Promise<WorkerDump>;
 
 	/**
-	 * Get mediasoup-worker process resource usage.
+	 * Get the resource usage of the threads of the Worker, all together.
 	 */
 	getResourceUsage(): Promise<WorkerResourceUsage>;
 

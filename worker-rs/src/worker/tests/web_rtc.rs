@@ -12,7 +12,7 @@ pub(super) fn individual(listen_infos: Vec<ListenInfo>) -> Listen {
     Listen::Individual { listen_infos }
 }
 
-fn server(id: &str) -> Listen {
+pub(super) fn server(id: &str) -> Listen {
     Listen::Server {
         web_rtc_server_id: id.to_owned(),
     }
@@ -70,7 +70,7 @@ impl Tester {
         }
     }
 
-    fn create_server(&mut self, listen_infos: Vec<ListenInfo>) {
+    pub(super) fn create_server(&mut self, listen_infos: Vec<ListenInfo>) {
         self.ok(
             "",
             Request::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
@@ -80,7 +80,7 @@ impl Tester {
         );
     }
 
-    fn server_dump(&mut self) -> types::WebRtcServerDump {
+    pub(super) fn server_dump(&mut self) -> types::WebRtcServerDump {
         match self.ok("server", Request::WebRtcServerDump) {
             ResponseData::WebRtcServerDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
@@ -110,7 +110,7 @@ impl Tester {
     }
 
     /// Producer for `RTP`.
-    fn produce_audio(&mut self, id: &str) {
+    pub(super) fn produce_audio(&mut self, id: &str) {
         self.ok(
             id,
             Request::TransportProduce(Box::new(TransportProduceRequest {
@@ -276,6 +276,15 @@ impl Client {
         self.socket = Self::new(dump, protocol).socket;
     }
 
+    // The only ones that use it.
+    #[cfg(target_os = "linux")]
+    pub(super) fn udp_socket(&self) -> UdpSocket {
+        match &self.socket {
+            Socket::Udp(socket) => socket.try_clone().unwrap(),
+            Socket::Tcp(..) => panic!("not UDP"),
+        }
+    }
+
     fn port(&self) -> u16 {
         match &self.socket {
             Socket::Udp(socket) => socket.local_addr(),
@@ -377,7 +386,8 @@ impl Client {
 
 #[test]
 fn server_candidates() {
-    let mut tester = Tester::new();
+    // NOTE: Each thread has its own sockets.
+    let mut tester = Tester::with_threads(1);
     let info = |protocol, announced_address: Option<&str>, expose_internal_ip| ListenInfo {
         announced_address: announced_address.map(str::to_owned),
         expose_internal_ip,

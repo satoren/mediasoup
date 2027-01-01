@@ -3,6 +3,7 @@
 use crate::types::AppData;
 use serde::Serialize;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -167,8 +168,24 @@ pub struct WorkerSettings {
     ///
     /// If `None`, a certificate is dynamically created.
     pub dtls_files: Option<WorkerDtlsFiles>,
+    /// Number of threads of the worker, so it can use up to that many CPU cores.
+    ///
+    /// Transports, even those of the same router, are automatically distributed among them
+    /// depending on their load. A single transport never uses more than one thread.
+    ///
+    /// Each thread needs its own ports to run a WebRTC server. For each listen info with a `port`
+    /// and without `port_range`, thread N (from 0) listens on `port` + N, so `num_threads`
+    /// consecutive ports must be free and reachable. If `port_range` is given it must have at least
+    /// `num_threads` free ports.
+    ///
+    /// Default 1.
+    pub num_threads: NonZeroUsize,
     /// Function that will be called under worker thread before worker starts, can be used for
     /// pinning worker threads to CPU cores.
+    ///
+    /// If there are several [`num_threads`](WorkerSettings::num_threads) it is just called in the
+    /// one that creates the others. In Linux they inherit its CPU affinity, so it must not be
+    /// pinned to a single core.
     pub thread_initializer: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Custom application data.
     pub app_data: AppData,
@@ -180,6 +197,7 @@ impl Default for WorkerSettings {
             log_level: WorkerLogLevel::Error,
             log_tags: vec![],
             dtls_files: None,
+            num_threads: NonZeroUsize::MIN,
             thread_initializer: None,
             app_data: AppData::default(),
         }
@@ -192,6 +210,7 @@ impl fmt::Debug for WorkerSettings {
             log_level,
             log_tags,
             dtls_files,
+            num_threads,
             thread_initializer,
             app_data,
         } = self;
@@ -200,6 +219,7 @@ impl fmt::Debug for WorkerSettings {
             .field("log_level", &log_level)
             .field("log_tags", &log_tags)
             .field("dtls_files", &dtls_files)
+            .field("num_threads", &num_threads)
             .field(
                 "thread_initializer",
                 &thread_initializer.as_ref().map(|_| "ThreadInitializer"),

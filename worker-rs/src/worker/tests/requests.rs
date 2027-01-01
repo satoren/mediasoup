@@ -270,7 +270,7 @@ fn router_dump() {
     assert!(tester.request("pdirect", Request::ProducerDump).is_err());
 }
 
-fn create_plain(listen_info: ListenInfo) -> Request {
+pub(super) fn create_plain(listen_info: ListenInfo) -> Request {
     Request::RouterCreatePlainTransport(Box::new(RouterCreatePlainTransportRequest {
         listen_info,
         comedia: true,

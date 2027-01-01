@@ -25,6 +25,8 @@ pub struct Settings {
     pub rtc_max_port: u16,
     /// Certificate for DTLS. If `None` it is generated.
     pub dtls_files: Option<WorkerDtlsFiles>,
+    /// Number of threads among which the Transports of each Router are distributed.
+    pub num_threads: usize,
 }
 
 impl Default for Settings {
@@ -35,9 +37,13 @@ impl Default for Settings {
             rtc_min_port: 10000,
             rtc_max_port: 59999,
             dtls_files: None,
+            num_threads: 1,
         }
     }
 }
+
+/// Just to detect wrong values.
+const MAX_THREADS: usize = 256;
 
 const DEFAULT_LOG_LEVEL: LogLevel = LogLevel::Error;
 
@@ -71,6 +77,11 @@ pub(crate) fn has_warn_tag(tag: LogTag) -> bool {
 /// Files of the DTLS certificate and its private key, or `None` if a certificate must be generated.
 pub(crate) fn dtls_files() -> Option<WorkerDtlsFiles> {
     SETTINGS.with_borrow(|settings| settings.dtls_files.clone())
+}
+
+/// The ones with which the Worker was run.
+pub(crate) fn initial() -> Settings {
+    SETTINGS.with_borrow(Settings::clone)
 }
 
 pub(crate) fn rtc_port_range() -> (u16, u16) {
@@ -113,6 +124,14 @@ pub(crate) fn apply(settings: Settings) -> Result<()> {
         }
     }
 
+    if !(1..=MAX_THREADS).contains(&settings.num_threads) {
+        return Err(ms_new_type_error!(
+            "Apply",
+            "numThreads must be between 1 and {MAX_THREADS} [value:{}]",
+            settings.num_threads
+        ));
+    }
+
     SETTINGS.set(settings);
 
     Ok(())
@@ -146,6 +165,7 @@ pub(crate) fn print() {
         ms_debug_tag!(Info, FUNC, "  logTags: {log_tags}");
         ms_debug_tag!(Info, FUNC, "  rtcMinPort: {}", settings.rtc_min_port);
         ms_debug_tag!(Info, FUNC, "  rtcMaxPort: {}", settings.rtc_max_port);
+        ms_debug_tag!(Info, FUNC, "  numThreads: {}", settings.num_threads);
 
         if let Some(files) = &settings.dtls_files {
             ms_debug_tag!(
@@ -239,6 +259,10 @@ mod tests {
             rtc_max_port,
             ..Default::default()
         };
+        let num_threads = |num_threads| Settings {
+            num_threads,
+            ..Default::default()
+        };
         let certificate = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dtls-cert.pem");
         let private_key = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dtls-key.pem");
         let directory = env!("CARGO_MANIFEST_DIR");
@@ -247,6 +271,8 @@ mod tests {
             (ports(0, 1000), "rtcMinPort must be between"),
             (ports(1000, 0), "rtcMaxPort must be between"),
             (ports(1000, 999), "rtcMaxPort cannot be less than"),
+            (num_threads(0), "numThreads must be between"),
+            (num_threads(MAX_THREADS + 1), "numThreads must be between"),
             (dtls_files(directory, private_key), "dtlsCertificateFile: '"),
             (dtls_files(certificate, directory), "dtlsPrivateKeyFile: '"),
             (

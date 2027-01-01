@@ -10,7 +10,7 @@ mod streams;
 mod timers;
 
 use super::*;
-use crate::channel::ChannelSocket;
+use crate::channel::{ChannelSocket, HandlerId};
 use crate::protocol::{RequestBody as Body, RtcpFeedback, RtpCodecParameters, RtpParameters, *};
 use crate::rtc::keys::RouterKey;
 use crate::rtc::producer::mapped_extension_id;

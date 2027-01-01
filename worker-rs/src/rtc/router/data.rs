@@ -1,7 +1,7 @@
 //! Data messages: what goes through DataProducers and DataConsumers.
 
-use super::{unknown_method, Router};
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use super::{unknown_method, LinkWork, Router};
+use crate::channel::{ChannelRequest, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, ErrorKind, Result};
 use crate::logger::{ms_debug_tag, ms_warn_tag};
 use crate::protocol::{
@@ -16,8 +16,8 @@ use crate::rtc::sctp::{AssociationEvent, Message};
 use crate::rtc::stats::stats_response;
 use crate::rtc::transport::sctp::DCEP_PPID;
 use crate::rtc::transport::{entity_not_found, SendMessageStatus, Transport};
+use crate::threads::LinkMessage;
 use crate::types::SctpState;
-use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::Router";
 
@@ -28,18 +28,14 @@ impl Router {
         transport_key: TransportKey,
         body: TransportProduceDataRequest,
     ) -> Result<DataProducerKey> {
+        let register = self.registrar(transport_key);
         let transport = &mut self.transports[transport_key];
 
         transport.assert_supports_data("")?;
 
         let max_message_size = transport.max_receive_message_size;
-        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
         let key = self.data_producers.try_insert_with_key(|key| {
-            let registration = Registration::new(
-                &shared,
-                &body.data_producer_id,
-                HandlerId::RouterEntity(router_key, RouterEntity::DataProducer(key)),
-            )?;
+            let registration = register(&body.data_producer_id, RouterEntity::DataProducer(key))?;
             let producer = DataProducer::new(registration, transport_key, body, max_message_size)?;
 
             transport
@@ -62,6 +58,9 @@ impl Router {
         let Some(producer) = self.data_producers.remove(key) else {
             return;
         };
+        self.pending_link_work
+            .extend(producer.links.iter().copied().map(LinkWork::Close));
+
         let transport = &mut self.transports[producer.transport];
 
         transport.data_producers.retain(|other| *other != key);
@@ -90,6 +89,7 @@ impl Router {
         method: &str,
         body: TransportConsumeDataRequest,
     ) -> Result<DataConsumerKey> {
+        let register = self.registrar(transport_key);
         let transport = &mut self.transports[transport_key];
 
         transport.assert_supports_data("")?;
@@ -105,15 +105,9 @@ impl Router {
                     body.data_producer_id
                 )
             })?;
-        let (shared, router_key) = (Rc::clone(&self.shared), self.key);
         let key = self.data_consumers.try_insert_with_key(|key| {
-            let registration = Registration::new(
-                &shared,
-                &body.data_consumer_id,
-                HandlerId::RouterEntity(router_key, RouterEntity::DataConsumer(key)),
-            )?;
+            let registration = register(&body.data_consumer_id, RouterEntity::DataConsumer(key))?;
             let consumer = DataConsumer::new(
-                &shared,
                 registration,
                 transport_key,
                 producer_key,
@@ -156,9 +150,11 @@ impl Router {
     fn remove_data_consumer(&mut self, key: DataConsumerKey) -> Option<DataConsumer> {
         let consumer = self.data_consumers.remove(key)?;
 
-        self.data_producers[consumer.producer]
-            .consumers
-            .retain(|other| *other != key);
+        let producer = &mut self.data_producers[consumer.producer];
+
+        producer.consumers.retain(|other| *other != key);
+        self.pending_link_work
+            .push_back(LinkWork::MayCloseCopy(producer.transport));
 
         Some(consumer)
     }
@@ -269,18 +265,27 @@ impl Router {
                 request.accept_with(stats_response(vec![stats]));
             }
             RequestBody::DataProducerPause | RequestBody::DataProducerResume => {
-                producer.paused = matches!(body, RequestBody::DataProducerPause);
+                let paused = matches!(body, RequestBody::DataProducerPause);
 
-                for consumer_key in &producer.consumers {
-                    self.data_consumers[*consumer_key].set_producer_paused(producer.paused);
-                }
-
+                self.set_data_producer_paused(key, paused);
                 request.accept();
             }
             _ => return Err(unknown_method(request.method)),
         }
 
         Ok(())
+    }
+
+    pub(super) fn set_data_producer_paused(&mut self, key: DataProducerKey, paused: bool) {
+        let producer = &mut self.data_producers[key];
+
+        producer.paused = paused;
+
+        for consumer_key in &producer.consumers {
+            self.data_consumers[*consumer_key].set_producer_paused(paused);
+        }
+
+        self.tell_data_copies(key, || LinkMessage::Paused(paused));
     }
 
     pub(super) fn handle_data_consumer_request(
@@ -393,6 +398,10 @@ impl Router {
             return;
         }
 
+        self.tell_data_copies(key, || LinkMessage::Data(message.clone(), filter.clone()));
+
+        let producer = &self.data_producers[key];
+
         // The last one takes the message itself, so there is no need to clone it for it.
         let mut pending = None;
 
@@ -414,6 +423,38 @@ impl Router {
             let transport = &mut self.transports[consumer.transport];
 
             deliver_message(consumer, transport, message, filter, now_us);
+        }
+    }
+
+    /// Some messages of the DataProducer could not be given to its DataConsumers in this thread. Which
+    /// of them wanted them is not known.
+    pub(super) fn messages_lost(&mut self, key: DataProducerKey) {
+        ms_warn_tag!(
+            Message,
+            "MessagesLost",
+            "this thread is too busy, messages dropped"
+        );
+
+        for consumer_key in self.data_producers[key].consumers.clone() {
+            let consumer = &mut self.data_consumers[consumer_key];
+
+            if consumer.is_active() {
+                let amount = match (
+                    &self.transports[consumer.transport].sctp,
+                    consumer.stream_id(),
+                ) {
+                    (Some(sctp), Some(stream_id)) => sctp.buffered_amount_if_low(stream_id),
+                    _ => Some(0),
+                };
+
+                consumer.sctp_send_buffer_full();
+
+                // What was full is the queue of this thread, which is not anymore. So nothing else would
+                // tell it unless the stream is above its threshold.
+                if let Some(amount) = amount {
+                    consumer.buffered_amount_low(amount);
+                }
+            }
         }
     }
 }
@@ -537,15 +578,13 @@ impl Router {
                 // is still above its threshold, since then it will be told later.
                 for (stream_id, consumer) in &sctp.stream_consumers {
                     let consumer = &mut self.data_consumers[*consumer];
-                    let amount = sctp.association.stream_buffered_amount(*stream_id);
 
-                    if consumer.is_waiting_for_buffered_amount_low()
-                        && amount
-                            <= sctp
-                                .association
-                                .stream_buffered_amount_low_threshold(*stream_id)
-                    {
-                        consumer.buffered_amount_low(amount as u32);
+                    if !consumer.is_waiting_for_buffered_amount_low() {
+                        continue;
+                    }
+
+                    if let Some(amount) = sctp.buffered_amount_if_low(*stream_id) {
+                        consumer.buffered_amount_low(amount);
                     }
                 }
             }

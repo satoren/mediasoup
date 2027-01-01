@@ -11,7 +11,7 @@
   - **Breaking change:** `worker.pid` is the PID of the Node process, so Workers cannot be killed by sending signals to it.
   - **Breaking change:** Workers are no longer closed when the Node process receives `SIGINT` or `SIGTERM`, so those signals terminate the process unless the application handles them. To tell remote endpoints about it, handle them and call `process.exit()`, or close the Workers and wait for their `subprocessclose` event.
   - **Breaking change:** Remove `MEDIASOUP_USE_VALGRIND`, `MEDIASOUP_VALGRIND_BIN` and `MEDIASOUP_VALGRIND_OPTIONS` environment variables.
-  - `worker.getResourceUsage()` returns the usage of the Worker thread in Linux (except `ru_maxrss`), just the CPU times of it in Windows, and the one of the whole process in other platforms.
+  - `worker.getResourceUsage()` returns the usage of the Worker threads in Linux (except `ru_maxrss`), just the CPU times of it in Windows, and the one of the whole process in other platforms.
   - Remove the executable of the worker.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
 - Add support for `video/H265` (RFC 7798). Its temporal layers can be selected if the sender uses the Dependency Descriptor RTP extension.
@@ -61,6 +61,7 @@
 - Worker: Limit the CPU that an endpoint can take from the rest of the transports with fragments of SCTP messages that are never completed and with transport-wide congestion control feedback about packets that were never sent.
 - Worker: Limit the memory taken by an endpoint that sends SRTCP packets with lots of different SSRCs.
 - Worker: Fix packets that arrive late (reordered or retransmitted) being dropped, or sent when they should not, in Consumers of streams with several layers if the layers did not change for some minutes.
+- `Worker`: Add `numThreads` setting (default 1) to distribute the Transports of a Router among several threads, each one with its own port in WebRtcServers.
 - `ProducerOptions`: `keyFrameRequestDelay` is 1000 ms by default in simulcast Producers, rather than 0. Before, the layer changes of the Consumers of congested links could request so many key frames that browsers dropped most of the frames of some layers, also for the other Consumers. In exchange, layer changes and new Consumers may wait up to that time for the key frame. Besides, a postponed request is no longer sent if a key frame is received meanwhile.
 
 ### 3.40.0

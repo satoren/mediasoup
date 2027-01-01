@@ -43,7 +43,7 @@ struct Endpoint {
 impl Endpoint {
     fn new(shared: &Rc<Shared>, info: &ListenInfo, owner: SocketOwner) -> Result<Self> {
         Ok(Self {
-            socket: ListenSocket::new(shared, info, owner)?,
+            socket: ListenSocket::new(shared, info, owner, &[])?,
             announced_address: info.announced_address.as_deref().map(Rc::from),
             tuple: None,
         })

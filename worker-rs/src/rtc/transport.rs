@@ -1,6 +1,7 @@
 //! What all kinds of Transports have in common.
 
 mod bwe;
+mod link;
 mod media;
 mod plain;
 pub(crate) mod sctp;
@@ -33,6 +34,7 @@ use crate::rtc::stats::Stats;
 use crate::rtc::subchannels_codec;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::shared::Shared;
+use crate::threads::LinkMessage;
 use crate::types::{
     DumpEntry, SctpState, TransportBaseDump, TransportBweTraceInfo, TransportStats,
     TransportTraceEventData, TransportTraceEventDirection, TransportTraceEventType,
@@ -43,6 +45,7 @@ use std::rc::Rc;
 
 pub(crate) use bwe::PacedPacket;
 pub(crate) use bwe::{Bwe, BweSupport, TransportState};
+pub(crate) use link::LinkTransport;
 pub(crate) use media::Media;
 pub(crate) use plain::PlainTransport;
 pub(crate) use sctp::Sctp;
@@ -106,6 +109,8 @@ pub(crate) struct EntityIds {
 pub(crate) enum TransportKind {
     /// Its remote side is the one that owns the Worker, and it is always connected.
     Direct,
+    /// Its remote side is a Router in other thread.
+    Link(LinkTransport),
     /// It is also a PipeTransport.
     Plain(Box<PlainTransport>),
     WebRtc(Box<WebRtcTransport>),
@@ -154,7 +159,7 @@ impl Transport {
     ) -> Result<Self> {
         let sctp = if options.enable_sctp {
             let security = match &kind {
-                TransportKind::Direct => {
+                TransportKind::Direct | TransportKind::Link(_) => {
                     return Err(ms_new_type_error!(
                         "Transport",
                         "cannot enable SCTP in a direct Transport"
@@ -181,7 +186,7 @@ impl Transport {
         };
 
         let congestion_control_supported = match &kind {
-            TransportKind::Direct => false,
+            TransportKind::Direct | TransportKind::Link(_) => false,
             TransportKind::Plain(plain) => !plain.is_pipe(),
             TransportKind::WebRtc(_) => true,
         };
@@ -230,16 +235,24 @@ impl Transport {
         matches!(&self.kind, TransportKind::Plain(plain) if plain.is_pipe())
     }
 
+    /// Whether it is an end of a link with other thread.
+    pub(crate) fn link(&self) -> Option<&LinkTransport> {
+        match &self.kind {
+            TransportKind::Link(link) => Some(link),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_connected(&self) -> bool {
         match &self.kind {
-            TransportKind::Direct => true,
+            TransportKind::Direct | TransportKind::Link(_) => true,
             TransportKind::Plain(plain) => plain.is_connected(),
             TransportKind::WebRtc(web_rtc) => web_rtc.is_connected(),
         }
     }
 
     pub(crate) fn assert_supports_data(&self, action: &str) -> Result<()> {
-        if self.sctp.is_none() && !self.is_direct() {
+        if self.sctp.is_none() && !self.is_direct() && self.link().is_none() {
             return Err(ms_new_error!(
                 "HandleRequest",
                 "{action}SCTP not enabled and not a direct Transport"
@@ -260,7 +273,7 @@ impl Transport {
             ));
         }
 
-        if !sctp && !self.is_direct() {
+        if !sctp && !self.is_direct() && self.link().is_none() {
             return Err(ms_new_type_error!(
                 FUNC,
                 "cannot create a {entity} of type 'direct', not a direct Transport"
@@ -315,7 +328,10 @@ impl Transport {
         }
 
         match &self.kind {
-            TransportKind::Direct => ResponseData::DirectTransportDump(Box::new(base)),
+            // NOTE: Links are never dumped.
+            TransportKind::Direct | TransportKind::Link(_) => {
+                ResponseData::DirectTransportDump(Box::new(base))
+            }
             TransportKind::Plain(plain) => plain.dump(base),
             TransportKind::WebRtc(web_rtc) => web_rtc.dump(base),
         }
@@ -345,7 +361,7 @@ impl Transport {
         }
 
         match &self.kind {
-            TransportKind::Direct => {}
+            TransportKind::Direct | TransportKind::Link(_) => {}
             TransportKind::Plain(plain) => {
                 transport_stats.srtp_cipher = plain
                     .crypto_suite_in_use()
@@ -388,7 +404,7 @@ impl Transport {
     /// Bytes added to each RTP packet by SRTP.
     pub(crate) fn rtp_trailer_len(&self) -> usize {
         match &self.kind {
-            TransportKind::Direct => 0,
+            TransportKind::Direct | TransportKind::Link(_) => 0,
             TransportKind::Plain(plain) => plain.rtp_trailer_len(),
             TransportKind::WebRtc(web_rtc) => web_rtc.rtp_trailer_len(),
         }
@@ -397,7 +413,7 @@ impl Transport {
     /// Nobody took a RTP packet with the given SSRC, so its stream is not kept.
     pub(crate) fn recv_rtp_stream_ignored(&mut self, ssrc: u32) {
         match &mut self.kind {
-            TransportKind::Direct => {}
+            TransportKind::Direct | TransportKind::Link(_) => {}
             TransportKind::Plain(plain) => plain.recv_rtp_stream_ignored(ssrc),
             TransportKind::WebRtc(web_rtc) => web_rtc.recv_rtp_stream_ignored(ssrc),
         }
@@ -405,7 +421,7 @@ impl Transport {
 
     pub(crate) fn recv_stream_closed(&mut self, ssrc: u32) {
         match &mut self.kind {
-            TransportKind::Direct => {}
+            TransportKind::Direct | TransportKind::Link(_) => {}
             TransportKind::Plain(plain) => plain.recv_stream_closed(ssrc),
             TransportKind::WebRtc(web_rtc) => web_rtc.recv_stream_closed(ssrc),
         }
@@ -413,7 +429,7 @@ impl Transport {
 
     pub(crate) fn send_stream_closed(&mut self, ssrc: u32) {
         match &mut self.kind {
-            TransportKind::Direct => {}
+            TransportKind::Direct | TransportKind::Link(_) => {}
             TransportKind::Plain(plain) => plain.send_stream_closed(ssrc),
             TransportKind::WebRtc(web_rtc) => web_rtc.send_stream_closed(ssrc),
         }
@@ -440,7 +456,7 @@ impl Transport {
     /// Bytes that RTP packets carry on top of their own length.
     pub(crate) fn packet_overhead(&self) -> usize {
         match &self.kind {
-            TransportKind::Direct => 0,
+            TransportKind::Direct | TransportKind::Link(_) => 0,
             TransportKind::Plain(plain) => plain.packet_overhead(),
             TransportKind::WebRtc(web_rtc) => web_rtc.packet_overhead(),
         }
@@ -508,6 +524,7 @@ impl Transport {
         let mut data = packet.data().to_vec();
         let outcome = match &mut self.kind {
             TransportKind::Direct => SendOutcome::NotConnected,
+            TransportKind::Link(link) => link.send_packet(data),
             TransportKind::Plain(plain) => plain.send_rtp(extensions.ecn, &mut data),
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(extensions.ecn, &mut data),
         };
@@ -604,9 +621,16 @@ impl Transport {
         now_us: i64,
     ) {
         match &mut self.kind {
-            TransportKind::Direct => {}
+            TransportKind::Direct | TransportKind::Link(_) => {}
             TransportKind::Plain(plain) => plain.handle_packet(source, ecn, data),
             TransportKind::WebRtc(web_rtc) => web_rtc.handle_packet(source, ecn, data, now_us),
+        }
+    }
+
+    /// Takes a packet sent by a Router in other thread.
+    pub(crate) fn handle_link_packet(&mut self, data: Vec<u8>) {
+        if let TransportKind::Link(link) = &mut self.kind {
+            link.handle_packet(data);
         }
     }
 
@@ -626,6 +650,7 @@ impl Transport {
     pub(crate) fn take_events(&mut self) -> Vec<TransportEvent> {
         match &mut self.kind {
             TransportKind::Direct => Vec::new(),
+            TransportKind::Link(link) => link.take_events(),
             TransportKind::Plain(plain) => plain.take_events(),
             TransportKind::WebRtc(web_rtc) => web_rtc.take_events(),
         }
@@ -644,6 +669,7 @@ impl Transport {
 
                 SendOutcome::Sent(len)
             }
+            TransportKind::Link(link) => link.send_packet(data),
             TransportKind::Plain(plain) => plain.send_rtcp(data),
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtcp(data),
         };
@@ -682,6 +708,7 @@ impl Transport {
 
                 SendOutcome::Sent(len)
             }
+            TransportKind::Link(link) => link.send_packet(mem::take(packet.buffer_mut())),
             TransportKind::Plain(plain) => plain.send_rtp(ecn, packet.buffer_mut()),
             TransportKind::WebRtc(web_rtc) => web_rtc.send_rtp(ecn, packet.buffer_mut()),
         };
@@ -741,14 +768,16 @@ impl Transport {
             self.send_sctp(&data, now_us);
         }
 
-        if let TransportKind::WebRtc(web_rtc) = &mut self.kind {
-            web_rtc.close(now_us);
+        match &mut self.kind {
+            TransportKind::Direct | TransportKind::Plain(_) => {}
+            TransportKind::Link(link) => link.send(LinkMessage::Closed),
+            TransportKind::WebRtc(web_rtc) => web_rtc.close(now_us),
         }
     }
 
     pub(crate) fn send_sctp(&mut self, data: &[u8], now_us: i64) {
         let outcome = match &mut self.kind {
-            TransportKind::Direct => SendOutcome::NotConnected,
+            TransportKind::Direct | TransportKind::Link(_) => SendOutcome::NotConnected,
             TransportKind::Plain(plain) => plain.send_sctp(data),
             // NOTE: It tells what it sends by means of events.
             TransportKind::WebRtc(web_rtc) => return web_rtc.send_sctp(data, now_us),
@@ -808,7 +837,7 @@ impl Transport {
     }
 
     pub(crate) fn notify(&self, body: WorkerNotification) {
-        self.shared.channel.notify(self.id().to_owned(), body);
+        self.registration.notify(body);
     }
 }
 

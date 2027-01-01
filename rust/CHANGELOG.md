@@ -47,6 +47,7 @@
 - Worker: Limit the CPU that an endpoint can take from the rest of the transports with fragments of SCTP messages that are never completed and with transport-wide congestion control feedback about packets that were never sent.
 - Worker: Limit the memory taken by an endpoint that sends SRTCP packets with lots of different SSRCs.
 - Worker: Fix packets that arrive late (reordered or retransmitted) being dropped, or sent when they should not, in Consumers of streams with several layers if the layers did not change for some minutes.
+- `WorkerSettings`: Add `num_threads` (default 1) to distribute the transports of a router among several threads, each one with its own port in WebRTC servers.
 - `ProducerOptions`: `key_frame_request_delay` is 1000 ms by default in simulcast Producers, rather than 0. Before, the layer changes of the Consumers of congested links could request so many key frames that browsers dropped most of the frames of some layers, also for the other Consumers. In exchange, layer changes and new Consumers may wait up to that time for the key frame. Besides, a postponed request is no longer sent if a key frame is received meanwhile.
   - **Breaking change:** It is now an `Option<u32>`.
 

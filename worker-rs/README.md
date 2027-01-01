@@ -8,10 +8,26 @@ It implements everything that the original C++ worker does, except what is liste
 
 - Requests, responses and notifications are the types of its `protocol` module. The Rust library uses them as is, and the native addon of the Node one converts them from and to JSON, with the RTP, RTCP and data channel messages apart as binary data.
 - It is just a library, whose `run()` function runs a Worker in the current thread. There is no executable. The Rust library uses it directly, and the Node one by means of the native addon in the `worker-node` folder.
-- Each Worker runs in a single thread with its own `mio` event loop. Entities are owned by their parent and found by id, there are no back pointers.
+- Each thread of a Worker has its own `mio` event loop. There is just one unless told otherwise in its settings, see [Threads](#threads). Entities are owned by their parent and found by id, there are no back pointers.
 - Protocols (ICE, DTLS, SRTP, SCTP, RTP streams, BWE...) do not perform any I/O nor read the clock. See [PORTING.md](PORTING.md) for the architecture, and [CPP_BUGS.md](CPP_BUGS.md) for the bugs found in the C++ worker.
 - What negotiates RTP capabilities and parameters (`ortc` module) is not used by the Worker itself but by both libraries, the Node one by means of its native addon.
 - Packets are copied once per Consumer rather than being modified and restored, so entities do not share mutable state.
+
+## Threads
+
+With `numThreads` (`num_threads` in Rust) set to N the Transports of a Router are distributed among N threads, for Routers that need more than a CPU core. The owner of the Worker does not need to do anything else.
+
+- Routers and WebRtcServers are in all threads. Each Transport, along with its Producers and Consumers, is in just one. The main thread is the one that talks with the owner of the Worker and gives each request to the thread that must handle it. RtpObservers are also in the main thread.
+- A Router uses a single thread until it is busy (50%) or it has 20 Transports of that Router, and then other one. Once all of them are so, the least busy one is used. Transports never move to other thread.
+- When something needs a Producer or DataProducer of other thread, both threads create a link: an internal pipe Consumer in the thread of the Producer, and a copy of the Producer in the other one, which is shared by all its Consumers there. So media is copied once per thread, and an additional time per Consumer as always. Links are closed when nobody uses them, and they are not shown in dumps.
+- A Router can only get Producers of itself, as with a single thread.
+- WebRtcServers need a port per thread, since the kernel does not know which thread has each Transport. For each listen info with `port` and without `portRange`, thread N (from 0) listens on `port` + N. A `portRange` must have at least a free port per thread. So the `port` of two WebRtcServers in the same IP must differ in at least N, otherwise the second one fails. All those ports must be reachable by the clients.
+- Replies and notifications of different threads may come in other order than with a single one. For example, the reply to `dataProducer.pause()` may come before its DataConsumers of other threads notify it.
+- If a thread is so busy that 16 MB of media wait for it, more media is dropped. The same applies to messages of DataProducers, which have their own limit, and then its DataConsumers in that thread notify `sctpsendbufferfull`, once for all the lost ones.
+- `worker.getResourceUsage()` returns the usage of all of them together.
+- If a thread fails, the whole Worker does.
+
+See `src/threads.rs`, `src/worker/dispatch.rs` and `src/rtc/router/links.rs`.
 
 ## Limitations
 
@@ -32,6 +48,12 @@ cargo test -p mediasoup-worker
 ```
 
 The tests of the Node library (`npm run worker:build` and `npm run test:node`) and the ones of the Rust library (`cargo test -p mediasoup`) also run with this worker.
+
+To run the tests with several threads, being each Transport in a different one than the previous one, set `MEDIASOUP_TEST_THREADS`. It also works with the tests of the Node and Rust libraries, although a few of them fail: the ones that check the sockets of a WebRtcServer, since there is one per thread, and one that expects notifications before the reply:
+
+```bash
+MEDIASOUP_TEST_THREADS=3 cargo test -p mediasoup-worker
+```
 
 Parsers and the whole path of the packets through a Router are fuzzed with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which needs a nightly toolchain. The targets are in `fuzz/fuzz_targets`:
 

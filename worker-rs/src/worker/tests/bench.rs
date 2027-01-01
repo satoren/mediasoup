@@ -87,7 +87,7 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
         }
 
         time += start.elapsed();
-        tester.received.borrow_mut().clear();
+        tester.received.try_iter().for_each(drop);
     }
 
     // Otherwise the result would be meaningless.

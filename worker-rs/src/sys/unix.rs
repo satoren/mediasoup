@@ -41,6 +41,37 @@ const RUSAGE_WHO: libc::c_int = libc::RUSAGE_THREAD;
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
 const RUSAGE_WHO: libc::c_int = libc::RUSAGE_SELF;
 
+/// Resources used by two threads of this process, given the ones of each one of them.
+pub(crate) fn merge_resource_usage(
+    usage: &WorkerResourceUsage,
+    other: &WorkerResourceUsage,
+) -> WorkerResourceUsage {
+    // Both are the one of the process.
+    if RUSAGE_WHO == libc::RUSAGE_SELF {
+        return *other;
+    }
+
+    WorkerResourceUsage {
+        ru_utime: usage.ru_utime + other.ru_utime,
+        ru_stime: usage.ru_stime + other.ru_stime,
+        // NOTE: This one is always the one of the process.
+        ru_maxrss: usage.ru_maxrss.max(other.ru_maxrss),
+        ru_ixrss: usage.ru_ixrss + other.ru_ixrss,
+        ru_idrss: usage.ru_idrss + other.ru_idrss,
+        ru_isrss: usage.ru_isrss + other.ru_isrss,
+        ru_minflt: usage.ru_minflt + other.ru_minflt,
+        ru_majflt: usage.ru_majflt + other.ru_majflt,
+        ru_nswap: usage.ru_nswap + other.ru_nswap,
+        ru_inblock: usage.ru_inblock + other.ru_inblock,
+        ru_oublock: usage.ru_oublock + other.ru_oublock,
+        ru_msgsnd: usage.ru_msgsnd + other.ru_msgsnd,
+        ru_msgrcv: usage.ru_msgrcv + other.ru_msgrcv,
+        ru_nsignals: usage.ru_nsignals + other.ru_nsignals,
+        ru_nvcsw: usage.ru_nvcsw + other.ru_nvcsw,
+        ru_nivcsw: usage.ru_nivcsw + other.ru_nivcsw,
+    }
+}
+
 /// Resources used by the current thread, or by the process where that is not available.
 // The type of the fields of `rusage` depends on the platform.
 #[allow(clippy::unnecessary_cast)]

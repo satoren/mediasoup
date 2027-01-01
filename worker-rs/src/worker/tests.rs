@@ -5,7 +5,10 @@ mod bwe;
 mod data;
 mod media;
 mod requests;
+#[cfg(target_os = "linux")]
+mod rooms;
 mod sctp;
+mod threads;
 mod transports;
 mod web_rtc;
 
@@ -21,6 +24,7 @@ use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
 use crate::types::{self as types, *};
 use std::cell::RefCell;
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use RequestBody as Request;
@@ -37,11 +41,45 @@ enum Sent {
     Notification(String, Notification),
 }
 
+/// Of the requests whose reply is not waited for.
+const NOT_AWAITED_ID: u32 = 99;
+
+/// What is sent to a Worker that runs in its own threads.
+#[derive(Default, Clone)]
+struct RemoteInput {
+    messages: Arc<Mutex<VecDeque<OwnerMessage>>>,
+    /// It is known once the Worker reads for first time.
+    waker: Arc<OnceLock<Waker>>,
+}
+
+impl RemoteInput {
+    fn give(&self, message: OwnerMessage) {
+        self.messages.lock().unwrap().push_back(message);
+
+        // NOTE: Otherwise it has not read anything yet.
+        if let Some(waker) = self.waker.get() {
+            waker.wake();
+        }
+    }
+}
+
+impl WorkerInput for RemoteInput {
+    fn next(&mut self, waker: &Waker) -> Option<OwnerMessage> {
+        self.waker.get_or_init(|| waker.clone());
+
+        self.messages.lock().unwrap().pop_front()
+    }
+}
+
 struct Tester {
     worker: Worker,
     poll: Poll,
+    /// The other threads, which are run by the same one in the tests.
+    others: Vec<(Worker, Poll)>,
+    /// The input of a Worker that runs by itself, which is used instead of `worker`.
+    remote: Option<RemoteInput>,
     /// Messages sent through the channel that were not read yet.
-    received: Rc<RefCell<Vec<WorkerMessage>>>,
+    received: mpsc::Receiver<WorkerMessage>,
     sent: Vec<Sent>,
     logs: Vec<String>,
     last_reply: Option<Reply<ResponseData>>,
@@ -54,12 +92,36 @@ impl Tester {
     }
 
     fn with_dtls_context(dtls_context: DtlsContext) -> Self {
-        let poll = Poll::new().unwrap();
-        let received = Rc::new(RefCell::new(Vec::new()));
-        let channel = Rc::new(ChannelSocket::new({
-            let received = Rc::clone(&received);
+        // So that the whole suite can also be run with it.
+        let num_threads = std::env::var("MEDIASOUP_TEST_THREADS")
+            .map_or(1, |num_threads| num_threads.parse().unwrap());
 
-            move |message| received.borrow_mut().push(message)
+        Self::with_options(num_threads, dtls_context)
+    }
+
+    /// Each Transport is handled by the thread that follows the one of the previous Transport, being
+    /// the first one the main thread.
+    fn with_threads(num_threads: usize) -> Self {
+        Self::with_options(num_threads, DtlsContext::generate().unwrap())
+    }
+
+    fn with_options(num_threads: usize, dtls_context: DtlsContext) -> Self {
+        let mut polls: VecDeque<_> = (0..num_threads).map(|_| Poll::new().unwrap()).collect();
+        let threads = Threads::new(
+            &create_wakers(&polls).unwrap(),
+            Placement::RoundRobin(AtomicUsize::new(0)),
+        );
+        let create_links = |index| {
+            Rc::new(if num_threads > 1 {
+                ThreadLinks::new(Arc::clone(&threads), index)
+            } else {
+                ThreadLinks::default()
+            })
+        };
+        let (sender, received) = mpsc::channel();
+        let channel = Rc::new(ChannelSocket::new(move |message| {
+            // NOTE: The Tester may be gone when what remains of the Worker is dropped.
+            let _ = sender.send(message);
         }));
 
         // They tell why something was ignored, see [`Self::has_logged()`].
@@ -67,13 +129,33 @@ impl Tester {
         settings::apply(settings::Settings::default()).unwrap();
         settings::enable_all_logs();
 
-        let mut this = Self {
-            worker: Worker::new(Rc::new(Shared::new(
+        let create_worker = |poll: &Poll, channel, dtls_context, links| {
+            let shared = Shared::new(
                 channel,
                 poll.registry().try_clone().unwrap(),
                 dtls_context,
-            ))),
+                links,
+            );
+
+            Worker::new(Rc::new(shared))
+        };
+        let poll = polls.pop_front().unwrap();
+        let worker = create_worker(&poll, channel, dtls_context, create_links(MAIN_THREAD));
+        let others = (MAIN_THREAD + 1..)
+            .zip(polls)
+            .map(|(index, poll)| {
+                let links = create_links(index);
+                let channel = Rc::new(links.channel());
+                let dtls_context = DtlsContext::generate().unwrap();
+
+                (create_worker(&poll, channel, dtls_context, links), poll)
+            })
+            .collect();
+        let mut this = Self {
+            worker,
             poll,
+            others,
+            remote: None,
             received,
             sent: Vec::new(),
             logs: Vec::new(),
@@ -105,14 +187,19 @@ impl Tester {
     }
 
     fn read_channel(&mut self) {
-        for message in self.received.take() {
+        while let Ok(message) = self.received.try_recv() {
             match message {
-                WorkerMessage::Response { result, .. } => {
+                WorkerMessage::Response { id, result } => {
                     let reply = result.map_err(|error| (error.kind(), error.to_string()));
 
                     self.sent.push(Sent::Reply(
                         reply.as_ref().err().map(|(_, reason)| reason.clone()),
                     ));
+
+                    if id == NOT_AWAITED_ID {
+                        continue;
+                    }
+
                     assert!(self.last_reply.is_none(), "replied twice");
                     self.last_reply = Some(reply);
                 }
@@ -125,17 +212,58 @@ impl Tester {
     }
 
     fn send(&mut self, handler_id: &str, body: OwnerMessageBody) {
-        self.worker.handle_message(OwnerMessage {
+        let message = OwnerMessage {
             handler_id: handler_id.to_owned(),
             body,
-        });
+        };
+
+        match &self.remote {
+            Some(input) => input.give(message),
+            None => self.worker.dispatch_message(message),
+        }
+
         self.read_channel();
+    }
+
+    /// Makes all threads handle what the others told them, without waiting for anything else.
+    fn settle_threads(&mut self) {
+        if self.others.is_empty() {
+            return;
+        }
+
+        // Enough for what goes through all threads and comes back.
+        for _ in 0..self.others.len() + 3 {
+            for (worker, _) in &mut self.others {
+                while worker.handle_thread_messages() {}
+            }
+
+            while self.worker.handle_thread_messages() {}
+        }
+
+        self.read_channel();
+    }
+
+    /// Sends a request without waiting for its reply, as the libraries do when something is closed. The
+    /// other threads do not know it yet.
+    fn send_request(&mut self, handler_id: &str, body: Request) {
+        self.send(
+            handler_id,
+            OwnerMessageBody::Request {
+                id: NOT_AWAITED_ID,
+                body,
+            },
+        );
     }
 
     /// Returns the data of the response, or the error.
     fn request(&mut self, handler_id: &str, body: Request) -> Reply<ResponseData> {
         self.last_reply = None;
         self.send(handler_id, OwnerMessageBody::Request { id: 1, body });
+        self.settle_threads();
+
+        if self.remote.is_some() && self.last_reply.is_none() {
+            self.run_until(|this| this.last_reply.is_some().then_some(()));
+        }
 
         self.last_reply.take().expect("no reply")
     }
@@ -146,6 +274,7 @@ impl Tester {
 
     fn notify(&mut self, handler_id: &str, body: OwnerNotification) {
         self.send(handler_id, OwnerMessageBody::Notification(body));
+        self.settle_threads();
     }
 
     /// Everything sent since the last call.
@@ -167,6 +296,13 @@ impl Tester {
     }
 
     fn step(&mut self) {
+        if self.remote.is_some() {
+            thread::sleep(Duration::from_micros(200));
+            self.read_channel();
+
+            return;
+        }
+
         let mut events = Events::with_capacity(16);
 
         self.poll
@@ -178,6 +314,16 @@ impl Tester {
             self.worker.handle_net_event(event);
         }
 
+        for (worker, poll) in &mut self.others {
+            poll.poll(&mut events, Some(Duration::ZERO)).unwrap();
+            worker.handle_timeout();
+
+            for event in &events {
+                worker.handle_net_event(event);
+            }
+        }
+
+        self.settle_threads();
         self.read_channel();
     }
 
@@ -316,6 +462,14 @@ fn assert_error<T: std::fmt::Debug>(reply: Reply<T>, kind: ErrorKind, text: &str
     assert_eq!((error_kind, error_text.as_str()), (kind, text));
 }
 
+fn protect_rtp(session: &mut SrtpSession, data: &[u8]) -> Vec<u8> {
+    let mut protected = [data, &vec![0; session.rtp_trailer_len()]].concat();
+    let len = session.encrypt_rtp(&mut protected, data.len()).unwrap();
+
+    protected.truncate(len);
+    protected
+}
+
 /// The other side of the SRTP of a Transport.
 struct SrtpPeer {
     send: SrtpSession,
@@ -356,11 +510,7 @@ impl SrtpPeer {
     }
 
     fn protect_rtp(&mut self, data: &[u8]) -> Vec<u8> {
-        let mut protected = [data, &vec![0; self.send.rtp_trailer_len()]].concat();
-        let len = self.send.encrypt_rtp(&mut protected, data.len()).unwrap();
-
-        protected.truncate(len);
-        protected
+        protect_rtp(&mut self.send, data)
     }
 
     fn protect_rtcp(&mut self, data: &[u8]) -> Vec<u8> {
