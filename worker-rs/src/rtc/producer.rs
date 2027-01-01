@@ -292,6 +292,13 @@ impl Producer {
         &self.scores
     }
 
+    /// Same but of a single encoding, or 0 if there is no such.
+    pub(crate) fn score(&self, mapped_ssrc: u32) -> u8 {
+        self.mapped_ssrcs()
+            .position(|other| other == mapped_ssrc)
+            .map_or(0, |index| self.scores[index])
+    }
+
     /// Whether it is a copy of a Producer of other thread.
     pub(crate) fn has_remote_scores(&self) -> bool {
         self.has_remote_scores

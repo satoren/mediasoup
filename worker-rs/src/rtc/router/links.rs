@@ -243,9 +243,9 @@ impl Router {
                     self.receive_message(producer, message, &filter, now_us);
                 }
             }
-            LinkMessage::DataLost(filter) => {
+            LinkMessage::DataLost => {
                 if let Some(producer) = data_producer {
-                    self.message_lost(producer, &filter);
+                    self.messages_lost(producer);
                 }
             }
             LinkMessage::Paused(paused) => {

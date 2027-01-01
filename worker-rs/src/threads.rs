@@ -14,7 +14,7 @@ use crate::rtc::port_manager::PortManager;
 use mio::Waker;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,7 +22,12 @@ use std::time::{Duration, Instant};
 
 /// Media waiting to be handled by a thread is dropped beyond it, and so is data. Each one has its own
 /// limit, otherwise too much media would make reliable messages be lost.
+///
+/// NOTE: The remaining messages are not limited. They come from the owner of the Worker or go to it, and
+/// must not be lost, as it happens with the ones that do not fit in the channel.
 const MAX_QUEUED_LEN: usize = 16 * 1024 * 1024;
+/// Memory used by a message besides its content, including what the allocator adds to it.
+const MESSAGE_OVERHEAD: usize = mem::size_of::<Message>() + 32;
 
 /// When a Router that is in a thread goes on in other one.
 #[derive(Debug, Clone, Copy)]
@@ -59,8 +64,8 @@ pub(crate) enum LinkMessage {
     /// RTP or RTCP packet.
     Packet(Vec<u8>),
     Data(DataMessage, MessageFilter),
-    /// A message with that filter was dropped.
-    DataLost(MessageFilter),
+    /// Some messages were dropped.
+    DataLost,
     /// The Producer or DataProducer has been paused or resumed.
     Paused(bool),
     /// New scores of the streams of the Producer, by encoding.
@@ -133,6 +138,8 @@ struct Queue {
     messages: Vec<Message>,
     packets_len: usize,
     data_len: usize,
+    /// Those that have been told that some data was lost.
+    lost_data: HashSet<LinkId>,
 }
 
 /// What other threads send to the one that owns it.
@@ -150,27 +157,35 @@ impl Inbox {
             let was_empty = queue.messages.is_empty();
 
             for message in messages {
-                let message = match message {
-                    Message::Link(_, LinkMessage::Packet(data))
-                        if queue.packets_len + data.len() > MAX_QUEUED_LEN =>
-                    {
-                        dropped += 1;
-
-                        continue;
-                    }
-                    // The application must know it, as when the SCTP buffer is full.
-                    Message::Link(id, LinkMessage::Data(data, filter))
-                        if queue.data_len + data.payload.len() > MAX_QUEUED_LEN =>
-                    {
-                        Message::Link(id, LinkMessage::DataLost(filter))
-                    }
-                    message => message,
-                };
-
                 match &message {
-                    Message::Link(_, LinkMessage::Packet(data)) => queue.packets_len += data.len(),
-                    Message::Link(_, LinkMessage::Data(data, _)) => {
-                        queue.data_len += data.payload.len();
+                    Message::Link(_, LinkMessage::Packet(data)) => {
+                        let len = data.len() + MESSAGE_OVERHEAD;
+
+                        if queue.packets_len + len > MAX_QUEUED_LEN {
+                            dropped += 1;
+
+                            continue;
+                        }
+
+                        queue.packets_len += len;
+                    }
+                    Message::Link(id, LinkMessage::Data(data, filter)) => {
+                        let len = data.payload.len()
+                            + mem::size_of_val(filter.subchannels.as_slice())
+                            + MESSAGE_OVERHEAD;
+
+                        if queue.data_len + len > MAX_QUEUED_LEN {
+                            // The application must know it, as when the SCTP buffer is full.
+                            if queue.lost_data.insert(*id) {
+                                queue
+                                    .messages
+                                    .push(Message::Link(*id, LinkMessage::DataLost));
+                            }
+
+                            continue;
+                        }
+
+                        queue.data_len += len;
                     }
                     _ => {}
                 }
@@ -618,7 +633,7 @@ mod tests {
     fn too_much_media_does_not_drop_data() {
         let (_polls, _threads, sender, receiver) = two_threads();
         let id = LinkId(1);
-        let len = MAX_QUEUED_LEN / 2;
+        let len = MAX_QUEUED_LEN / 2 - MESSAGE_OVERHEAD;
         let data = || {
             let message = DataMessage {
                 ppid: 51,
@@ -632,13 +647,13 @@ mod tests {
             sender.send(1, packet(id, &vec![0; len]));
         }
 
-        for _ in 0..3 {
+        for _ in 0..5 {
             sender.send(1, data());
         }
 
         sender.flush();
         assert_eq!(sender.take_dropped(), 1);
-        // The receiver knows which one was lost.
+        // The receiver knows that some were lost.
         assert!(matches!(
             receiver.take().as_slice(),
             [
@@ -646,7 +661,7 @@ mod tests {
                 Message::Link(_, LinkMessage::Packet(_)),
                 Message::Link(_, LinkMessage::Data(..)),
                 Message::Link(_, LinkMessage::Data(..)),
-                Message::Link(_, LinkMessage::DataLost(_)),
+                Message::Link(_, LinkMessage::DataLost),
             ]
         ));
 
@@ -708,7 +723,10 @@ mod tests {
         let id = LinkId(1);
 
         for _ in 0..3 {
-            sender.send(1, packet(id, &vec![0; MAX_QUEUED_LEN / 2]));
+            sender.send(
+                1,
+                packet(id, &vec![0; MAX_QUEUED_LEN / 2 - MESSAGE_OVERHEAD]),
+            );
         }
 
         // Others must not be lost.
@@ -716,9 +734,47 @@ mod tests {
         sender.flush();
         assert_eq!((sender.take_dropped(), receiver.take().len()), (1, 3));
         // There is room again.
-        sender.send(1, packet(id, &vec![0; MAX_QUEUED_LEN]));
+        sender.send(1, packet(id, &vec![0; MAX_QUEUED_LEN - MESSAGE_OVERHEAD]));
         sender.flush();
         assert_eq!((sender.take_dropped(), receiver.take().len()), (0, 1));
+    }
+
+    /// What is accounted is the used memory rather than the length of the content.
+    #[test]
+    fn queue_of_tiny_messages_is_bounded() {
+        let (_polls, _threads, sender, receiver) = two_threads();
+        let max = MAX_QUEUED_LEN / MESSAGE_OVERHEAD;
+
+        for _ in 0..max + 100 {
+            let message = DataMessage {
+                ppid: 51,
+                payload: vec![0],
+            };
+
+            for id in [LinkId(1), LinkId(2)] {
+                sender.send(1, packet(id, &[0]));
+                sender.send(
+                    1,
+                    Message::Link(
+                        id,
+                        LinkMessage::Data(message.clone(), MessageFilter::default()),
+                    ),
+                );
+            }
+        }
+
+        sender.flush();
+        assert!(sender.take_dropped() > max);
+
+        let messages = receiver.take();
+        let num_lost = messages
+            .iter()
+            .filter(|message| matches!(message, Message::Link(_, LinkMessage::DataLost)))
+            .count();
+
+        // Once per link.
+        assert_eq!(num_lost, 2);
+        assert!(messages.len() <= 2 * max + num_lost);
     }
 
     #[test]

@@ -27,7 +27,7 @@ use slotmap::SlotMap;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use std::{io, iter, mem, panic, process};
@@ -150,25 +150,38 @@ struct OtherThreads {
 }
 
 impl OtherThreads {
-    /// Takes the event loop of each one.
+    /// Takes the event loop of each one. It does not return until all of them are running, so a failure
+    /// is known before telling the owner of the Worker that it works.
     fn spawn(
         &mut self,
         args: &[String],
         threads: &Arc<Threads>,
         polls: impl IntoIterator<Item = Poll>,
     ) -> io::Result<()> {
+        let (ready_sender, ready_receiver) = mpsc::channel();
+
         self.threads = Some(Arc::clone(threads));
 
         for (index, poll) in (MAIN_THREAD + 1..).zip(polls) {
             let (args, threads) = (args.to_vec(), Arc::clone(threads));
+            let ready = ready_sender.clone();
             let handle = thread::Builder::new()
                 .name(format!("mediasoup-{index}"))
-                .spawn(move || run_other_thread(&args, &threads, index, poll))?;
+                .spawn(move || run_other_thread(&args, &threads, index, poll, ready))?;
 
             self.handles.push(handle);
         }
 
-        Ok(())
+        // So just the threads have it, and they drop it if they fail.
+        drop(ready_sender);
+
+        if ready_receiver.iter().count() == self.handles.len() {
+            Ok(())
+        } else {
+            self.join()?;
+
+            Err(io::Error::other("a thread could not start"))
+        }
     }
 
     /// Waits for them to terminate, and panics if any of them did it.
@@ -209,6 +222,7 @@ fn run_other_thread(
     threads: &Arc<Threads>,
     index: usize,
     poll: Poll,
+    ready: mpsc::Sender<()>,
 ) -> io::Result<()> {
     /// If this thread terminates the Worker cannot go on.
     struct Guard<'a> {
@@ -234,7 +248,14 @@ fn run_other_thread(
     logger::set_channel(Some(Rc::clone(&channel)));
     settings::set_configuration(args).map_err(|error| io::Error::other(error.to_string()))?;
 
-    EventLoop::new(poll, Rc::clone(&channel), Some(Arc::clone(threads)), index)?.run(None)
+    let mut event_loop =
+        EventLoop::new(poll, Rc::clone(&channel), Some(Arc::clone(threads)), index)?;
+
+    // NOTE: It is only gone if the Worker is being closed.
+    let _ = ready.send(());
+
+    drop(ready);
+    event_loop.run(None)
 }
 
 /// The one of a thread.

@@ -160,7 +160,7 @@ impl DataConsumer {
         }))
     }
 
-    fn is_active(&self) -> bool {
+    pub(crate) fn is_active(&self) -> bool {
         !self.paused && !self.producer_paused && !self.sctp_closed
     }
 

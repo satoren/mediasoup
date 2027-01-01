@@ -327,10 +327,9 @@ fn lost_data_is_notified() {
     let num_full = count(|it| matches!(it, Notification::DataConsumerSctpSendBufferFull(_)));
     let num_low = count(|it| matches!(it, Notification::DataConsumerBufferedAmountLow(_)));
 
-    assert!(num_full > 0);
-    assert_eq!(num_received + num_full, num_sent);
+    assert!(num_received < num_sent);
     // It can send again.
-    assert_eq!(num_low, num_full);
+    assert_eq!((num_full, num_low), (1, 1));
 }
 
 /// The Producer is in other thread than the RtpObserver.
@@ -434,7 +433,9 @@ fn scores_of_an_idle_producer() {
                 .take_notifications(consumer)
                 .into_iter()
                 .filter_map(|notification| match notification {
-                    Notification::ConsumerScore(body) => Some(body.score.producer_scores),
+                    Notification::ConsumerScore(body) => {
+                        Some((body.score.producer_score, body.score.producer_scores))
+                    }
                     _ => None,
                 })
                 .collect()
@@ -444,7 +445,11 @@ fn scores_of_an_idle_producer() {
         tester.consume("r", "pdirect", RtpParametersType::Simple, "goog-remb");
         tester.send_through_direct(&key_frame(1, 500));
         // Just once, although the copy of the stream is created later.
-        assert_eq!(scores(&mut tester, "cr"), [[10]], "{num_threads} threads");
+        assert_eq!(
+            scores(&mut tester, "cr"),
+            [(10, vec![10])],
+            "{num_threads} threads"
+        );
 
         // Now the copy of the Producer is new, and there are no more packets.
         tester.close_consumer("r", "cr");
@@ -464,7 +469,11 @@ fn scores_of_an_idle_producer() {
             })),
         );
 
-        assert_eq!(scores(&mut tester, "cr"), [[0]], "{num_threads} threads");
+        assert_eq!(
+            scores(&mut tester, "cr"),
+            [(0, vec![0])],
+            "{num_threads} threads"
+        );
     }
 }
 
@@ -553,6 +562,60 @@ fn server_ports() {
     create("late", 0).unwrap();
 }
 
+/// A port given to a thread may be the one requested for other WebRtcServer.
+#[test]
+fn ports_of_several_servers() {
+    let first_port = (20_000..60_000)
+        .step_by(7)
+        .find(|port| (0..3).all(|i| UdpSocket::bind(("127.0.0.1", port + i)).is_ok()))
+        .unwrap();
+    let create = |tester: &mut Tester, id: &str, port| {
+        tester
+            .request(
+                "",
+                Request::WorkerCreateWebRtcServer(Box::new(fbs::WorkerCreateWebRtcServerRequest {
+                    web_rtc_server_id: id.to_owned(),
+                    listen_infos: vec![ListenInfo {
+                        port,
+                        flags: Box::new(SocketFlags {
+                            ipv6_only: false,
+                            udp_reuse_port: true,
+                        }),
+                        ..listen_info(Protocol::Udp)
+                    }],
+                })),
+            )
+            .map(drop)
+    };
+
+    for ports in [[first_port, first_port + 1], [first_port + 1, first_port]] {
+        let mut tester = Tester::with_threads(2);
+
+        create(&mut tester, "a", ports[0]).unwrap();
+        create(&mut tester, "b", ports[1]).unwrap_err();
+        // It is what was requested.
+        create(&mut tester, "c", ports[0]).unwrap();
+
+        // The ports are released.
+        for id in ["a", "c"] {
+            tester.ok(
+                "",
+                Request::WorkerCloseWebRtcServer(Box::new(fbs::WorkerCloseWebRtcServerRequest {
+                    web_rtc_server_id: id.to_owned(),
+                })),
+            );
+        }
+
+        create(&mut tester, "b", ports[1]).unwrap();
+    }
+
+    // There is no problem with a single thread.
+    let mut tester = Tester::with_threads(1);
+
+    create(&mut tester, "a", first_port).unwrap();
+    create(&mut tester, "b", first_port + 1).unwrap();
+}
+
 /// Even if the operating system would let several threads use the same one.
 #[test]
 fn ports_of_a_range() {
@@ -630,15 +693,14 @@ fn a_thread_fails() {
     let [_, poll] = polls;
     let mut other_threads = OtherThreads::default();
 
-    other_threads
+    // So the owner of the Worker is not told that it is running.
+    let error = other_threads
         .spawn(
             &["".to_owned(), "--rtcMinPort=0".to_owned()],
             &threads,
             [poll],
         )
-        .unwrap();
-
-    let error = other_threads.join().unwrap_err();
+        .unwrap_err();
 
     assert!(error.to_string().contains("rtcMinPort"), "{error}");
     assert!(matches!(

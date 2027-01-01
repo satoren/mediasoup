@@ -22,9 +22,9 @@ With `--numThreads=N` (`numThreads` in Node, `num_threads` in Rust) the Transpor
 - A Router uses a single thread until it is busy (50%) or it has 20 Transports of that Router, and then other one. Once all of them are so, the least busy one is used. Transports never move to other thread.
 - When something needs a Producer or DataProducer of other thread, both threads create a link: an internal pipe Consumer in the thread of the Producer, and a copy of the Producer in the other one, which is shared by all its Consumers there. So media is copied once per thread, and an additional time per Consumer as always. Links are closed when nobody uses them, and they are not shown in dumps.
 - A Router can only get Producers of itself, as with a single thread.
-- WebRtcServers need a port per thread, since the kernel does not know which thread has each Transport. For each listen info with `port` and without `portRange`, thread N (from 0) listens on `port` + N. A `portRange` must have at least a free port per thread. All those ports must be reachable by the clients.
+- WebRtcServers need a port per thread, since the kernel does not know which thread has each Transport. For each listen info with `port` and without `portRange`, thread N (from 0) listens on `port` + N. A `portRange` must have at least a free port per thread. So the `port` of two WebRtcServers in the same IP must differ in at least N, otherwise the second one fails. All those ports must be reachable by the clients.
 - Replies and notifications of different threads may come in other order than with a single one. For example, the reply to `dataProducer.pause()` may come before its DataConsumers of other threads notify it.
-- If a thread is so busy that 16 MB of media wait for it, more media is dropped. The same applies to messages of DataProducers, which have their own limit, and then its DataConsumers that do not get them notify `sctpsendbufferfull`.
+- If a thread is so busy that 16 MB of media wait for it, more media is dropped. The same applies to messages of DataProducers, which have their own limit, and then its DataConsumers in that thread notify `sctpsendbufferfull`, once for all the lost ones.
 - If a thread fails, the whole Worker does.
 
 See `src/threads.rs`, `src/worker/dispatch.rs` and `src/rtc/router/links.rs`.

@@ -9,9 +9,8 @@ use crate::rtc::consumer_types::VideoLayers;
 use crate::rtc::keys::{ProducerKey, TransportKey};
 use crate::rtc::producer::{is_rtcp_due, stream_params, supports_bwe, type_name, Producer};
 use crate::rtc::producer_stream_manager::{
-    BitrateOption, BitrateOptions, ConsumerState, ProcessResult, ProducerStream,
-    ProducerStreamManager, ProducerStreamManagerEvent, ProducerStreamManagerParams,
-    ProducerStreams, SentState,
+    BitrateOption, BitrateOptions, ConsumerState, ProcessResult, ProducerStreamManager,
+    ProducerStreamManagerEvent, ProducerStreamManagerParams, ProducerStreams, SentState,
 };
 use crate::rtc::rtcp;
 use crate::rtc::rtp::codecs::{CodecKind, EncodingContext, EncodingContextParams};
@@ -474,8 +473,7 @@ impl Consumer {
                 self.streams[0].stream.score(),
                 self.manager
                     .current_mapped_ssrc()
-                    .and_then(|ssrc| producer.streams().stream(ssrc))
-                    .map_or(0, ProducerStream::score),
+                    .map_or(0, |ssrc| producer.score(ssrc)),
             )
         };
 

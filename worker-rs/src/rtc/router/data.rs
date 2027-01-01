@@ -473,18 +473,19 @@ impl Router {
         }
     }
 
-    /// A message of the DataProducer could not be given to its DataConsumers in this thread.
-    pub(super) fn message_lost(&mut self, key: DataProducerKey, filter: &MessageFilter) {
+    /// Some messages of the DataProducer could not be given to its DataConsumers in this thread. Which
+    /// of them wanted them is not known.
+    pub(super) fn messages_lost(&mut self, key: DataProducerKey) {
         ms_warn_tag!(
             Message,
-            "MessageLost",
-            "this thread is too busy, message dropped"
+            "MessagesLost",
+            "this thread is too busy, messages dropped"
         );
 
         for consumer_key in self.data_producers[key].consumers.clone() {
             let consumer = &mut self.data_consumers[consumer_key];
 
-            if consumer.wants(filter) {
+            if consumer.is_active() {
                 let amount = match (
                     &self.transports[consumer.transport].sctp,
                     consumer.stream_id(),

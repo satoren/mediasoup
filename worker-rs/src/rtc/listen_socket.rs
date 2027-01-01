@@ -2,7 +2,7 @@ use crate::error::{ms_new_error, ms_new_type_error, Result};
 use crate::fbs::rtc::transport_types as fbs;
 use crate::logger::ms_debug_tag;
 use crate::net::SocketId;
-use crate::rtc::port_manager::{PortManager, PortRangeKey, Protocol, SocketFlags};
+use crate::rtc::port_manager::{PortManager, PortRangeKey, Protocol, SharedPort, SocketFlags};
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
 use crate::threads::lock;
@@ -19,6 +19,8 @@ pub(crate) struct ListenInfo {
     protocol: Protocol,
     ip: ScopedIp,
     port: u16,
+    /// Difference between `port` and the requested one.
+    port_offset: u16,
     port_range: (u16, u16),
     flags: SocketFlags,
     send_buffer_size: u32,
@@ -40,6 +42,7 @@ impl ListenInfo {
             },
             ip: parse_ip(info.ip()?)?,
             port: info.port()?,
+            port_offset: 0,
             port_range: (port_range.min()?, port_range.max()?),
             flags: SocketFlags {
                 ipv6_only: flags.ipv6_only()?,
@@ -66,9 +69,9 @@ impl ListenInfo {
         let has_range = self.port_range.0 != 0 && self.port_range.1 != 0;
 
         if self.port != 0 && !has_range {
-            self.port = u16::try_from(thread)
+            (self.port, self.port_offset) = u16::try_from(thread)
                 .ok()
-                .and_then(|thread| self.port.checked_add(thread))
+                .and_then(|thread| Some((self.port.checked_add(thread)?, thread)))
                 .ok_or_else(|| {
                     ms_new_type_error!(
                         "ListenInfo",
@@ -90,6 +93,7 @@ pub(crate) struct ListenSocket {
     local_ip: IpAddr,
     local_port: u16,
     port_range_key: Option<PortRangeKey>,
+    shared_port: Option<SharedPort>,
     shared: Rc<Shared>,
 }
 
@@ -101,6 +105,7 @@ impl ListenSocket {
             protocol,
             ip,
             port,
+            port_offset,
             flags,
             ..
         } = *info;
@@ -110,14 +115,25 @@ impl ListenSocket {
             // NOTE: This is to allow deprecated usage of worker port range.
             _ => Some(settings::rtc_port_range()),
         };
-        let (socket, port_range_key, local_port) = match port_range {
+        let (socket, port_range_key, shared_port, local_port) = match port_range {
             Some(port_range) => {
                 let (socket, key, port) =
                     lock(&shared.port_manager).bind_in_range(protocol, ip, port_range, flags)?;
 
-                (socket, Some(key), port)
+                (socket, Some(key), None, port)
             }
-            None => (PortManager::bind(protocol, ip, port, flags)?, None, port),
+            None if protocol == Protocol::Udp && flags.udp_reuse_port => {
+                let (socket, shared_port) =
+                    lock(&shared.port_manager).bind_shared(ip, port, port_offset, flags)?;
+
+                (socket, None, Some(shared_port), port)
+            }
+            None => (
+                PortManager::bind(protocol, ip, port, flags)?,
+                None,
+                None,
+                port,
+            ),
         };
         // From now on, the port is released in case of failure.
         let mut this = Self {
@@ -126,6 +142,7 @@ impl ListenSocket {
             local_ip: ip.ip,
             local_port,
             port_range_key,
+            shared_port,
             shared: Rc::clone(shared),
         };
         let socket_error =
@@ -192,6 +209,10 @@ impl Drop for ListenSocket {
 
         if let Some(key) = &self.port_range_key {
             lock(&self.shared.port_manager).unbind(key, self.local_port);
+        }
+
+        if let Some(port) = self.shared_port {
+            lock(&self.shared.port_manager).unbind_shared(port);
         }
     }
 }
