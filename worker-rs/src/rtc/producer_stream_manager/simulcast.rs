@@ -86,6 +86,12 @@ impl SimulcastProducerStreamManager {
         }
     }
 
+    /// `None` if nothing is sent until a key frame.
+    pub(super) fn sent_spatial_layer(&self) -> Option<u8> {
+        self.current_spatial_layer
+            .filter(|_| !self.sync_required && !self.is_stopped_until_switch)
+    }
+
     /// If the timestamp reference dies while other stream is being sent, make the latter the reference, so
     /// that nothing depends on the dead one.
     pub(super) fn handle_dead_stream<S: ProducerStreams>(
@@ -1351,6 +1357,11 @@ mod tests {
         let mut tester = tester_switching_down();
 
         assert!(!tester.can_keep_sending());
+        tester.manager.stop_until_switch();
+        // The current one is now the lowest one.
+        tester.stream(0).score = 0;
+        assert!(!tester.can_keep_sending(), "it is stopped");
+        tester.stream(0).score = 10;
         tester.switch(&key_frame(0, 1, 2000));
         assert!(tester.can_keep_sending());
     }

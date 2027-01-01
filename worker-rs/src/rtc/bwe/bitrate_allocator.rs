@@ -6,8 +6,8 @@ use std::cmp::Reverse;
 /// Cost factor of an option higher than the current one, to avoid going up and down.
 const HYSTERESIS_FACTOR: f64 = 1.2;
 /// Somebody that is already sending keeps the lowest option for a while if this part of its bitrate is
-/// available. The available bitrate falls for a while whenever the link is congested, and sending again
-/// after having stopped takes a key frame, which may congest it again.
+/// not used by others. The available bitrate falls for a while whenever the link is congested, and
+/// sending again after having stopped takes a key frame, which may congest it again.
 const KEEP_FACTOR: f64 = 0.5;
 /// It must be longer than what the available bitrate takes to recover, and than the time along which the
 /// bitrate of the layers is usually measured, since they look bigger while it includes a key frame.
@@ -31,18 +31,37 @@ pub(crate) struct AllocationCandidate<'a> {
     pub(crate) can_keep_sending: bool,
 }
 
-#[derive(Debug)]
+impl AllocationCandidate<'_> {
+    /// Nobody takes more than what it has while other is kept, unless it was never given anything or has
+    /// priority over it. Then it can start.
+    fn max_option_while_keeping(&self, kept: &AllocationCandidate<'_>) -> usize {
+        if self.id == kept.id {
+            return 0;
+        }
+
+        self.current_option.map_or(usize::MAX, |current_option| {
+            current_option.max(usize::from(self.weight > kept.weight))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Entry<'a> {
     /// Index in the list of candidates.
     index: usize,
     candidate: AllocationCandidate<'a>,
     option: usize,
+    max_option: usize,
 }
 
 impl Entry<'_> {
     /// Bitrate needed to go to the next option, which may be negative if it is cheaper. `None` if
     /// there are no more options.
     fn climb_bitrate(&self) -> Option<i64> {
+        if self.option == self.max_option {
+            return None;
+        }
+
         let next = self.option + 1;
         let next_bitrate = *self.candidate.options.get(next)?;
         let is_climbing_back = self
@@ -86,7 +105,7 @@ pub(crate) struct BitrateAllocator {
     /// It rotates the candidates with the same weight and current option, so that what remains is not
     /// always given to the same one.
     num_distributions: usize,
-    /// There is never more than one, since nothing remains for others.
+    /// There is never more than one, so that what is sent in excess is limited.
     kept: Option<Kept>,
     /// When to stop keeping it.
     timeout_us: Option<i64>,
@@ -127,6 +146,7 @@ impl BitrateAllocator {
                 index,
                 candidate: *candidate,
                 option: 0,
+                max_option: usize::MAX,
             })
             .collect();
 
@@ -138,11 +158,7 @@ impl BitrateAllocator {
             .iter()
             .filter_map(|candidate| candidate.options.first())
             .sum();
-        let mut available_bitrate = available_bitrate.saturating_sub(fixed_bitrate).max(0);
-        let total_weight: i64 = entries
-            .iter()
-            .map(|entry| i64::from(entry.candidate.weight))
-            .sum();
+        let available_bitrate = available_bitrate.saturating_sub(fixed_bitrate).max(0);
 
         entries.sort_by_key(|entry| (Reverse(entry.candidate.weight), entry.candidate.id));
 
@@ -161,63 +177,41 @@ impl BitrateAllocator {
 
         self.num_distributions = self.num_distributions.wrapping_add(1);
 
-        // First give one option to each one.
-        for entry in &mut entries {
-            if let Some(climb_bitrate) = entry
-                .climb_bitrate()
-                .filter(|climb_bitrate| *climb_bitrate <= available_bitrate)
-            {
-                entry.option += 1;
-                available_bitrate -= climb_bitrate;
-            }
-        }
+        give_options(&mut entries, available_bitrate);
 
-        // Then let one of the others go on sending.
-        for entry in &mut entries {
+        for index in 0..entries.len() {
+            let candidate = entries[index].candidate;
             let since_us = match &kept {
-                Some(kept) if kept.id == entry.candidate.id => kept.since_us,
+                Some(kept) if kept.id == candidate.id => kept.since_us,
                 _ => now_us,
             };
             let timeout_us = since_us + KEEP_TIME_US;
 
-            if entry.option == 0
-                && entry.candidate.can_keep_sending
-                && now_us < timeout_us
-                && entry.climb_bitrate().is_some_and(|climb_bitrate| {
-                    apply_bitrate_factor(climb_bitrate, KEEP_FACTOR) <= available_bitrate
+            if entries[index].option > 0 || !candidate.can_keep_sending || now_us >= timeout_us {
+                continue;
+            }
+
+            // Otherwise the others would take its place before the bitrate recovers.
+            let mut entries_with_kept: Vec<_> = entries
+                .iter()
+                .map(|entry| Entry {
+                    option: 0,
+                    max_option: entry.candidate.max_option_while_keeping(&candidate),
+                    ..*entry
                 })
-            {
-                entry.option += 1;
-                available_bitrate = 0;
+                .collect();
+            let remaining_bitrate = give_options(&mut entries_with_kept, available_bitrate);
+            let bitrate = candidate.options[1] - candidate.options[0];
+
+            if apply_bitrate_factor(bitrate, KEEP_FACTOR) <= remaining_bitrate {
+                entries_with_kept[index].option = 1;
+                entries = entries_with_kept;
                 self.kept = Some(Kept {
-                    id: entry.candidate.id.to_owned(),
+                    id: candidate.id.to_owned(),
                     since_us,
                 });
                 self.timeout_us = Some(timeout_us);
                 break;
-            }
-        }
-
-        // Then distribute the rest by weight, in rounds.
-        while available_bitrate > 0 {
-            let initial_bitrate = available_bitrate;
-
-            for entry in &mut entries {
-                let share = i128::from(initial_bitrate) * i128::from(entry.candidate.weight)
-                    / i128::from(total_weight);
-
-                available_bitrate -= entry.climb_with(share as i64);
-            }
-
-            // The shares may be too low, so offer everything to each one.
-            if available_bitrate == initial_bitrate {
-                for entry in &mut entries {
-                    available_bitrate -= entry.climb_with(available_bitrate);
-                }
-
-                if available_bitrate == initial_bitrate {
-                    break;
-                }
             }
         }
 
@@ -227,6 +221,50 @@ impl BitrateAllocator {
             .map(|entry| (entry.index, entry.option))
             .collect()
     }
+}
+
+/// Gives as many options as possible, and returns the bitrate that remains.
+fn give_options(entries: &mut [Entry<'_>], mut available_bitrate: i64) -> i64 {
+    let total_weight: i64 = entries
+        .iter()
+        .map(|entry| i64::from(entry.candidate.weight))
+        .sum();
+
+    // First give one option to each one.
+    for entry in entries.iter_mut() {
+        if let Some(climb_bitrate) = entry
+            .climb_bitrate()
+            .filter(|climb_bitrate| *climb_bitrate <= available_bitrate)
+        {
+            entry.option += 1;
+            available_bitrate -= climb_bitrate;
+        }
+    }
+
+    // Then distribute the rest by weight, in rounds.
+    while available_bitrate > 0 {
+        let initial_bitrate = available_bitrate;
+
+        for entry in entries.iter_mut() {
+            let share = i128::from(initial_bitrate) * i128::from(entry.candidate.weight)
+                / i128::from(total_weight);
+
+            available_bitrate -= entry.climb_with(share as i64);
+        }
+
+        // The shares may be too low, so offer everything to each one.
+        if available_bitrate == initial_bitrate {
+            for entry in entries.iter_mut() {
+                available_bitrate -= entry.climb_with(available_bitrate);
+            }
+
+            if available_bitrate == initial_bitrate {
+                break;
+            }
+        }
+    }
+
+    available_bitrate
 }
 
 #[cfg(test)]
@@ -377,6 +415,44 @@ mod tests {
                 expected,
                 "{available_bitrate} {candidates:?}"
             );
+        }
+    }
+
+    #[test]
+    fn others_take_nothing_else_while_one_is_kept() {
+        let with_options = |id, weight, options, current_option| AllocationCandidate {
+            options,
+            ..candidate(id, weight, current_option)
+        };
+        let kept = with_options("a", 1, &[0, 300], Some(1));
+        let layers = &[0, 50, 100, 150, 200];
+
+        for (available_bitrate, other, expected) in [
+            // It neither starts nor goes to a higher option, although it fits.
+            (299, with_options("b", 1, layers, Some(0)), vec![]),
+            (299, with_options("b", 1, layers, Some(2)), vec![]),
+            (299, with_options("b", 9, layers, Some(2)), vec![]),
+            // It keeps what it had, but nothing else is given in excess.
+            (250, with_options("b", 1, layers, Some(2)), vec![]),
+            (
+                249,
+                with_options("b", 1, layers, Some(2)),
+                vec![(0, 0), (1, 3)],
+            ),
+            // It can start.
+            (299, with_options("b", 9, layers, Some(0)), vec![(1, 1)]),
+            (
+                200,
+                with_options("b", 1, layers, None),
+                vec![(0, 0), (1, 4)],
+            ),
+            (400, with_options("b", 1, layers, None), vec![(1, 2)]),
+        ] {
+            let mut result =
+                BitrateAllocator::default().distribute(available_bitrate, &[kept, other], 0);
+
+            result.sort_unstable();
+            assert_eq!(result, expected, "{available_bitrate} {other:?}");
         }
     }
 
