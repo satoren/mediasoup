@@ -1261,10 +1261,21 @@ impl Router {
                 current_option: options.current_option,
             })
             .collect();
-        let changes = transport
-            .bwe
-            .allocator
-            .distribute(sender.controller.available_bitrate(), &candidates);
+        let lowest: i64 = options
+            .iter()
+            .filter_map(|(_, _, bitrates)| bitrates.iter().copied().filter(|it| *it > 0).min())
+            .sum();
+        let changes = transport.bwe.allocator.distribute(
+            if std::env::var_os("QL").is_some() {
+                sender
+                    .controller
+                    .available_bitrate()
+                    .max(lowest.min(sender.controller.estimate()))
+            } else {
+                sender.controller.available_bitrate()
+            },
+            &candidates,
+        );
 
         for (candidate, option) in changes {
             let (consumer, options, _) = &options[candidate];

@@ -32,6 +32,7 @@ pub(crate) mod retransmission_limiter;
 pub(crate) mod robust_throughput_estimator;
 pub(crate) mod send_packet_history;
 pub(crate) mod sender_transport_congestion_controller;
+pub(crate) mod standing_queue;
 pub(crate) mod target_rate_controller;
 pub(crate) mod transport_wide_cc_feedback_generator;
 pub(crate) mod trendline_estimator;
