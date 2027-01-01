@@ -26,7 +26,7 @@ use crate::rtc::stats::Stats;
 use crate::shared::Shared;
 use crate::utils::bytes::get_u64;
 use crate::utils::time::us_to_q32x32;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem;
 use std::rc::Rc;
 
@@ -347,18 +347,32 @@ impl Producer {
         ];
 
         let map = |payload_type| self.codecs_mapping.get(&payload_type).copied();
+        let is_used = |codec: &RtpCodecParameters| {
+            self.rtp_parameters
+                .encodings
+                .iter()
+                .any(|encoding| encoding.codec_payload_type == codec.payload_type)
+        };
+        let codecs = &self.rtp_parameters.codecs;
+        let (used, unused): (Vec<_>, Vec<_>) = codecs.iter().partition(|codec| is_used(codec));
+        // Several codecs of the endpoint may be the same one of the Router.
+        let mut payload_types = HashSet::new();
 
         RtpParameters {
             mid: String::new(),
-            codecs: self
-                .rtp_parameters
-                .codecs
-                .iter()
+            codecs: used
+                .into_iter()
+                .chain(unused)
                 .filter(|codec| codec.mime_type.subtype != MimeSubtype::Rtx)
                 .filter_map(|codec| {
                     let mut codec = codec.clone();
 
                     codec.payload_type = map(codec.payload_type)?;
+
+                    if !payload_types.insert(codec.payload_type) {
+                        return None;
+                    }
+
                     codec.rtcp_feedback.retain(|feedback| {
                         matches!(
                             (feedback.type_.as_str(), feedback.parameter.as_deref()),

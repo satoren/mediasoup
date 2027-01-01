@@ -2,7 +2,7 @@
 
 use super::Worker;
 use crate::channel::{ChannelRequest, HandlerId, Reply};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::fbs::channel::{
     ChannelNotificationBodyRef, ChannelRequestBodyRef, ChannelRequestRef,
     ChannelRequestResponseBody, ChannelSocketMessageBodyRef, ChannelSocketMessageRef,
@@ -81,7 +81,10 @@ impl Worker {
                 Message::Broadcast { message, response } => {
                     self.handle_broadcast(message, response);
                 }
-                Message::Undo(message) => self.undo(&message),
+                Message::Undo { message, error } => {
+                    self.undo(&message);
+                    self.reject_broadcast(message, error);
+                }
                 Message::OpenLink { thread, producer } => self.open_link(thread, producer),
                 Message::LinkOpened {
                     thread,
@@ -268,11 +271,9 @@ impl Worker {
         let reply: Reply = match captured.take() {
             Some(Ok(response)) => Ok(merge_responses(previous_response, response)),
             Some(Err(error)) => {
-                for thread in 0..index {
-                    shared.threads.send(thread, Message::Undo(message.clone()));
-                }
+                self.reject_broadcast(message, error);
 
-                Err(error)
+                return;
             }
             None => return,
         };
@@ -288,6 +289,24 @@ impl Worker {
                 );
             }
             reply => request.reply(reply),
+        }
+    }
+
+    /// The request failed in this thread, or this one has undone it. It is rejected once the previous ones
+    /// have undone it too, since the owner of the Worker may try again with the same ports.
+    fn reject_broadcast(&self, message: Vec<u8>, error: Error) {
+        match self.shared.threads.index().checked_sub(1) {
+            Some(previous) => self
+                .shared
+                .threads
+                .send(previous, Message::Undo { message, error }),
+            None => {
+                if let Some(request) = parse_request(&message)
+                    .and_then(|request| ChannelRequest::new(&self.shared.channel, request).ok())
+                {
+                    request.reply(Err(error));
+                }
+            }
         }
     }
 

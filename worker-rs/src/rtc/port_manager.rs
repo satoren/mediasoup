@@ -48,9 +48,24 @@ pub(crate) struct PortRangeKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SharedPort {
     ip: ScopedIp,
+    ipv6_only: bool,
     port: u16,
     /// Difference with the requested one, see [`PortManager::bind_shared()`].
     offset: u16,
+}
+
+impl SharedPort {
+    /// Whether what is sent to one of them may be received by the other.
+    fn overlaps(&self, other: &Self) -> bool {
+        // NOTE: The unspecified IPv6 address also receives what is sent to IPv4 ones.
+        let includes = |a: &Self, b: &Self| {
+            a.ip.ip.is_unspecified()
+                && (a.ip.ip.is_ipv4() == b.ip.ip.is_ipv4() || (a.ip.ip.is_ipv6() && !a.ipv6_only))
+        };
+
+        self.port == other.port
+            && (self.ip == other.ip || includes(self, other) || includes(other, self))
+    }
 }
 
 struct PortRange {
@@ -95,14 +110,25 @@ impl PortManager {
         offset: u16,
         flags: SocketFlags,
     ) -> Result<(Socket, SharedPort)> {
+        let shared_port = SharedPort {
+            ip,
+            ipv6_only: flags.ipv6_only,
+            port,
+            offset,
+        };
         let is_used = self
             .shared_ports
             .iter()
-            .any(|other| other.port == port && other.offset != offset && overlap(other.ip, ip))
+            .any(|other| other.offset != offset && other.overlaps(&shared_port))
             || (offset != 0
                 && self.port_ranges.iter().any(|(key, range)| {
                     key.protocol == Protocol::Udp
-                        && overlap(key.ip, ip)
+                        // NOTE: Whether the ones of the range are IPv6 only is not known.
+                        && shared_port.overlaps(&SharedPort {
+                            ip: key.ip,
+                            ipv6_only: false,
+                            ..shared_port
+                        })
                         && (key.min_port..=key.max_port).contains(&port)
                         && range.ports[usize::from(port - key.min_port)]
                 }));
@@ -115,7 +141,6 @@ impl PortManager {
         }
 
         let socket = Self::bind(Protocol::Udp, ip, port, flags)?;
-        let shared_port = SharedPort { ip, port, offset };
 
         self.shared_ports.push(shared_port);
 
@@ -170,10 +195,16 @@ impl PortManager {
 
             // NOTE: It cannot overflow since `idx` is at most `max_port - min_port`.
             let port = min_port + idx as u16;
+            let candidate = SharedPort {
+                ip,
+                ipv6_only: flags.ipv6_only,
+                port,
+                offset: 0,
+            };
             let is_shared = self
                 .shared_ports
                 .iter()
-                .any(|other| other.port == port && other.offset != 0 && overlap(other.ip, ip));
+                .any(|other| other.offset != 0 && other.overlaps(&candidate));
 
             if protocol == Protocol::Udp && is_shared {
                 continue;
@@ -230,11 +261,6 @@ impl PortManager {
             self.port_ranges.remove(key);
         }
     }
-}
-
-/// Whether what is sent to one of them may be received by the other.
-fn overlap(a: ScopedIp, b: ScopedIp) -> bool {
-    a == b || (a.ip.is_ipv4() == b.ip.is_ipv4() && (a.ip.is_unspecified() || b.ip.is_unspecified()))
 }
 
 fn bind_socket(
@@ -430,6 +456,34 @@ mod tests {
         manager.unbind_shared(explicit);
         manager.unbind(&key, port);
         assert!(manager.shared_ports.is_empty() && manager.port_ranges.is_empty());
+    }
+
+    #[test]
+    fn overlapping_ips() {
+        let shared_port = |ip: &str, ipv6_only, port| SharedPort {
+            ip: parse_ip(ip).unwrap(),
+            ipv6_only,
+            port,
+            offset: 0,
+        };
+
+        for (a, b, expected) in [
+            (("127.0.0.1", false), ("127.0.0.1", false), true),
+            (("127.0.0.1", false), ("127.0.0.2", false), false),
+            (("0.0.0.0", false), ("127.0.0.1", false), true),
+            (("::", false), ("::1", false), true),
+            (("::", true), ("::1", false), true),
+            (("0.0.0.0", false), ("::1", false), false),
+            (("::", false), ("0.0.0.0", false), true),
+            (("::", false), ("127.0.0.1", false), true),
+            (("::", true), ("0.0.0.0", false), false),
+        ] {
+            let (a, b) = (shared_port(a.0, a.1, 5), shared_port(b.0, b.1, 5));
+
+            assert_eq!(a.overlaps(&b), expected, "{a:?} {b:?}");
+            assert_eq!(b.overlaps(&a), expected, "{a:?} {b:?}");
+            assert!(!a.overlaps(&SharedPort { port: 6, ..b }));
+        }
     }
 
     #[test]

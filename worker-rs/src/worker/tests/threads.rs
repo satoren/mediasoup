@@ -5,15 +5,17 @@
 
 use super::data::{consume_data, produce_data, send_message};
 use super::gso::{media, thread_cpu, Pattern, FPS};
-use super::media::{key_frame, rtp_parameters, CONSUMER_SSRC, MAPPED_SSRC, PRODUCER_SSRC};
+use super::media::{
+    key_frame, rtp_parameters, CONSUMER_SSRC, MAPPED_SSRC, PAYLOAD_TYPE, PRODUCER_SSRC,
+};
 use super::web_rtc::{server, Client};
 use super::*;
 use crate::rtc::router::Router;
-use rtc::rtp::types::{MediaKind, RtpEncodingParameters, RtpParametersType};
+use rtc::rtp::types::{MediaKind, RtpCodecParameters, RtpEncodingParameters, RtpParametersType};
 use rtc::transport_types::{PortRange, SocketFlags};
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::Relaxed};
 use std::sync::Barrier;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -73,6 +75,19 @@ impl Tester {
             })),
         );
     }
+}
+
+/// The first one of several in a row that nobody uses.
+fn free_ports(len: u16) -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+
+    // So that neither other tests nor other processes running them choose the same ones meanwhile.
+    let offset = (std::process::id() % 600) as u16 * 60 + NEXT.fetch_add(10, Relaxed);
+
+    (20_000 + offset..60_000)
+        .step_by(10)
+        .find(|port| (0..len).all(|i| UdpSocket::bind(("127.0.0.1", port + i)).is_ok()))
+        .unwrap()
 }
 
 /// Those of the Consumer, since there are also the ones that probe the bandwidth.
@@ -509,17 +524,8 @@ fn routers_are_isolated() {
 
 #[test]
 fn server_ports() {
-    let port = |num_threads: u16| {
-        // Several in a row that are free.
-        (20_000..60_000)
-            .step_by(7)
-            .find(|port| {
-                (0..num_threads).all(|thread| UdpSocket::bind(("127.0.0.1", port + thread)).is_ok())
-            })
-            .unwrap()
-    };
     let mut tester = Tester::with_threads(3);
-    let port = port(3);
+    let port = free_ports(3);
     let info = |port| ListenInfo {
         port,
         ..listen_info(Protocol::Udp)
@@ -562,13 +568,108 @@ fn server_ports() {
     create("late", 0).unwrap();
 }
 
+/// Once rejected, the owner of the Worker may try again with any of the ports.
+#[test]
+fn ports_are_released_before_rejecting() {
+    let first_port = free_ports(3);
+    let _other = UdpSocket::bind(("127.0.0.1", first_port + 2)).unwrap();
+    let mut tester = Tester::with_threads(3);
+
+    tester.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
+        OwnedRequest {
+            id: 1,
+            handler_id: String::new(),
+            body: Request::WorkerCreateWebRtcServer(Box::new(
+                fbs::WorkerCreateWebRtcServerRequest {
+                    web_rtc_server_id: "server".to_owned(),
+                    listen_infos: vec![ListenInfo {
+                        port: first_port,
+                        ..listen_info(Protocol::Udp)
+                    }],
+                },
+            )),
+        },
+    )));
+
+    // The last one fails.
+    for (worker, _) in &mut tester.others {
+        worker.handle_thread_messages();
+    }
+
+    // Thread 1 is busy, so it still has the port.
+    tester.worker.handle_thread_messages();
+    tester.read_channel();
+    assert!(tester.last_reply.is_none());
+    UdpSocket::bind(("127.0.0.1", first_port + 1)).unwrap_err();
+
+    tester.settle_threads();
+    tester.last_reply.take().unwrap().unwrap_err();
+
+    for port in [first_port, first_port + 1] {
+        UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    }
+}
+
+/// Codecs of the endpoint that are the same one for the Router.
+#[test]
+fn repeated_codecs_go_through_links() {
+    for num_threads in [1, 2] {
+        let mut tester = Tester::with_threads(num_threads);
+
+        for id in ["direct", "r"] {
+            tester.create_direct(id);
+        }
+
+        let mut parameters = rtp_parameters(PRODUCER_SSRC, "goog-remb");
+        let other_type = PAYLOAD_TYPE + 10;
+        let other = RtpCodecParameters {
+            payload_type: other_type,
+            ..parameters.codecs[0].clone()
+        };
+
+        parameters.codecs.insert(0, other);
+        parameters.encodings[0].codec_payload_type = Some(PAYLOAD_TYPE);
+
+        let mapping = |payload_type, mapped_payload_type| rtc::ProducerRtpCodecMapping {
+            payload_type,
+            mapped_payload_type,
+        };
+
+        tester.ok(
+            "direct",
+            Request::TransportProduce(Box::new(rtc::TransportProduceRequest {
+                producer_id: "pdirect".to_owned(),
+                kind: MediaKind::Video,
+                rtp_parameters: parameters,
+                rtp_mapping: Box::new(rtc::ProducerRtpMapping {
+                    codecs: vec![
+                        mapping(other_type, PAYLOAD_TYPE),
+                        mapping(PAYLOAD_TYPE, PAYLOAD_TYPE),
+                        mapping(PAYLOAD_TYPE + 1, PAYLOAD_TYPE + 1),
+                    ],
+                    encodings: vec![rtc::ProducerRtpEncodingMapping {
+                        ssrc: Some(PRODUCER_SSRC),
+                        mapped_ssrc: MAPPED_SSRC,
+                        ..Default::default()
+                    }],
+                }),
+                ..Default::default()
+            })),
+        );
+        tester.consume("r", "pdirect", RtpParametersType::Simple, "goog-remb");
+        tester.take_sent();
+        tester.send_through_direct(&key_frame(1, 500));
+        assert!(tester
+            .take_notifications("cr")
+            .iter()
+            .any(|it| matches!(it, Notification::ConsumerRtp(_))));
+    }
+}
+
 /// A port given to a thread may be the one requested for other WebRtcServer.
 #[test]
 fn ports_of_several_servers() {
-    let first_port = (20_000..60_000)
-        .step_by(7)
-        .find(|port| (0..3).all(|i| UdpSocket::bind(("127.0.0.1", port + i)).is_ok()))
-        .unwrap();
+    let first_port = free_ports(3);
     let create = |tester: &mut Tester, id: &str, port| {
         tester
             .request(
@@ -619,10 +720,7 @@ fn ports_of_several_servers() {
 /// Even if the operating system would let several threads use the same one.
 #[test]
 fn ports_of_a_range() {
-    let first_port = (20_000..60_000)
-        .step_by(7)
-        .find(|port| (0..3).all(|i| UdpSocket::bind(("127.0.0.1", port + i)).is_ok()))
-        .unwrap();
+    let first_port = free_ports(3);
 
     // They are chosen at random.
     for _ in 0..10 {

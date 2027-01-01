@@ -6,6 +6,7 @@
 //! What a Producer receives goes to the Consumers handled by other threads through a link, whose ends
 //! are Transports, see [`crate::rtc::transport::LinkTransport`].
 
+use crate::error::Error;
 use crate::fbs::channel::ChannelRequestResponseBody;
 use crate::fbs::rtc as fbs;
 use crate::rtc::data_message::{DataMessage, MessageFilter};
@@ -110,8 +111,12 @@ pub(crate) enum Message {
         /// Merged one of the previous threads.
         response: Option<ChannelRequestResponseBody>,
     },
-    /// The same request failed in a later thread.
-    Undo(Vec<u8>),
+    /// The same request failed in a later thread. Each one undoes it and tells it to the previous one,
+    /// so the first one replies once nothing is left.
+    Undo {
+        message: Vec<u8>,
+        error: Error,
+    },
     /// Asks for a link through which the given Producer comes.
     OpenLink {
         /// Thread that asks for it.
