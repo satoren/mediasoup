@@ -1,7 +1,7 @@
 //! Links with the same Router in other threads, see [`crate::threads`].
 
 use super::{LinkWork, Router};
-use crate::channel::{HandlerId, Registration, RouterEntity};
+use crate::channel::{Registration, RouterEntity};
 use crate::error::Result;
 use crate::protocol::TransportOptions;
 use crate::rtc::keys::{DataProducerKey, ProducerKey, TransportKey};
@@ -136,13 +136,14 @@ impl Router {
         transport: TransportKey,
     ) -> impl Fn(&str, RouterEntity) -> Result<Registration> + 'static {
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
+        let router_id = self.id().to_owned();
         let is_link = self.is_link(transport);
 
         move |id, entity| {
             if is_link {
                 Ok(Registration::new_internal(&shared, id))
             } else {
-                Registration::new(&shared, id, HandlerId::RouterEntity(router_key, entity))
+                Registration::new_entity(&shared, id, (&router_id, router_key), entity)
             }
         }
     }
@@ -181,8 +182,8 @@ impl Router {
         let consumer = self.create_consumer(transport, request)?;
 
         // So the copy has the same streams as the Producer. Otherwise its Consumers could neither choose
-        // layers nor request key frames until the first one comes, which may have been lost.
-        self.consumers[consumer].do_not_wait_for_key_frames();
+        // layers nor request key frames until the first one comes. They request just those that they need.
+        self.consumers[consumer].ignore_key_frames();
         self.may_connect_consumer(consumer, now_us);
 
         Ok(Some(copy))

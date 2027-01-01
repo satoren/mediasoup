@@ -34,7 +34,7 @@ mod dispatch;
 #[cfg(test)]
 mod tests;
 
-use dispatch::creates_transport;
+use dispatch::{creates_transport, Closing, Waiting};
 
 const MS_CLASS: &str = "Worker";
 
@@ -329,14 +329,10 @@ struct Worker {
     web_rtc_servers: SlotMap<WebRtcServerKey, WebRtcServer>,
     /// Requests waiting for a Producer of other thread.
     parked_messages: HashMap<RemoteProducer, Vec<OwnerMessage>>,
-    /// Whether other threads may not have closed yet something that was requested to be closed. Just used
-    /// by the main thread, as the following ones.
-    is_closing_entities: bool,
-    /// Same but of something that is in all threads, which one after another are closing it.
-    is_closing_in_all_threads: bool,
-    /// Sent by the owner after a request that waits for it, being that one the first one.
-    /// `None` if nothing waits.
-    waiting_messages: Option<Vec<OwnerMessage>>,
+    /// What other threads may not have closed yet. Just used by the main thread, as the following one.
+    closing: Closing,
+    /// Messages of the owner that wait until all threads have closed something.
+    waiting: Option<Waiting>,
     closed: bool,
 }
 
@@ -348,9 +344,8 @@ impl Worker {
             routers: SlotMap::default(),
             web_rtc_servers: SlotMap::default(),
             parked_messages: HashMap::new(),
-            is_closing_entities: false,
-            is_closing_in_all_threads: false,
-            waiting_messages: None,
+            closing: Closing::default(),
+            waiting: None,
             closed: false,
         }
     }

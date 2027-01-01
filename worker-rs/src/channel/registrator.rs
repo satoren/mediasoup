@@ -103,20 +103,43 @@ pub(crate) struct Registration {
 }
 
 impl Registration {
-    pub(crate) fn new(shared: &Rc<Shared>, id: &str, handler: HandlerId) -> Result<Self> {
-        let scope = match handler {
-            HandlerId::WebRtcServer(_) | HandlerId::Router(_) => Scope::Thread,
-            HandlerId::RouterEntity(..) => Scope::Worker,
-        };
+    pub(crate) fn new_router(shared: &Rc<Shared>, id: &str, key: RouterKey) -> Result<Self> {
+        Self::new_in_all_threads(shared, id, HandlerId::Router(key))
+    }
 
-        if scope == Scope::Worker && !shared.threads.add_entity(id) {
+    pub(crate) fn new_web_rtc_server(
+        shared: &Rc<Shared>,
+        id: &str,
+        key: WebRtcServerKey,
+    ) -> Result<Self> {
+        Self::new_in_all_threads(shared, id, HandlerId::WebRtcServer(key))
+    }
+
+    fn new_in_all_threads(shared: &Rc<Shared>, id: &str, handler: HandlerId) -> Result<Self> {
+        shared.registrator.register(id, handler)?;
+
+        Ok(Self {
+            id: id.to_owned(),
+            shared: Rc::clone(shared),
+            scope: Scope::Thread,
+        })
+    }
+
+    /// For something of the given Router.
+    pub(crate) fn new_entity(
+        shared: &Rc<Shared>,
+        id: &str,
+        (router_id, router_key): (&str, RouterKey),
+        entity: RouterEntity,
+    ) -> Result<Self> {
+        if !shared.threads.add_entity(router_id, id) {
             return Err(already_exists(id));
         }
 
+        let handler = HandlerId::RouterEntity(router_key, entity);
+
         if let Err(error) = shared.registrator.register(id, handler) {
-            if scope == Scope::Worker {
-                shared.threads.remove_entity(id);
-            }
+            shared.threads.remove_entity(id);
 
             return Err(error);
         }
@@ -124,7 +147,7 @@ impl Registration {
         Ok(Self {
             id: id.to_owned(),
             shared: Rc::clone(shared),
-            scope,
+            scope: Scope::Worker,
         })
     }
 
@@ -178,13 +201,17 @@ mod tests {
     fn duplicated_ids_are_rejected() {
         let shared = Rc::new(Shared::new_for_tests());
         let router = HandlerId::Router(RouterKey::default());
-        let producer = HandlerId::RouterEntity(
-            RouterKey::default(),
-            RouterEntity::Producer(ProducerKey::default()),
-        );
-        let registration = Registration::new(&shared, "a", router).unwrap();
+        let register_producer = || {
+            Registration::new_entity(
+                &shared,
+                "a",
+                ("router", RouterKey::default()),
+                RouterEntity::Producer(ProducerKey::default()),
+            )
+        };
+        let registration = Registration::new_router(&shared, "a", RouterKey::default()).unwrap();
 
-        assert!(Registration::new(&shared, "a", producer).is_err());
+        assert!(register_producer().is_err());
         assert_eq!(shared.registrator.handler("a"), Some(router));
         assert_eq!(shared.registrator.dump().channel_request_handlers, ["a"]);
         assert!(shared
@@ -196,7 +223,7 @@ mod tests {
         drop(registration);
         assert_eq!(shared.registrator.handler("a"), None);
 
-        let _registration = Registration::new(&shared, "a", producer).unwrap();
+        let _registration = register_producer().unwrap();
 
         assert_eq!(
             shared.registrator.dump().channel_notification_handlers,

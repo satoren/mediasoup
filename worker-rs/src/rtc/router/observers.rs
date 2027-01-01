@@ -1,5 +1,5 @@
 use super::{unknown_method, LinkWork, Router};
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::channel::{ChannelRequest, Registration, RouterEntity};
 use crate::error::{ms_new_not_found_error, Error, Result};
 use crate::protocol::{RequestBody, WorkerNotification};
 use crate::rtc::keys::{ProducerKey, RtpObserverKey};
@@ -23,10 +23,11 @@ impl Router {
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
         let key = self.rtp_observers.try_insert_with_key(|key| {
             Ok::<_, Error>(RegisteredRtpObserver {
-                registration: Registration::new(
+                registration: Registration::new_entity(
                     &shared,
                     id,
-                    HandlerId::RouterEntity(router_key, RouterEntity::RtpObserver(key)),
+                    (self.registration.id(), router_key),
+                    RouterEntity::RtpObserver(key),
                 )?,
                 inner: create()?,
             })

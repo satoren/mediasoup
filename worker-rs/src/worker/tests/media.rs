@@ -262,8 +262,12 @@ impl Tester {
     }
 
     pub(super) fn create_direct(&mut self, id: &str) {
+        self.create_direct_in("router", id);
+    }
+
+    pub(super) fn create_direct_in(&mut self, router_id: &str, id: &str) {
         self.ok(
-            "router",
+            router_id,
             direct_request(
                 id,
                 TransportOptions {

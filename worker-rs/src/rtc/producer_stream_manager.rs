@@ -190,6 +190,8 @@ struct Common {
     bwe_managed: bool,
     /// Whether the bitrate allocation gave any option.
     bitrate_allocated: bool,
+    /// Whether to do it once connected, unless there are layers.
+    requests_key_frames: bool,
     events: VecDeque<ProducerStreamManagerEvent>,
 }
 
@@ -260,6 +262,7 @@ impl ProducerStreamManager {
                 params,
                 bwe_managed: false,
                 bitrate_allocated: false,
+                requests_key_frames: true,
                 events: VecDeque::new(),
             },
             strategy,
@@ -279,9 +282,11 @@ impl ProducerStreamManager {
         self.common.params.preferred_layers = layers;
     }
 
-    /// By default nothing is sent until a key frame comes, if the codec has them.
-    pub(crate) fn do_not_wait_for_key_frames(&mut self) {
+    /// By default nothing is sent until a key frame comes, if the codec has them, which is requested once
+    /// connected. But what is at the other side of a link requests those that it needs.
+    pub(crate) fn ignore_key_frames(&mut self) {
         self.common.params.key_frame_supported = false;
+        self.common.requests_key_frames = false;
     }
 
     pub(crate) fn set_bwe_managed(&mut self, bwe_managed: bool) {
@@ -380,6 +385,23 @@ impl ProducerStreamManager {
             {
                 manager.request_key_frame_for_target_spatial_layer(&mut self.common, state);
             }
+        }
+    }
+
+    /// Same but of the copy of a Producer, which does not request key frames by itself. If there are layers it
+    /// is requested when one of them is chosen.
+    pub(crate) fn request_key_frame_of_new_stream<S: ProducerStreams>(
+        &mut self,
+        state: ConsumerState<'_, S>,
+        mapped_ssrc: u32,
+    ) {
+        if self.is_active(state)
+            && !self.has_layers()
+            && self.common.params.kind == MediaKind::Video
+        {
+            self.common
+                .events
+                .push_back(ProducerStreamManagerEvent::KeyFrameRequested(mapped_ssrc));
         }
     }
 
@@ -612,7 +634,9 @@ impl ProducerStreamManager {
         }
 
         if !self.has_layers() {
-            self.request_key_frame(state);
+            if self.common.requests_key_frames {
+                self.request_key_frame(state);
+            }
         }
         // Otherwise the bitrate allocation chooses the layers.
         else if !self.common.bwe_managed {

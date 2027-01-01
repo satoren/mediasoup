@@ -600,9 +600,9 @@ impl Consumer {
         Ok(())
     }
 
-    /// See [`ProducerStreamManager::do_not_wait_for_key_frames()`].
-    pub(crate) fn do_not_wait_for_key_frames(&mut self) {
-        self.manager.do_not_wait_for_key_frames();
+    /// See [`ProducerStreamManager::ignore_key_frames()`].
+    pub(crate) fn ignore_key_frames(&mut self) {
+        self.manager.ignore_key_frames();
     }
 
     pub(crate) fn request_key_frame(&mut self, producer: &Producer, now_us: i64) {
@@ -667,6 +667,10 @@ impl Consumer {
     ) {
         self.with_manager(producer, now_us, |manager, state| {
             manager.producer_new_rtp_stream(state, mapped_ssrc);
+
+            if producer.has_remote_scores() {
+                manager.request_key_frame_of_new_stream(state, mapped_ssrc);
+            }
         });
     }
 

@@ -715,6 +715,144 @@ fn nothing_overtakes_what_is_closed() {
     }
 }
 
+/// Closing a Router must not delay the others, since any thread may be busy.
+#[test]
+fn unrelated_messages_do_not_wait() {
+    let mut tester = Tester::with_threads(3);
+
+    tester.create_router("other");
+
+    // In all threads.
+    for id in ["a", "b", "c"] {
+        tester.create_direct_in("other", id);
+    }
+
+    tester.create_server(vec![listen_info(TransportProtocol::Udp)]);
+
+    tester.create_direct("closed");
+    // It waits for the previous one, as the following ones do.
+    tester.send_request("", close_router("router"));
+    tester.send_request("router", Request::RouterDump);
+    tester.send_request("", create_router("router"));
+    tester.take_sent();
+
+    let is_handled = |tester: &mut Tester, thread: usize, id: &str| {
+        tester.send_request(
+            id,
+            Request::TransportSetMaxIncomingBitrate(Default::default()),
+        );
+
+        // The last thread is busy, so it does not handle anything.
+        if thread == 1 {
+            while tester.others[0].0.handle_thread_messages() {}
+        }
+
+        while tester.worker.handle_thread_messages() {}
+
+        tester
+            .take_sent()
+            .iter()
+            .any(|sent| matches!(sent, Sent::Reply(_)))
+    };
+
+    for (thread, id) in ["a", "b"].into_iter().enumerate() {
+        assert!(is_handled(&mut tester, thread, id));
+    }
+
+    // Everything is requested in order.
+    tester.settle_threads();
+    assert!(matches!(
+        tester.take_sent().as_slice(),
+        [Sent::Reply(None), Sent::Reply(Some(_)), Sent::Reply(None)]
+    ));
+    assert!(tester.worker.waiting.is_none() && tester.worker.closing.is_empty());
+
+    // Nothing else matters if the Worker is closed.
+    tester.send_request(
+        "",
+        Request::WorkerCloseWebRtcServer(WebRtcServerIdRequest {
+            web_rtc_server_id: "server".to_owned(),
+        }),
+    );
+    tester.send_request("other", Request::RouterDump);
+    tester.send_request(
+        "",
+        Request::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
+            web_rtc_server_id: "server".to_owned(),
+            listen_infos: Vec::new(),
+        }),
+    );
+    assert_eq!(tester.worker.waiting.as_ref().unwrap().len(), 2);
+    tester.send(
+        "",
+        OwnerMessageBody::Notification(OwnerNotification::WorkerClose),
+    );
+    assert!(tester.worker.closed);
+}
+
+/// A message may wait for something that was closed once others were already waiting.
+#[test]
+fn several_waits() {
+    let mut tester = Tester::with_threads(2);
+
+    tester.create_router("other");
+
+    for id in ["a", "b"] {
+        tester.create_direct_in("other", id);
+    }
+
+    tester.produce_data("b", produce_data("dp", None));
+    tester.take_sent();
+    tester.send_request("", close_router("router"));
+
+    // So it does not tell anything about what is closed later.
+    while tester.others[0].0.handle_thread_messages() {}
+
+    // It does not wait, but the following one waits for it.
+    tester.send_request(
+        "b",
+        Request::TransportCloseDataProducer(DataProducerIdRequest {
+            data_producer_id: "dp".to_owned(),
+        }),
+    );
+    tester.send_request(
+        "a",
+        Request::TransportProduceData(Box::new(produce_data("dp", None))),
+    );
+
+    // The other thread has yet to close it.
+    while tester.worker.handle_thread_messages() {}
+
+    // Same but it must wait for the last one.
+    tester.send_request("", create_router("router"));
+    tester.send_request("", close_router("router"));
+    tester.send_request("", create_router("router"));
+    tester.settle_threads();
+    tester.settle_threads();
+
+    let replies: Vec<_> = tester
+        .take_sent()
+        .into_iter()
+        .filter(|sent| matches!(sent, Sent::Reply(_)))
+        .collect();
+
+    assert_eq!(replies.len(), 6);
+    assert!(replies.iter().all(|it| matches!(it, Sent::Reply(None))));
+    assert!(tester.worker.waiting.is_none());
+}
+
+fn close_router(id: &str) -> Request {
+    Request::WorkerCloseRouter(RouterIdRequest {
+        router_id: id.to_owned(),
+    })
+}
+
+fn create_router(id: &str) -> Request {
+    Request::WorkerCreateRouter(RouterIdRequest {
+        router_id: id.to_owned(),
+    })
+}
+
 /// The Consumers of what was closed are in other thread.
 #[test]
 fn closed_entities_are_not_dumped() {
@@ -1060,8 +1198,22 @@ fn ids_are_used_again_and_again() {
 /// Streams of a Producer with two layers.
 const LAYER_SSRCS: [u32; 2] = [PRODUCER_SSRC, PRODUCER_SSRC + 50];
 
+fn interframe(seq: u16) -> Packet {
+    let mut packet = key_frame(seq, 500);
+    let mut payload = packet.payload().to_vec();
+
+    payload[3] = 1;
+    assert!(packet.set_payload(&payload));
+    packet
+}
+
 /// The Consumer, which just uses the first layer, is in the other DirectTransport.
 fn produce_and_consume_layers(tester: &mut Tester, r#type: ConsumerType) {
+    produce_layers(tester, r#type);
+    consume_layers(tester, r#type, false);
+}
+
+fn produce_layers(tester: &mut Tester, r#type: ConsumerType) {
     let ssrcs = if r#type == ConsumerType::Simulcast {
         &LAYER_SSRCS[..]
     } else {
@@ -1085,11 +1237,19 @@ fn produce_and_consume_layers(tester: &mut Tester, r#type: ConsumerType) {
         })
         .collect();
     tester.ok("direct", Request::TransportProduce(Box::new(request)));
+}
 
+fn consume_layers(tester: &mut Tester, r#type: ConsumerType, paused: bool) {
+    let num_layers = if r#type == ConsumerType::Simulcast {
+        LAYER_SSRCS.len()
+    } else {
+        1
+    };
     let mut request = TransportConsumeRequest {
         r#type,
+        paused,
         consumable_rtp_encodings: (MAPPED_SSRC..)
-            .take(ssrcs.len())
+            .take(num_layers)
             .map(|ssrc| RtpEncodingParameters {
                 ssrc: Some(ssrc),
                 ..Default::default()
@@ -1198,6 +1358,62 @@ fn key_frame_requests_of_a_layer() {
     }
 }
 
+/// The sender must not be asked for those that nobody needs because of how threads are linked.
+#[test]
+fn key_frames_requested_when_consuming() {
+    for (r#type, paused, expected) in [
+        (ConsumerType::Simple, false, vec![PRODUCER_SSRC]),
+        (ConsumerType::Simple, true, vec![]),
+        (ConsumerType::Simulcast, false, vec![PRODUCER_SSRC]),
+        (ConsumerType::Simulcast, true, vec![]),
+    ] {
+        for num_threads in [1, 2] {
+            let mut tester = Tester::with_threads(num_threads);
+
+            for id in ["direct", "r"] {
+                tester.create_direct(id);
+            }
+
+            produce_layers(&mut tester, r#type);
+
+            let ssrcs = &LAYER_SSRCS[..if r#type == ConsumerType::Simulcast {
+                2
+            } else {
+                1
+            }];
+
+            // So there are no pending requests.
+            for ssrc in ssrcs {
+                let mut packet = key_frame(1, 500);
+
+                packet.set_ssrc(*ssrc);
+                tester.send_through_direct(&packet);
+            }
+
+            tester.take_sent();
+            consume_layers(&mut tester, r#type, paused);
+
+            let mut requested = tester.take_requested_ssrcs();
+
+            for seq in 2..=4 {
+                for ssrc in ssrcs {
+                    let mut packet = interframe(seq);
+
+                    packet.set_ssrc(*ssrc);
+                    tester.send_through_direct(&packet);
+                }
+
+                requested.extend(tester.take_requested_ssrcs());
+            }
+
+            assert_eq!(
+                requested, expected,
+                "{type:?}, paused: {paused}, {num_threads} threads"
+            );
+        }
+    }
+}
+
 /// Even if the one requested when the link was created never came.
 #[test]
 fn key_frame_requests_before_any_key_frame() {
@@ -1217,12 +1433,8 @@ fn key_frame_requests_before_any_key_frame() {
         for tester in &mut testers {
             for ssrc in LAYER_SSRCS {
                 // The second one is ignored if there is a single layer.
-                let mut packet = key_frame(seq, 500);
-                let mut payload = packet.payload().to_vec();
+                let mut packet = interframe(seq);
 
-                // It makes it an interframe.
-                payload[3] = 1;
-                assert!(packet.set_payload(&payload));
                 packet.set_ssrc(ssrc);
                 tester.send_through_direct(&packet);
             }

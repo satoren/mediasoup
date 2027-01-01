@@ -27,6 +27,70 @@ enum Destination {
     AllThreads,
 }
 
+/// What was requested to be closed, and the Routers that were requested to be created.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Closing {
+    /// Anything was closed.
+    has_entities: bool,
+    /// These are in all threads, which one after another are creating or closing them.
+    has_web_rtc_servers: bool,
+    router_ids: HashSet<String>,
+}
+
+impl Closing {
+    pub(super) fn is_empty(&self) -> bool {
+        !self.has_entities && !self.is_for_all_threads()
+    }
+
+    fn is_for_all_threads(&self) -> bool {
+        self.has_web_rtc_servers || !self.router_ids.is_empty()
+    }
+
+    fn add(&mut self, message: &OwnerMessage) {
+        use RequestBody as Body;
+
+        match request_body(message) {
+            Some(Body::WorkerCloseWebRtcServer(_)) => self.has_web_rtc_servers = true,
+            Some(Body::WorkerCloseRouter(body)) => {
+                self.router_ids.insert(body.router_id.clone());
+            }
+            Some(Body::WorkerCreateRouter(body)) => {
+                self.router_ids.insert(body.router_id.clone());
+
+                return;
+            }
+            Some(
+                Body::RouterCloseTransport(_)
+                | Body::TransportCloseProducer(_)
+                | Body::TransportCloseDataProducer(_),
+            ) => {}
+            _ => return,
+        }
+
+        self.has_entities = true;
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.has_entities |= other.has_entities;
+        self.has_web_rtc_servers |= other.has_web_rtc_servers;
+        self.router_ids.extend(other.router_ids);
+    }
+}
+
+/// Messages that wait for all threads, see [`Message::Barrier`].
+pub(super) struct Waiting {
+    closing: Closing,
+    /// Each one with what was requested to be closed between the start of the wait and itself.
+    messages: Vec<(OwnerMessage, Closing)>,
+}
+
+#[cfg(test)]
+impl Waiting {
+    pub(super) fn len(&self) -> usize {
+        self.messages.len()
+    }
+}
+
 impl Worker {
     /// Handles a message of the owner, or gives it to the thread that must do it.
     pub(super) fn dispatch_message(&mut self, message: OwnerMessage) {
@@ -37,32 +101,17 @@ impl Worker {
             return;
         };
 
-        if let Some(messages) = &mut self.waiting_messages {
-            messages.push(message);
+        if let Some(after) = self.must_wait(&message, threads) {
+            if let Some(waiting) = &mut self.waiting {
+                waiting.messages.push((message, after));
+            } else {
+                self.start_waiting(vec![(message, Closing::default())]);
+            }
 
             return;
         }
 
-        // The owner of the Worker does not wait for the reply when it closes something, so it expects
-        // that its id and its ports can be used from then on.
-        let must_wait = (self.is_closing_entities && self.uses_something_closed(&message, threads))
-            // It would overtake the previous one.
-            || (self.is_closing_in_all_threads && !is_for_all_threads(&message));
-
-        if must_wait {
-            self.is_closing_entities = false;
-            self.is_closing_in_all_threads = false;
-            self.waiting_messages = Some(vec![message]);
-            shared.threads.send(MAIN_THREAD + 1, Message::Barrier);
-            self.flush_threads();
-
-            return;
-        }
-
-        if closes_something(&message) {
-            self.is_closing_entities = true;
-            self.is_closing_in_all_threads |= is_for_all_threads(&message);
-        }
+        self.closing.add(&message);
 
         match destination(&message, threads) {
             Destination::Thread(MAIN_THREAD) => self.handle_or_park_message(message),
@@ -70,7 +119,75 @@ impl Worker {
             Destination::AllThreads => self.handle_broadcast(message, None),
         }
 
+        self.may_start_waiting();
         self.flush_threads();
+    }
+
+    /// Anything may be about a closed Router or WebRtcServer, so do not remember them forever.
+    fn may_start_waiting(&mut self) {
+        if self.waiting.is_none() && self.closing.is_for_all_threads() {
+            self.start_waiting(Vec::new());
+        }
+    }
+
+    fn start_waiting(&mut self, messages: Vec<(OwnerMessage, Closing)>) {
+        self.waiting = Some(Waiting {
+            closing: mem::take(&mut self.closing),
+            messages,
+        });
+        self.shared.threads.send(MAIN_THREAD + 1, Message::Barrier);
+        self.flush_threads();
+    }
+
+    /// The owner of the Worker does not wait for the reply when it closes something, so it expects that its
+    /// id and its ports can be used from then on. And what it sends to something in several threads must
+    /// not overtake the request that closes it.
+    ///
+    /// Returns what must be closed before handling the message, apart from what is already being waited
+    /// for. `None` if it does not have to wait. What has nothing to do with it does not, since the other
+    /// threads may be busy.
+    fn must_wait(&self, message: &OwnerMessage, threads: &Threads) -> Option<Closing> {
+        // NOTE: Everything is closed, so nothing else matters.
+        if is_worker_close(message) || (self.waiting.is_none() && self.closing.is_empty()) {
+            return None;
+        }
+
+        let uses_closed = self.uses_something_closed(message, threads);
+        let router_id = if self.waiting.is_some() || !self.closing.router_ids.is_empty() {
+            router_of(message, threads)
+        } else {
+            None
+        };
+        let is_related = |closing: &Closing| {
+            (closing.has_entities && uses_closed)
+                || (!is_for_all_threads(message)
+                    && (closing.has_web_rtc_servers
+                        || router_id
+                            .as_ref()
+                            .is_some_and(|id| closing.router_ids.contains(id))))
+        };
+        let must_wait = is_related(&self.closing)
+            || self.waiting.as_ref().is_some_and(|waiting| {
+                is_related(&waiting.closing)
+                    // It would overtake them.
+                    || uses_web_rtc_servers(message)
+                    || (!waiting.messages.is_empty() && self.is_unknown(message, threads))
+                    || waiting.messages.iter().any(|(other, _)| {
+                        uses_web_rtc_servers(other)
+                            || (router_id.is_some() && router_of(other, threads) == router_id)
+                    })
+            });
+
+        must_wait.then(|| self.closing.clone())
+    }
+
+    /// Whether it is about something that does not exist, so a previous message may be about to create it.
+    fn is_unknown(&self, message: &OwnerMessage, threads: &Threads) -> bool {
+        let id = &message.handler_id;
+
+        !id.is_empty()
+            && threads.entity(id).is_none()
+            && !self.routers.values().any(|router| router.id() == id)
     }
 
     /// Whether it is a request that may need the port or the id of something that is being closed, or that
@@ -183,14 +300,24 @@ impl Worker {
             return;
         }
 
+        let Some(waiting) = self.waiting.take() else {
+            return;
+        };
+        // NOTE: It was requested later than those that were waiting.
+        let closing = mem::take(&mut self.closing);
+
         // NOTE: Any of them may make the following ones wait again.
-        for message in self.waiting_messages.take().unwrap_or_default() {
+        for (message, after) in waiting.messages {
             if self.closed {
                 return;
             }
 
+            self.closing.merge(after);
             self.dispatch_message(message);
         }
+
+        self.closing.merge(closing);
+        self.may_start_waiting();
     }
 
     /// Handles a message, unless something of other thread is needed first.
@@ -427,25 +554,35 @@ fn is_for_all_threads(message: &OwnerMessage) -> bool {
                 | Body::WorkerCreateWebRtcServer(_)
                 | Body::WorkerCloseWebRtcServer(_)
         ),
-        OwnerMessageBody::Notification(notification) => {
-            matches!(notification, OwnerNotification::WorkerClose)
-        }
+        OwnerMessageBody::Notification(_) => is_worker_close(message),
     }
 }
 
-fn closes_something(message: &OwnerMessage) -> bool {
-    use RequestBody as Body;
+fn is_worker_close(message: &OwnerMessage) -> bool {
+    matches!(
+        message.body,
+        OwnerMessageBody::Notification(OwnerNotification::WorkerClose)
+    )
+}
 
+fn uses_web_rtc_servers(message: &OwnerMessage) -> bool {
     matches!(
         request_body(message),
-        Some(
-            Body::WorkerCloseWebRtcServer(_)
-                | Body::WorkerCloseRouter(_)
-                | Body::RouterCloseTransport(_)
-                | Body::TransportCloseProducer(_)
-                | Body::TransportCloseDataProducer(_)
-        )
+        Some(RequestBody::WorkerCreateWebRtcServer(_) | RequestBody::WorkerCloseWebRtcServer(_))
     )
+}
+
+/// Id of the Router that a message is about, if any.
+fn router_of(message: &OwnerMessage, threads: &Threads) -> Option<String> {
+    match request_body(message) {
+        Some(RequestBody::WorkerCreateRouter(body) | RequestBody::WorkerCloseRouter(body)) => {
+            Some(body.router_id.clone())
+        }
+        // NOTE: Otherwise it is the Router itself, or something that does not exist.
+        _ => threads
+            .router_of_entity(&message.handler_id)
+            .or_else(|| Some(message.handler_id.clone()).filter(|id| !id.is_empty())),
+    }
 }
 
 fn destination(message: &OwnerMessage, threads: &Threads) -> Destination {

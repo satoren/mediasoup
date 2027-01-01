@@ -761,8 +761,9 @@ impl Producer {
                 );
                 manager.key_frame_received(ssrc);
             }
-            // The first packets of the stream may have been lost.
-            else if is_new_stream && !self.paused {
+            // The first packets of the stream may have been lost. In a copy nothing is lost, and just the
+            // Consumers know which streams they need.
+            else if is_new_stream && !self.paused && !self.has_remote_scores {
                 manager.force_key_frame_needed(ssrc, now_us);
             }
         }

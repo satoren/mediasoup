@@ -4,7 +4,7 @@ mod media;
 mod observers;
 mod tracked;
 
-use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
+use crate::channel::{ChannelRequest, Registration, RouterEntity};
 use crate::error::{ms_new_error, ms_new_not_found_error, Error, Result};
 use crate::logger::ms_warn_tag;
 use crate::net::NetEvent;
@@ -67,7 +67,7 @@ impl Router {
     pub(crate) fn new(shared: &Rc<Shared>, key: RouterKey, id: &str) -> Result<Self> {
         Ok(Self {
             key,
-            registration: Registration::new(shared, id, HandlerId::Router(key))?,
+            registration: Registration::new_router(shared, id, key)?,
             shared: Rc::clone(shared),
             transports: Tracked::default(),
             producers: Tracked::default(),
@@ -387,10 +387,11 @@ impl Router {
         let key = self.transports.try_insert_with_key(|key| {
             // NOTE: First of all, so no sockets are created if the id already exists.
             let registration = match id {
-                Some(id) => Registration::new(
+                Some(id) => Registration::new_entity(
                     &shared,
                     id,
-                    HandlerId::RouterEntity(router_key, RouterEntity::Transport(key)),
+                    (self.registration.id(), router_key),
+                    RouterEntity::Transport(key),
                 )?,
                 None => Registration::new_internal(&shared, links::LINK_ID),
             };

@@ -239,8 +239,8 @@ pub(crate) struct Entity {
 
 /// Which thread handles what.
 struct Directory {
-    /// Those of the Routers, by id.
-    entities: HashMap<String, Entity>,
+    /// Those of the Routers, by id, along with the id of their Router.
+    entities: HashMap<String, (Entity, String)>,
     next_entity_serial: u64,
     /// Transports that each thread has of each Router, by id.
     transports: HashMap<String, Vec<usize>>,
@@ -329,15 +329,17 @@ impl Threads {
 
     /// Returns `false` if there is already an entity with that id.
     #[must_use]
-    pub(crate) fn add_entity(&self, id: &str, thread: usize) -> bool {
+    pub(crate) fn add_entity(&self, router_id: &str, id: &str, thread: usize) -> bool {
         let directory = &mut *lock(&self.directory);
 
         match directory.entities.entry(id.to_owned()) {
             Entry::Vacant(entry) => {
-                entry.insert(Entity {
+                let entity = Entity {
                     thread,
                     serial: directory.next_entity_serial,
-                });
+                };
+
+                entry.insert((entity, router_id.to_owned()));
                 directory.next_entity_serial += 1;
 
                 true
@@ -351,7 +353,18 @@ impl Threads {
     }
 
     pub(crate) fn entity(&self, id: &str) -> Option<Entity> {
-        lock(&self.directory).entities.get(id).copied()
+        lock(&self.directory)
+            .entities
+            .get(id)
+            .map(|(entity, _)| *entity)
+    }
+
+    /// Id of the Router of an entity.
+    pub(crate) fn router_of_entity(&self, id: &str) -> Option<String> {
+        lock(&self.directory)
+            .entities
+            .get(id)
+            .map(|(_, router_id)| router_id.clone())
     }
 
     pub(crate) fn entity_thread(&self, id: &str) -> Option<usize> {
@@ -382,7 +395,7 @@ impl Threads {
             .or_insert_with(|| vec![0; self.count()]);
         let thread = match (directory.entities.get(id), &self.placement) {
             // It is going to fail there.
-            (Some(entity), _) => entity.thread,
+            (Some((entity, _)), _) => entity.thread,
             (None, Placement::RoundRobin(next)) => next.fetch_add(1, Relaxed) % self.count(),
             (None, Placement::Load(limits)) => choose_thread(
                 *limits,
@@ -583,7 +596,7 @@ impl ThreadLinks {
     /// Returns `false` if there is already an entity with that id. Nothing is done if there are no other
     /// threads.
     #[must_use]
-    pub(crate) fn add_entity(&self, id: &str) -> bool {
+    pub(crate) fn add_entity(&self, router_id: &str, id: &str) -> bool {
         self.member
             .as_ref()
             .is_none_or(|Member { threads, index }| {
@@ -592,7 +605,7 @@ impl ThreadLinks {
                     threads.remove_entity(id);
                 }
 
-                threads.add_entity(id, *index)
+                threads.add_entity(router_id, id, *index)
             })
     }
 
@@ -730,7 +743,7 @@ mod tests {
 
                 while reused.recv().is_ok() {
                     // It may not be the first one who notices that it is not in use.
-                    while !links.add_entity("id") {
+                    while !links.add_entity("router", "id") {
                         thread::yield_now();
                     }
 
@@ -748,7 +761,7 @@ mod tests {
                 hint::spin_loop();
             }
 
-            assert!(threads.add_entity("id", MAIN_THREAD));
+            assert!(threads.add_entity("router", "id", MAIN_THREAD));
             threads.remove_entity("id");
         }
 
@@ -908,8 +921,8 @@ mod tests {
     fn entities_have_unique_ids() {
         let (_polls, threads, ..) = two_threads();
 
-        assert!(threads.add_entity("a", 1));
-        assert!(!threads.add_entity("a", 0));
+        assert!(threads.add_entity("router", "a", 1));
+        assert!(!threads.add_entity("router", "a", 0));
         assert_eq!(threads.entity_thread("a"), Some(1));
         threads.remove_entity("a");
         assert_eq!(threads.entity_thread("a"), None);
@@ -919,19 +932,19 @@ mod tests {
     fn ids_are_released_when_flushed() {
         let (_polls, threads, first, second) = two_threads();
 
-        assert!(first.add_entity("a"));
-        assert!(!first.add_entity("a") && !second.add_entity("a"));
+        assert!(first.add_entity("router", "a"));
+        assert!(!first.add_entity("router", "a") && !second.add_entity("router", "a"));
 
         let entity = threads.entity("a").unwrap();
 
         first.send(1, Message::Link(LinkId(1), LinkMessage::Closed));
         first.remove_entity("a");
         // The other thread does not know it yet.
-        assert!(!second.add_entity("a"));
+        assert!(!second.add_entity("router", "a"));
         assert_eq!(second.take().len(), 0);
 
         // But this one does. It is not the same one.
-        assert!(first.add_entity("a"));
+        assert!(first.add_entity("router", "a"));
 
         let other = threads.entity("a").unwrap();
 
@@ -943,7 +956,7 @@ mod tests {
         first.remove_entity("a");
         first.flush();
         assert_eq!(second.take().len(), 1);
-        assert!(second.add_entity("a"));
+        assert!(second.add_entity("router", "a"));
     }
 
     #[test]
@@ -994,7 +1007,7 @@ mod tests {
         }
 
         // The id is already used.
-        assert!(threads.add_entity("t4", 1));
+        assert!(threads.add_entity("router", "t4", 1));
         assert_eq!(threads.place_transport("a", "t4"), 1);
         threads.transport_removed("a", 1);
         assert!(lock(&threads.directory).transports.is_empty());
