@@ -55,7 +55,8 @@ pub(crate) enum ProducerEvent {
         score: u8,
         previous_score: u8,
     },
-    SpatialLayerActivityChanged,
+    /// The Consumers may have to choose their layers again.
+    LayerBitratesChanged,
     SendRtcpPacket(rtcp::Packet),
 }
 
@@ -892,9 +893,12 @@ impl Producer {
                 });
                 self.notify_score();
             }
-            RtpStreamRecvEvent::SpatialLayerActivityChanged { .. } => {
-                self.events
-                    .push_back(ProducerEvent::SpatialLayerActivityChanged);
+            RtpStreamRecvEvent::SpatialLayerActivityChanged { .. }
+            | RtpStreamRecvEvent::LayersMeasured => {
+                // Otherwise there is nothing to choose.
+                if self.type_ != RtpParametersType::Simple {
+                    self.events.push_back(ProducerEvent::LayerBitratesChanged);
+                }
             }
             RtpStreamRecvEvent::Restarted { is_key_frame } => {
                 if !is_key_frame {

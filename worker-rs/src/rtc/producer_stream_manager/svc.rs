@@ -440,7 +440,7 @@ mod tests {
         assert_eq!(tester.manager.target_layers(), VideoLayers::new(2, 2));
 
         set_bitrates(&mut tester, [[1; 3], [1; 3], [0; 3]]);
-        tester.call(|manager, state| manager.producer_spatial_layer_activity_changed(state));
+        tester.call(|manager, state| manager.producer_layer_bitrates_changed(state));
         assert_eq!(tester.manager.target_layers(), VideoLayers::new(1, 2));
 
         set_score(&mut tester, 0);

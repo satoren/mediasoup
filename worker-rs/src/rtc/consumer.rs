@@ -685,13 +685,9 @@ impl Consumer {
         });
     }
 
-    pub(crate) fn producer_spatial_layer_activity_changed(
-        &mut self,
-        producer: &Producer,
-        now_us: i64,
-    ) {
+    pub(crate) fn producer_layer_bitrates_changed(&mut self, producer: &Producer, now_us: i64) {
         self.with_manager(producer, now_us, |manager, state| {
-            manager.producer_spatial_layer_activity_changed(state);
+            manager.producer_layer_bitrates_changed(state);
         });
     }
 
