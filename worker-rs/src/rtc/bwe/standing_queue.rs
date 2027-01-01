@@ -97,8 +97,16 @@ impl StandingQueue {
         }
 
         if let Some((last_us, _)) = self.delays.back().copied() {
-            self.delays
-                .retain(|(arrival_us, _)| last_us - arrival_us <= QUEUE_WINDOW_US);
+            let last_reported_us = self.last_reported_us.unwrap_or(0);
+
+            // NOTE: The remote endpoint may say that they arrived at any time, such as always the same one or before the
+            // previous ones. But it cannot change when they were sent, so there is a limit in any case.
+            self.delays.retain(|(arrival_us, delay_us)| {
+                let sent_us = arrival_us - delay_us;
+
+                (0..=QUEUE_WINDOW_US).contains(&(last_us - arrival_us))
+                    && last_reported_us - sent_us <= BASE_WINDOW_US
+            });
         }
 
         self.base_delays
@@ -362,6 +370,30 @@ mod tests {
             tester.report(queue_us, true);
             assert!(tester.queue.is_long());
             assert_eq!(tester.queue.is_draining(), expected);
+        }
+    }
+
+    #[test]
+    fn measures_are_not_kept_forever_no_matter_the_arrival_times() {
+        // The remote clock goes back or is stopped.
+        for step_us in [-100 * MS, 0] {
+            let mut tester = Tester::new();
+            let start_us = tester.now_us;
+
+            for index in 0..5000 {
+                tester.now_us += INTERVAL_US;
+
+                // Instead of the arrival time it is given the delay.
+                let arrival_us = start_us + index * step_us;
+
+                tester.report(arrival_us - tester.now_us, false);
+            }
+
+            assert!(
+                tester.queue.delays.len() as i64 <= BASE_WINDOW_US / INTERVAL_US + 1,
+                "{step_us} {}",
+                tester.queue.delays.len()
+            );
         }
     }
 
