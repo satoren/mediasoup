@@ -227,6 +227,36 @@ mod tests {
     }
 
     #[test]
+    fn many_fragments_without_beginning() {
+        const COUNT: usize = 50_000;
+
+        // They cannot be assembled, and it must not take longer and longer to find it out. It would
+        // take minutes if they were walked every time.
+        let all = fragments(1, 0, true, &vec![1; COUNT + 1]);
+
+        for is_reversed in [false, true] {
+            let mut test = Test::new(/*use_message_interleaving*/ false);
+            let mut add = |fragment| assert_eq!(test.add(fragment), 1);
+
+            if is_reversed {
+                all[1..COUNT].iter().rev().for_each(&mut add);
+            } else {
+                all[1..COUNT].iter().for_each(&mut add);
+            }
+            assert_eq!(test.forward(COUNT as i64 - 9, &[]), COUNT - 10);
+            assert!(test.messages.is_empty());
+        }
+
+        // The last ones are received before those in the middle.
+        let mut test = Test::new(/*use_message_interleaving*/ false);
+
+        for fragment in all[..10].iter().chain(&all[20..]).chain(&all[10..20]) {
+            test.add(fragment);
+        }
+        assert_eq!(test.take_payloads(), [vec![1; COUNT + 1]]);
+    }
+
+    #[test]
     fn ordered_messages() {
         for interleaving in [false, true] {
             let mut test = Test::new(interleaving);

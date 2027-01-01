@@ -189,7 +189,9 @@ impl TransmissionControlBlock {
             return;
         }
 
-        let forward_tsn = self.retransmission_queue.create_forward_tsn();
+        let forward_tsn = self
+            .retransmission_queue
+            .create_forward_tsn(packet.available_len());
         let new_cumulative_tsn = forward_tsn.new_cumulative_tsn;
 
         // RFC 3758 section 3.5: "An implementation may wish to limit the number of duplicate

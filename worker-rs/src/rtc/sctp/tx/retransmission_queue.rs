@@ -379,8 +379,8 @@ impl RetransmissionQueue {
         self.outstanding_data.should_send_forward_tsn()
     }
 
-    pub(crate) fn create_forward_tsn(&self) -> ForwardTsnChunk {
-        self.outstanding_data.create_forward_tsn()
+    pub(crate) fn create_forward_tsn(&self, max_len: usize) -> ForwardTsnChunk {
+        self.outstanding_data.create_forward_tsn(max_len)
     }
 
     /// Must be called when a request to reset streams is sent.
@@ -752,7 +752,10 @@ mod tests {
                     &mut test.send_queue,
                     &mut test.events
                 ));
-                assert_eq!(test.queue.create_forward_tsn().new_cumulative_tsn, 10);
+                assert_eq!(
+                    test.queue.create_forward_tsn(usize::MAX).new_cumulative_tsn,
+                    10
+                );
                 test.sack(10, &[]);
                 assert!(!test.queue.should_send_forward_tsn(
                     test.now_us,
@@ -959,7 +962,10 @@ mod tests {
         assert!(!test.queue.has_data_to_be_fast_retransmitted());
         assert_eq!(test.send(), []);
         assert!(test.should_send_forward_tsn());
-        assert_eq!(test.queue.create_forward_tsn().new_cumulative_tsn, 10);
+        assert_eq!(
+            test.queue.create_forward_tsn(usize::MAX).new_cumulative_tsn,
+            10
+        );
     }
 
     #[test]
@@ -988,7 +994,10 @@ mod tests {
         assert!(!test.should_send_forward_tsn());
         test.sack(11, &[]);
         assert!(test.should_send_forward_tsn());
-        assert_eq!(test.queue.create_forward_tsn().new_cumulative_tsn, 14);
+        assert_eq!(
+            test.queue.create_forward_tsn(usize::MAX).new_cumulative_tsn,
+            14
+        );
         assert_eq!(test.send_queue.total_buffered_amount(), 0);
     }
 
@@ -1011,7 +1020,7 @@ mod tests {
                 test.expire_t3_rtx_timer();
                 assert!(test.should_send_forward_tsn());
 
-                let forward_tsn = test.queue.create_forward_tsn();
+                let forward_tsn = test.queue.create_forward_tsn(usize::MAX);
 
                 // The end of the message has its own TSN.
                 assert_eq!(forward_tsn.new_cumulative_tsn, 11);
@@ -1029,7 +1038,7 @@ mod tests {
             assert!(test.should_send_forward_tsn());
 
             let skipped = |test: &Test| {
-                let forward_tsn = test.queue.create_forward_tsn();
+                let forward_tsn = test.queue.create_forward_tsn(usize::MAX);
 
                 (
                     forward_tsn.new_cumulative_tsn,
