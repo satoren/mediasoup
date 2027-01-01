@@ -261,6 +261,7 @@ fn nobody_is_stopped_because_of_the_one_that_is_kept() {
         (560_000, false, true),
         (400_000, false, false),
     ] {
+        router.transports[key].bitrate_distribution_needed = false;
         router.stop_layers_that_do_not_fit(key, link_bitrate, *now_us);
         assert_eq!(
             router.transports[key].bitrate_distribution_needed, !is_kept,

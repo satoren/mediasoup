@@ -1330,18 +1330,18 @@ impl Router {
             return;
         }
 
-        // Nobody else is stopped because of what one takes in excess.
-        if bitrate - kept_bitrate <= link_bitrate {
+        // What is taken in excess goes first.
+        if kept_bitrate > 0 {
             let transport = self.transports.get_mut_unmarked(key);
 
             transport.bwe.allocator.stop_keeping(now_us);
             transport.bitrate_distribution_needed = true;
-
-            return;
         }
 
-        for key in switching {
-            self.consumers.get_mut_unmarked(key).stop_until_switch();
+        if bitrate - kept_bitrate > link_bitrate {
+            for key in switching {
+                self.consumers.get_mut_unmarked(key).stop_until_switch();
+            }
         }
     }
 
