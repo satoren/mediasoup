@@ -4,6 +4,7 @@ use super::types::{ProbeCluster, SentPacket};
 use crate::rtc::ecn::Ecn;
 use crate::utils::unwrapped_sequence_number::Unwrapper;
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 
 /// How long a packet is kept.
 const WINDOW_DURATION_US: i64 = 60_000_000;
@@ -33,7 +34,7 @@ pub(crate) struct SendPacketHistory {
     history: BTreeMap<i64, Entry>,
     /// Sequence numbers of the packets identified that way.
     by_rtp_id: HashMap<RtpPacketId, i64>,
-    /// Shared by sent packets and feedback, so that there is a single count.
+    /// Feedback does not change it, since it may say anything.
     unwrapper: Unwrapper<u16>,
     next_wire_sequence_number: u16,
     /// Bytes that left untracked and were not attributed to any packet yet.
@@ -128,9 +129,9 @@ impl SendPacketHistory {
     }
 
     /// Recovers the sequence number of a packet out of the one in the wire. It is resolved against the
-    /// previous one.
-    pub(crate) fn unwrap_sequence_number(&mut self, wire_sequence_number: u16) -> i64 {
-        self.unwrapper.unwrap(wire_sequence_number)
+    /// one of the last packet.
+    pub(crate) fn unwrap_sequence_number(&self, wire_sequence_number: u16) -> i64 {
+        self.unwrapper.peek_unwrap(wire_sequence_number)
     }
 
     /// The packet has left. `None` if it is unknown or if it had already left.
@@ -175,8 +176,27 @@ impl SendPacketHistory {
         Some(packet)
     }
 
-    /// Same as above, with a packet reported by its RTP sequence number. Also returns whether the
-    /// report may be about a previous copy of it. Its loss is only told once.
+    /// Same as above, with all the packets in the range being reported as lost. The loss of each one is
+    /// only told once.
+    ///
+    /// NOTE: It walks the packets in the history, rather than the range, since the latter comes from the
+    /// network and may be huge.
+    pub(crate) fn report_lost(
+        &mut self,
+        sequence_numbers: Range<i64>,
+    ) -> impl Iterator<Item = SentPacket> + '_ {
+        self.history
+            .range_mut(sequence_numbers)
+            .filter(|(_, entry)| entry.sent && !entry.reported_as_lost)
+            .map(|(_, entry)| {
+                entry.reported_as_lost = true;
+
+                entry.packet
+            })
+    }
+
+    /// Same as [`Self::retrieve_packet()`], with a packet reported by its RTP sequence number. Also
+    /// returns whether the report may be about a previous copy of it. Its loss is only told once.
     pub(crate) fn retrieve_rtp_packet(
         &mut self,
         id: RtpPacketId,
@@ -239,6 +259,35 @@ mod tests {
             assert_eq!(history.retrieve_packet(sequence_number, true), None);
             assert_eq!(history.process_sent_packet(sequence_number, NOW_US), None);
         }
+    }
+
+    #[test]
+    fn losses_are_told_once() {
+        let mut history = SendPacketHistory::default();
+        let report_lost = |history: &mut SendPacketHistory, range| {
+            history
+                .report_lost(range)
+                .map(|packet| packet.sequence_number)
+                .collect::<Vec<_>>()
+        };
+
+        for idx in 0..6 {
+            history.add_packet(1000, None, NOW_US);
+
+            // The last one has not left yet.
+            if idx < 5 {
+                history.process_sent_packet(idx, NOW_US);
+            }
+        }
+
+        assert!(history.retrieve_packet(2, true).is_some());
+        assert_eq!(report_lost(&mut history, 1..4), [1, 3]);
+        assert_eq!(report_lost(&mut history, -70_000..70_000), [0, 4]);
+        assert_eq!(report_lost(&mut history, 0..6), []);
+        assert_eq!(report_lost(&mut history, 3..3), []);
+
+        // They may arrive later.
+        assert!(history.retrieve_packet(3, true).is_some());
     }
 
     #[test]
