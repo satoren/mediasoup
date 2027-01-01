@@ -10,6 +10,8 @@ const MS_CLASS: &str = "RTC::BWE::RobustThroughputEstimator";
 const MAX_REORDERING_TIME_US: i64 = 1_000_000;
 /// Shortest duration used to compute a rate.
 const MIN_DURATION_US: i64 = 1000;
+/// Long enough to have some frames.
+const RECENT_DURATION_US: i64 = 150_000;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RobustThroughputEstimatorOptions {
@@ -158,6 +160,30 @@ impl RobustThroughputEstimator {
             }
             _ => Some(recv_bitrate),
         }
+    }
+
+    /// The one of the last [`RECENT_DURATION_US`], or `None` if it cannot be measured.
+    pub(crate) fn recent_bitrate(&self) -> Option<i64> {
+        let last_us = self.window.back()?.receive_time_us;
+        let recent = || {
+            self.window
+                .iter()
+                .rev()
+                .take_while(|packet| last_us - packet.receive_time_us <= RECENT_DURATION_US)
+        };
+        let first_us = recent().last()?.receive_time_us;
+        let duration_us = last_us - first_us;
+
+        // The time is the one needed to receive all but the first ones.
+        (duration_us > RECENT_DURATION_US / 2).then(|| {
+            bitrate_of(
+                recent()
+                    .filter(|packet| packet.receive_time_us > first_us)
+                    .map(|packet| packet.sent_packet.size as i64)
+                    .sum(),
+                duration_us,
+            )
+        })
     }
 
     fn is_first_packet_outside_window(&self) -> bool {
@@ -365,6 +391,26 @@ mod tests {
         for _ in 0..4 {
             estimator.handle_packets(&generator.packets(5, 800, 800));
             assert_eq!(estimator.bitrate(), Some(800_000));
+        }
+    }
+
+    #[test]
+    fn recent_rate() {
+        let mut generator = Generator::new();
+        let mut estimator = RobustThroughputEstimator::default();
+
+        assert_eq!(estimator.recent_bitrate(), None);
+        // 7 intervals of 10 ms are not enough.
+        estimator.handle_packets(&generator.packets(8, 800, 800));
+        assert_eq!(estimator.recent_bitrate(), None);
+        estimator.handle_packets(&generator.packets(92, 800, 800));
+        assert_eq!(estimator.recent_bitrate(), Some(800_000));
+
+        // The average needs more time.
+        for (kbps, count) in [(1600, 31), (400, 9)] {
+            estimator.handle_packets(&generator.packets(count, kbps, kbps));
+            assert_near(estimator.recent_bitrate(), kbps);
+            assert!((estimator.bitrate().unwrap() - kbps * 1000).abs() > 200_000);
         }
     }
 }

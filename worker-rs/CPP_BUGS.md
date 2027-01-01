@@ -26,6 +26,7 @@ The last column tells whether the Rust worker has the same problem.
 | 13 | A SVC Consumer never sends anything if there is no BWE and a single spatial layer | `RTC/SvcProducerStreamManager.cpp` | Reproduced | Fixed |
 | 14 | Retransmissions may keep a full link full | `RTC/RTP/RtpStreamSend.cpp` | By reading, reproduced in Rust | Fixed with transport feedback |
 | 15 | Consumers take turns in every distribution of the bitrate | `RTC/BWE/BitrateAllocator.cpp` | By reading, reproduced in Rust | Fixed |
+| 16 | The available bitrate is underestimated in a link that is almost full | BWE | By reading, reproduced in Rust | Fixed with transport feedback |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -123,6 +124,15 @@ The last column tells whether the Rust worker has the same problem.
 - **What**: in every distribution the order of the Consumers with the same priority is rotated, so that the first one does not always get what remains. If there is not enough for all of them, the one that goes first takes the bitrate of the one that had it. The hysteresis does not avoid it, since it is just a higher price.
 - **Consequence**: with 2 videos in a link where just one fits, they were stopped and resumed every 60 ms in turns. Resuming needs a key frame, which did not arrive on time, so none of them was properly seen. The same happens with the higher layers.
 - **Fix in Rust**: the ones with a higher current option go first. The others remain stopped, or with lower layers, until there is enough bitrate or those that had it lose it. The order is only rotated among those with the same option.
+
+### 16. The available bitrate is underestimated in a link that is almost full
+
+- **Cause 1**: `ProbeBitrateEstimator` just counts the packets generated for the burst, but the media sent in the meantime uses the same link, so the result is what the media leaves. It rarely happened since each frame was sent at once, but it does if the media is paced. With a pacer, in a link of 2.5 Mbps more than half of the probes measured less than 2 Mbps. **Fix in Rust**: the media sent during the burst counts for the bitrate, but not to tell whether enough of the burst came back.
+- **Cause 2**: an overuse reduces the estimation to 0.85 times the acknowledged bitrate, which is an average of 1 second or more. An overuse is usual right after sending a higher layer, when the average is still the one of the previous layer. **Fix in Rust**: use the bitrate acknowledged during the last 150 ms if it is higher.
+- **Cause 3**: frames are sent at once, so they fill the queue of the link, which is taken as congestion. **Fix in Rust**: video is always paced if there is transport feedback. Before, just if L4S was enabled.
+- **Evidence**: measured with Chromium, 2 videos and an emulated link, with the previous Rust worker and with the fixed one (average of 8 runs of each). In a link of 2.5 Mbps it receives 1708 rather than 1452 kbps, each video shows 12.6 rather than 9.6 frames per second, and it is frozen during 2.6 rather than 4.9 of 14 seconds. Packets wait for more than 200 ms during 0.1 rather than 1.2 seconds. If the link then falls to 800 kbps they do it during 1.2 rather than 1.1 of 10 seconds. With 30 ms of jitter or 10% of losses there is no clear difference.
+- **Discarded**: just pacing. Videos freeze less, but because of the cause 1 less is received (1067 rather than 1336 kbps, average of 3 runs).
+- **Discarded**: during an overuse, use the bitrate of the last 150 ms even if it is lower than the average (always, if the trend is high or if the overuse lasts 100 or 200 ms), to react sooner if the link gets narrow. The waits were not clearly shorter.
 
 ## Suspected or minor
 

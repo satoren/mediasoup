@@ -19,6 +19,8 @@ const MAX_PROBE_INTERVAL_US: i64 = 1_000_000;
 #[derive(Debug, Clone, Copy)]
 struct AggregatedCluster {
     num_probes: i64,
+    /// Just of the packets generated for the burst.
+    probes_size: i64,
     first_send_time_us: i64,
     last_send_time_us: i64,
     first_receive_time_us: i64,
@@ -54,6 +56,7 @@ impl ProbeBitrateEstimator {
             .entry(probe_cluster.id)
             .or_insert(AggregatedCluster {
                 num_probes: 0,
+                probes_size: 0,
                 first_send_time_us: send_time_us,
                 last_send_time_us: send_time_us,
                 first_receive_time_us: receive_time_us,
@@ -76,13 +79,18 @@ impl ProbeBitrateEstimator {
             cluster.size_first_receive = size;
         }
 
+        // NOTE: Without the media this would measure what it leaves rather than the capacity of the link.
         cluster.size_total += size;
-        cluster.num_probes += 1;
+
+        if probe_cluster.is_probe {
+            cluster.probes_size += size;
+            cluster.num_probes += 1;
+        }
 
         let min_probes = (probe_cluster.min_probes as f64 * MIN_RECEIVED_PROBES_RATIO) as i64;
         let min_size = (probe_cluster.min_bytes as f64 * MIN_RECEIVED_BYTES_RATIO).round() as i64;
 
-        if cluster.num_probes < min_probes || cluster.size_total < min_size {
+        if cluster.num_probes < min_probes || cluster.probes_size < min_size {
             return None;
         }
 
@@ -153,6 +161,7 @@ mod tests {
                         id: *id,
                         min_probes,
                         min_bytes,
+                        is_probe: true,
                     }),
                     ..Default::default()
                 },
@@ -257,5 +266,37 @@ mod tests {
         assert_eq!(feed(&second), Some(1_140_000));
         // The first one was already forgotten.
         assert_eq!(feed(&[(0, 1000, 6040, 6060)]), None);
+    }
+
+    /// Two thirds of the link are used by media sent along with the burst.
+    #[test]
+    fn media_counts_but_is_not_enough() {
+        let mut estimator = ProbeBitrateEstimator::default();
+        let mut handle = |index: i64, is_probe| {
+            estimator.handle_probe(&ReceivedPacket {
+                sent_packet: SentPacket {
+                    send_time_us: 1_000_000_000 + index * 1000,
+                    size: 1000,
+                    probe_cluster: Some(ProbeCluster {
+                        id: 0,
+                        min_probes: 5,
+                        min_bytes: 5000,
+                        is_probe,
+                    }),
+                    ..Default::default()
+                },
+                receive_time_us: 1_000_000_000 + index * 1000,
+            })
+        };
+
+        assert_eq!(handle(0, true), None);
+
+        for index in 1..=20 {
+            assert_eq!(handle(index, false), None);
+        }
+
+        assert_eq!(handle(21, true), None);
+        assert_eq!(handle(22, true), None);
+        assert_eq!(handle(23, true), Some(8_000_000));
     }
 }

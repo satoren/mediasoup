@@ -2,7 +2,7 @@
 
 use super::alr_detector::AlrDetector;
 use super::ccfb_adapter::CcfbAdapter;
-use super::delay_based_bwe::DelayBasedBwe;
+use super::delay_based_bwe::{AckedBitrate, DelayBasedBwe};
 use super::ect1_policy::Ect1Policy;
 use super::feedback_adapter::FeedbackAdapter;
 use super::l4s_controller::{L4sController, L4sResponse};
@@ -217,7 +217,8 @@ impl SenderTransportCongestionController {
         packet: &OutgoingRtpPacket,
         now_us: i64,
     ) -> PacketToBeSent {
-        let (sequence_number, ecn) = self.add_to_history(packet, None, now_us);
+        let (sequence_number, ecn) =
+            self.add_to_history(packet, self.probing_scheduler.cluster_for_media(), now_us);
 
         PacketToBeSent {
             abs_send_time: (!packet.is_audio).then(|| time::us_to_abs_send_time(now_us)),
@@ -227,8 +228,10 @@ impl SenderTransportCongestionController {
     }
 
     /// Whether packets must be spread over the time by means of a [`super::pacer::Pacer`].
+    ///
+    /// NOTE: Otherwise the available bitrate is not measured here, so it may be well below the real one.
     pub(crate) fn must_pace(&self) -> bool {
-        self.transport_feedback == TransportFeedback::Ccfb && self.must_mark()
+        self.transport_feedback != TransportFeedback::None
     }
 
     fn must_mark(&self) -> bool {
@@ -442,7 +445,10 @@ impl SenderTransportCongestionController {
         let result = self.delay_based_bwe.handle_feedback(
             &received_packets,
             received_at_us,
-            acknowledged_bitrate,
+            AckedBitrate {
+                average: acknowledged_bitrate,
+                recent: self.acknowledged_bitrate_estimator.recent_bitrate(),
+            },
             probe_bitrate,
             /*network_estimate*/ None,
             in_alr,
@@ -1662,6 +1668,66 @@ mod tests {
         relay.is_bleaching = false;
         relay.run(5_000_000);
         assert!(relay.simulation.controller.must_mark());
+    }
+
+    /// Otherwise the burst would measure what the media leaves.
+    #[test]
+    fn media_sent_during_a_burst_is_part_of_it() {
+        let mut simulation = Simulation::new();
+        let cluster_of = |simulation: &mut Simulation| {
+            let id = simulation.send();
+
+            simulation
+                .controller
+                .send_packet_history
+                .retrieve_packet(id, false)
+                .unwrap()
+                .probe_cluster
+        };
+
+        assert_eq!(cluster_of(&mut simulation), None);
+
+        let now_us = simulation.now_us;
+        let controller = &mut simulation.controller;
+
+        controller.probing_scheduler.create_probe_clusters(
+            &[ProbeClusterConfig {
+                id: 7,
+                at_us: now_us,
+                target_bitrate: 3_000_000,
+                target_duration_us: 15_000,
+                min_probe_delta_us: 2000,
+                target_probe_count: 5,
+            }],
+            now_us,
+        );
+        // It did not start yet.
+        assert_eq!(cluster_of(&mut simulation), None);
+        simulation.controller.handle_timeout(now_us);
+
+        let cluster = cluster_of(&mut simulation).unwrap();
+
+        assert_eq!((cluster.id, cluster.is_probe), (7, false));
+
+        while let Some(next_us) = simulation.controller.probing_scheduler.next_timeout() {
+            simulation.controller.handle_timeout(next_us);
+        }
+
+        assert_eq!(cluster_of(&mut simulation), None);
+    }
+
+    #[test]
+    fn video_is_paced_if_there_is_feedback() {
+        let mut controller = Simulation::new().controller;
+
+        for (transport_feedback, expected) in [
+            (TransportFeedback::None, false),
+            (TransportFeedback::TransportCc, true),
+            (TransportFeedback::Ccfb, true),
+        ] {
+            controller.set_transport_feedback(transport_feedback);
+            assert_eq!(controller.must_pace(), expected);
+        }
     }
 
     /// Feedback of the mechanism that is not in use.

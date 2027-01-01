@@ -56,6 +56,9 @@ pub(crate) struct ProbeCluster {
     pub(crate) id: i64,
     pub(crate) min_probes: i64,
     pub(crate) min_bytes: i64,
+    /// Whether the packet was generated for the burst. Otherwise it is media sent in the meantime, which
+    /// uses the same link.
+    pub(crate) is_probe: bool,
 }
 
 /// Burst that was asked for but not sent yet.
