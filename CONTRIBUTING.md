@@ -10,6 +10,8 @@ By contributing, you agree that your contributions will be licensed under its IS
 
 Report them in the [repository of this fork](https://github.com/satoren/mediasoup). Do not report them to the original project, unless they also happen with it.
 
+Do not report security vulnerabilities in public. See [SECURITY.md](/SECURITY.md) instead.
+
 If you got a crash in mediasoup, please try to provide a core dump into the issue report:
 
 - https://mediasoup.org/support/#crashes-in-mediasoup-get-a-core-dump
