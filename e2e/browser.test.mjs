@@ -208,9 +208,11 @@ async function startCall(
 			return { id };
 		},
 		consumeData: async ({ transportId, dataProducerId }) => {
-			const { id, sctpStreamParameters } = await transports
+			consumers.data = await transports
 				.get(transportId)
 				.consumeData({ dataProducerId });
+
+			const { id, sctpStreamParameters } = consumers.data;
 
 			return { id, dataProducerId, sctpStreamParameters };
 		},
@@ -403,6 +405,15 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 				assert.equal(transport.dtlsState, 'connected');
 				assert.equal(transport.iceSelectedTuple.protocol, protocol);
 			}
+
+			const remoteClosed = once(consumers.data, 'remoteclose', {
+				signal: AbortSignal.timeout(TIMEOUT_MS),
+			});
+
+			await page.evaluate(() => window.closeDataConsumer());
+			await remoteClosed;
+
+			assert.ok(consumers.data.closed);
 		});
 	}
 

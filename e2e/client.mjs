@@ -8,6 +8,7 @@ let device;
 let sendTransport;
 let recvTransport;
 let dataProducer;
+let dataConsumer;
 let withCcfb = false;
 const producers = {};
 const consumers = {};
@@ -188,7 +189,7 @@ window.start = async ({ mimeType, encodings, ...options }) => {
 
 	dataProducer = await sendTransport.produceData({ ordered: true });
 
-	const dataConsumer = await recvTransport.consumeData(
+	dataConsumer = await recvTransport.consumeData(
 		await rpc('consumeData', {
 			transportId: recvTransport.id,
 			dataProducerId: dataProducer.id,
@@ -210,6 +211,8 @@ window.sendMessages = (count, binarySize) => {
 
 	dataProducer.send(new Uint8Array(binarySize).buffer);
 };
+
+window.closeDataConsumer = () => dataConsumer.close();
 
 window.restartIce = async () => {
 	for (const transport of [sendTransport, recvTransport]) {

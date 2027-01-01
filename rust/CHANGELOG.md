@@ -25,6 +25,7 @@
 - Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), limit the bitrate of video retransmissions to what everything else leaves of the available one, with a minimum of 10%. Before, a full link could be kept full for a long time by retransmissions, which were lost and requested again.
 - Worker: If the available bitrate is not enough for all the Consumers with the same priority, keep sending the ones that are already being sent. Before, they took turns several times per second, so none of them was properly seen.
 - Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.
+- `DataConsumer`: Add `on_remote_close()`, whose callback is called when the remote endpoint closes the data channel, which also closes the DataConsumer. Before, it was closed in the worker without telling the application.
 - **Breaking change:** `ExitError` just has `Settings` and `Failure`, both with a `reason`, and `Unexpected` (which is also the one of a panic). Workers do not terminate with a status code.
 - **Breaking change:** `RtcpFeedback` is not `Copy`, since it keeps the feedback that mediasoup does not know. Before, it was announced to the endpoints as `unknown`.
 - `transport.consume()`: If the payload type of a codec in `rtp_capabilities` is not valid, just that codec uses the one of the Router. Before, all of them did.

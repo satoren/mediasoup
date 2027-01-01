@@ -33,6 +33,7 @@ struct Handlers {
     sctp_send_buffer_full: Bag<Arc<dyn Fn() + Send + Sync>>,
     buffered_amount_low: Bag<Arc<dyn Fn(u32) + Send + Sync>>,
     data_producer_close: BagOnce<Box<dyn FnOnce() + Send>>,
+    remote_close: BagOnce<Box<dyn FnOnce() + Send>>,
     pause: Bag<Arc<dyn Fn() + Send + Sync>>,
     resume: Bag<Arc<dyn Fn() + Send + Sync>>,
     data_producer_pause: Bag<Arc<dyn Fn() + Send + Sync>>,
@@ -256,6 +257,13 @@ impl DataConsumer {
                             handlers.data_producer_close.call_simple();
                             inner.handlers.close.call_simple();
                         }
+                    }
+                }
+                WorkerNotification::DataConsumerRemoteClose => {
+                    let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
+
+                    if let Some(inner) = maybe_inner {
+                        inner.close_with_event(false, || handlers.remote_close.call_simple());
                     }
                 }
                 WorkerNotification::DataConsumerDataProducerPause => {
@@ -593,6 +601,16 @@ impl DataConsumer {
             .handlers
             .data_producer_close
             .add(Box::new(callback))
+    }
+
+    /// Callback is called when the remote endpoint closes the data channel. The data consumer itself
+    /// is also closed.
+    ///
+    /// # Notes on usage
+    /// Only applicable for consumers of type `Sctp` created in a
+    /// [`WebRtcTransport`](crate::webrtc_transport::WebRtcTransport).
+    pub fn on_remote_close<F: FnOnce() + Send + 'static>(&self, callback: F) -> HandlerId {
+        self.inner().handlers.remote_close.add(Box::new(callback))
     }
 
     /// Callback is called when the data consumer or its associated data producer is
