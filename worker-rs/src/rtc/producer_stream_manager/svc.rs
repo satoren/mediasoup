@@ -40,9 +40,12 @@ impl SvcProducerStreamManager {
 
     /// `None` if nothing is sent until a key frame.
     pub(super) fn sent_spatial_layer(&self) -> Option<u8> {
-        self.current_layers()
+        let layers = self.current_layers();
+
+        // NOTE: The spatial one may be set by packets that are dropped.
+        layers
             .spatial
-            .filter(|_| !self.sync_required)
+            .filter(|_| layers.temporal.is_some() && !self.sync_required)
     }
 
     pub(super) fn bitrate_options<S: ProducerStreams>(
@@ -593,5 +596,50 @@ mod tests {
         assert_eq!(tester.manager.current_layers().spatial, Some(2));
         // The lower layers may need a key frame.
         assert!(!tester.can_keep_sending());
+    }
+
+    #[test]
+    fn cannot_keep_sending_until_the_key_frame_once_stopped() {
+        let mut tester = Tester::new(ProducerStreamManager::new_svc(
+            params(1, true, VideoLayers::new(0, 2)),
+            encoding_context(
+                CodecKind::Vp8,
+                EncodingContextParams {
+                    spatial_layers: 1,
+                    temporal_layers: 3,
+                    ..Default::default()
+                },
+            ),
+        ));
+        let packet = |seq, is_key_frame| {
+            let mut payload = vp8(is_key_frame, 0);
+
+            // As libwebrtc does, only key frames have the layer sync bit in the lowest temporal layer.
+            if !is_key_frame {
+                payload[2] &= !0x20;
+            }
+
+            TestPacket {
+                codec: CodecKind::Vp8,
+                payload,
+                ..packet(seq, is_key_frame, 0, 0)
+            }
+        };
+
+        tester.manager.set_bwe_managed(true);
+        tester.streams.get_mut(&SSRCS[0]).unwrap().bitrates = vec![vec![1, 2, 4]];
+        tester.set_target(0, 0);
+        tester.forward(&packet(1, true));
+        assert!(tester.can_keep_sending());
+        tester.call(|manager, state| manager.update_target_layers(state, VideoLayers::NONE));
+        assert!(!tester.can_keep_sending());
+        tester.set_target(0, 0);
+        assert!(matches!(
+            tester.process(&packet(2, false)),
+            ProcessResult::Drop { .. }
+        ));
+        assert!(!tester.can_keep_sending());
+        tester.forward(&packet(3, true));
+        assert!(tester.can_keep_sending());
     }
 }

@@ -1264,6 +1264,7 @@ impl Router {
             .collect();
         let changes = transport.bwe.allocator.distribute(
             sender.controller.available_bitrate(),
+            transport.bwe.max_outgoing_bitrate,
             &candidates,
             now_us,
         );

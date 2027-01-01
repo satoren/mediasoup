@@ -27,7 +27,7 @@ const INACTIVITY_CHECK_INTERVAL_WITH_DTX_US: i64 = 5_000_000;
 /// NOTE: A layer that stops still has bitrate until its whole window elapses, so this interval just
 /// adds to that delay.
 const SPATIAL_LAYERS_ACTIVITY_CHECK_INTERVAL_US: i64 = 1_500_000;
-const LAYERS_WINDOW_WITH_DTX_US: i64 = 6_000_000;
+pub(crate) const LAYERS_WINDOW_WITH_DTX_US: i64 = 6_000_000;
 /// How often the bitrate of the layers is told to have changed since the stream starts until their whole
 /// window elapses. If it were shorter, some temporal layers may have no packets yet the first time.
 const LAYERS_MEASUREMENT_INTERVAL_US: i64 = 250_000;

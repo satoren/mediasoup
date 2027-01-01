@@ -166,7 +166,7 @@ fn layers_that_almost_fit_are_sent_just_for_a_while() {
     assert_eq!(simulcast.layers(), ["consumer layers 0:0"]);
     simulcast.receive_remb(80_000);
 
-    for _ in 0..5 {
+    for _ in 0..7 {
         assert!(simulcast.layers().is_empty());
     }
 

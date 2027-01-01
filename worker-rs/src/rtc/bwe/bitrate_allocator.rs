@@ -1,6 +1,7 @@
 //! Distribution of the available bitrate among the Consumers.
 
 use super::types::apply_bitrate_factor;
+use crate::rtc::rtp::rtp_stream_recv::LAYERS_WINDOW_WITH_DTX_US;
 use std::cmp::Reverse;
 
 /// Cost factor of an option higher than the current one, to avoid going up and down.
@@ -10,8 +11,8 @@ const HYSTERESIS_FACTOR: f64 = 1.2;
 /// sending again after having stopped takes a key frame, which may congest it again.
 const KEEP_FACTOR: f64 = 0.5;
 /// It must be longer than what the available bitrate takes to recover, and than the time along which the
-/// bitrate of the layers is usually measured, since they look bigger while it includes a key frame.
-const KEEP_TIME_US: i64 = 5_000_000;
+/// bitrate of the layers is measured, since they look bigger while it includes a key frame.
+const KEEP_TIME_US: i64 = LAYERS_WINDOW_WITH_DTX_US + 1_000_000;
 
 /// Somebody that may be given bitrate.
 #[derive(Debug, Clone, Copy)]
@@ -31,37 +32,18 @@ pub(crate) struct AllocationCandidate<'a> {
     pub(crate) can_keep_sending: bool,
 }
 
-impl AllocationCandidate<'_> {
-    /// Nobody takes more than what it has while other is kept, unless it was never given anything or has
-    /// priority over it. Then it can start.
-    fn max_option_while_keeping(&self, kept: &AllocationCandidate<'_>) -> usize {
-        if self.id == kept.id {
-            return 0;
-        }
-
-        self.current_option.map_or(usize::MAX, |current_option| {
-            current_option.max(usize::from(self.weight > kept.weight))
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Entry<'a> {
     /// Index in the list of candidates.
     index: usize,
     candidate: AllocationCandidate<'a>,
     option: usize,
-    max_option: usize,
 }
 
 impl Entry<'_> {
     /// Bitrate needed to go to the next option, which may be negative if it is cheaper. `None` if
     /// there are no more options.
     fn climb_bitrate(&self) -> Option<i64> {
-        if self.option == self.max_option {
-            return None;
-        }
-
         let next = self.option + 1;
         let next_bitrate = *self.candidate.options.get(next)?;
         let is_climbing_back = self
@@ -123,16 +105,19 @@ impl BitrateAllocator {
             .is_some()
     }
 
-    /// All Consumers must be given, even if they have a single option.
+    /// All Consumers must be given, even if they have a single option. `max_bitrate` is never exceeded, no
+    /// matter that the available one may be for a while.
     ///
     /// Returns the indexes of the candidates whose option must change, along with the indexes of
     /// their new options.
     pub(crate) fn distribute(
         &mut self,
         available_bitrate: i64,
+        max_bitrate: i64,
         candidates: &[AllocationCandidate<'_>],
         now_us: i64,
     ) -> Vec<(usize, usize)> {
+        let max_excess = max_bitrate.saturating_sub(available_bitrate);
         let kept = self.kept.take();
         let is_kept = |id: &str| kept.as_ref().is_some_and(|kept| kept.id == id);
 
@@ -146,7 +131,6 @@ impl BitrateAllocator {
                 index,
                 candidate: *candidate,
                 option: 0,
-                max_option: usize::MAX,
             })
             .collect();
 
@@ -158,7 +142,11 @@ impl BitrateAllocator {
             .iter()
             .filter_map(|candidate| candidate.options.first())
             .sum();
-        let available_bitrate = available_bitrate.saturating_sub(fixed_bitrate).max(0);
+        let mut available_bitrate = available_bitrate.saturating_sub(fixed_bitrate).max(0);
+        let total_weight: i64 = entries
+            .iter()
+            .map(|entry| i64::from(entry.candidate.weight))
+            .sum();
 
         entries.sort_by_key(|entry| (Reverse(entry.candidate.weight), entry.candidate.id));
 
@@ -177,37 +165,59 @@ impl BitrateAllocator {
 
         self.num_distributions = self.num_distributions.wrapping_add(1);
 
-        give_options(&mut entries, available_bitrate);
+        // First give one option to each one.
+        for entry in &mut entries {
+            if let Some(climb_bitrate) = entry
+                .climb_bitrate()
+                .filter(|climb_bitrate| *climb_bitrate <= available_bitrate)
+            {
+                entry.option += 1;
+                available_bitrate -= climb_bitrate;
+            }
+        }
 
-        for index in 0..entries.len() {
-            let candidate = entries[index].candidate;
+        // Then distribute the rest by weight, in rounds.
+        while available_bitrate > 0 {
+            let initial_bitrate = available_bitrate;
+
+            for entry in &mut entries {
+                let share = i128::from(initial_bitrate) * i128::from(entry.candidate.weight)
+                    / i128::from(total_weight);
+
+                available_bitrate -= entry.climb_with(share as i64);
+            }
+
+            // The shares may be too low, so offer everything to each one.
+            if available_bitrate == initial_bitrate {
+                for entry in &mut entries {
+                    available_bitrate -= entry.climb_with(available_bitrate);
+                }
+
+                if available_bitrate == initial_bitrate {
+                    break;
+                }
+            }
+        }
+
+        // Nobody else gets less because of the one that is kept.
+        for entry in &mut entries {
             let since_us = match &kept {
-                Some(kept) if kept.id == candidate.id => kept.since_us,
+                Some(kept) if kept.id == entry.candidate.id => kept.since_us,
                 _ => now_us,
             };
             let timeout_us = since_us + KEEP_TIME_US;
 
-            if entries[index].option > 0 || !candidate.can_keep_sending || now_us >= timeout_us {
-                continue;
-            }
-
-            // Otherwise the others would take its place before the bitrate recovers.
-            let mut entries_with_kept: Vec<_> = entries
-                .iter()
-                .map(|entry| Entry {
-                    option: 0,
-                    max_option: entry.candidate.max_option_while_keeping(&candidate),
-                    ..*entry
+            if entry.option == 0
+                && entry.candidate.can_keep_sending
+                && now_us < timeout_us
+                && entry.climb_bitrate().is_some_and(|climb_bitrate| {
+                    apply_bitrate_factor(climb_bitrate, KEEP_FACTOR) <= available_bitrate
+                        && climb_bitrate - available_bitrate <= max_excess
                 })
-                .collect();
-            let remaining_bitrate = give_options(&mut entries_with_kept, available_bitrate);
-            let bitrate = candidate.options[1] - candidate.options[0];
-
-            if apply_bitrate_factor(bitrate, KEEP_FACTOR) <= remaining_bitrate {
-                entries_with_kept[index].option = 1;
-                entries = entries_with_kept;
+            {
+                entry.option += 1;
                 self.kept = Some(Kept {
-                    id: candidate.id.to_owned(),
+                    id: entry.candidate.id.to_owned(),
                     since_us,
                 });
                 self.timeout_us = Some(timeout_us);
@@ -221,50 +231,6 @@ impl BitrateAllocator {
             .map(|entry| (entry.index, entry.option))
             .collect()
     }
-}
-
-/// Gives as many options as possible, and returns the bitrate that remains.
-fn give_options(entries: &mut [Entry<'_>], mut available_bitrate: i64) -> i64 {
-    let total_weight: i64 = entries
-        .iter()
-        .map(|entry| i64::from(entry.candidate.weight))
-        .sum();
-
-    // First give one option to each one.
-    for entry in entries.iter_mut() {
-        if let Some(climb_bitrate) = entry
-            .climb_bitrate()
-            .filter(|climb_bitrate| *climb_bitrate <= available_bitrate)
-        {
-            entry.option += 1;
-            available_bitrate -= climb_bitrate;
-        }
-    }
-
-    // Then distribute the rest by weight, in rounds.
-    while available_bitrate > 0 {
-        let initial_bitrate = available_bitrate;
-
-        for entry in entries.iter_mut() {
-            let share = i128::from(initial_bitrate) * i128::from(entry.candidate.weight)
-                / i128::from(total_weight);
-
-            available_bitrate -= entry.climb_with(share as i64);
-        }
-
-        // The shares may be too low, so offer everything to each one.
-        if available_bitrate == initial_bitrate {
-            for entry in entries.iter_mut() {
-                available_bitrate -= entry.climb_with(available_bitrate);
-            }
-
-            if available_bitrate == initial_bitrate {
-                break;
-            }
-        }
-    }
-
-    available_bitrate
 }
 
 #[cfg(test)]
@@ -281,6 +247,16 @@ mod tests {
             current_option,
             can_keep_sending: current_option > Some(0),
         }
+    }
+
+    /// Without a maximum.
+    fn distribute(
+        allocator: &mut BitrateAllocator,
+        available_bitrate: i64,
+        candidates: &[AllocationCandidate<'_>],
+        now_us: i64,
+    ) -> Vec<(usize, usize)> {
+        allocator.distribute(available_bitrate, i64::MAX, candidates, now_us)
     }
 
     fn fixed_candidate(options: &[i64]) -> AllocationCandidate<'_> {
@@ -331,7 +307,12 @@ mod tests {
             (400, vec![], vec![]),
         ] {
             assert_eq!(
-                BitrateAllocator::default().distribute(available_bitrate, &candidates, 0),
+                distribute(
+                    &mut BitrateAllocator::default(),
+                    available_bitrate,
+                    &candidates,
+                    0
+                ),
                 expected,
                 "{available_bitrate} {candidates:?}"
             );
@@ -351,7 +332,8 @@ mod tests {
             (150, Some(3), Some(1)),
         ] {
             assert_eq!(
-                BitrateAllocator::default().distribute(
+                distribute(
+                    &mut BitrateAllocator::default(),
                     available_bitrate,
                     &[candidate("a", 1, current_option)],
                     0
@@ -372,7 +354,7 @@ mod tests {
             candidate("b", 1, Some(1)),
             candidate("b", 1, Some(0)),
             AllocationCandidate {
-                options: &[0, 1000],
+                options: &[0, 2000],
                 ..candidate("a", 1, Some(1))
             },
         ];
@@ -407,11 +389,16 @@ mod tests {
             // What is kept leaves nothing to start others.
             (60, vec![sent, not_sent], vec![]),
             // But those that fit go first.
-            (599, vec![expensive, other_sent], vec![(0, 0), (1, 3)]),
-            (600, vec![expensive, other_sent], vec![]),
+            (1519, vec![expensive, other_sent], vec![(0, 0), (1, 3)]),
+            (1520, vec![expensive, other_sent], vec![(1, 3)]),
         ] {
             assert_eq!(
-                BitrateAllocator::default().distribute(available_bitrate, &candidates, 0),
+                distribute(
+                    &mut BitrateAllocator::default(),
+                    available_bitrate,
+                    &candidates,
+                    0
+                ),
                 expected,
                 "{available_bitrate} {candidates:?}"
             );
@@ -419,40 +406,67 @@ mod tests {
     }
 
     #[test]
-    fn others_take_nothing_else_while_one_is_kept() {
-        let with_options = |id, weight, options, current_option| AllocationCandidate {
-            options,
-            ..candidate(id, weight, current_option)
-        };
-        let kept = with_options("a", 1, &[0, 300], Some(1));
-        let layers = &[0, 50, 100, 150, 200];
+    fn others_get_the_same_while_one_is_kept() {
+        let mut num_kept = 0;
 
-        for (available_bitrate, other, expected) in [
-            // It neither starts nor goes to a higher option, although it fits.
-            (299, with_options("b", 1, layers, Some(0)), vec![]),
-            (299, with_options("b", 1, layers, Some(2)), vec![]),
-            (299, with_options("b", 9, layers, Some(2)), vec![]),
-            // It keeps what it had, but nothing else is given in excess.
-            (250, with_options("b", 1, layers, Some(2)), vec![]),
-            (
-                249,
-                with_options("b", 1, layers, Some(2)),
-                vec![(0, 0), (1, 3)],
-            ),
-            // It can start.
-            (299, with_options("b", 9, layers, Some(0)), vec![(1, 1)]),
-            (
-                200,
-                with_options("b", 1, layers, None),
-                vec![(0, 0), (1, 4)],
-            ),
-            (400, with_options("b", 1, layers, None), vec![(1, 2)]),
+        for available_bitrate in (0..800).step_by(10) {
+            for (weight, other_option) in [1, 9]
+                .into_iter()
+                .flat_map(|weight| [None, Some(0), Some(1), Some(3)].map(|it| (weight, it)))
+            {
+                let [kept, without_keeping] = [true, false].map(|can_keep_sending| {
+                    let candidates = [
+                        AllocationCandidate {
+                            options: &[0, 300],
+                            can_keep_sending,
+                            ..candidate("a", 1, Some(1))
+                        },
+                        AllocationCandidate {
+                            can_keep_sending: false,
+                            ..candidate("b", weight, other_option)
+                        },
+                    ];
+
+                    distribute(
+                        &mut BitrateAllocator::default(),
+                        available_bitrate,
+                        &candidates,
+                        0,
+                    )
+                });
+
+                num_kept += usize::from(kept != without_keeping);
+                assert_eq!(
+                    kept.iter().find(|(index, _)| *index == 1),
+                    without_keeping.iter().find(|(index, _)| *index == 1),
+                    "{available_bitrate} {weight} {other_option:?}"
+                );
+            }
+        }
+
+        assert!(num_kept > 0);
+    }
+
+    #[test]
+    fn the_maximum_bitrate_is_not_exceeded() {
+        let candidates = [candidate("a", 1, Some(1)), fixed_candidate(&[50])];
+
+        for (available_bitrate, max_bitrate, expected) in [
+            (149, 150, vec![]),
+            (100, 150, vec![]),
+            (149, 149, vec![(0, 0)]),
+            (100, 149, vec![(0, 0)]),
         ] {
-            let mut result =
-                BitrateAllocator::default().distribute(available_bitrate, &[kept, other], 0);
-
-            result.sort_unstable();
-            assert_eq!(result, expected, "{available_bitrate} {other:?}");
+            assert_eq!(
+                BitrateAllocator::default().distribute(
+                    available_bitrate,
+                    max_bitrate,
+                    &candidates,
+                    0
+                ),
+                expected,
+                "{available_bitrate} {max_bitrate}"
+            );
         }
     }
 
@@ -464,19 +478,23 @@ mod tests {
 
         for (after_us, available_bitrate, is_kept, expected_timeout_us) in [
             (0, 100, true, None),
-            (1_000_000, 99, true, Some(6_000_000)),
-            (5_999_999, 50, true, Some(6_000_000)),
+            (1_000_000, 99, true, Some(8_000_000)),
+            (7_999_999, 50, true, Some(8_000_000)),
             // It fits again.
-            (6_000_000, 100, true, None),
-            (7_000_000, 99, true, Some(12_000_000)),
-            (12_000_000, 99, false, None),
+            (8_000_000, 100, true, None),
+            (9_000_000, 99, true, Some(16_000_000)),
+            (16_000_000, 99, false, None),
         ] {
             let now_us = START_US + after_us;
 
             allocator.handle_timeout(now_us);
 
-            let changes =
-                allocator.distribute(available_bitrate, &[candidate("a", 1, Some(1))], now_us);
+            let changes = distribute(
+                &mut allocator,
+                available_bitrate,
+                &[candidate("a", 1, Some(1))],
+                now_us,
+            );
 
             assert_eq!(changes.is_empty(), is_kept, "{after_us}");
             assert_eq!(
@@ -515,9 +533,10 @@ mod tests {
         ] {
             let mut allocator = BitrateAllocator::default();
             let results: Vec<_> = (0..)
+                .step_by(KEEP_TIME_US as usize / 5)
                 .zip(&steps)
-                .map(|(now_s, candidates)| {
-                    allocator.distribute(available_bitrate, candidates, now_s * 1_000_000)
+                .map(|(now_us, candidates)| {
+                    distribute(&mut allocator, available_bitrate, candidates, now_us)
                 })
                 .collect();
 
@@ -531,7 +550,7 @@ mod tests {
         let mut allocator = BitrateAllocator::default();
 
         for candidates in [&[candidate("a", 1, Some(1))][..], &[]] {
-            allocator.distribute(99, &[candidate("a", 1, Some(1))], 0);
+            distribute(&mut allocator, 99, &[candidate("a", 1, Some(1))], 0);
 
             let timeout_us = allocator.next_timeout().unwrap();
 
@@ -540,7 +559,7 @@ mod tests {
             // It is notified just once.
             assert_eq!(allocator.next_timeout(), None);
             assert!(!allocator.handle_timeout(timeout_us));
-            allocator.distribute(99, candidates, timeout_us);
+            distribute(&mut allocator, 99, candidates, timeout_us);
             assert_eq!(allocator.next_timeout(), None);
         }
     }
@@ -551,7 +570,7 @@ mod tests {
         let candidates = [candidate("a", 1, None), candidate("b", 1, None)];
 
         for expected in [[(0, 3), (1, 2)], [(0, 2), (1, 3)], [(0, 3), (1, 2)]] {
-            let mut result = allocator.distribute(600, &candidates, 0);
+            let mut result = distribute(&mut allocator, 600, &candidates, 0);
 
             result.sort_unstable();
             assert_eq!(result, expected);
@@ -583,7 +602,7 @@ mod tests {
                     can_keep_sending: current_options[index] > Some(0),
                 })
                 .collect();
-            let changes = allocator.distribute(available_bitrate, &candidates, 0);
+            let changes = distribute(&mut allocator, available_bitrate, &candidates, 0);
 
             if changes.is_empty() {
                 num_without_changes += 1;
