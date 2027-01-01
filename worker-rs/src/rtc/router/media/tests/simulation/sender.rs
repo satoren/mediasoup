@@ -1,16 +1,15 @@
-//! Browser that sends VP8 simulcast.
+//! Browser that sends VP8.
 
+use super::scenario::Source;
 use super::*;
 use crate::rtc::rtp::codecs::test_utils::Random;
 
 pub(super) const FRAME_INTERVAL_US: i64 = 50 * MS;
 /// Time that packets take between a sender and the Router.
 pub(super) const DELAY_US: i64 = 20 * MS;
-/// As Chromium does with 960x540.
-pub(super) const LAYER_BITRATES: [i64; 3] = [150_000, 350_000, 1_500_000];
+/// Requests are ignored by libwebrtc for this time after one of them.
+const MIN_KEY_FRAME_INTERVAL_US: i64 = 300 * MS;
 const MAX_PAYLOAD_LEN: usize = 1150;
-/// Size of key frames compared to the other ones.
-const KEY_FRAME_FACTOR: f64 = 4.0;
 /// Time between packets of the same frame.
 const PACKET_INTERVAL_US: i64 = 300;
 const DESCRIPTOR_LEN: usize = 7;
@@ -65,6 +64,7 @@ struct Layer {
 
 pub(super) struct Sender {
     index: usize,
+    source: Source,
     temporal_layers: bool,
     random: Random,
     layers: Vec<Layer>,
@@ -73,6 +73,7 @@ pub(super) struct Sender {
     last_key_frame: u32,
     tl0_picture_index: u8,
     key_frame_requested: bool,
+    last_key_frame_request_us: Option<i64>,
     pub(super) num_key_frames: usize,
 }
 
@@ -80,9 +81,12 @@ impl Sender {
     pub(super) fn new(index: usize, scenario: &Scenario) -> Self {
         Self {
             index,
+            source: scenario.source,
             temporal_layers: scenario.temporal_layers,
             random: Random(scenario.seed * 1000 + index as u64 + 1),
-            layers: LAYER_BITRATES
+            layers: scenario
+                .source
+                .bitrates()
                 .iter()
                 .map(|_| Layer { seq: 0, debt: 0.0 })
                 .collect(),
@@ -90,6 +94,7 @@ impl Sender {
             last_key_frame: 0,
             tl0_picture_index: 0,
             key_frame_requested: true,
+            last_key_frame_request_us: None,
             num_key_frames: 0,
         }
     }
@@ -116,7 +121,7 @@ impl Sender {
     }
 
     pub(super) fn produce_request(&self) -> TransportProduceRequest {
-        let encodings = (0..LAYER_BITRATES.len())
+        let encodings = (0..self.layers.len())
             .map(|layer| self.encoding(self.ssrc(layer)))
             .collect();
         let mut request = produce_request("video/VP8", encodings);
@@ -132,14 +137,21 @@ impl Sender {
     }
 
     pub(super) fn consumable_encodings(&self) -> Vec<RtpEncodingParameters> {
-        (0..LAYER_BITRATES.len())
+        (0..self.layers.len())
             .map(|layer| self.encoding(self.mapped_ssrc(layer)))
             .collect()
     }
 
     /// As libwebrtc does, a request for any stream gets a key frame of all of them.
-    pub(super) fn request_key_frame(&mut self, ssrc: u32) {
-        self.key_frame_requested |= (0..self.layers.len()).any(|layer| self.ssrc(layer) == ssrc);
+    pub(super) fn request_key_frame(&mut self, ssrc: u32, now_us: i64) {
+        let is_early = self
+            .last_key_frame_request_us
+            .is_some_and(|last_us| now_us - last_us < MIN_KEY_FRAME_INTERVAL_US);
+
+        if !is_early && (0..self.layers.len()).any(|layer| self.ssrc(layer) == ssrc) {
+            self.last_key_frame_request_us = Some(now_us);
+            self.key_frame_requested = true;
+        }
     }
 
     pub(super) fn reports(&self, elapsed_us: i64) -> Vec<rtcp::SenderReport> {
@@ -184,12 +196,12 @@ impl Sender {
         let mut packets = Vec::new();
         let mut delay_us = DELAY_US;
 
-        for (index, bitrate) in LAYER_BITRATES.iter().enumerate() {
+        for (index, bitrate) in self.source.bitrates().iter().enumerate() {
             let average = *bitrate as f64 * FRAME_INTERVAL_US as f64 / 8_000_000.0;
             let noise = 0.7 + self.random.below(600) as f64 / 1000.0;
             let (ssrc, layer) = (self.ssrc(index), &mut self.layers[index]);
             let len = if is_key_frame {
-                average * KEY_FRAME_FACTOR
+                average * self.source.key_frame_factor()
             } else {
                 (average * weight * noise - layer.debt * 0.2).max(average * 0.3)
             };

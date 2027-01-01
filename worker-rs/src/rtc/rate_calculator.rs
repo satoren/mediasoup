@@ -125,6 +125,16 @@ impl RateCalculator {
         self.rate_with_overhead(0, now_us)
     }
 
+    /// Same as [`Self::rate_with_overhead()`] but always over the whole window, even if it is not filled
+    /// yet.
+    pub(crate) fn rate_over_window(&mut self, overhead: i64, now_us: i64) -> i64 {
+        self.slide_window(time::us_to_ms(now_us));
+
+        let size = self.total_count as f64 + self.total_samples as f64 * overhead as f64;
+
+        (size * self.scale / self.window_ms as f64) as i64
+    }
+
     /// Same as [`Self::rate()`] but as if every sample had been `overhead` larger.
     pub(crate) fn rate_with_overhead(&mut self, overhead: i64, now_us: i64) -> Option<i64> {
         let now_ms = time::us_to_ms(now_us);
@@ -264,6 +274,25 @@ mod tests {
                 without.rate(offset)
             );
         }
+    }
+
+    #[test]
+    fn rate_over_window() {
+        let mut meter = Meter::new(1000, 8000.0, 100);
+        let rate =
+            |meter: &mut Meter, offset| meter.0.rate_over_window(30, (NOW_MS + offset) * 1000);
+
+        assert_eq!(rate(&mut meter, 0), 0);
+
+        for _ in 0..10 {
+            meter.update(70, 0);
+        }
+
+        for offset in [0, 1, 500, 999] {
+            assert_eq!(rate(&mut meter, offset), 8000);
+        }
+
+        assert_eq!(rate(&mut meter, 1000), 0);
     }
 
     #[test]

@@ -5,6 +5,10 @@ use std::cmp::Reverse;
 
 /// Cost factor of an option higher than the current one, to avoid going up and down.
 const HYSTERESIS_FACTOR: f64 = 1.2;
+/// Cost factor of the lowest option that sends something if something is already being sent. The available
+/// bitrate falls for a while whenever the link is congested, and sending again after having stopped takes
+/// a key frame, which may congest it again.
+const STOP_FACTOR: f64 = 0.5;
 
 /// Somebody that may be given bitrate.
 #[derive(Debug, Clone, Copy)]
@@ -119,12 +123,18 @@ impl BitrateAllocator {
 
         // First give one option to each one.
         for entry in &mut entries {
-            if let Some(climb_bitrate) = entry
-                .climb_bitrate()
-                .filter(|climb_bitrate| *climb_bitrate <= available_bitrate)
-            {
+            let Some(climb_bitrate) = entry.climb_bitrate() else {
+                continue;
+            };
+            let required_bitrate = if entry.candidate.current_option > Some(0) {
+                apply_bitrate_factor(climb_bitrate, STOP_FACTOR)
+            } else {
+                climb_bitrate
+            };
+
+            if required_bitrate <= available_bitrate {
                 entry.option += 1;
-                available_bitrate -= climb_bitrate;
+                available_bitrate = (available_bitrate - climb_bitrate).max(0);
             }
         }
 
@@ -248,6 +258,35 @@ mod tests {
                     .map(|option| (0, option))
                     .into_iter()
                     .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// Falls of the available bitrate do not stop what is being sent unless they are big.
+    #[test]
+    fn stop() {
+        let sent = [candidate("a", 1, Some(1)), candidate("b", 1, Some(1))];
+
+        for (available_bitrate, candidates, expected) in [
+            (50, vec![candidate("a", 1, Some(1))], vec![]),
+            (49, vec![candidate("a", 1, Some(1))], vec![(0, 0)]),
+            (50, vec![candidate("a", 1, Some(3))], vec![(0, 1)]),
+            // Nothing is being sent.
+            (99, vec![candidate("a", 1, Some(0))], vec![]),
+            (99, vec![candidate("a", 1, None)], vec![(0, 0)]),
+            (150, sent.to_vec(), vec![]),
+            (149, sent.to_vec(), vec![(1, 0)]),
+            // What is kept leaves nothing for the others.
+            (
+                60,
+                vec![candidate("a", 1, Some(1)), candidate("b", 1, Some(0))],
+                vec![],
+            ),
+        ] {
+            assert_eq!(
+                BitrateAllocator::default().distribute(available_bitrate, &candidates),
+                expected,
+                "{available_bitrate} {candidates:?}"
             );
         }
     }

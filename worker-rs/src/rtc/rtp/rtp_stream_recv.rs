@@ -61,6 +61,48 @@ pub(crate) enum RtpStreamRecvEvent {
     KeyFrameRequired,
 }
 
+/// Packets of a layer.
+#[derive(Debug, Clone)]
+struct LayerTransmission {
+    all: RtpRateCalculator,
+    key_frames: RtpRateCalculator,
+    /// Those that do not belong to key frames.
+    others: RtpRateCalculator,
+}
+
+impl LayerTransmission {
+    fn new(window_us: i64) -> Self {
+        let calculator = RtpRateCalculator::new(true, window_us);
+
+        Self {
+            all: calculator.clone(),
+            key_frames: calculator.clone(),
+            others: calculator,
+        }
+    }
+
+    fn update(&mut self, packet: &Packet, is_key_frame: bool, now_us: i64) {
+        let calculator = if is_key_frame {
+            &mut self.key_frames
+        } else {
+            &mut self.others
+        };
+
+        calculator.update(packet.len(), packet.payload_len(), now_us);
+        self.all.update(packet.len(), packet.payload_len(), now_us);
+    }
+
+    /// NOTE: The first key frame is much bigger than what follows. If it was measured just over the time
+    /// elapsed since then, layers that fit in the link would seem not to.
+    fn sustained_bitrate(&mut self, overhead: i64, now_us: i64) -> i64 {
+        self.key_frames.bitrate_over_window(overhead, now_us)
+            + self
+                .others
+                .bitrate_with_overhead(overhead, now_us)
+                .unwrap_or(0)
+    }
+}
+
 /// Bitrate of every layer.
 #[derive(Debug)]
 struct LayersTransmission {
@@ -68,49 +110,77 @@ struct LayersTransmission {
     ///
     /// NOTE: Reading a rate expires old data, which must be possible with a shared reference since every
     /// Consumer reads the ones of the Producer.
-    layers: Vec<Vec<RefCell<RtpRateCalculator>>>,
+    layers: Vec<Vec<RefCell<LayerTransmission>>>,
+    /// RTP timestamp of the last key frame.
+    key_frame_ts: Option<u32>,
 }
 
 impl LayersTransmission {
     fn new(spatial_layers: u8, temporal_layers: u8, window_us: i64) -> Self {
         let temporal = vec![
-            RefCell::new(RtpRateCalculator::new(true, window_us));
+            RefCell::new(LayerTransmission::new(window_us));
             usize::from(temporal_layers.max(1))
         ];
 
         Self {
             layers: vec![temporal; usize::from(spatial_layers.max(1))],
+            key_frame_ts: None,
         }
     }
 
     /// Layers higher than the known ones are taken as the highest known one.
     fn update(&mut self, packet: &Packet, now_us: i64) {
+        // NOTE: Just the first packet of a key frame tells that it is one.
+        if packet.is_key_frame() {
+            self.key_frame_ts = Some(packet.timestamp());
+        }
+
+        let is_key_frame = self.key_frame_ts == Some(packet.timestamp());
         let spatial = usize::from(packet.spatial_layer()).min(self.layers.len() - 1);
         let temporal_layers = &mut self.layers[spatial];
         let temporal = usize::from(packet.temporal_layer()).min(temporal_layers.len() - 1);
 
         temporal_layers[temporal]
             .get_mut()
-            .update(packet.len(), packet.payload_len(), now_us);
+            .update(packet, is_key_frame, now_us);
     }
 
     fn bitrate(
         &self,
         spatial_layers: RangeInclusive<u8>,
         temporal_layers: RangeInclusive<u8>,
+        now_us: i64,
+    ) -> i64 {
+        self.sum(spatial_layers, temporal_layers, |layer| {
+            layer.all.bitrate(now_us).unwrap_or(0)
+        })
+    }
+
+    /// Bitrate that it takes to send the given layers, including an overhead per packet.
+    fn sustained_bitrate(
+        &self,
+        spatial_layers: RangeInclusive<u8>,
+        temporal_layers: RangeInclusive<u8>,
         overhead: i64,
         now_us: i64,
+    ) -> i64 {
+        self.sum(spatial_layers, temporal_layers, |layer| {
+            layer.sustained_bitrate(overhead, now_us)
+        })
+    }
+
+    fn sum(
+        &self,
+        spatial_layers: RangeInclusive<u8>,
+        temporal_layers: RangeInclusive<u8>,
+        bitrate: impl Fn(&mut LayerTransmission) -> i64,
     ) -> i64 {
         (0..=u8::MAX)
             .zip(&self.layers)
             .filter(|(layer, _)| spatial_layers.contains(layer))
             .flat_map(|(_, layers)| (0..=u8::MAX).zip(layers))
             .filter(|(layer, _)| temporal_layers.contains(layer))
-            .filter_map(|(_, calculator)| {
-                calculator
-                    .borrow_mut()
-                    .bitrate_with_overhead(overhead, now_us)
-            })
+            .map(|(_, layer)| bitrate(&mut layer.borrow_mut()))
             .sum()
     }
 }
@@ -1091,7 +1161,7 @@ impl RtpStreamRecv {
     /// Total received bitrate in bps.
     fn bitrate(&self, now_us: i64) -> i64 {
         self.layers_transmission
-            .bitrate(0..=u8::MAX, 0..=u8::MAX, 0, now_us)
+            .bitrate(0..=u8::MAX, 0..=u8::MAX, now_us)
     }
 
     /// It is what a receiver gets in K-SVC or simulcast, where a single spatial layer is forwarded.
@@ -1101,12 +1171,8 @@ impl RtpStreamRecv {
         spatial_layer: u8,
         temporal_layer: u8,
     ) -> i64 {
-        self.layers_transmission.bitrate(
-            spatial_layer..=spatial_layer,
-            0..=temporal_layer,
-            0,
-            now_us,
-        )
+        self.layers_transmission
+            .bitrate(spatial_layer..=spatial_layer, 0..=temporal_layer, now_us)
     }
 
     /// It is 0 if the given layers are not being received.
@@ -1119,7 +1185,7 @@ impl RtpStreamRecv {
         }
 
         self.layers_transmission
-            .bitrate(0..=spatial_layer, 0..=temporal_layer, 0, now_us)
+            .bitrate(0..=spatial_layer, 0..=temporal_layer, now_us)
     }
 
     /// What it takes to receive up to each layer. `None` if there is just one.
@@ -1197,14 +1263,13 @@ impl ProducerStream for RtpStreamRecv {
 
     fn spatial_layer_bitrate(&self, now_us: i64, spatial_layer: u8) -> i64 {
         self.layers_transmission
-            .bitrate(spatial_layer..=spatial_layer, 0..=u8::MAX, 0, now_us)
+            .bitrate(spatial_layer..=spatial_layer, 0..=u8::MAX, now_us)
     }
 
     fn temporal_layer_bitrate(&self, now_us: i64, spatial_layer: u8, temporal_layer: u8) -> i64 {
         self.layers_transmission.bitrate(
             spatial_layer..=spatial_layer,
             temporal_layer..=temporal_layer,
-            0,
             now_us,
         )
     }
@@ -1216,7 +1281,7 @@ impl ProducerStream for RtpStreamRecv {
         temporal_layers: RangeInclusive<u8>,
         packet_overhead: usize,
     ) -> i64 {
-        self.layers_transmission.bitrate(
+        self.layers_transmission.sustained_bitrate(
             spatial_layers,
             temporal_layers,
             packet_overhead as i64 + self.header_growth,
@@ -1997,8 +2062,8 @@ mod tests {
                 for (spatial, temporal) in layers {
                     let mut payload = vec![0; 113];
 
-                    // Not flexible mode, with layer indices.
-                    payload[..3].copy_from_slice(&[0x2C, temporal << 5 | spatial << 1, 0]);
+                    // Not a key frame nor flexible mode, with layer indices.
+                    payload[..3].copy_from_slice(&[0x6C, temporal << 5 | spatial << 1, 0]);
                     assert!(stream.receive_payload(seq, &payload));
                     seq += 1;
                 }
@@ -2071,6 +2136,66 @@ mod tests {
         }
 
         assert_eq!(handle_timeout(&mut stream), [activity_changed(1, false)]);
+    }
+
+    /// A layer that fits in the link must not seem bigger because of the key frame that it starts with.
+    #[test]
+    fn key_frames_are_spread_over_the_window() {
+        let mut stream = TestStream::new(params());
+        let receive_frame =
+            |stream: &mut TestStream, seqs: RangeInclusive<u16>, is_key_frame: bool| {
+                let first_seq = *seqs.start();
+
+                for seq in seqs {
+                    let mut packet = packet(seq);
+                    let mut payload = [1; 113];
+
+                    // Just the first packet has the header that tells whether it is a key frame.
+                    payload[0] = if seq == first_seq { 0x10 } else { 0 };
+                    payload[1] = u8::from(!is_key_frame);
+                    packet.set_timestamp(first_seq.into());
+                    assert!(packet.set_payload(&payload));
+                    assert!(stream.stream.receive_packet(&mut packet, stream.now_us));
+                }
+            };
+
+        // 100 kbits, and 1 kbit every 10 milliseconds.
+        receive_frame(&mut stream, 1..=100, true);
+
+        for seq in 101..=150 {
+            stream.now_us += 10_000;
+            receive_frame(&mut stream, seq..=seq, false);
+        }
+
+        // In kbps, both the received one and what it takes to send it without and with overhead.
+        let assert_bitrates = |stream: &TestStream, expected: [i64; 3]| {
+            let (recv, now_us) = (&stream.stream, stream.now_us);
+            let bitrates = [
+                recv.bitrate(now_us),
+                recv.sent_bitrate(now_us, 0..=0, 0..=0, 0),
+                recv.sent_bitrate(now_us, 0..=0, 0..=0, 125),
+            ];
+
+            for (bitrate, expected) in bitrates.into_iter().zip(expected) {
+                assert!(
+                    (bitrate / 1000 - expected).abs() <= 3,
+                    "{bitrates:?} {expected}"
+                );
+            }
+        };
+
+        assert_bitrates(&stream, [297, 40 + 100, 80 + 200]);
+
+        for seq in 151..=400 {
+            stream.now_us += 10_000;
+            receive_frame(&mut stream, seq..=seq, false);
+        }
+
+        assert_bitrates(&stream, [100, 100, 200]);
+
+        // Once the window is filled it makes no difference.
+        receive_frame(&mut stream, 401..=500, true);
+        assert_bitrates(&stream, [140, 140, 280]);
     }
 
     #[test]

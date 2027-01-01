@@ -36,6 +36,7 @@ pub(super) struct Video {
     last_decoded: Option<i32>,
     last_decoded_at_us: i64,
     last_key_frame_request_us: i64,
+    last_key_frame_packet_us: Option<i64>,
     highest_seq: Option<i64>,
     num_received: i64,
     first_seq: i64,
@@ -81,27 +82,21 @@ impl Viewer {
             )
             .unwrap();
 
+        let num_layers = scenario.source.bitrates().len();
+        let temporal_layers = if scenario.temporal_layers { 3 } else { 1 };
         let videos = senders
             .iter()
             .enumerate()
             .map(|(video, sender)| {
                 let ssrc = CONSUMER_SSRC + video as u32 * SSRC_INTERVAL;
-                let mut request = consume_request("video/VP8", sender::LAYER_BITRATES.len());
+                let mut request = consume_request("video/VP8", num_layers);
 
                 request.consumer_id = format!("consumer{index}-{video}");
                 request.producer_id = sender.id();
                 request.consumable_rtp_encodings = sender.consumable_encodings();
-                request.r#type = RtpParametersType::Simulcast;
                 request.rtp_parameters.mid = Some(video.to_string());
                 request.rtp_parameters.encodings[0] = RtpEncodingParameters {
-                    scalability_mode: Some(
-                        if scenario.temporal_layers {
-                            "L3T3"
-                        } else {
-                            "L3T1"
-                        }
-                        .to_owned(),
-                    ),
+                    scalability_mode: Some(format!("L{num_layers}T{temporal_layers}")),
                     ..encoding(ssrc)
                 };
                 request.rtp_parameters.codecs[0]
@@ -123,6 +118,7 @@ impl Viewer {
                     last_decoded: None,
                     last_decoded_at_us: tester.now_us,
                     last_key_frame_request_us: tester.now_us,
+                    last_key_frame_packet_us: None,
                     highest_seq: None,
                     num_received: 0,
                     first_seq: 0,
@@ -208,11 +204,16 @@ impl Viewer {
                 MAX_WAIT_FOR_FRAME_US
             };
 
+            let is_receiving_key_frame = video
+                .last_key_frame_packet_us
+                .is_some_and(|last_us| now_us - last_us < MAX_WAIT_FOR_KEY_FRAME_US);
+
             if now_us
                 - video
                     .last_decoded_at_us
                     .max(video.last_key_frame_request_us)
                 > max_wait_us
+                && !is_receiving_key_frame
             {
                 video.last_key_frame_request_us = now_us;
                 self.rtcp.push(pli(video.ssrc));
@@ -256,6 +257,10 @@ impl Video {
     fn receive(&mut self, packet: &Packet, is_rtx: bool, now_us: i64, elapsed_us: i64) {
         let info = FrameInfo::parse(packet.payload());
         let seq = packet.sequence_number();
+
+        if info.is_key_frame {
+            self.last_key_frame_packet_us = Some(now_us);
+        }
 
         self.nack_generator.receive_packet(
             seq,

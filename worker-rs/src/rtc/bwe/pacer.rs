@@ -10,8 +10,14 @@ use std::collections::VecDeque;
 /// not accumulate. If it was higher, packets would be marked before the media fills the link, since
 /// this is the bitrate that reaches it while there is something to send.
 const PACING_FACTOR: f64 = 1.1;
-/// Packets are sent even faster if they would have to wait for longer than this.
-const MAX_QUEUE_TIME_US: i64 = 250_000;
+/// Packets are sent even faster if they would have to wait for longer than this, up to
+/// [`MAX_PACING_FACTOR`].
+const TARGET_QUEUE_TIME_US: i64 = 250_000;
+/// Otherwise a big key frame would be sent several times faster than what the link can deliver, which
+/// makes the available bitrate fall.
+const MAX_PACING_FACTOR: f64 = 2.0;
+/// Packets never wait for longer than this, since the available bitrate may be far below the real one.
+const MAX_QUEUE_TIME_US: i64 = 500_000;
 /// Late timers are compensated by sending together what should have been sent during this time. It
 /// must be longer than the resolution of the event loop, which is a millisecond.
 const MAX_LAG_US: i64 = 2_000;
@@ -72,8 +78,13 @@ impl<T> Pacer<T> {
             return None;
         }
 
-        let bitrate = (available_bitrate as f64 * PACING_FACTOR)
-            .max(self.queued_bytes as f64 * 8_000_000.0 / MAX_QUEUE_TIME_US as f64)
+        let available_bitrate = available_bitrate as f64;
+        let bitrate_to_wait_for =
+            |time_us: i64| self.queued_bytes as f64 * 8_000_000.0 / time_us as f64;
+        let bitrate = bitrate_to_wait_for(TARGET_QUEUE_TIME_US)
+            .min(available_bitrate * MAX_PACING_FACTOR)
+            .max(available_bitrate * PACING_FACTOR)
+            .max(bitrate_to_wait_for(MAX_QUEUE_TIME_US))
             .max(1.0);
         let Entry { packet, size } = self
             .retransmissions
@@ -179,6 +190,28 @@ mod tests {
         assert_eq!(pop_all(&mut pacer, START_US), []);
     }
 
+    /// A big key frame is not sent much faster than what the link can deliver.
+    #[test]
+    fn bursts_are_limited() {
+        // At the available bitrate 100 packets would be sent in that time.
+        for (num_queued, num_sent_in_100_ms) in [(200, 110), (800, 200), (1500, 272)] {
+            let mut pacer = Pacer::default();
+
+            for packet in 0..num_queued {
+                pacer.push(packet, 1000, Media);
+            }
+
+            let num_sent: usize = (0..100)
+                .map(|index| pop_all(&mut pacer, START_US + index * 1000).len())
+                .sum();
+
+            assert!(
+                num_sent.abs_diff(num_sent_in_100_ms) <= 5,
+                "{num_queued} {num_sent}"
+            );
+        }
+    }
+
     /// No matter how low the available bitrate is.
     #[test]
     fn packets_do_not_wait_forever() {
@@ -194,7 +227,7 @@ mod tests {
                 now_us += 1000;
             }
 
-            assert!(2000 - num_sent <= 250, "{num_sent}");
+            assert!(2000 - num_sent <= 500, "{num_sent}");
         }
     }
 }

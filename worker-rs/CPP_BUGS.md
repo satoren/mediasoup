@@ -31,6 +31,7 @@ The last column tells whether the Rust worker has the same problem.
 | 18 | Resetting hundreds of SCTP streams at once resets none of them | `RTC/SCTP/association/StreamResetHandler.cpp` | By reading, reproduced in Rust | Fixed |
 | 19 | The available bitrate is underestimated in a link that is almost full | BWE | By reading, reproduced in Rust | Fixed with transport feedback |
 | 20 | Layers that start again are not used for some seconds | `RTC/SimulcastProducerStreamManager.cpp`, `RTC/SvcProducerStreamManager.cpp` | By reading, reproduced in Rust | Fixed |
+| 21 | The lowest layer is stopped again and again because of its own key frames | `RTC/BWE/BitrateAllocator.cpp`, `RTC/RTP/RtpStreamRecv.cpp` | By reading, reproduced in Rust | Fixed with transport feedback, except in links with short queues |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -167,6 +168,17 @@ The last column tells whether the Rust worker has the same problem.
 - **Fix in Rust**: once a stream starts after such a silence, the Consumers that do not have their best layers ask for bitrate every 250 ms until the whole window elapses.
 - **Evidence**: a layer stopped for 4 seconds or more comes back in 0.3 rather than 2.0 to 4.8 seconds with Chromium, and in 0.3 rather than 1.4 to 4.6 with Firefox. With Chromium and an emulated link of 1.3 Mbps, in which the layer fits, in 0.3 rather than 1.7 to 3.6 seconds.
 - **Side effect**: if the link is too narrow for the layer (700 kbps, and a layer of 800), it is tried for 1 or 2 seconds each time it starts. Before, just in some of them. The frames that are shown are about the same.
+
+### 21. The lowest layer is stopped again and again because of its own key frames
+
+- **What**: a layer that does not fit in the available bitrate is stopped right away, and resuming it takes a key frame, which is what makes it not fit again. It is noticed with a single spatial layer and temporal ones (`L1T3`) whose key frames are big, such as a shared screen: in 1920x1080 they take about 300 KB, as much as 2.5 seconds of the lowest temporal layer.
+- **Cause 1**: the bitrate of a layer is measured over the time elapsed since its first packet until the window (2.5 seconds) is filled, so at first it is mostly the one of the key frame. The layer seems not to fit and it does not even start. **Fix in Rust**: key frames always count as spread over the whole window.
+- **Cause 2**: any fall of the available bitrate below the one of the layer stops it, no matter how short it is. So does a key frame, which makes the layer look about twice as big until it leaves the window. **Fix in Rust**: a Consumer that is sending something keeps its lowest option unless not even half of its bitrate is available. If it really does not fit, the available bitrate soon falls below that.
+- **Cause 3**: the pacer sent key frames as fast as needed not to hold any packet for longer than 250 ms (at once in C++), which is several times faster than the link, so the available bitrate fell. For instance, from 1691 to 494 kbps within 0.3 seconds. **Fix in Rust**: up to twice the available bitrate, unless packets would wait for longer than 500 ms.
+- **Evidence**: measured with Chromium (1920x1080, 15 fps, 2.3 Mbps, `L1T3`) and an emulated link, 2 runs of 12 seconds of each. With 1.5 Mbps 3.7 rather than 0.1 and 0.5 frames per second are shown, and with 2 Mbps 5.2 and 5.3 rather than 0.3 and 5.3. From 2.5 Mbps on there is no difference. In 300 simulated links the screen is frozen for 3.5 rather than 7.5 of 20 seconds, while nothing changes for cameras with simulcast.
+- **Not fixed**: if the queue of a narrow link holds just 100 ms, big key frames lose packets and are replaced by others before they are completed.
+- **Discarded**: sending at up to 1.5 times the available bitrate, or holding packets for up to 500 ms or 2 seconds no matter the bitrate. Screens freeze a bit less, but the video of cameras is delayed for longer.
+- **Discarded**: stopping the layer once it does not fit for 2 seconds. The result is about the same, and it takes a timer and some state.
 
 ## Suspected or minor
 
