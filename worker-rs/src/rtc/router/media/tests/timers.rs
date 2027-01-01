@@ -147,7 +147,7 @@ fn key_frame_requests_are_delayed() {
     let mut tester = Tester::new();
     let mut request = produce_request("video/VP8", encodings(1));
 
-    request.key_frame_request_delay = 500;
+    request.key_frame_request_delay = Some(500);
     tester.produce(request);
     tester.consume(consume_request("video/VP8", 1));
     tester.receive(&packet(SSRC, 1, &vp8(true)));
@@ -161,6 +161,44 @@ fn key_frame_requests_are_delayed() {
     assert_eq!(tester.media_events(), NOTHING);
     tester.advance(1);
     assert_eq!(tester.media_events(), ["send rtcp PLI 1000"]);
+}
+
+#[test]
+fn key_frame_requests_are_delayed_by_default_in_simulcast() {
+    for (num_encodings, delay, expected) in [
+        (1, None, true),
+        (2, None, false),
+        (2, Some(0), true),
+        (1, Some(1000), false),
+    ] {
+        let mut tester = Tester::new();
+        let mut request = produce_request("video/VP8", encodings(num_encodings));
+
+        request.key_frame_request_delay = delay;
+        tester.produce(request);
+        tester.consume(consume_request("video/VP8", num_encodings));
+        tester.receive(&packet(SSRC, 1, &vp8(true)));
+        tester.request_key_frame();
+        tester.receive(&packet(SSRC, 2, &vp8(true)));
+        tester.events();
+        tester.advance(999);
+        tester.media_events();
+        tester.request_key_frame();
+
+        let is_requested = |events: Vec<String>| events.contains(&"send rtcp PLI 1000".to_owned());
+
+        assert_eq!(
+            is_requested(tester.events()),
+            expected,
+            "{num_encodings} {delay:?}"
+        );
+        tester.advance(1);
+        assert_eq!(
+            is_requested(tester.media_events()),
+            !expected,
+            "{num_encodings} {delay:?}"
+        );
+    }
 }
 
 /// A FIR is sent if PLI is not supported, and nothing if neither it is.

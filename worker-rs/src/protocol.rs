@@ -421,7 +421,7 @@ pub struct EnableTraceEventRequest<T> {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct TransportProduceRequest {
     pub producer_id: String,
@@ -429,8 +429,8 @@ pub struct TransportProduceRequest {
     pub rtp_parameters: RtpParameters,
     pub rtp_mapping: RtpCodecsEncodingsMapping,
     pub paused: bool,
-    /// In milliseconds.
-    pub key_frame_request_delay: u32,
+    /// In milliseconds. Its default value depends on the type of the Producer.
+    pub key_frame_request_delay: Option<u32>,
     pub enable_mediasoup_packet_id_header_extension: bool,
 }
 
