@@ -309,12 +309,6 @@ impl Threads {
         })
     }
 
-    /// Percentage of time in which a thread was busy lately.
-    #[cfg(test)]
-    pub(crate) fn current_load(&self, thread: usize) -> usize {
-        self.load(thread)
-    }
-
     pub(crate) fn count(&self) -> usize {
         self.inboxes.len()
     }

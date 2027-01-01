@@ -2,8 +2,6 @@
 //!
 //! Packets sent and received over TCP are framed as in RFC 4571.
 
-mod udp_batches;
-
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::TCP_FRAMING_SIZE;
 use crate::rtc::port_manager::Protocol;
@@ -17,7 +15,6 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind, IoSlice, Read, Write};
 use std::net::SocketAddr;
 use std::rc::Rc;
-use udp_batches::UdpBatches;
 
 const MS_CLASS: &str = "Net";
 
@@ -106,10 +103,6 @@ pub(crate) struct Net<O> {
     /// before, or unless what is pending is sent before if it is closing.
     deadlines: RefCell<Timers<SocketId>>,
     read_buffer: RefCell<Vec<u8>>,
-    /// `None` if datagrams are sent one by one.
-    udp_batches: Option<RefCell<UdpBatches<O>>>,
-    /// Whether the datagrams being sent are held until [`Net::batched()`] ends.
-    batching: Cell<bool>,
 }
 
 impl<O: Copy> Net<O> {
@@ -121,31 +114,7 @@ impl<O: Copy> Net<O> {
             readable: RefCell::default(),
             deadlines: RefCell::default(),
             read_buffer: RefCell::new(vec![0; READ_BUFFER_LEN]),
-            udp_batches: None,
-            batching: Cell::new(false),
         }
-    }
-
-    /// Makes [`Net::batched()`] use UDP GSO, if the operating system has it.
-    pub(crate) fn enable_udp_gso(&mut self) {
-        self.udp_batches = udp_batches::IS_SUPPORTED.then(RefCell::default);
-    }
-
-    /// Runs something that may send many datagrams. Those with the same destination are sent
-    /// together once it ends.
-    pub(crate) fn batched<R>(&self, f: impl FnOnce() -> R) -> R {
-        let Some(batches) = &self.udp_batches else {
-            return f();
-        };
-
-        self.batching.set(true);
-
-        let result = f();
-
-        self.batching.set(false);
-        batches.borrow_mut().flush();
-
-        result
     }
 
     /// Takes a non-blocking UDP socket already bound.
@@ -259,14 +228,7 @@ impl<O: Copy> Net<O> {
         }
 
         match &entry.kind {
-            Kind::Udp(udp) => match &self.udp_batches {
-                Some(batches) if self.batching.get() => {
-                    batches
-                        .borrow_mut()
-                        .send(id, &entry, udp, remote_address, data)
-                }
-                _ => udp.send(remote_address, data),
-            },
+            Kind::Udp(udp) => udp.send(remote_address, data),
             // NOTE: If it fails, the failure is also reported when reading.
             Kind::TcpConnection(connection) => connection.send(data),
             Kind::TcpServer(_) => false,

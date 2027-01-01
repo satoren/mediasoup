@@ -276,7 +276,7 @@ impl EventLoop {
             None => DtlsContext::generate(),
         }
         .map_err(|error| io::Error::other(error.to_string()))?;
-        let mut shared = Shared::new(
+        let shared = Shared::new(
             channel,
             poll.registry().try_clone()?,
             dtls_context,
@@ -284,11 +284,6 @@ impl EventLoop {
                 ThreadLinks::new(threads, index)
             }),
         );
-
-        // NOTE: Experimental, so it is not a setting yet.
-        if std::env::var_os("MEDIASOUP_EXPERIMENTAL_UDP_GSO").is_some_and(|value| value == "1") {
-            shared.net.enable_udp_gso();
-        }
 
         Ok(Self {
             poll,
@@ -450,15 +445,13 @@ impl Worker {
         let shared = Rc::clone(&self.shared);
         let now_us = shared.clock.now_us();
 
-        shared.net.batched(|| {
-            shared
-                .net
-                .handle_timeout(now_us, |event| self.handle_packet(event, now_us));
-            shared
-                .net
-                .handle_pending_reads(now_us, |event| self.handle_packet(event, now_us));
-            self.handle_timers(now_us);
-        });
+        shared
+            .net
+            .handle_timeout(now_us, |event| self.handle_packet(event, now_us));
+        shared
+            .net
+            .handle_pending_reads(now_us, |event| self.handle_packet(event, now_us));
+        self.handle_timers(now_us);
         self.flush_threads();
     }
 
@@ -506,11 +499,9 @@ impl Worker {
         let shared = Rc::clone(&self.shared);
         let now_us = shared.clock.now_us();
 
-        shared.net.batched(|| {
-            shared
-                .net
-                .handle_event(event, now_us, |event| self.handle_packet(event, now_us));
-        });
+        shared
+            .net
+            .handle_event(event, now_us, |event| self.handle_packet(event, now_us));
         self.flush_threads();
     }
 

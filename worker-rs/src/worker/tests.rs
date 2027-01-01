@@ -2,8 +2,6 @@
 
 mod bwe;
 mod data;
-#[cfg(target_os = "linux")]
-mod gso;
 mod media;
 mod requests;
 #[cfg(target_os = "linux")]
@@ -73,21 +71,17 @@ impl Tester {
         let num_threads = std::env::var("MEDIASOUP_TEST_THREADS")
             .map_or(1, |num_threads| num_threads.parse().unwrap());
 
-        Self::with_options(is_udp_gso_enabled(), num_threads, num_threads > 1)
-    }
-
-    fn with_udp_gso(udp_gso: bool) -> Self {
-        Self::with_options(udp_gso, 1, false)
+        Self::with_options(num_threads, num_threads > 1)
     }
 
     /// Each Transport is handled by the thread that follows the one of the previous Transport, being
     /// the first one the main thread.
     fn with_threads(num_threads: usize) -> Self {
-        Self::with_options(is_udp_gso_enabled(), num_threads, num_threads > 1)
+        Self::with_options(num_threads, num_threads > 1)
     }
 
     /// `linked` tells whether threads can be told something, even if there is just one.
-    fn with_options(udp_gso: bool, num_threads: usize, linked: bool) -> Self {
+    fn with_options(num_threads: usize, linked: bool) -> Self {
         let (ours, theirs) = StdUnixStream::pair().unwrap();
         let mut polls: VecDeque<_> = (0..num_threads).map(|_| Poll::new().unwrap()).collect();
         let threads = Threads::new(
@@ -106,7 +100,7 @@ impl Tester {
         settings::enable_all_logs();
 
         let create_worker = |poll: &Poll, channel, index| {
-            let mut shared = Shared::new(
+            let shared = Shared::new(
                 channel,
                 poll.registry().try_clone().unwrap(),
                 DtlsContext::generate().unwrap(),
@@ -116,10 +110,6 @@ impl Tester {
                     ThreadLinks::default()
                 },
             );
-
-            if udp_gso {
-                shared.net.enable_udp_gso();
-            }
 
             Worker::new(Rc::new(shared))
         };
@@ -433,10 +423,6 @@ impl Tester {
             })),
         );
     }
-}
-
-fn is_udp_gso_enabled() -> bool {
-    std::env::var_os("MEDIASOUP_EXPERIMENTAL_UDP_GSO").is_some_and(|value| value == "1")
 }
 
 fn listen_info(protocol: Protocol) -> ListenInfo {

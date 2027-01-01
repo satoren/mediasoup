@@ -625,7 +625,7 @@ pub(super) fn start_worker(
     num_threads: usize,
     limits: Option<Limits>,
 ) -> (Tester, thread::JoinHandle<()>) {
-    let mut tester = Tester::with_options(false, 1, false);
+    let mut tester = Tester::with_options(1, false);
     let (ours, theirs) = StdUnixStream::pair().unwrap();
 
     ours.set_nonblocking(true).unwrap();
