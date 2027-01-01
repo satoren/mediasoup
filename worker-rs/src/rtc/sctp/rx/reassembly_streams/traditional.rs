@@ -6,7 +6,7 @@ use crate::rtc::sctp::packet::user_data::UserData;
 use crate::rtc::sctp::types::Message;
 use crate::utils::unwrapped_sequence_number::Unwrapper;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 /// Fragments by TSN.
 type ChunkMap = BTreeMap<i64, UserData>;
@@ -79,10 +79,11 @@ impl TraditionalReassemblyStreams {
 
 #[derive(Debug, Clone, Default)]
 struct UnorderedStream {
-    /// Consecutive fragments of the same message, by the TSN of the first one. There is nothing in
-    /// the chunks that identifies their message, so those that could be joined always are. This way
-    /// there is no need to walk the fragments to know whether the message is complete.
-    runs: BTreeMap<i64, VecDeque<UserData>>,
+    chunks: ChunkMap,
+    /// First and last TSNs of the consecutive fragments of the same message. There is nothing in the
+    /// chunks that identifies their message, so those that could be joined always are. This way there is
+    /// no need to walk the fragments to know whether the message is complete.
+    runs: BTreeMap<i64, i64>,
 }
 
 impl UnorderedStream {
@@ -94,80 +95,71 @@ impl UnorderedStream {
             return 0;
         }
 
-        let previous_run = self
-            .runs
-            .range(..=tsn)
-            .next_back()
-            .map(|(first_tsn, run)| (*first_tsn, first_tsn + run.len() as i64, run));
-
-        if previous_run.is_some_and(|(_, end_tsn, _)| tsn < end_tsn) {
-            return 0;
-        }
-
-        let previous_first_tsn = previous_run
-            .filter(|(_, end_tsn, run)| {
-                *end_tsn == tsn && !data.is_beginning && run.back().is_some_and(|last| !last.is_end)
-            })
-            .map(|(first_tsn, ..)| first_tsn);
+        let follows_previous = !data.is_beginning
+            && self
+                .chunks
+                .get(&(tsn - 1))
+                .is_some_and(|previous| !previous.is_end);
         let is_followed = !data.is_end
             && self
-                .runs
+                .chunks
                 .get(&(tsn + 1))
-                .and_then(VecDeque::front)
                 .is_some_and(|next| !next.is_beginning);
-        let first_tsn = previous_first_tsn.unwrap_or(tsn);
         let len = data.payload.len();
-        let mut run = self.runs.remove(&first_tsn).unwrap_or_default();
 
-        run.push_back(data);
+        match self.chunks.entry(tsn) {
+            Entry::Vacant(entry) => entry.insert(data),
+            Entry::Occupied(_) => return 0,
+        };
 
-        if is_followed {
-            run = join(run, self.runs.remove(&(tsn + 1)).unwrap_or_default());
+        let first_tsn = self
+            .runs
+            .range(..tsn)
+            .next_back()
+            .filter(|_| follows_previous)
+            .map_or(tsn, |(first_tsn, _)| *first_tsn);
+        let last_tsn = if is_followed {
+            self.runs.remove(&(tsn + 1)).unwrap_or(tsn)
+        } else {
+            tsn
+        };
+        let is_complete = self
+            .chunks
+            .get(&first_tsn)
+            .is_some_and(|first| first.is_beginning)
+            && self.chunks.get(&last_tsn).is_some_and(|last| last.is_end);
+
+        if !is_complete {
+            self.runs.insert(first_tsn, last_tsn);
+
+            return len as isize;
         }
 
-        let is_complete = run.front().is_some_and(|first| first.is_beginning)
-            && run.back().is_some_and(|last| last.is_end);
+        self.runs.remove(&first_tsn);
 
-        if is_complete {
-            return len as isize - assemble_message(run, messages) as isize;
-        }
+        let assembled_bytes = assemble_message(
+            (first_tsn..=last_tsn).filter_map(|tsn| self.chunks.remove(&tsn)),
+            messages,
+        );
 
-        self.runs.insert(first_tsn, run);
-
-        len as isize
+        len as isize - assembled_bytes as isize
     }
 
     fn erase_to(&mut self, tsn: i64) -> usize {
         let remaining_runs = self.runs.split_off(&(tsn + 1));
-        let mut removed_runs = std::mem::replace(&mut self.runs, remaining_runs);
+        let removed_runs = std::mem::replace(&mut self.runs, remaining_runs);
 
         // The last one may go beyond the TSN.
-        if let Some(mut entry) = removed_runs.last_entry() {
-            let removed_len = (tsn + 1 - entry.key()) as usize;
-
-            if removed_len < entry.get().len() {
-                self.runs
-                    .insert(tsn + 1, entry.get_mut().split_off(removed_len));
+        if let Some(last_tsn) = removed_runs.into_values().next_back() {
+            if last_tsn > tsn {
+                self.runs.insert(tsn + 1, last_tsn);
             }
         }
 
-        payload_len(removed_runs.values().flatten())
+        let remaining_chunks = self.chunks.split_off(&(tsn + 1));
+
+        payload_len(std::mem::replace(&mut self.chunks, remaining_chunks).values())
     }
-}
-
-/// Moves the shortest run, so the total cost does not depend on the order in which they arrive.
-fn join(mut first: VecDeque<UserData>, mut second: VecDeque<UserData>) -> VecDeque<UserData> {
-    if first.len() >= second.len() {
-        first.append(&mut second);
-
-        return first;
-    }
-
-    for data in first.into_iter().rev() {
-        second.push_front(data);
-    }
-
-    second
 }
 
 #[derive(Debug, Clone)]

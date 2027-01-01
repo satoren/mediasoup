@@ -62,7 +62,7 @@ impl FeedbackAdapter {
 
             match run.received_us {
                 Some(since_base_us) => {
-                    packets.extend(history.retrieve_packet(first, true).map(|sent_packet| {
+                    packets.extend(history.retrieve_packet(first).map(|sent_packet| {
                         PacketResult {
                             sent_packet,
                             received: true,
@@ -72,12 +72,12 @@ impl FeedbackAdapter {
                     }));
                 }
                 None => {
-                    packets.extend(history.report_lost(first..end).map(|sent_packet| {
-                        PacketResult {
+                    packets.extend(history.report_lost(first..end).into_iter().map(
+                        |sent_packet| PacketResult {
                             sent_packet,
                             ..Default::default()
-                        }
-                    }));
+                        },
+                    ));
                 }
             }
         }

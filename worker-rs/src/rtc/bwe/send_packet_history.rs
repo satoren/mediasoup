@@ -25,13 +25,17 @@ struct Entry {
     rtp_id: Option<RtpPacketId>,
     /// Whether it is not possible to know if a report is about it or about a previous copy.
     is_ambiguous: bool,
-    reported_as_lost: bool,
 }
 
 /// It gives sequence numbers to the packets, whose lowest 16 bits go on the wire.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SendPacketHistory {
+    /// Without those reported as lost.
     history: BTreeMap<i64, Entry>,
+    /// Packets reported as lost. They are kept since a later feedback may report them as received.
+    ///
+    /// NOTE: They are apart so that feedback that repeats their loss does not need to walk them.
+    lost: BTreeMap<i64, Entry>,
     /// Sequence numbers of the packets identified that way.
     by_rtp_id: HashMap<RtpPacketId, i64>,
     /// Feedback does not change it, since it may say anything.
@@ -82,7 +86,10 @@ impl SendPacketHistory {
     }
 
     fn remove(&mut self, sequence_number: i64) -> Option<Entry> {
-        let entry = self.history.remove(&sequence_number)?;
+        let entry = self
+            .history
+            .remove(&sequence_number)
+            .or_else(|| self.lost.remove(&sequence_number))?;
 
         if let Some(id) = &entry.rtp_id {
             self.by_rtp_id.remove(id);
@@ -99,11 +106,11 @@ impl SendPacketHistory {
         probe_cluster: Option<ProbeCluster>,
         now_us: i64,
     ) -> i64 {
-        while let Some((&oldest, entry)) = self.history.first_key_value() {
-            if now_us - entry.created_at_us <= WINDOW_DURATION_US {
-                break;
-            }
+        let oldest_allowed_us = now_us - WINDOW_DURATION_US;
 
+        while let Some(oldest) = first_older_than(&self.history, oldest_allowed_us)
+            .or_else(|| first_older_than(&self.lost, oldest_allowed_us))
+        {
             self.remove(oldest);
         }
 
@@ -122,7 +129,6 @@ impl SendPacketHistory {
             sent: false,
             rtp_id,
             is_ambiguous: false,
-            reported_as_lost: false,
         });
 
         sequence_number
@@ -154,67 +160,72 @@ impl SendPacketHistory {
         self.pending_untracked_bytes += size;
     }
 
-    /// Takes the packet reported by a feedback. Those reported as lost are kept since a later feedback
-    /// may report them as received. `None` if it is unknown or if it never left.
-    pub(crate) fn retrieve_packet(
-        &mut self,
-        sequence_number: i64,
-        received: bool,
-    ) -> Option<SentPacket> {
-        let entry = self.history.get(&sequence_number)?;
-
-        if !entry.sent {
+    /// Takes the packet reported as received by a feedback. `None` if it is unknown or if it never left.
+    pub(crate) fn retrieve_packet(&mut self, sequence_number: i64) -> Option<SentPacket> {
+        if !self.entry(sequence_number)?.sent {
             return None;
         }
 
-        let packet = entry.packet;
-
-        if received {
-            self.remove(sequence_number);
-        }
-
-        Some(packet)
+        self.remove(sequence_number).map(|entry| entry.packet)
     }
 
-    /// Same as above, with all the packets in the range being reported as lost. The loss of each one is
-    /// only told once.
+    /// Packets in the range reported as lost by a feedback. The loss of each one is only told once.
     ///
     /// NOTE: It walks the packets in the history, rather than the range, since the latter comes from the
     /// network and may be huge.
-    pub(crate) fn report_lost(
-        &mut self,
-        sequence_numbers: Range<i64>,
-    ) -> impl Iterator<Item = SentPacket> + '_ {
-        self.history
-            .range_mut(sequence_numbers)
-            .filter(|(_, entry)| entry.sent && !entry.reported_as_lost)
-            .map(|(_, entry)| {
-                entry.reported_as_lost = true;
+    pub(crate) fn report_lost(&mut self, sequence_numbers: Range<i64>) -> Vec<SentPacket> {
+        let packets: Vec<_> = self
+            .history
+            .range(sequence_numbers)
+            .filter(|(_, entry)| entry.sent)
+            .map(|(_, entry)| entry.packet)
+            .collect();
 
-                entry.packet
-            })
+        for packet in &packets {
+            if let Some(entry) = self.history.remove(&packet.sequence_number) {
+                self.lost.insert(packet.sequence_number, entry);
+            }
+        }
+
+        packets
     }
 
-    /// Same as [`Self::retrieve_packet()`], with a packet reported by its RTP sequence number. Also
-    /// returns whether the report may be about a previous copy of it. Its loss is only told once.
+    /// Same as the ones above, with a packet reported by its RTP sequence number. Also returns whether the
+    /// report may be about a previous copy of it.
     pub(crate) fn retrieve_rtp_packet(
         &mut self,
         id: RtpPacketId,
         received: bool,
     ) -> Option<(SentPacket, bool)> {
         let sequence_number = *self.by_rtp_id.get(&id)?;
-        let entry = self.history.get_mut(&sequence_number)?;
-        let is_ambiguous = entry.is_ambiguous;
+        let is_ambiguous = self.entry(sequence_number)?.is_ambiguous;
+        let packet = if received {
+            self.retrieve_packet(sequence_number)
+        } else {
+            self.report_lost(sequence_number..sequence_number + 1).pop()
+        };
 
-        if entry.sent && !received && std::mem::replace(&mut entry.reported_as_lost, true) {
-            return None;
-        }
-
-        Some((
-            self.retrieve_packet(sequence_number, received)?,
-            is_ambiguous,
-        ))
+        Some((packet?, is_ambiguous))
     }
+
+    #[cfg(test)]
+    pub(crate) fn contains(&self, sequence_number: i64) -> bool {
+        self.entry(sequence_number).is_some()
+    }
+
+    fn entry(&self, sequence_number: i64) -> Option<&Entry> {
+        self.history
+            .get(&sequence_number)
+            .or_else(|| self.lost.get(&sequence_number))
+    }
+}
+
+/// Sequence number of the first packet, if it was created before the given instant.
+fn first_older_than(packets: &BTreeMap<i64, Entry>, time_us: i64) -> Option<i64> {
+    packets
+        .first_key_value()
+        .filter(|(_, entry)| entry.created_at_us < time_us)
+        .map(|(sequence_number, _)| *sequence_number)
 }
 
 #[cfg(test)]
@@ -234,7 +245,7 @@ mod tests {
 
         assert_eq!(history.add_packet(1000, probe_cluster, NOW_US), 0);
         // It has not left yet.
-        assert_eq!(history.retrieve_packet(0, true), None);
+        assert_eq!(history.retrieve_packet(0), None);
 
         let packet = Some(SentPacket {
             sequence_number: 0,
@@ -250,13 +261,12 @@ mod tests {
         assert_eq!(history.process_sent_packet(0, NOW_US + 500), None);
 
         // Lost packets are kept.
-        assert_eq!(history.retrieve_packet(0, false), packet);
-        assert_eq!(history.retrieve_packet(0, false), packet);
-        assert_eq!(history.retrieve_packet(0, true), packet);
-        assert_eq!(history.retrieve_packet(0, true), None);
+        assert_eq!(history.report_lost(0..1), Vec::from_iter(packet));
+        assert_eq!(history.retrieve_packet(0), packet);
+        assert_eq!(history.retrieve_packet(0), None);
 
         for sequence_number in [-1, 1, 1_000_000] {
-            assert_eq!(history.retrieve_packet(sequence_number, true), None);
+            assert_eq!(history.retrieve_packet(sequence_number), None);
             assert_eq!(history.process_sent_packet(sequence_number, NOW_US), None);
         }
     }
@@ -267,6 +277,7 @@ mod tests {
         let report_lost = |history: &mut SendPacketHistory, range| {
             history
                 .report_lost(range)
+                .iter()
                 .map(|packet| packet.sequence_number)
                 .collect::<Vec<_>>()
         };
@@ -280,14 +291,19 @@ mod tests {
             }
         }
 
-        assert!(history.retrieve_packet(2, true).is_some());
+        assert!(history.retrieve_packet(2).is_some());
         assert_eq!(report_lost(&mut history, 1..4), [1, 3]);
         assert_eq!(report_lost(&mut history, -70_000..70_000), [0, 4]);
         assert_eq!(report_lost(&mut history, 0..6), []);
         assert_eq!(report_lost(&mut history, 3..3), []);
 
         // They may arrive later.
-        assert!(history.retrieve_packet(3, true).is_some());
+        assert!(history.retrieve_packet(3).is_some());
+        assert_eq!((history.history.len(), history.lost.len()), (1, 3));
+
+        // They are removed as the others.
+        history.add_packet(1000, None, NOW_US + WINDOW_DURATION_US + 1);
+        assert_eq!((history.history.len(), history.lost.len()), (1, 0));
     }
 
     #[test]
@@ -300,17 +316,17 @@ mod tests {
         }
 
         history.add_packet(1000, None, NOW_US + 60_001_000);
-        assert_eq!(history.retrieve_packet(0, true), None);
-        assert!(history.retrieve_packet(1, true).is_some());
+        assert_eq!(history.retrieve_packet(0), None);
+        assert!(history.retrieve_packet(1).is_some());
 
         // Their age is the one since they were added, not since they were sent.
         let mut history = SendPacketHistory::default();
 
         history.add_packet(1000, None, NOW_US);
         history.process_sent_packet(0, NOW_US + 60_000_000);
-        assert!(history.retrieve_packet(0, false).is_some());
+        assert!(history.contains(0));
         history.add_packet(1000, None, NOW_US + 60_001_000);
-        assert_eq!(history.retrieve_packet(0, false), None);
+        assert!(!history.contains(0));
     }
 
     #[test]

@@ -152,7 +152,7 @@ impl TransportWideCc {
         }
     }
 
-    /// Same as [`chunk_runs()`] for all the packets.
+    /// Same as [`chunk_runs()`] for all the packets, without the symbols that are not about any of them.
     fn runs(&self) -> impl Iterator<Item = (u8, usize)> + '_ {
         let mut remaining = usize::from(self.packet_status_count);
 
@@ -166,6 +166,7 @@ impl TransportWideCc {
 
                 (symbol, len)
             })
+            .filter(|(_, len)| *len > 0)
     }
 
     /// Runs of packets, along with the ticks of their receive delta or `None` if they were not received.
@@ -1344,5 +1345,24 @@ mod tests {
                 0xAF, 0xCD, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0x20, 1, 0, 1,
             ],
         );
+    }
+
+    #[test]
+    fn symbols_that_are_not_about_any_packet() {
+        // A small delta and the invalid symbol, with two bits symbols or an empty run.
+        for chunks in [&[0b1101_1100_0000_0000][..], &[0x6000, 0xD000]] {
+            let mut content = vec![0; 8];
+
+            for value in [7, 1, 0, 0].iter().chain(chunks) {
+                content.extend_from_slice(&u16::to_be_bytes(*value));
+            }
+
+            content.push(4);
+
+            let packet = TransportWideCc::parse(&content).unwrap();
+
+            assert!(packet.has_deltas());
+            assert_eq!(packet.packets().collect::<Vec<_>>(), [(7, Some(1000))]);
+        }
     }
 }

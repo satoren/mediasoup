@@ -46,8 +46,7 @@ pub(crate) struct SrtpSession {
     rtp_cipher: Cipher,
     rtcp_cipher: Cipher,
     streams: HashMap<u32, Stream>,
-    /// SSRCs whose first received packet was a RTCP one, from the oldest to the newest. Some of them may
-    /// no longer exist.
+    /// Those of the streams whose first received packet was a RTCP one, from the oldest to the newest.
     rtcp_ssrcs: VecDeque<u32>,
 }
 
@@ -123,7 +122,13 @@ impl SrtpSession {
 
     /// Forgets the state of the given SSRC, so its sequence numbers can start again.
     pub(crate) fn remove_stream(&mut self, ssrc: u32) {
-        self.streams.remove(&ssrc);
+        if self.streams.remove(&ssrc).is_none() {
+            return;
+        }
+
+        if let Some(index) = self.rtcp_ssrcs.iter().position(|it| *it == ssrc) {
+            self.rtcp_ssrcs.remove(index);
+        }
     }
 
     fn protect_rtp(&mut self, buffer: &mut [u8], len: usize) -> Result<usize, Reason> {
@@ -691,6 +696,17 @@ pub(super) mod tests {
         assert!(receiver.decrypt_srtp(&mut srtp).is_some());
         // The forgotten ones are still accepted.
         receive_rtcp(&mut receiver, 1);
+
+        // A stream that is removed and comes back takes the place of a single one.
+        for _ in 0..MAX_RTCP_ONLY_SSRCS {
+            receiver.remove_stream(1);
+            receive_rtcp(&mut receiver, 1);
+        }
+
+        assert_eq!(receiver.rtcp_ssrcs.len(), MAX_RTCP_ONLY_SSRCS);
+        assert!(receiver
+            .streams
+            .contains_key(&(MAX_RTCP_ONLY_SSRCS as u32 * 2)));
     }
 
     #[test]
