@@ -407,7 +407,7 @@ impl Router {
         }
 
         for key in self.transports[key].consumers.clone() {
-            self.close_consumer(key);
+            self.close_consumer(key, now_us);
         }
 
         for key in self.transports[key].data_producers.clone() {
@@ -665,10 +665,12 @@ impl Router {
                 request.accept();
             }
             RequestBody::TransportProduce(body) => {
-                let producer = self.create_producer(key, *body)?;
+                let producer_key = self.create_producer(key, *body, now_us)?;
+                let producer = &self.producers[producer_key];
 
                 request.accept_with(ResponseData::TransportProduce {
-                    r#type: self.producers[producer].r#type(),
+                    r#type: producer.r#type(),
+                    wanted_layers: producer.wanted_layers(),
                 });
             }
             RequestBody::TransportConsume(body) => {
@@ -678,6 +680,7 @@ impl Router {
 
                 request.accept_with(ResponseData::TransportConsume(response));
                 self.may_connect_consumer(consumer_key, now_us);
+                self.update_wanted_layers(self.consumers[consumer_key].producer, now_us);
             }
             RequestBody::TransportCloseProducer(body) => {
                 let producer = self.find_producer(key, &body.producer_id, method)?;
@@ -688,7 +691,7 @@ impl Router {
             RequestBody::TransportCloseConsumer(body) => {
                 let consumer = self.find_consumer(key, &body.consumer_id, method)?;
 
-                self.close_consumer(consumer);
+                self.close_consumer(consumer, now_us);
                 request.accept();
             }
             RequestBody::TransportProduceData(body) => {

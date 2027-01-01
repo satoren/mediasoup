@@ -9,6 +9,7 @@ import * as dgram from 'node:dgram';
 import * as path from 'node:path';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 import { after, before, describe, test } from 'node:test';
 import * as esbuild from 'esbuild';
 import { chromium } from 'playwright';
@@ -474,6 +475,52 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 			await checkMediaFlows(getState);
 		});
 	}
+
+	test('the browser can stop sending the layers that nobody wants', async t => {
+		const { page, producers, consumers, getState } = await startCall(t, {
+			mimeType: 'video/VP8',
+			encodings: SIMULCAST,
+		});
+		const waitForActiveLayers = (...expected) =>
+			waitFor(
+				() => producers.video.score.map(({ score }) => score > 0),
+				`active layers [${expected}]`,
+				active => isDeepStrictEqual(active, expected)
+			);
+		const setMaxSpatialLayer = layers =>
+			page.evaluate(
+				spatialLayer => window.setMaxSpatialLayer(spatialLayer),
+				layers?.spatialLayer ?? -1
+			);
+		let changes = setMaxSpatialLayer(producers.video.wantedLayers);
+
+		producers.video.on('wantedlayerschange', layers => {
+			// NOTE: One by one, since mediasoup-client ignores the layer that it had
+			// while it is being changed.
+			changes = changes.then(() => setMaxSpatialLayer(layers));
+		});
+
+		await waitForActiveLayers(true, true);
+		await consumers.video.setPreferredLayers({ spatialLayer: 0 });
+		await waitForActiveLayers(true, false);
+		await checkMediaFlows(getState);
+
+		await consumers.video.setPreferredLayers({ spatialLayer: 1 });
+		await waitForActiveLayers(true, true);
+		await waitFor(
+			() => consumers.video.currentLayers,
+			'spatial layer 1',
+			layers => layers?.spatialLayer === 1
+		);
+		await checkMediaFlows(getState);
+
+		await consumers.video.pause();
+		await waitForActiveLayers(false, false);
+		await consumers.video.resume();
+		await waitForActiveLayers(true, true);
+		await checkMediaFlows(getState);
+		await changes;
+	});
 
 	test('congestion control feedback and L4S work in both directions', async t => {
 		const { transports, producers, consumers, getState } = await startCall(t, {

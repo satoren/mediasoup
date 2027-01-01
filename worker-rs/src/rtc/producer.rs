@@ -22,12 +22,14 @@ use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_recv::{RtpStreamRecv, RtpStreamRecvEvent};
 use crate::rtc::stats::Stats;
 use crate::rtc::transport::BweSupport;
+use crate::rtc::wanted_layers::WantedLayers;
 use crate::shared::Shared;
 use crate::types::{
-    ProducerDump, ProducerFirTraceInfo, ProducerKeyFrameTraceInfo, ProducerPliTraceInfo,
-    ProducerRtpTraceInfo, ProducerScore, ProducerSrTraceInfo, ProducerTraceEventData,
-    ProducerTraceEventDirection, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
-    RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec, RtpCodecsEncodingsMappingEncoding,
+    ProducerDump, ProducerFirTraceInfo, ProducerKeyFrameTraceInfo, ProducerLayers,
+    ProducerPliTraceInfo, ProducerRtpTraceInfo, ProducerScore, ProducerSrTraceInfo,
+    ProducerTraceEventData, ProducerTraceEventDirection, ProducerTraceEventType, ProducerType,
+    ProducerVideoOrientation, RtpCodecsEncodingsMapping, RtpCodecsEncodingsMappingCodec,
+    RtpCodecsEncodingsMappingEncoding,
 };
 use crate::utils::bytes::get_u64;
 use crate::utils::time::us_to_q32x32;
@@ -116,6 +118,8 @@ pub(crate) struct Producer {
     last_rtcp_sent_at_us: i64,
     trace_events: Vec<ProducerTraceEventType>,
     video_orientation: Option<ProducerVideoOrientation>,
+    /// `None` if it is audio.
+    wanted_layers: Option<WantedLayers>,
     /// SSRC of the key frame that is about to be delivered to the Consumers, if any.
     current_key_frame_ssrc: Option<u32>,
     events: VecDeque<ProducerEvent>,
@@ -129,6 +133,7 @@ impl Producer {
         transport_stats_id: String,
         rtcp_ssrc: u32,
         data: TransportProduceRequest,
+        now_us: i64,
     ) -> Result<Self> {
         const FUNC: &str = "Producer";
 
@@ -213,6 +218,20 @@ impl Producer {
             None
         };
 
+        let wanted_layers = (kind == MediaKind::Video).then(|| {
+            let spatial_layers = if type_ == RtpParametersType::Simulcast {
+                num_encodings
+            } else {
+                rtp_parameters.encodings[0]
+                    .scalability_mode
+                    .spatial_layers
+                    .into()
+            };
+            let max_spatial_layer = spatial_layers.saturating_sub(1);
+
+            WantedLayers::new(u8::try_from(max_spatial_layer).unwrap_or(u8::MAX), now_us)
+        });
+
         Ok(Self {
             transport,
             consumers: Vec::new(),
@@ -240,6 +259,7 @@ impl Producer {
             last_rtcp_sent_at_us: 0,
             trace_events: Vec::new(),
             video_orientation: None,
+            wanted_layers,
             current_key_frame_ssrc: None,
             events: VecDeque::new(),
         })
@@ -428,6 +448,29 @@ impl Producer {
         self.process_events(now_us);
     }
 
+    /// `None` if nobody wants any layer, or if it is audio.
+    pub(crate) fn wanted_layers(&self) -> Option<ProducerLayers> {
+        self.wanted_layers
+            .as_ref()?
+            .spatial_layer()
+            .map(|spatial_layer| ProducerLayers { spatial_layer })
+    }
+
+    /// The highest one wanted by its Consumers, if any.
+    pub(crate) fn set_wanted_spatial_layer(&mut self, spatial_layer: Option<u8>, now_us: i64) {
+        if let Some(layers) = &mut self.wanted_layers {
+            if layers.set_wanted(spatial_layer, now_us) {
+                self.notify_wanted_layers();
+            }
+        }
+    }
+
+    fn notify_wanted_layers(&self) {
+        self.notify(WorkerNotification::ProducerWantedLayersChange {
+            layers: self.wanted_layers(),
+        });
+    }
+
     pub(crate) fn next_timeout(&self) -> Option<i64> {
         self.active_streams()
             .filter_map(RtpStreamRecv::next_timeout)
@@ -436,13 +479,27 @@ impl Producer {
                     .as_ref()
                     .and_then(KeyFrameRequestManager::next_timeout),
             )
+            .chain(
+                self.wanted_layers
+                    .as_ref()
+                    .and_then(WantedLayers::next_timeout),
+            )
             .min()
     }
 
-    /// Handles a single timer, so that its events reach the Consumers before the next one expires.
+    /// Handles a single timer of those with events, so that they reach the Consumers before the next
+    /// one expires.
     /// Otherwise, if all the streams become inactive at once, Consumers would find them all inactive
     /// in the first event and would notify the same change once per stream.
     pub(crate) fn handle_timeout(&mut self, now_us: i64) {
+        if self
+            .wanted_layers
+            .as_mut()
+            .is_some_and(|layers| layers.handle_timeout(now_us))
+        {
+            self.notify_wanted_layers();
+        }
+
         let stream = self
             .active_streams_mut()
             .filter_map(|stream| Some((stream.next_timeout()?, stream)))

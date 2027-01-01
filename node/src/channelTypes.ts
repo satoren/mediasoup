@@ -11,6 +11,7 @@ import type {
 	PlainTransportConnectResponse,
 	PlainTransportDump,
 	ProducerDump,
+	ProducerLayers,
 	ProducerType,
 	RequestBody,
 	ResponseData,
@@ -88,7 +89,7 @@ export type ChannelResponses = CheckResponses<{
 	'transport.setMaxOutgoingBitrate': null;
 	'transport.setMinOutgoingBitrate': null;
 	'transport.enableTraceEvent': null;
-	'transport.produce': { type: ProducerType };
+	'transport.produce': { type: ProducerType; wantedLayers?: ProducerLayers };
 	'transport.consume': TransportConsumeResponse;
 	'transport.produceData': DataProducerDump;
 	'transport.consumeData': DataConsumerDump;

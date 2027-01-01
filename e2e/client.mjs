@@ -214,6 +214,9 @@ window.sendMessages = (count, binarySize) => {
 
 window.closeDataConsumer = () => dataConsumer.close();
 
+window.setMaxSpatialLayer = spatialLayer =>
+	producers.video.setMaxSpatialLayer(spatialLayer);
+
 window.restartIce = async () => {
 	for (const transport of [sendTransport, recvTransport]) {
 		await transport.restartIce({
