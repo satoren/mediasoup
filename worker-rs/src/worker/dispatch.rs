@@ -145,6 +145,8 @@ impl Worker {
         if index != MAIN_THREAD {
             let next = (index + 1) % threads.count();
 
+            // So any thread has what was told to it before the main one goes on.
+            self.flush_threads();
             self.shared.threads.send(next, Message::Barrier);
 
             return;
@@ -162,18 +164,7 @@ impl Worker {
 
     /// Handles a message, unless something of other thread is needed first.
     fn handle_or_park_message(&mut self, message: &[u8]) {
-        let Some(producer) = self.missing_producer(message) else {
-            self.handle_message(message);
-
-            return;
-        };
-        let Some(thread) = self
-            .shared
-            .threads
-            .threads()
-            .and_then(|threads| threads.entity_thread(&producer.id))
-            .filter(|thread| *thread != self.shared.threads.index())
-        else {
+        let Some((thread, producer)) = self.missing_producer(message) else {
             self.handle_message(message);
 
             return;
@@ -196,9 +187,9 @@ impl Worker {
             .insert(producer, vec![message.to_vec()]);
     }
 
-    /// Producer that a request needs and is not in this thread.
-    fn missing_producer(&self, message: &[u8]) -> Option<RemoteProducer> {
-        self.shared.threads.threads()?;
+    /// Producer that a request needs and is in other thread, along with that thread.
+    fn missing_producer(&self, message: &[u8]) -> Option<(usize, RemoteProducer)> {
+        let threads = self.shared.threads.threads()?;
 
         let request = parse_request(message)?;
         let (kind, id) = match request.body().ok()? {
@@ -226,11 +217,21 @@ impl Worker {
         };
         let router = &self.routers[router];
 
-        (!router.has_producer(kind, id)).then(|| RemoteProducer {
+        if router.has_producer(kind, id) {
+            return None;
+        }
+
+        let entity = threads
+            .entity(id)
+            .filter(|entity| entity.thread != self.shared.threads.index())?;
+        let producer = RemoteProducer {
             router_id: router.id().to_owned(),
             kind,
             id: id.to_owned(),
-        })
+            serial: entity.serial,
+        };
+
+        Some((entity.thread, producer))
     }
 
     /// Other thread needs a Producer of this one.

@@ -103,21 +103,18 @@ pub(crate) struct Registration {
 
 impl Registration {
     pub(crate) fn new(shared: &Rc<Shared>, id: &str, handler: HandlerId) -> Result<Self> {
-        let threads = shared.threads.threads();
         let scope = match handler {
             HandlerId::WebRtcServer(_) | HandlerId::Router(_) => Scope::Thread,
             HandlerId::RouterEntity(..) => Scope::Worker,
         };
 
-        if let (Scope::Worker, Some(threads)) = (scope, threads) {
-            if !threads.add_entity(id, shared.threads.index()) {
-                return Err(already_exists(id));
-            }
+        if scope == Scope::Worker && !shared.threads.add_entity(id) {
+            return Err(already_exists(id));
         }
 
         if let Err(error) = shared.registrator.register(id, handler) {
-            if let (Scope::Worker, Some(threads)) = (scope, threads) {
-                threads.remove_entity(id);
+            if scope == Scope::Worker {
+                shared.threads.remove_entity(id);
             }
 
             return Err(error);
@@ -162,8 +159,8 @@ impl Drop for Registration {
             .borrow_mut()
             .remove(&self.id);
 
-        if let (Scope::Worker, Some(threads)) = (self.scope, self.shared.threads.threads()) {
-            threads.remove_entity(&self.id);
+        if self.scope == Scope::Worker {
+            self.shared.threads.remove_entity(&self.id);
         }
     }
 }

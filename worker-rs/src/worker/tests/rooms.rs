@@ -620,7 +620,7 @@ impl Scenario {
 }
 
 /// Runs a Worker by itself. `index` is the one of its first thread.
-fn start_worker(
+pub(super) fn start_worker(
     index: usize,
     num_threads: usize,
     limits: Option<Limits>,

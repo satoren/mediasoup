@@ -88,6 +88,8 @@ pub(crate) struct RemoteProducer {
     pub(crate) router_id: String,
     pub(crate) kind: ProducerKind,
     pub(crate) id: String,
+    /// Tells it from others that had the same id before.
+    pub(crate) serial: u64,
 }
 
 /// How to create the copy of a Producer or DataProducer in the thread that asked for it.
@@ -223,10 +225,18 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Entity {
+    pub(crate) thread: usize,
+    /// Different in each one, even if they have the same id.
+    pub(crate) serial: u64,
+}
+
 /// Which thread handles what.
 struct Directory {
-    /// Thread of each entity of the Routers, by id.
-    entities: HashMap<String, usize>,
+    /// Those of the Routers, by id.
+    entities: HashMap<String, Entity>,
+    next_entity_serial: u64,
     /// Transports that each thread has of each Router, by id.
     transports: HashMap<String, Vec<usize>>,
     /// Same of all Routers.
@@ -279,6 +289,7 @@ impl Threads {
         Arc::new(Self {
             directory: Mutex::new(Directory {
                 entities: HashMap::new(),
+                next_entity_serial: 0,
                 transports: HashMap::new(),
                 total_transports: vec![0; inboxes.len()],
             }),
@@ -316,9 +327,15 @@ impl Threads {
     /// Returns `false` if there is already an entity with that id.
     #[must_use]
     pub(crate) fn add_entity(&self, id: &str, thread: usize) -> bool {
-        match lock(&self.directory).entities.entry(id.to_owned()) {
+        let directory = &mut *lock(&self.directory);
+
+        match directory.entities.entry(id.to_owned()) {
             Entry::Vacant(entry) => {
-                entry.insert(thread);
+                entry.insert(Entity {
+                    thread,
+                    serial: directory.next_entity_serial,
+                });
+                directory.next_entity_serial += 1;
 
                 true
             }
@@ -330,8 +347,12 @@ impl Threads {
         lock(&self.directory).entities.remove(id);
     }
 
-    pub(crate) fn entity_thread(&self, id: &str) -> Option<usize> {
+    pub(crate) fn entity(&self, id: &str) -> Option<Entity> {
         lock(&self.directory).entities.get(id).copied()
+    }
+
+    pub(crate) fn entity_thread(&self, id: &str) -> Option<usize> {
+        self.entity(id).map(|entity| entity.thread)
     }
 
     /// To be called when a Transport is closed, or if it could not be created.
@@ -358,7 +379,7 @@ impl Threads {
             .or_insert_with(|| vec![0; self.count()]);
         let thread = match (directory.entities.get(id), &self.placement) {
             // It is going to fail there.
-            (Some(thread), _) => *thread,
+            (Some(entity), _) => entity.thread,
             (None, Placement::RoundRobin(next)) => next.fetch_add(1, Relaxed) % self.count(),
             (None, Placement::Load(limits)) => choose_thread(
                 *limits,
@@ -496,6 +517,8 @@ pub(crate) struct ThreadLinks {
     ends: RefCell<HashMap<LinkId, (RouterKey, TransportKey)>>,
     /// What is being sent to each thread.
     outboxes: RefCell<Vec<Vec<Message>>>,
+    /// Ids of closed entities that are still in the directory.
+    closed_entities: RefCell<HashSet<String>>,
     dropped: Cell<usize>,
 }
 
@@ -552,6 +575,30 @@ impl ThreadLinks {
         self.ends.borrow().get(&id).copied()
     }
 
+    /// Returns `false` if there is already an entity with that id. Nothing is done if there are no other
+    /// threads.
+    #[must_use]
+    pub(crate) fn add_entity(&self, id: &str) -> bool {
+        self.member
+            .as_ref()
+            .is_none_or(|Member { threads, index }| {
+                // It was in this thread, so it is known that it is closed.
+                if self.closed_entities.borrow_mut().remove(id) {
+                    threads.remove_entity(id);
+                }
+
+                threads.add_entity(id, *index)
+            })
+    }
+
+    /// Its id cannot be used by other threads until [`Self::flush()`] is called. Otherwise it could be
+    /// used in one that has not been told yet that its copy of a Producer must be closed.
+    pub(crate) fn remove_entity(&self, id: &str) {
+        if self.member.is_some() {
+            self.closed_entities.borrow_mut().insert(id.to_owned());
+        }
+    }
+
     /// It is not sent until [`Self::flush()`] is called.
     pub(crate) fn send(&self, thread: usize, message: Message) {
         self.outboxes.borrow_mut()[thread].push(message);
@@ -572,6 +619,10 @@ impl ThreadLinks {
                 self.dropped
                     .set(self.dropped.get() + inbox.push(messages.drain(..)));
             }
+        }
+
+        for id in self.closed_entities.borrow_mut().drain() {
+            member.threads.remove_entity(&id);
         }
     }
 
@@ -794,6 +845,37 @@ mod tests {
         assert_eq!(threads.entity_thread("a"), Some(1));
         threads.remove_entity("a");
         assert_eq!(threads.entity_thread("a"), None);
+    }
+
+    #[test]
+    fn ids_are_released_when_flushed() {
+        let (_polls, threads, first, second) = two_threads();
+
+        assert!(first.add_entity("a"));
+        assert!(!first.add_entity("a") && !second.add_entity("a"));
+
+        let entity = threads.entity("a").unwrap();
+
+        first.send(1, Message::Link(LinkId(1), LinkMessage::Closed));
+        first.remove_entity("a");
+        // The other thread does not know it yet.
+        assert!(!second.add_entity("a"));
+        assert_eq!(second.take().len(), 0);
+
+        // But this one does. It is not the same one.
+        assert!(first.add_entity("a"));
+
+        let other = threads.entity("a").unwrap();
+
+        assert_eq!(other.thread, entity.thread);
+        assert_ne!(other.serial, entity.serial);
+        first.flush();
+        assert_eq!(threads.entity("a"), Some(other));
+
+        first.remove_entity("a");
+        first.flush();
+        assert_eq!(second.take().len(), 1);
+        assert!(second.add_entity("a"));
     }
 
     #[test]

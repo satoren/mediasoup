@@ -9,6 +9,7 @@ use super::media::{
     key_frame, rtp_parameters, CONSUMER_SSRC, MAPPED_SSRC, PAYLOAD_TYPE, PRODUCER_SSRC,
 };
 use super::requests::create_plain;
+use super::rooms::start_worker;
 use super::web_rtc::{server, Client};
 use super::*;
 use crate::rtc::router::Router;
@@ -707,6 +708,139 @@ fn ids_can_be_used_once_closed() {
         );
         produce(&mut tester, "a");
     }
+}
+
+/// The answer about a closed Producer comes once there is other one with the same id.
+#[test]
+fn late_answer_about_a_closed_producer() {
+    use crate::threads::Message;
+
+    let mut tester = Tester::with_threads(3);
+
+    for id in ["a", "b", "c"] {
+        tester.create_direct(id);
+    }
+
+    tester.produce_data("c", produce_data("dp", None));
+    tester.send_request(
+        "b",
+        Request::TransportConsumeData(Box::new(consume_data("old", "dp", None))),
+    );
+    tester.others[0].0.handle_thread_messages();
+
+    // Thread 2 has not answered yet.
+    let mut messages = tester.others[1].0.shared.threads.take();
+    let Some(Message::OpenLink { producer, .. }) = messages.pop() else {
+        panic!("link not requested");
+    };
+
+    assert!(messages.is_empty());
+    tester.ok(
+        "c",
+        Request::TransportCloseDataProducer(Box::new(rtc::TransportCloseDataProducerRequest {
+            data_producer_id: "dp".to_owned(),
+        })),
+    );
+    tester.produce_data("a", produce_data("dp", None));
+    tester.take_sent();
+
+    tester.send_request(
+        "b",
+        Request::TransportConsumeData(Box::new(consume_data("new", "dp", None))),
+    );
+    tester.others[0].0.handle_thread_messages();
+
+    let threads = Arc::clone(tester.worker.shared.threads.threads().unwrap());
+
+    threads.send_now(
+        1,
+        iter::once(Message::LinkOpened {
+            thread: 2,
+            producer,
+            link: None,
+        }),
+    );
+    tester.settle_threads();
+
+    let errors: Vec<_> = tester
+        .take_sent()
+        .into_iter()
+        .filter_map(|sent| match sent {
+            Sent::Reply(error) => Some(error.is_some()),
+            Sent::Notification(..) => None,
+        })
+        .collect();
+
+    assert_eq!(errors, [true, false]);
+    tester.ok("new", Request::DataConsumerDump(Box::default()));
+}
+
+/// Same with threads that run at the same time, so what each one knows may be old.
+#[test]
+fn ids_are_used_again_and_again() {
+    const NUM_TRANSPORTS: usize = 6;
+
+    let (mut tester, handle) = start_worker(0, 3, None);
+    let create_router = Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
+        router_id: "router".to_owned(),
+    }));
+    let mut transports: Vec<_> = (0..NUM_TRANSPORTS).map(|i| format!("t{i}")).collect();
+
+    tester.ok("", create_router);
+
+    for id in &transports {
+        tester.create_direct(id);
+    }
+
+    for round in 0..60 {
+        let index = round % NUM_TRANSPORTS;
+        let producer = transports[index].clone();
+
+        tester.produce_data(&producer, produce_data("dp", None));
+
+        let consumers: Vec<_> = (0..NUM_TRANSPORTS * 3)
+            .filter(|i| i % NUM_TRANSPORTS != index)
+            .map(|i| {
+                let id = format!("dc{round}-{i}");
+
+                tester.consume_data(
+                    &transports[i % NUM_TRANSPORTS],
+                    consume_data(&id, "dp", None),
+                );
+                id
+            })
+            .collect();
+
+        // They do not use the previous one.
+        assert!(!tester.take_sent().iter().any(|sent| matches!(
+            sent,
+            Sent::Notification(id, Notification::DataConsumerDataProducerClose(_))
+                if consumers.contains(id)
+        )));
+
+        if round % 2 == 0 {
+            tester.send_request(
+                &producer,
+                Request::TransportCloseDataProducer(Box::new(
+                    rtc::TransportCloseDataProducerRequest {
+                        data_producer_id: "dp".to_owned(),
+                    },
+                )),
+            );
+        } else {
+            tester.send_request(
+                "router",
+                Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
+                    transport_id: producer,
+                })),
+            );
+            transports[index] = format!("t{index}-{round}");
+            tester.create_direct(&transports[index].clone());
+        }
+    }
+
+    tester.notify("", Notification::WorkerClose(Box::default()));
+    handle.join().unwrap();
 }
 
 /// The sender must not be asked for key frames of layers that nobody needs.
