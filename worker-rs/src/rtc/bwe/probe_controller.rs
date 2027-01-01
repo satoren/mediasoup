@@ -18,6 +18,8 @@ const ALR_ENDED_TIMEOUT_US: i64 = 3_000_000;
 /// Minimum time between probes due to large drops.
 const MIN_TIME_BETWEEN_ALR_PROBES_US: i64 = 5_000_000;
 const PROBE_UNCERTAINTY: f64 = 0.05;
+/// Time between probes while the estimate does not allow any video.
+const STALLED_VIDEO_PROBING_INTERVAL_US: i64 = 1_000_000;
 
 /// What does not let the estimate grow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +140,7 @@ pub(crate) struct ProbeController {
     last_bwe_drop_probing_us: Option<i64>,
     alr_start_us: Option<i64>,
     alr_ended_us: Option<i64>,
+    is_video_stalled: bool,
     last_large_drop_us: Option<i64>,
     bitrate_before_last_large_drop: i64,
     /// What the application wants to send.
@@ -163,6 +166,7 @@ impl ProbeController {
             last_bwe_drop_probing_us: None,
             alr_start_us: None,
             alr_ended_us: None,
+            is_video_stalled: false,
             last_large_drop_us: None,
             bitrate_before_last_large_drop: 0,
             max_total_allocated_bitrate: 0,
@@ -349,6 +353,11 @@ impl ProbeController {
         self.alr_start_us = alr_start_us;
     }
 
+    /// Whether no video was sent for a while.
+    pub(crate) fn set_video_stalled(&mut self, is_video_stalled: bool) {
+        self.is_video_stalled = is_video_stalled;
+    }
+
     pub(crate) fn set_alr_ended_us(&mut self, alr_ended_us: i64) {
         self.alr_ended_us = Some(alr_ended_us);
     }
@@ -428,7 +437,9 @@ impl ProbeController {
             return Vec::new();
         }
 
-        let scale = if self.is_time_for_next_repeated_initial_probe(now_us) {
+        let scale = if self.is_time_for_next_repeated_initial_probe(now_us)
+            || self.is_time_for_stalled_video_probe(self.is_video_stalled, now_us)
+        {
             self.options.first_exponential_probe_scale
         } else if self.is_time_for_alr_probe(self.alr_start_us, now_us)
             || self.is_time_for_network_state_probe(now_us)
@@ -590,6 +601,22 @@ impl ProbeController {
             })
     }
 
+    /// Nothing but a probe may bring the video back.
+    ///
+    /// NOTE: It does not depend on ALR since the audio may be enough to fill such a low estimate.
+    pub(crate) fn is_time_for_stalled_video_probe(
+        &self,
+        is_video_stalled: bool,
+        now_us: i64,
+    ) -> bool {
+        self.options.enable_periodic_alr_probing
+            && is_video_stalled
+            && self.estimated_bitrate < self.max_total_allocated_bitrate
+            && self
+                .last_probing_initiated_us
+                .is_none_or(|last_us| now_us >= last_us + STALLED_VIDEO_PROBING_INTERVAL_US)
+    }
+
     fn is_time_for_network_state_probe(&self, now_us: i64) -> bool {
         let Some(bound) = self.link_capacity_upper_bound else {
             return false;
@@ -644,7 +671,9 @@ impl ProbeController {
                 options.network_state_probe_duration_us,
                 options.network_state_min_probe_delta_us,
             )
-        } else if self.is_repeating_initial_probes(now_us) {
+        // NOTE: Without media the burst is all there is to measure. If it was short, the jitter would make
+        // the result, and so the next burst, lower and lower.
+        } else if self.is_repeating_initial_probes(now_us) || self.is_video_stalled {
             (
                 options.initial_probe_duration_us,
                 options.initial_min_probe_delta_us,
@@ -1021,6 +1050,31 @@ mod tests {
         assert_eq!(simulation.wait(5000), [9000]);
         assert_eq!(simulation.allocate(0), []);
         assert_eq!(simulation.wait(5000), [MAX]);
+    }
+
+    /// It is not in ALR.
+    #[test]
+    fn bursts_while_video_is_stalled() {
+        let mut simulation = Simulation::started(periodic());
+
+        simulation.allocate(5000);
+        simulation.estimate(500);
+        assert_eq!(simulation.wait(2000), []);
+
+        simulation.controller.set_video_stalled(true);
+        assert_eq!(simulation.wait(0), [1500]);
+        // Longer than the other ones.
+        assert_eq!(simulation.last[0].target_duration_us, 100_000);
+        assert_eq!(simulation.wait(900), []);
+        assert_eq!(simulation.wait(200), [1500]);
+
+        // The video is not stalled due to the estimate.
+        simulation.allocate(400);
+        assert_eq!(simulation.wait(10_000), []);
+
+        simulation.allocate(5000);
+        simulation.controller.set_video_stalled(false);
+        assert_eq!(simulation.wait(10_000), []);
     }
 
     #[test]

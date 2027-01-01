@@ -31,7 +31,11 @@ export type ProducerOptions<ProducerAppData extends AppData = AppData> = {
 
 	/**
 	 * Just for video. Time (in ms) before asking the sender for a new key frame
-	 * after having asked a previous one. Default 0.
+	 * after having asked a previous one. Default 1000 if it is simulcast and 0
+	 * otherwise.
+	 *
+	 * Consumers need a key frame each time that they switch to other layer. If
+	 * there are many requests, browsers drop most of the frames of some layers.
 	 */
 	keyFrameRequestDelay?: number;
 

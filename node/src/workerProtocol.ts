@@ -347,7 +347,7 @@ export type TransportOptions = { enableBwe: boolean, initialAvailableOutgoingBit
 
 export type TransportProduceDataRequest = { dataProducerId: string, type: DataProducerType, sctpStreamParameters?: SctpStreamParametersRequest | null, label: string, protocol: string, paused: boolean, };
 
-export type TransportProduceRequest = { producerId: string, kind: MediaKind, rtpParameters: RtpParameters, rtpMapping: RtpCodecsEncodingsMapping, paused: boolean, keyFrameRequestDelay: number, enableMediasoupPacketIdHeaderExtension: boolean, };
+export type TransportProduceRequest = { producerId: string, kind: MediaKind, rtpParameters: RtpParameters, rtpMapping: RtpCodecsEncodingsMapping, paused: boolean, keyFrameRequestDelay?: number | null, enableMediasoupPacketIdHeaderExtension: boolean, };
 
 export type TransportProtocol = "udp" | "tcp";
 

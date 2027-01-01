@@ -466,9 +466,10 @@ export abstract class TransportImpl<
 					protocolConversions.rtpParametersToJson(clonedRtpParameters),
 				rtpMapping: protocolConversions.rtpMappingToJson(rtpMapping),
 				paused: Boolean(paused),
-				keyFrameRequestDelay: protocolConversions.toUint32(
-					keyFrameRequestDelay ?? 0
-				),
+				keyFrameRequestDelay:
+					keyFrameRequestDelay === undefined
+						? undefined
+						: protocolConversions.toUint32(keyFrameRequestDelay),
 				enableMediasoupPacketIdHeaderExtension: Boolean(
 					enableMediasoupPacketIdHeaderExtension
 				),

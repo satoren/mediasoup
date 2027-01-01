@@ -81,8 +81,26 @@ impl KeyFrameRequestManager {
         self.events.push_back(ssrc);
     }
 
+    /// A postponed request is also fulfilled by it, no matter why the key frame was sent.
+    ///
+    /// Besides, libwebrtc sends a key frame of all the simulcast streams if it is requested for any of
+    /// them. So if it was recently requested for other SSRC, postpone the requests for this one as much as
+    /// the ones for the other. Otherwise there would be as many key frames within the delay as streams.
     pub(crate) fn key_frame_received(&mut self, ssrc: u32) {
         self.pending_key_frames.remove(&ssrc);
+
+        if let Some(delayer) = self.delayers.get_mut(&ssrc) {
+            delayer.key_frame_requested = false;
+        } else if let Some(expires_at_us) = self.delayers.values().map(|it| it.expires_at_us).max()
+        {
+            self.delayers.insert(
+                ssrc,
+                Delayer {
+                    expires_at_us,
+                    key_frame_requested: false,
+                },
+            );
+        }
     }
 
     /// SSRC of the stream whose key frame must be requested.
@@ -238,6 +256,37 @@ mod tests {
         manager.key_frame_needed(SSRC, 600 * MS);
         assert_eq!(manager.requests(), 0);
         assert_eq!(manager.requests_at(1000 * MS), 1);
+    }
+
+    #[test]
+    fn received_within_the_delay() {
+        let mut manager = KeyFrameRequestManager::new(500 * MS);
+
+        manager.key_frame_needed(SSRC, 0);
+        manager.key_frame_received(SSRC);
+        assert_eq!(manager.requests(), 1);
+        // This one is fulfilled by a key frame that was not requested because of it.
+        manager.key_frame_needed(SSRC, 200 * MS);
+        manager.key_frame_received(SSRC);
+        assert_eq!(manager.requests_at(500 * MS), 0);
+        assert_eq!(manager.next_timeout(), None);
+    }
+
+    #[test]
+    fn received_because_of_a_request_for_other_stream() {
+        const OTHER_SSRC: u32 = 2222;
+        let mut manager = KeyFrameRequestManager::new(500 * MS);
+
+        // Nobody requested this one, so it delays nothing.
+        manager.key_frame_received(SSRC);
+        assert_eq!(manager.next_timeout(), None);
+        manager.key_frame_needed(OTHER_SSRC, 0);
+        assert_eq!(manager.poll_event(), Some(OTHER_SSRC));
+        manager.key_frame_received(OTHER_SSRC);
+        manager.key_frame_received(SSRC);
+        manager.key_frame_needed(SSRC, 100 * MS);
+        assert_eq!(manager.requests(), 0);
+        assert_eq!(manager.requests_at(500 * MS), 1);
     }
 
     #[test]

@@ -790,6 +790,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 					kind: pipeConsumer.kind,
 					rtpParameters: pipeConsumer.rtpParameters,
 					paused: pipeConsumer.producerPaused,
+					// The original Producer already limits them.
+					keyFrameRequestDelay: 0,
 					appData: producer.appData,
 				});
 

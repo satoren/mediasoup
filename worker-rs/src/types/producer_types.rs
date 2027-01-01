@@ -31,8 +31,11 @@ pub struct ProducerOptions {
     /// Whether the producer must start in paused mode. Default false.
     pub paused: bool,
     /// Just for video. Time (in ms) before asking the sender for a new key frame after having asked
-    /// a previous one. Default 0.
-    pub key_frame_request_delay: u32,
+    /// a previous one. Default 1000 if it is simulcast and 0 otherwise.
+    ///
+    /// Consumers need a key frame each time that they switch to other layer. If there are many
+    /// requests, browsers drop most of the frames of some layers.
+    pub key_frame_request_delay: Option<u32>,
     /// Add mediasoup custom 'urn:mediasoup:params:rtp-hdrext:packet-id' header extension
     /// to RTP packets received from the sender endpoint.
     pub enable_mediasoup_packet_id_header_extension: bool,
@@ -53,7 +56,8 @@ impl ProducerOptions {
             kind,
             rtp_parameters,
             paused: false,
-            key_frame_request_delay: 0,
+            // The original Producer already limits them.
+            key_frame_request_delay: Some(0),
             enable_mediasoup_packet_id_header_extension: false,
             app_data: AppData::default(),
         }
@@ -67,7 +71,7 @@ impl ProducerOptions {
             kind,
             rtp_parameters,
             paused: false,
-            key_frame_request_delay: 0,
+            key_frame_request_delay: None,
             enable_mediasoup_packet_id_header_extension: false,
             app_data: AppData::default(),
         }

@@ -618,8 +618,11 @@ struct Simulcast {
 impl Simulcast {
     fn new() -> Self {
         let mut tester = Tester::new();
+        let mut request = produce_request("video/VP8", encodings(2));
 
-        tester.produce(produce_request("video/VP8", encodings(2)));
+        // To see every request.
+        request.key_frame_request_delay = Some(0);
+        tester.produce(request);
         tester.consume(consume_request("video/VP8", 2));
         tester.receive(&packet(SSRC, 1, &vp8(true)));
         tester.receive(&packet(SSRC + 10, 1, &vp8(true)));
