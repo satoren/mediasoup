@@ -1,6 +1,9 @@
 //! Bitrate estimated by a Transport and how Consumers adapt to it.
 
 use super::*;
+use crate::rtc::bwe::sender_transport_congestion_controller::{
+    OutgoingRtpPacket, SenderTransportCongestionController,
+};
 use std::collections::HashMap;
 
 /// SSRC and payload length of streams of about 100 and 500 kbps.
@@ -851,14 +854,22 @@ fn video_is_paced_only_while_there_is_feedback() {
     assert_eq!(burst(&mut tester).len(), BURST);
 }
 
-/// Otherwise it would keep the link full, so audio would be lost as well. But without feedback nobody knows
-/// what the link delivers.
-#[test]
-fn video_without_layers_stops_if_it_does_not_fit() {
-    for has_feedback in [true, false] {
+/// Video without layers of about 500 kbps, and a Transport called 'plain' that estimates the bitrate.
+struct SingleStream {
+    tester: Tester,
+    seq: u16,
+    /// First one that the remote side has not reported.
+    wide_seq: u16,
+    payload_len: usize,
+    /// Whether the remote side sends transport feedback.
+    has_feedback: bool,
+    /// How long packets wait in the link.
+    queue_us: i64,
+}
+
+impl SingleStream {
+    fn new(has_feedback: bool) -> Self {
         let mut tester = Tester::new();
-        let mut request = consume_request("video/VP8", 1);
-        let mut seq = 0;
 
         tester.produce(produce_request("video/VP8", encodings(1)));
         tester.create_plain_transport(
@@ -869,98 +880,161 @@ fn video_without_layers_stops_if_it_does_not_fit() {
                 ..Default::default()
             },
         );
+
+        let mut this = Self {
+            tester,
+            seq: 0,
+            wide_seq: 0,
+            payload_len: 1238,
+            has_feedback,
+            queue_us: 0,
+        };
+
+        this.consume("consumer", CONSUMER_SSRC);
+
+        this.assert_sent();
+        this
+    }
+
+    fn consume(&mut self, id: &str, ssrc: u32) {
+        let mut request = consume_request("video/VP8", 1);
+
+        request.consumer_id = id.to_owned();
+        request.rtp_parameters.encodings[0].ssrc = Some(ssrc);
+        request.rtp_parameters.encodings[0].rtx = Some(RtpEncodingParametersRtx { ssrc: ssrc + 1 });
         request.rtp_parameters.codecs[0]
             .rtcp_feedback
             .push(RtcpFeedback {
                 r#type: "transport-cc".to_owned(),
                 parameter: None,
             });
-        tester
-            .request("plain", Body::TransportConsume(Box::new(request)))
-            .unwrap();
-        tester
-            .request(
-                "consumer",
-                Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
-                    events: vec![ConsumerTraceEventType::Rtp],
-                }),
-            )
-            .unwrap();
+        self.request("plain", Body::TransportConsume(Box::new(request)));
+        self.request(
+            id,
+            Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                events: vec![ConsumerTraceEventType::Rtp],
+            }),
+        );
+    }
 
-        // About 500 kbps. Returns how many packets were sent and the changes of layers.
-        let mut send = |tester: &mut Tester, duration_ms: i64| {
-            let mut num_sent = 0;
-            let mut layers = Vec::new();
+    fn request(&mut self, id: &str, body: Body) {
+        self.tester.request(id, body).unwrap();
+    }
 
-            for index in 0..duration_ms / 20 {
-                let mut payload = [0; 1238];
+    fn set_max_bitrate(&mut self, bitrate: u64) {
+        self.request(
+            "plain",
+            Body::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate }),
+        );
+    }
 
-                seq += 1;
-                payload[..4].copy_from_slice(&vp8(index % 25 == 0));
+    fn controller(&mut self) -> &mut SenderTransportCongestionController {
+        let key = self.tester.transport("plain");
 
-                let mut packet = packet(SSRC, seq, &payload);
+        &mut self.tester.router.transports[key]
+            .bwe
+            .sender
+            .as_mut()
+            .unwrap()
+            .controller
+    }
 
-                packet.set_timestamp(u32::from(seq) * 1800);
-                tester.receive(&packet);
-                tester.advance(20);
+    /// Whatever happens in the link.
+    fn fix_estimate(&mut self, bitrate: i64) {
+        let now_us = self.tester.now_us;
 
-                let taken = tester.take();
+        self.controller()
+            .set_bitrate_limits(bitrate, bitrate, now_us);
+    }
 
-                num_sent += taken.traced_wide_seqs.len();
-                layers.extend(
-                    taken
-                        .events
-                        .into_iter()
-                        .filter(|event| event.contains("layers")),
-                );
+    /// Of everything that was sent, including the probes.
+    fn send_feedback(&mut self) {
+        let end = self.controller().next_wire_sequence_number();
 
-                if has_feedback {
-                    for wide_seq in taken.traced_wide_seqs {
-                        let received_at_us = 1_000_000 + i64::from(seq) * 20_000;
-                        let mut builder = rtcp::TransportWideCcBuilder::new(1200, true);
+        while self.wide_seq != end {
+            let received_at_us = self.tester.now_us + self.queue_us;
+            let mut builder = rtcp::TransportWideCcBuilder::new(1200, true);
 
-                        builder.set_base(wide_seq, received_at_us);
-                        assert!(builder.add_received_packet(wide_seq, received_at_us));
-                        tester.receive_rtcp("plain", builder.build());
-                    }
-                }
+            builder.set_base(self.wide_seq, received_at_us);
+            assert!(builder.add_received_packet(self.wide_seq, received_at_us));
+            self.tester.receive_rtcp("plain", builder.build());
+            self.wide_seq += 1;
+        }
+    }
+
+    /// Returns how many packets were sent, which may wait for a while in the pacer, and the changes of layers.
+    fn send(&mut self, duration_ms: i64) -> (usize, Vec<String>) {
+        let mut num_sent = 0;
+        let mut layers = Vec::new();
+
+        for index in 0..duration_ms / 20 {
+            let mut payload = vec![0; self.payload_len];
+
+            self.seq += 1;
+            payload[..4].copy_from_slice(&vp8(index % 25 == 0));
+
+            let mut packet = packet(SSRC, self.seq, &payload);
+
+            packet.set_timestamp(u32::from(self.seq) * 1800);
+            self.tester.receive(&packet);
+            self.tester.advance(20);
+
+            let taken = self.tester.take();
+
+            num_sent += taken.traced_wide_seqs.len();
+            layers.extend(
+                taken
+                    .events
+                    .into_iter()
+                    .filter(|event| event.contains("layers")),
+            );
+
+            if self.has_feedback {
+                self.send_feedback();
             }
+        }
 
-            (num_sent, layers)
-        };
-        let set_max_bitrate = |tester: &mut Tester, bitrate| {
-            tester
-                .request(
-                    "plain",
-                    Body::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate }),
-                )
-                .unwrap();
-        };
+        (num_sent, layers)
+    }
 
-        let (num_sent, layers) = send(&mut tester, 3000);
+    /// All the packets are sent but those that may be in the pacer.
+    fn assert_sent(&mut self) {
+        let (num_sent, layers) = self.send(3000);
 
-        assert!(num_sent >= 145, "{num_sent}");
+        assert!(num_sent >= 120, "{num_sent}");
         assert!(layers.is_empty(), "{layers:?}");
+    }
 
-        set_max_bitrate(&mut tester, 200_000);
+    fn assert_stopped(&mut self) {
+        let (num_sent, layers) = self.send(3000);
 
-        let (num_sent, layers) = send(&mut tester, 2000);
+        assert!(num_sent < 100, "{num_sent}");
+        assert_eq!(layers, ["consumer layers none"]);
+        assert_eq!(self.send(500), (0, vec![]));
+    }
+}
+
+/// Otherwise it would keep the link full, so audio would be lost as well. But without feedback nobody knows
+/// what the link delivers.
+#[test]
+fn video_without_layers_stops_if_it_does_not_fit() {
+    for has_feedback in [true, false] {
+        let mut stream = SingleStream::new(has_feedback);
+
+        stream.set_max_bitrate(200_000);
 
         if has_feedback {
-            assert!(num_sent < 5, "{num_sent}");
-            assert_eq!(layers, ["consumer layers none"]);
+            stream.assert_stopped();
         } else {
-            assert_eq!(num_sent, 100);
-            assert!(layers.is_empty(), "{layers:?}");
+            stream.assert_sent();
         }
 
         // A bit more than what it takes.
-        set_max_bitrate(&mut tester, 560_000);
+        stream.set_max_bitrate(560_000);
 
-        let (_, layers) = send(&mut tester, 5000);
-        let (num_sent, _) = send(&mut tester, 1000);
+        let (_, layers) = stream.send(5000);
 
-        assert!(num_sent >= 48, "{num_sent}");
+        stream.assert_sent();
 
         if has_feedback {
             assert_eq!(layers, ["consumer layers 0:0"]);
@@ -968,4 +1042,108 @@ fn video_without_layers_stops_if_it_does_not_fit() {
             assert!(layers.is_empty(), "{layers:?}");
         }
     }
+}
+
+/// The estimate may be low just because little was being sent.
+#[test]
+fn video_without_layers_starts_if_the_link_is_not_congested() {
+    let mut stream = SingleStream::new(true);
+
+    stream.fix_estimate(200_000);
+    stream.assert_sent();
+
+    stream.request("consumer", Body::ConsumerPause);
+    stream.send(1000);
+    assert_eq!(stream.send(1000).0, 0);
+    stream.request("consumer", Body::ConsumerResume);
+    stream.assert_sent();
+
+    stream.consume("other", CONSUMER_SSRC + 10);
+
+    let (num_sent, layers) = stream.send(3000);
+
+    assert!(num_sent >= 240, "{num_sent}");
+    assert!(layers.is_empty(), "{layers:?}");
+}
+
+/// Nothing else tells about it if the estimate remains the same.
+#[test]
+fn video_without_layers_stops_once_the_link_is_congested() {
+    let mut stream = SingleStream::new(true);
+
+    stream.fix_estimate(200_000);
+    stream.assert_sent();
+    stream.queue_us = 300_000;
+    stream.assert_stopped();
+
+    // The congestion may be over, and what was decided then does not matter.
+    stream.queue_us = 0;
+    stream.request("consumer", Body::ConsumerPause);
+    stream.send(5000);
+    stream.request("consumer", Body::ConsumerResume);
+
+    assert_eq!(stream.send(1000).1, ["consumer layers 0:0"]);
+    stream.assert_sent();
+}
+
+#[test]
+fn video_without_layers_is_resumed_if_its_bitrate_falls() {
+    let mut stream = SingleStream::new(true);
+
+    stream.set_max_bitrate(200_000);
+    stream.assert_stopped();
+    // About 100 kbps.
+    stream.payload_len = 238;
+
+    let (_, layers) = stream.send(5000);
+
+    assert_eq!(layers, ["consumer layers 0:0"]);
+    stream.assert_sent();
+}
+
+/// A bitrate that is about the maximum varies, so it would be stopped and resumed all the time.
+#[test]
+fn video_without_layers_may_exceed_the_maximum_a_bit() {
+    let mut stream = SingleStream::new(true);
+
+    stream.set_max_bitrate(480_000);
+    stream.assert_sent();
+    stream.set_max_bitrate(400_000);
+    stream.assert_stopped();
+    // It must really fit to be resumed.
+    stream.set_max_bitrate(480_000);
+    assert_eq!(stream.send(3000), (0, vec![]));
+}
+
+/// Otherwise nothing would ever tell that it fits.
+#[test]
+fn video_without_layers_is_resumed_if_there_is_no_feedback_anymore() {
+    let mut stream = SingleStream::new(true);
+
+    stream.fix_estimate(200_000);
+    stream.queue_us = 300_000;
+    stream.assert_stopped();
+    stream.has_feedback = false;
+
+    let now_us = stream.tester.now_us;
+
+    // As the packets of the audio do.
+    stream.controller().on_packet_to_be_sent(
+        &OutgoingRtpPacket {
+            ssrc: 1,
+            sequence_number: 1,
+            len: 100,
+            is_audio: true,
+            is_retransmission: false,
+            has_transport_wide_cc: true,
+        },
+        now_us,
+    );
+
+    assert_eq!(stream.send(9000), (0, vec![]));
+
+    let (_, layers) = stream.send(3000);
+
+    assert_eq!(layers, ["consumer layers 0:0"]);
+    stream.assert_sent();
 }

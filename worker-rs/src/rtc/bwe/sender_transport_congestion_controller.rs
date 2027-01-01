@@ -34,6 +34,8 @@ const PROCESS_INTERVAL_US: i64 = 100_000;
 /// Time without feedback about the sent packets after which it is taken as if it was not supported. Much
 /// longer than any round trip time.
 const FEEDBACK_TIMEOUT_US: i64 = 2_000_000;
+/// Time after which there is no hope that it comes back, so it is as if it had not been negotiated.
+const FEEDBACK_LOST_TIMEOUT_US: i64 = 10_000_000;
 /// Time without sending anything after which the measures of the link are outdated.
 const MEASURES_TIMEOUT_US: i64 = 2_000_000;
 /// Jitter reduces what is received during some instants, but not during all this time.
@@ -156,6 +158,8 @@ pub(crate) struct SenderTransportCongestionController {
     first_transport_feedback_received: bool,
     /// When the first packet of video after the last feedback was sent.
     waiting_for_feedback_since_us: Option<i64>,
+    /// Same but of any kind that must be reported.
+    unreported_since_us: Option<i64>,
     previously_in_alr: bool,
     last_notified: Option<Notified>,
     next_process_us: i64,
@@ -194,6 +198,7 @@ impl SenderTransportCongestionController {
             was_video_stalled: false,
             first_transport_feedback_received: false,
             waiting_for_feedback_since_us: None,
+            unreported_since_us: None,
             previously_in_alr: false,
             last_notified: None,
             next_process_us: now_us + PROCESS_INTERVAL_US,
@@ -247,6 +252,11 @@ impl SenderTransportCongestionController {
         self.delay_based_bwe.inhibit_increase(false);
     }
 
+    #[cfg(test)]
+    pub(crate) fn next_wire_sequence_number(&self) -> u16 {
+        self.send_packet_history.next_wire_sequence_number()
+    }
+
     pub(crate) fn on_packet_to_be_sent(
         &mut self,
         packet: &OutgoingRtpPacket,
@@ -279,9 +289,16 @@ impl SenderTransportCongestionController {
                 .is_none_or(|since_us| now_us - since_us < FEEDBACK_TIMEOUT_US)
     }
 
-    /// Whether the remote side has ever told what reaches it, so the available bitrate is measured.
-    pub(crate) fn is_bitrate_measured(&self) -> bool {
-        self.first_transport_feedback_received
+    /// Whether the remote side tells what reaches it, so the available bitrate is measured.
+    ///
+    /// NOTE: It is not told by an outage of the link unless it is long. If nothing is being sent there is nothing
+    /// to report.
+    pub(crate) fn is_bitrate_measured(&self, now_us: i64) -> bool {
+        self.transport_feedback != TransportFeedback::None
+            && self.first_transport_feedback_received
+            && self
+                .unreported_since_us
+                .is_none_or(|since_us| now_us - since_us < FEEDBACK_LOST_TIMEOUT_US)
     }
 
     fn must_mark(&self) -> bool {
@@ -295,6 +312,13 @@ impl SenderTransportCongestionController {
         now_us: i64,
     ) -> (Option<i64>, Ecn) {
         let size = packet.len + self.packet_overhead;
+
+        if self.transport_feedback == TransportFeedback::Ccfb
+            || (self.transport_feedback == TransportFeedback::TransportCc
+                && packet.has_transport_wide_cc)
+        {
+            self.unreported_since_us.get_or_insert(now_us);
+        }
 
         match self.transport_feedback {
             TransportFeedback::Ccfb => {
@@ -452,6 +476,7 @@ impl SenderTransportCongestionController {
 
         self.first_transport_feedback_received = true;
         self.waiting_for_feedback_since_us = None;
+        self.unreported_since_us = None;
 
         // The lowest one, without the time that packets wait for the feedback to be sent.
         if let Some(last) = received_packets.last() {

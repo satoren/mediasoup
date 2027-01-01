@@ -45,10 +45,9 @@ impl SimpleProducerStreamManager {
     pub(super) fn require_sync(&mut self) {
         self.sync_required = true;
 
-        // It starts again, so it has no advantage over others that are being sent.
-        if self.allocation == Allocation::Sent {
-            self.allocation = Allocation::Pending;
-        }
+        // It starts again, so it has no advantage over others that are being sent. If it was stopped, the link may
+        // not be congested anymore.
+        self.allocation = Allocation::Pending;
     }
 
     pub(super) fn current_layers(&self) -> VideoLayers {
@@ -63,8 +62,8 @@ impl SimpleProducerStreamManager {
     pub(super) fn bitrate_options(&self, common: &Common, bitrate: i64) -> BitrateOptions {
         let is_stopped = self.is_stopped();
 
-        if bitrate == 0 || !(common.can_stop_single_stream() || is_stopped) {
-            return BitrateOptions::single(if is_stopped { 0 } else { bitrate });
+        if bitrate == 0 || !common.can_stop_single_stream() {
+            return BitrateOptions::single(bitrate);
         }
 
         let is_sending =
@@ -85,23 +84,16 @@ impl SimpleProducerStreamManager {
             // That sends more than what fits for some seconds. It is worth it for the lowest layer, which
             // takes little, but the whole video would fill the link and audio would be lost meanwhile.
             can_keep_sending: false,
-            is_all_or_nothing: is_sending,
+            is_all_or_nothing: true,
+            is_stopped,
         }
     }
 
     pub(super) fn set_bitrate_option(&mut self, common: &mut Common, option: BitrateOption) {
-        let was_stopped = self.is_stopped();
-
         if option.layers.spatial.is_some() {
+            self.may_resume(common);
             self.allocation = Allocation::Sent;
-
-            if was_stopped {
-                ms_debug_tag!(Bwe, "SetBitrateOption", "stream resumed");
-
-                self.sync_required = true;
-                common.request_key_frames();
-            }
-        } else if !was_stopped {
+        } else if !self.is_stopped() {
             ms_debug_tag!(
                 Bwe,
                 "SetBitrateOption",
@@ -110,10 +102,26 @@ impl SimpleProducerStreamManager {
 
             self.allocation = Allocation::Stopped;
             self.current_layers = VideoLayers::NONE;
-            common
-                .events
-                .push_back(ProducerStreamManagerEvent::LayersChanged);
+            common.events.extend([
+                // They would be too old once it is resumed.
+                ProducerStreamManagerEvent::ClearRetransmissionBuffer,
+                ProducerStreamManagerEvent::LayersChanged,
+                ProducerStreamManagerEvent::Score,
+            ]);
         }
+    }
+
+    /// It does nothing if it is not stopped.
+    pub(super) fn may_resume(&mut self, common: &mut Common) {
+        if !self.is_stopped() {
+            return;
+        }
+
+        ms_debug_tag!(Bwe, "MayResume", "stream resumed");
+
+        self.allocation = Allocation::Pending;
+        self.sync_required = true;
+        common.request_key_frames();
     }
 
     pub(super) fn process(
@@ -157,7 +165,7 @@ impl SimpleProducerStreamManager {
         ProcessResult::Forward(Forward {
             sync_seq: is_sync.then(|| packet.sequence_number().wrapping_sub(1)),
             marker: is_marker_set(packet, processed),
-            temporal_layer_changed: previous_layers != LAYERS,
+            spatial_layer_switched: previous_layers != LAYERS,
             send_buffered_packets: is_sync && is_key_frame,
             encoder: processed.encoder,
             ..Default::default()
@@ -303,11 +311,15 @@ mod tests {
                 current_option,
                 is_sending,
                 is_all_or_nothing,
+                is_stopped,
                 ..
             } = tester.call(|manager, state| manager.bitrate_options(state, 0));
+
+            assert!(is_all_or_nothing);
+
             let bitrates: Vec<_> = options.iter().map(|option| option.bitrate).collect();
 
-            (bitrates, current_option, is_sending, is_all_or_nothing)
+            (bitrates, current_option, is_sending, is_stopped)
         };
         let set_bitrate = |tester: &mut Tester, bitrate| {
             tester.call(|manager, state| {
@@ -323,31 +335,37 @@ mod tests {
         };
 
         tester.manager.set_bwe_managed(true);
-        tester.manager.set_bitrate_measured();
+        tester.manager.set_bitrate_measured(true);
         tester.call(|manager, state| manager.transport_connected(state));
         assert_eq!(tester.events(), [KeyFrameRequested(SSRCS[0])]);
         assert_eq!(options(&mut tester), (vec![0, 100], None, false, false));
         set_bitrate(&mut tester, 100);
-        assert_eq!(options(&mut tester), (vec![0, 100], Some(1), true, true));
+        assert_eq!(options(&mut tester), (vec![0, 100], Some(1), true, false));
         tester.forward(&packet(1, true));
-        assert_eq!(options(&mut tester), (vec![0, 100], Some(1), true, true));
+        assert_eq!(options(&mut tester), (vec![0, 100], Some(1), true, false));
         set_bitrate(&mut tester, 100);
         assert_eq!(tester.events(), []);
 
         set_bitrate(&mut tester, 99);
-        assert_eq!(tester.events(), [LayersChanged]);
+        assert_eq!(
+            tester.events(),
+            [ClearRetransmissionBuffer, LayersChanged, Score]
+        );
         assert_eq!(tester.manager.current_layers(), VideoLayers::NONE);
-        assert_eq!(options(&mut tester), (vec![0, 100], None, false, false));
+        assert_eq!(options(&mut tester), (vec![0, 100], None, false, true));
         assert_eq!(tester.process(&packet(2, true)), ProcessResult::DROP);
         // Nothing would be sent.
         tester.call(|manager, state| manager.request_key_frame(state));
         tester.call(|manager, state| manager.request_key_frame_for_current_spatial_layer(state));
         assert_eq!(tester.events(), []);
 
-        // Not even if its bitrate is not known anymore.
+        // If its bitrate is not known there is nothing to choose, so it remains stopped.
         let streams = std::mem::take(&mut tester.streams);
 
-        assert_eq!(options(&mut tester), (vec![0], Some(0), false, false));
+        assert_eq!(
+            tester.call(|manager, state| manager.bitrate_options(state, 0)),
+            BitrateOptions::single(0)
+        );
         tester.streams = streams;
         tester.call(|manager, state| manager.producer_layer_bitrates_changed(state));
         assert_eq!(tester.events(), [NeedBitrateChange]);
@@ -360,13 +378,23 @@ mod tests {
             tester.forward(&packet(10, true)),
             Forward {
                 sync_seq: Some(9),
-                temporal_layer_changed: true,
+                spatial_layer_switched: true,
                 send_buffered_packets: true,
                 ..Default::default()
             }
         );
         assert_eq!(tester.manager.current_layers(), VideoLayers::new(0, 0));
         assert_eq!(tester.forward(&packet(11, false)), Forward::default());
+
+        // Nobody knows anymore whether it fits.
+        set_bitrate(&mut tester, 99);
+        tester.events();
+        tester.manager.set_bitrate_measured(true);
+        assert_eq!(tester.events(), []);
+        tester.manager.set_bitrate_measured(false);
+        assert_eq!(tester.events(), [KeyFrameRequested(SSRCS[0])]);
+        assert!(tester.forward(&packet(20, true)).spatial_layer_switched);
+        tester.manager.set_bitrate_measured(true);
 
         // Once resumed it goes after those that are being sent.
         tester.call(|manager, state| manager.paused(state));
@@ -389,7 +417,7 @@ mod tests {
             tester.manager.set_bwe_managed(bwe_managed);
 
             if bitrate_measured {
-                tester.manager.set_bitrate_measured();
+                tester.manager.set_bitrate_measured(true);
             }
 
             check_single_option(tester);

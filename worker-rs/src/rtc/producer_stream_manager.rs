@@ -161,9 +161,11 @@ pub(crate) struct BitrateOptions {
     /// Whether the spatial layer of the lowest option that sends something is the one being sent, so going
     /// on with it needs no key frame.
     pub(crate) can_keep_sending: bool,
-    /// Whether it is being sent and the alternative is not to send anything. That is too much for an estimate that
-    /// may fall for a moment, so there must be other signs of congestion.
+    /// Whether the alternative to sending it is not to send anything. That is too much for an estimate that may be low
+    /// just for a moment, so there must be other signs of congestion to stop it, or not to start it.
     pub(crate) is_all_or_nothing: bool,
+    /// Whether it is so because of the bitrate.
+    pub(crate) is_stopped: bool,
 }
 
 impl BitrateOptions {
@@ -178,6 +180,7 @@ impl BitrateOptions {
             is_sending: false,
             can_keep_sending: false,
             is_all_or_nothing: false,
+            is_stopped: false,
         }
     }
 }
@@ -307,11 +310,20 @@ impl ProducerStreamManager {
         self.common.bwe_managed = bwe_managed;
     }
 
-    /// From now on a video without layers is stopped if it does not fit in the available bitrate. Otherwise
-    /// that is just a guess that may never change, so the video could be stopped forever although the link
-    /// has enough capacity.
-    pub(crate) fn set_bitrate_measured(&mut self) {
-        self.common.bitrate_measured = true;
+    pub(crate) fn is_bitrate_measured(&self) -> bool {
+        self.common.bitrate_measured
+    }
+
+    /// Only if it is measured a video without layers may be stopped. Otherwise the available bitrate is just a
+    /// guess that may never change, so the video could be stopped forever although the link has enough capacity.
+    pub(crate) fn set_bitrate_measured(&mut self, measured: bool) {
+        self.common.bitrate_measured = measured;
+
+        if let Strategy::Simple(manager) = &mut self.strategy {
+            if !measured {
+                manager.may_resume(&mut self.common);
+            }
+        }
     }
 
     pub(crate) fn target_layers(&self) -> VideoLayers {
@@ -518,6 +530,7 @@ impl ProducerStreamManager {
             is_sending: target_layers.spatial.is_some(),
             can_keep_sending,
             is_all_or_nothing: false,
+            is_stopped: false,
         }
     }
 

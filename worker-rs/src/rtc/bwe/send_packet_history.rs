@@ -46,6 +46,12 @@ pub(crate) struct SendPacketHistory {
 }
 
 impl SendPacketHistory {
+    /// The one that the next packet will have.
+    #[cfg(test)]
+    pub(crate) fn next_wire_sequence_number(&self) -> u16 {
+        self.next_wire_sequence_number
+    }
+
     /// Adds a packet about to be sent and returns its sequence number. The size includes the overhead
     /// up to the IP layer.
     pub(crate) fn add_packet(

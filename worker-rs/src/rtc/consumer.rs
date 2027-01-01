@@ -706,9 +706,20 @@ impl Consumer {
         self.manager.set_bwe_managed(true);
     }
 
+    pub(crate) fn is_bitrate_measured(&self) -> bool {
+        self.manager.is_bitrate_measured()
+    }
+
     /// See [`ProducerStreamManager::set_bitrate_measured()`].
-    pub(crate) fn set_bitrate_measured(&mut self) {
-        self.manager.set_bitrate_measured();
+    pub(crate) fn set_bitrate_measured(
+        &mut self,
+        producer: &Producer,
+        measured: bool,
+        now_us: i64,
+    ) {
+        self.with_manager(producer, now_us, |manager, _| {
+            manager.set_bitrate_measured(measured);
+        });
     }
 
     /// Weight in the distribution of the bitrate, being 0 if it needs none.
@@ -734,6 +745,7 @@ impl Consumer {
                 is_sending: false,
                 can_keep_sending: false,
                 is_all_or_nothing: false,
+                is_stopped: false,
             };
         }
 

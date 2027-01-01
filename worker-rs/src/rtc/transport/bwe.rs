@@ -224,10 +224,19 @@ impl Bwe {
             .min(self.max_outgoing_bitrate)
     }
 
-    pub(crate) fn is_bitrate_measured(&self) -> bool {
+    pub(crate) fn is_bitrate_measured(&self, now_us: i64) -> bool {
         self.sender
             .as_ref()
-            .is_some_and(|sender| sender.controller.is_bitrate_measured())
+            .is_some_and(|sender| sender.controller.is_bitrate_measured(now_us))
+    }
+
+    /// Whether the link has just got congested, and somebody was given bitrate because it was not.
+    pub(crate) fn must_check_congestion(&self) -> bool {
+        self.allocator.relies_on_free_link()
+            && self
+                .sender
+                .as_ref()
+                .is_some_and(|sender| sender.controller.is_link_full())
     }
 
     fn apply_outgoing_limits(&mut self, now_us: i64) {
