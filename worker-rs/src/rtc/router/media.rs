@@ -96,12 +96,17 @@ impl Router {
             }
         }
 
+        // NOTE: The other Producers of the sender are in other links, so a copy cannot know whether they have
+        // it. The Sender Reports of the link already have the capture time told by the chosen source.
+        let has_abs_capture_time =
+            producer.extension_mapping.id(Uri::AbsCaptureTime) != 0 && transport.link().is_none();
+
         transport
             .media
             .capture_time_estimators
             .entry(producer.rtp_parameters.rtcp.cname.clone())
             .or_default()
-            .update_source(producer.extension_mapping.id(Uri::AbsCaptureTime) != 0);
+            .update_source(has_abs_capture_time);
         transport.producers.push(key);
 
         let state = transport.state_for_bwe();

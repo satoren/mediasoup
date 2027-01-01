@@ -135,6 +135,8 @@ impl Worker {
             closing: mem::take(&mut self.closing),
             messages,
         });
+        // It must not overtake what was sent to other threads.
+        self.flush_threads();
         self.shared.threads.send(MAIN_THREAD + 1, Message::Barrier);
         self.flush_threads();
     }
@@ -384,8 +386,17 @@ impl Worker {
 
     /// Other thread needs a Producer of this one.
     fn open_link(&mut self, thread: usize, producer: RemoteProducer) {
+        // Otherwise it was closed, and that id is now the one of a newer Producer. A link with it may have been
+        // requested too, and then there would be two copies.
+        let is_current = self
+            .shared
+            .threads
+            .threads()
+            .and_then(|threads| threads.entity(&producer.id))
+            .is_some_and(|entity| entity.serial == producer.serial);
         let link = self
             .router_mut(&producer.router_id)
+            .filter(|_| is_current)
             .map_or(Ok(None), |router| {
                 router.open_link(producer.kind, &producer.id, thread)
             })

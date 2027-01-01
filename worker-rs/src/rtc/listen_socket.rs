@@ -83,6 +83,7 @@ impl ListenInfo {
                     ipv6_only: self.flags.ipv6_only,
                     port,
                     offset,
+                    is_from_range: false,
                 };
 
                 (self.protocol, port)
@@ -152,8 +153,7 @@ impl ListenSocket {
                 (socket, Some(key), None, port)
             }
             None if protocol == Protocol::Udp && flags.udp_reuse_port => {
-                let (socket, shared_port) =
-                    lock(&shared.port_manager).bind_shared(ip, port, port_offset, flags)?;
+                let (socket, shared_port) = PortManager::bind_shared(ip, port, port_offset, flags)?;
 
                 (socket, None, Some(shared_port), port)
             }
@@ -241,7 +241,7 @@ impl Drop for ListenSocket {
         }
 
         if let Some(port) = self.shared_port {
-            lock(&self.shared.port_manager).unbind_shared(port);
+            PortManager::unbind_shared(port);
         }
     }
 }

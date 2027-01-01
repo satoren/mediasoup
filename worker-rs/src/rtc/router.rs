@@ -81,6 +81,18 @@ impl Router {
     }
 
     /// Including the ones of the links with other threads.
+    /// Of its Producers, being each one the only one of its sender.
+    #[cfg(test)]
+    pub(crate) fn capture_time_sources(
+        &self,
+    ) -> Vec<Option<crate::rtc::remote_capture_time_estimator::CaptureTimeSource>> {
+        self.transports
+            .values()
+            .flat_map(|transport| transport.media.capture_time_estimators.values())
+            .map(|estimator| estimator.source())
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn num_transports(&self) -> usize {
         self.transports.values().count()

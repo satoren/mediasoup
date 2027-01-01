@@ -1062,6 +1062,87 @@ fn ids_can_be_used_once_closed() {
     }
 }
 
+/// Otherwise there would be two copies of the new one.
+#[test]
+fn late_request_of_a_closed_producer() {
+    use crate::threads::Message;
+
+    let mut tester = Tester::with_threads(2);
+
+    for id in ["a", "b"] {
+        tester.create_direct(id);
+    }
+
+    tester.produce_data("a", produce_data("dp", None));
+    tester.send_request(
+        "b",
+        Request::TransportConsumeData(Box::new(consume_data("old", "dp", None))),
+    );
+    while tester.others[0].0.handle_thread_messages() {}
+
+    // The main thread has not handled it yet.
+    let mut messages = tester.worker.shared.threads.take();
+
+    assert!(matches!(messages.as_slice(), [Message::OpenLink { .. }]));
+    tester.ok(
+        "a",
+        Request::TransportCloseDataProducer(DataProducerIdRequest {
+            data_producer_id: "dp".to_owned(),
+        }),
+    );
+    tester.produce_data("a", produce_data("dp", None));
+    tester.consume_data("b", consume_data("new", "dp", None));
+
+    let threads = Arc::clone(tester.worker.shared.threads.threads().unwrap());
+
+    threads.send_now(MAIN_THREAD, messages.drain(..));
+    tester.settle_threads();
+    // The one of each thread and the ends of a single link.
+    assert_eq!(tester.transports_by_thread(), [2, 2]);
+}
+
+/// Otherwise the audio and the video of a sender could have different ones.
+#[test]
+fn capture_time_source_of_copies() {
+    use crate::rtc::remote_capture_time_estimator::CaptureTimeSource::{
+        AbsCaptureTime, SenderReport,
+    };
+
+    let mut tester = Tester::with_threads(2);
+
+    for id in ["direct", "r"] {
+        tester.create_direct(id);
+    }
+
+    let mut request = produce_request("pdirect", "goog-remb");
+
+    request
+        .rtp_parameters
+        .header_extensions
+        .push(RtpHeaderExtensionParameters {
+            uri: RtpHeaderExtensionUri::AbsCaptureTime,
+            id: 13,
+            encrypt: None,
+            parameters: Default::default(),
+        });
+    tester.ok("direct", Request::TransportProduce(Box::new(request)));
+    tester.consume("r", "pdirect", ConsumerType::Simple, "goog-remb");
+
+    let sources = [&tester.worker, &tester.others[0].0].map(|worker| {
+        worker
+            .routers
+            .values()
+            .next()
+            .unwrap()
+            .capture_time_sources()
+    });
+
+    assert_eq!(
+        sources,
+        [vec![Some(AbsCaptureTime)], vec![Some(SenderReport)]]
+    );
+}
+
 /// The answer about a closed Producer comes once there is other one with the same id.
 #[test]
 fn late_answer_about_a_closed_producer() {
@@ -1601,6 +1682,14 @@ fn ports_of_several_servers() {
 
         create(&mut tester, "b", ports[1]).unwrap();
     }
+
+    // Same with those of other Workers.
+    let mut testers = [2, 1].map(Tester::with_threads);
+
+    create(&mut testers[0], "a", first_port).unwrap();
+    create(&mut testers[1], "b", first_port + 1).unwrap_err();
+    create(&mut testers[1], "c", first_port).unwrap();
+    drop(testers);
 
     // There is no problem with a single thread.
     let mut tester = Tester::with_threads(1);
