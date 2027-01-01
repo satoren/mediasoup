@@ -417,6 +417,7 @@ export type WorkerNotification = { "event": "worker.running" }
 	| { "event": "dataConsumer.dataProducerPause" }
 	| { "event": "dataConsumer.dataProducerResume" }
 	| { "event": "dataConsumer.dataProducerClose" }
+	| { "event": "dataConsumer.remoteClose" }
 	| { "event": "dataConsumer.message", "data": { ppid: number, } };
 
 export type WorkerResourceUsage = { ru_utime: number, ru_stime: number, ru_maxrss: number, ru_ixrss: number, ru_idrss: number, ru_isrss: number, ru_minflt: number, ru_majflt: number, ru_nswap: number, ru_inblock: number, ru_oublock: number, ru_msgsnd: number, ru_msgrcv: number, ru_nsignals: number, ru_nvcsw: number, ru_nivcsw: number, };

@@ -307,14 +307,9 @@ fn data_channels_over_web_rtc() {
 
     peer.association.reset_streams(&[1], now_us);
     tester.run_with_peer(&mut peer, |tester, _| {
-        tester
-            .has_sent(|body| matches!(body, Notification::DataConsumerDataProducerClose))
-            .or_else(|| {
-                let dump = tester.transport_base_dump("t");
-
-                dump.data_consumer_ids.is_empty().then_some(())
-            })
+        tester.has_sent(|body| matches!(body, Notification::DataConsumerRemoteClose))
     });
+    assert!(tester.transport_base_dump("t").data_consumer_ids.is_empty());
     tester.ok(
         "t",
         Request::TransportCloseDataProducer(DataProducerIdRequest {

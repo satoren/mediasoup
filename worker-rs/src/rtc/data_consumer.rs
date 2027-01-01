@@ -263,6 +263,11 @@ impl DataConsumer {
         self.notify(WorkerNotification::DataConsumerDataProducerClose);
     }
 
+    /// The remote endpoint closed the data channel. It must be closed after calling this.
+    pub(crate) fn remote_closed(&self) {
+        self.notify(WorkerNotification::DataConsumerRemoteClose);
+    }
+
     pub(crate) fn sctp_association_closed(&mut self) {
         self.sctp_closed = true;
     }

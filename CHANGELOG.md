@@ -35,6 +35,7 @@
 - Worker: If the available bitrate is not enough for all the Consumers with the same priority, keep sending the ones that are already being sent. Before, they took turns several times per second, so none of them was properly seen.
 - Worker: Fix sockets that receive packets faster than they are handled being read more and more times before giving a chance to others, which delayed RTCP feedback and requests, and increased the latency.
 - Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.
+- `DataConsumer`: Add `remoteclose` event, emitted when the remote endpoint closes the data channel, which also closes the DataConsumer. Before, it was closed in the worker without telling the application.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
   - **Breaking change:** `mediasoup.getSupportedRtpCapabilities()` and `mediasoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.

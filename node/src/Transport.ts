@@ -907,6 +907,13 @@ export abstract class TransportImpl<
 				this.#usedSctpStreamIds.delete(sctpStreamId);
 			}
 		});
+		dataConsumer.on('@remoteclose', () => {
+			this.dataConsumers.delete(dataConsumer.id);
+
+			if (sctpStreamId !== undefined) {
+				this.#usedSctpStreamIds.delete(sctpStreamId);
+			}
+		});
 
 		// Emit observer event.
 		this.#observer.safeEmit('newdataconsumer', dataConsumer);

@@ -1,7 +1,10 @@
 use crate::prelude::*;
 use futures_lite::future;
+use mediasoup_worker::protocol::WorkerNotification;
+use parking_lot::Mutex;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 
 struct Context {
     _worker: Worker,
@@ -194,6 +197,45 @@ fn data_producer_close_event() {
             data_consumer.dump().await,
             Err(RequestError::NotFound { .. })
         ));
+    });
+}
+
+#[test]
+fn remote_close_event() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let data_consumer = consume_data(&ctx).await;
+        let events = Arc::new(Mutex::new(Vec::new()));
+
+        let _remote_close_handler = data_consumer.on_remote_close({
+            let events = Arc::clone(&events);
+            let data_consumer = data_consumer.downgrade();
+
+            move || {
+                assert!(data_consumer.upgrade().unwrap().closed());
+                events.lock().push("remote_close");
+            }
+        });
+        let _close_handler = data_consumer.on_close({
+            let events = Arc::clone(&events);
+
+            move || events.lock().push("close")
+        });
+
+        // Simulate a notification coming through the channel.
+        for _ in 0..2 {
+            data_consumer.inner().channel.emit_for_testing(
+                data_consumer.id().into(),
+                &WorkerNotification::DataConsumerRemoteClose,
+            );
+        }
+
+        data_consumer.close();
+
+        assert_eq!(*events.lock(), ["remote_close", "close"]);
+        assert!(data_consumer.closed());
     });
 }
 

@@ -846,6 +846,9 @@ pub enum WorkerNotification {
     DataConsumerDataProducerResume,
     #[serde(rename = "dataConsumer.dataProducerClose")]
     DataConsumerDataProducerClose,
+    /// The remote endpoint closed the data channel.
+    #[serde(rename = "dataConsumer.remoteClose")]
+    DataConsumerRemoteClose,
     #[serde(rename = "dataConsumer.message")]
     DataConsumerMessage {
         ppid: u32,

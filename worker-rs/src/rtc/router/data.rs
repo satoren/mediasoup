@@ -175,7 +175,10 @@ impl Router {
                 .and_then(|sctp| sctp.stream_consumers.remove(stream_id));
 
             if let Some(consumer_key) = consumer_key {
-                self.remove_data_consumer(consumer_key);
+                if let Some(consumer) = self.remove_data_consumer(consumer_key) {
+                    consumer.remote_closed();
+                }
+
                 self.transports[key]
                     .data_consumers
                     .retain(|other| *other != consumer_key);

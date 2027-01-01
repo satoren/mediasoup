@@ -794,6 +794,18 @@ impl Channel {
             .map(|event_handlers| event_handlers.add(target_id, Arc::new(callback)))
     }
 
+    /// Simulates a notification of the worker.
+    #[cfg(test)]
+    pub(crate) fn emit_for_testing(
+        &self,
+        target_id: SubscriptionTarget,
+        notification: &WorkerNotification,
+    ) {
+        if let Some(event_handlers) = self.inner.event_handlers_weak.upgrade() {
+            event_handlers.call_callbacks_with_single_value(&target_id, notification);
+        }
+    }
+
     fn resolve_request(sents: &Mutex<Sents>, outgoing: &Outgoing, id: u32, result: ResponseResult) {
         let on_success = sents.lock().on_success.remove(&id);
 
