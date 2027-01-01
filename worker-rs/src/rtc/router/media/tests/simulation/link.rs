@@ -4,6 +4,10 @@ use super::*;
 use crate::rtc::rtp::codecs::test_utils::Random;
 
 pub(super) const SAMPLE_INTERVAL_US: i64 = 10 * MS;
+/// The packets within it have the same jitter, as if they were held and then released by the network.
+/// If each packet had its own one, since they are not reordered, all of them would just have a similar
+/// delay.
+const JITTER_INTERVAL_US: i64 = 20 * MS;
 
 pub(super) struct Link {
     /// Instants from which each capacity applies, in bits per second.
@@ -16,6 +20,8 @@ pub(super) struct Link {
     /// When the last packet finishes going through it.
     busy_until_us: i64,
     last_arrival_us: i64,
+    current_jitter_us: i64,
+    next_jitter_change_us: i64,
     /// When each one was sent, along with its size and whether it was dropped by the full queue.
     pub(super) sent: Vec<(i64, usize, bool)>,
     /// Waiting time of whatever was sent at each instant.
@@ -42,6 +48,8 @@ impl Link {
             random: Random(scenario.seed * 7919 + viewer as u64 + 1),
             busy_until_us: 0,
             last_arrival_us: 0,
+            current_jitter_us: 0,
+            next_jitter_change_us: 0,
             sent: Vec::new(),
             queue: Vec::new(),
         }
@@ -101,16 +109,15 @@ impl Link {
             return None;
         }
 
-        let jitter_us = if self.jitter_us > 0 {
-            self.random.below(self.jitter_us as usize) as i64
-        } else {
-            0
-        };
+        if self.jitter_us > 0 && now_us >= self.next_jitter_change_us {
+            self.current_jitter_us = self.random.below(2 * self.jitter_us as usize) as i64;
+            self.next_jitter_change_us = now_us - now_us % JITTER_INTERVAL_US + JITTER_INTERVAL_US;
+        }
 
         // It does not reorder them.
         self.last_arrival_us = self
             .last_arrival_us
-            .max(self.busy_until_us + self.delay_us + jitter_us);
+            .max(self.busy_until_us + self.delay_us + self.current_jitter_us);
 
         Some(self.last_arrival_us)
     }

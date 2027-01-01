@@ -339,8 +339,34 @@ fn outages() {
     }
 }
 
-/// Not a test, but a tool to compare changes. Set `SIMULATIONS` to the number of scenarios. To see just
-/// one set `SIMULATION` to its seed, and `TRACE` to know what happens in it. `DETAILS` prints all of them:
+/// The queue of the link must be drained soon, so that the key frames of the lower layers get through.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore)]
+fn sudden_falls() {
+    let reports: Vec<_> = (0..6)
+        .map(|seed| {
+            Simulation::run(&Scenario {
+                kind: scenario::Kind::Fall,
+                capacities: vec![(0, 7_600_000), (2000, 1_000_000)],
+                loss_percent: 0,
+                jitter_ms: 0,
+                max_queue_ms: 300,
+                num_videos: 3,
+                num_viewers: 1,
+                ..Scenario::random(seed)
+            })
+        })
+        .collect();
+    let average =
+        |column: report::Column| reports.iter().map(column).sum::<f64>() / reports.len() as f64;
+
+    assert!(average(|it| it.queue_s) < 1.8, "{reports:?}");
+    assert!(average(|it| it.longest_freeze_s) < 2.6, "{reports:?}");
+}
+
+/// Not a test, but a tool to compare changes. Set `SIMULATIONS` to the number of scenarios, and `KIND` to
+/// the index of a [`scenario::Kind`] to run just those ones. To see just one set `SIMULATION` to its seed,
+/// and `TRACE` to know what happens in it. `DETAILS` prints all of them:
 ///
 ///     SIMULATIONS=300 cargo test --release -p mediasoup-worker --lib simulate_many -- --ignored --nocapture
 #[test]
@@ -353,7 +379,11 @@ fn simulate_many() {
     };
     let seeds: Vec<_> = match number("SIMULATION") {
         Some(seed) => vec![seed],
-        None => (1..=number("SIMULATIONS").unwrap_or(60)).collect(),
+        None => (1..=number("SIMULATIONS").unwrap_or(60))
+            .filter(|seed| {
+                number("KIND").is_none_or(|kind| seed % scenario::Kind::ALL.len() as u64 == kind)
+            })
+            .collect(),
     };
     let num_threads = std::thread::available_parallelism().map_or(1, usize::from);
     let mut reports: Vec<_> = std::thread::scope(|scope| {

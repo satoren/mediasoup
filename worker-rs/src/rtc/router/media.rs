@@ -26,6 +26,9 @@ use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::Router";
 
+/// If the bitrate being sent is this many times the one of the link, almost nothing goes through the latter.
+const OUTAGE_BITRATE_RATIO: i64 = 10;
+
 /// Packets reported by the remote side.
 #[derive(Debug, Default)]
 struct LossTotals {
@@ -1179,6 +1182,9 @@ impl Router {
                     self.distribute_bitrate(key, now_us);
                     self.transports[key].trace_bwe();
                 }
+                SenderTransportCongestionControllerEvent::CongestedLink(bitrate) => {
+                    self.stop_layers_that_do_not_fit(key, bitrate, now_us);
+                }
                 SenderTransportCongestionControllerEvent::SendProbePacket {
                     packet,
                     extensions,
@@ -1237,6 +1243,47 @@ impl Router {
         }
 
         self.update_desired_bitrate(key, now_us);
+    }
+
+    /// A Consumer that must switch to a lower spatial layer sends the current one until there is a key
+    /// frame of the other. If the capacity of the link falls, that keeps its queue full, so the key
+    /// frames are also lost and the switch takes seconds. Meanwhile nothing can be watched, so it is
+    /// better not to send it.
+    fn stop_layers_that_do_not_fit(&mut self, key: TransportKey, link_bitrate: i64, now_us: i64) {
+        let transport = &self.transports[key];
+        let packet_overhead = transport.packet_overhead();
+        let mut bitrate = 0;
+        let mut switching = Vec::new();
+
+        for key in &transport.consumers {
+            let consumer = &self.consumers[*key];
+            let producer = &self.producers[consumer.producer];
+
+            if let Some(layer_bitrate) =
+                consumer.bitrate_until_switch(producer, packet_overhead, now_us)
+            {
+                bitrate += layer_bitrate;
+                switching.push(*key);
+            } else {
+                let options = consumer.bitrate_options(producer, packet_overhead, now_us);
+
+                bitrate += options
+                    .current_option
+                    .map_or(0, |option| options.options[option].bitrate);
+            }
+        }
+
+        // Nothing goes through, not even the key frames, so there is nothing to gain. Once it is over the
+        // current layers can go on.
+        let is_outage = link_bitrate < bitrate / OUTAGE_BITRATE_RATIO;
+
+        if bitrate <= link_bitrate || is_outage {
+            return;
+        }
+
+        for key in switching {
+            self.consumers.get_mut_unmarked(key).stop_until_switch();
+        }
     }
 
     /// The desired bitrate is otherwise updated only along with the available one or if some Consumer

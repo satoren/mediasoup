@@ -42,6 +42,8 @@ pub(super) struct SimulcastProducerStreamManager {
     last_packet_forwarded_at_us: Option<i64>,
     /// First sequence number of the current stream that was sent, while older ones may arrive.
     first_seq: Option<u16>,
+    /// Whether the current spatial layer is not sent anymore while waiting for the switch to other one.
+    is_stopped_until_switch: bool,
 }
 
 impl SimulcastProducerStreamManager {
@@ -59,6 +61,7 @@ impl SimulcastProducerStreamManager {
             key_frame_for_ts_offset_requested: false,
             last_packet_forwarded_at_us: None,
             first_seq: None,
+            is_stopped_until_switch: false,
         }
     }
 
@@ -193,7 +196,8 @@ impl SimulcastProducerStreamManager {
     ) {
         self.request_key_frame_for_target_spatial_layer(common, state);
 
-        if self.current_spatial_layer != self.target_layers.spatial {
+        if self.current_spatial_layer != self.target_layers.spatial && !self.is_stopped_until_switch
+        {
             self.request_key_frame_for_current_spatial_layer(common, state);
         }
     }
@@ -243,6 +247,7 @@ impl SimulcastProducerStreamManager {
         if layers.spatial.is_none() {
             self.target_layers = VideoLayers::NONE;
             self.current_spatial_layer = None;
+            self.is_stopped_until_switch = false;
             self.encoding_context.set_target_temporal_layer(None);
             self.encoding_context.set_current_temporal_layer(None);
             common
@@ -257,9 +262,38 @@ impl SimulcastProducerStreamManager {
         if layers.spatial == self.current_spatial_layer {
             self.encoding_context
                 .set_target_temporal_layer(layers.temporal);
+
+            // The next frames depend on the ones that were not sent.
+            if std::mem::take(&mut self.is_stopped_until_switch) {
+                self.require_sync();
+                self.request_key_frame_for_target_spatial_layer(common, state);
+            }
         } else {
             self.request_key_frame_for_target_spatial_layer(common, state);
         }
+    }
+
+    /// Bitrate of the current spatial layer if it is being sent just until the switch to a lower one.
+    pub(super) fn bitrate_until_switch<S: ProducerStreams>(
+        &self,
+        common: &Common,
+        state: ConsumerState<'_, S>,
+        packet_overhead: usize,
+    ) -> Option<i64> {
+        if self.is_stopped_until_switch || self.target_layers.spatial >= self.current_spatial_layer
+        {
+            return None;
+        }
+
+        let temporal_layer = self.encoding_context.current_layers().temporal?;
+
+        stream(common, state, self.current_spatial_layer).map(|stream| {
+            stream.sent_bitrate(state.now_us, 0..=0, 0..=temporal_layer, packet_overhead)
+        })
+    }
+
+    pub(super) fn stop_until_switch(&mut self) {
+        self.is_stopped_until_switch = true;
     }
 
     /// Whether the layer is neither the current one nor the one to switch to. `None` if it is unknown.
@@ -286,7 +320,7 @@ impl SimulcastProducerStreamManager {
 
         let is_current = spatial_layer == self.current_spatial_layer;
 
-        if self.target_layers.temporal.is_none() {
+        if self.target_layers.temporal.is_none() || (is_current && self.is_stopped_until_switch) {
             return ProcessResult::DROP;
         }
 
@@ -372,6 +406,7 @@ impl SimulcastProducerStreamManager {
 
         if is_switch {
             self.current_spatial_layer = spatial_layer;
+            self.is_stopped_until_switch = false;
             self.first_seq = Some(seq);
 
             if self.can_give_up_ts_reference(common, state) {
@@ -900,6 +935,66 @@ mod tests {
         );
         tester.call(|manager, state| manager.request_key_frame_for_current_spatial_layer(state));
         assert_eq!(tester.events(), [KeyFrameRequested(SSRCS[0])]);
+    }
+
+    /// Sends the highest layer once the lowest one was chosen.
+    fn tester_switching_down() -> Tester {
+        let mut tester = tester(true);
+
+        tester.stream(0).bitrates = vec![vec![1]];
+        tester.stream(1).bitrates = vec![vec![10]];
+        tester.sender_report(0, 1000, 1000);
+        tester.sender_report(1, 1000, 1000);
+        tester.set_target(1, 0);
+        assert!(
+            tester
+                .forward(&key_frame(1, 1, 1000))
+                .spatial_layer_switched
+        );
+        assert_eq!(bitrate_until_switch(&mut tester), None);
+        tester.set_target(0, 0);
+        tester.events();
+
+        tester
+    }
+
+    fn bitrate_until_switch(tester: &mut Tester) -> Option<i64> {
+        tester.call(|manager, state| manager.bitrate_until_switch(state, 0))
+    }
+
+    #[test]
+    fn stop_until_switch() {
+        let mut tester = tester_switching_down();
+
+        assert_eq!(bitrate_until_switch(&mut tester), Some(10));
+        tester.forward(&packet(1, 2, 2000));
+        tester.manager.stop_until_switch();
+        assert_eq!(bitrate_until_switch(&mut tester), None);
+        // It must be told to the manager of sequence numbers.
+        assert_eq!(tester.process(&packet(1, 3, 3000)), ProcessResult::DROP);
+        assert_eq!(tester.process(&key_frame(1, 4, 4000)), ProcessResult::DROP);
+        // There is no need for a key frame of the one that is not sent.
+        tester.call(|manager, state| manager.request_key_frame(state));
+        assert_eq!(tester.events(), [KeyFrameRequested(SSRCS[0])]);
+        tester.switch(&key_frame(0, 1, 5000));
+        tester.forward(&packet(0, 2, 6000));
+        // It only lasts until the switch.
+        tester.set_target(1, 0);
+        tester.switch(&key_frame(1, 7, 7000));
+        tester.forward(&packet(1, 8, 8000));
+    }
+
+    #[test]
+    fn stopped_layer_is_chosen_again() {
+        let mut tester = tester_switching_down();
+
+        tester.manager.stop_until_switch();
+        assert_eq!(tester.process(&packet(1, 2, 2000)), ProcessResult::DROP);
+        tester.set_target(1, 0);
+        assert!(tester.events().contains(&KeyFrameRequested(SSRCS[1])));
+        assert_eq!(tester.process(&packet(1, 3, 3000)), ProcessResult::Buffer);
+        assert!(tester.forward(&key_frame(1, 4, 4000)).sync_seq.is_some());
+        tester.forward(&packet(1, 5, 5000));
     }
 
     #[test]

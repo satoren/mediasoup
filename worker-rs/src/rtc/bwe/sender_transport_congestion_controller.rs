@@ -34,6 +34,8 @@ const PROCESS_INTERVAL_US: i64 = 100_000;
 const FEEDBACK_TIMEOUT_US: i64 = 2_000_000;
 /// Time without sending anything after which the measures of the link are outdated.
 const MEASURES_TIMEOUT_US: i64 = 2_000_000;
+/// Jitter reduces what is received during some instants, but not during all this time.
+const DELIVERED_BITRATE_WINDOW_US: i64 = 450_000;
 /// A probe cannot reduce the estimate below this fraction of the throughput.
 const PROBE_DROP_THROUGHPUT_FRACTION: f64 = 0.85;
 
@@ -88,6 +90,9 @@ pub(crate) struct PacketToBeSent {
 pub(crate) enum SenderTransportCongestionControllerEvent {
     /// New available bitrate. It is also notified if something else that matters has changed.
     TargetBitrate(i64),
+    /// The link looks congested, and this is the bitrate that it is able to deliver as far as it is
+    /// known. It is notified after every feedback meanwhile.
+    CongestedLink(i64),
     /// A probe packet must be sent. `extensions` has its values for the header extensions besides
     /// MID, and [`SenderTransportCongestionController::on_packet_sent()`] must be called.
     SendProbePacket {
@@ -123,6 +128,8 @@ pub(crate) struct SenderTransportCongestionController {
     l4s_controller: L4sController,
     delay_based_bwe: DelayBasedBwe,
     acknowledged_bitrate_estimator: RobustThroughputEstimator,
+    /// What the last feedbacks told that the link was delivering, and when they were received.
+    delivered_bitrates: VecDeque<(i64, i64)>,
     target_rate_controller: TargetRateController,
     alr_detector: AlrDetector,
     probe_controller: ProbeController,
@@ -155,6 +162,7 @@ impl SenderTransportCongestionController {
             l4s_controller: L4sController::default(),
             delay_based_bwe: DelayBasedBwe::default(),
             acknowledged_bitrate_estimator: RobustThroughputEstimator::default(),
+            delivered_bitrates: VecDeque::new(),
             target_rate_controller: TargetRateController::default(),
             alr_detector: AlrDetector::default(),
             // An SFU cannot produce more media so usually it does not fill the link.
@@ -443,6 +451,19 @@ impl SenderTransportCongestionController {
             .handle_packets(&received_packets);
 
         let acknowledged_bitrate = self.acknowledged_bitrate_estimator.bitrate();
+        let recent_bitrate = self.acknowledged_bitrate_estimator.recent_bitrate();
+
+        if let Some(bitrate) = recent_bitrate {
+            self.delivered_bitrates.push_back((received_at_us, bitrate));
+        }
+
+        while self
+            .delivered_bitrates
+            .front()
+            .is_some_and(|(at_us, _)| received_at_us - at_us > DELIVERED_BITRATE_WINDOW_US)
+        {
+            self.delivered_bitrates.pop_front();
+        }
 
         self.target_rate_controller
             .set_acknowledged_bitrate(acknowledged_bitrate);
@@ -468,7 +489,7 @@ impl SenderTransportCongestionController {
             received_at_us,
             AckedBitrate {
                 average: acknowledged_bitrate,
-                recent: self.acknowledged_bitrate_estimator.recent_bitrate(),
+                recent: recent_bitrate,
             },
             probe_bitrate,
             /*network_estimate*/ None,
@@ -497,6 +518,14 @@ impl SenderTransportCongestionController {
 
         if result.recovered_from_overuse {
             self.request_probe(received_at_us);
+        }
+
+        // It goes after the target bitrate, so that the layers are already chosen according to it.
+        if let Some(bitrate) = self.congested_link_bitrate() {
+            self.events
+                .push_back(SenderTransportCongestionControllerEvent::CongestedLink(
+                    bitrate,
+                ));
         }
     }
 
@@ -570,6 +599,20 @@ impl SenderTransportCongestionController {
     pub(crate) fn set_packet_overhead(&mut self, packet_overhead: usize) {
         self.packet_overhead = packet_overhead;
         self.probing_scheduler.set_packet_overhead(packet_overhead);
+    }
+
+    /// The available bitrate may be much lower than what the link delivers because of jitter that was
+    /// taken as congestion, so what was actually delivered a moment ago also counts.
+    fn congested_link_bitrate(&self) -> Option<i64> {
+        let is_congested = self.delay_based_bwe.last_state() == BandwidthUsage::Overusing
+            || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing;
+
+        is_congested.then(|| {
+            self.delivered_bitrates
+                .iter()
+                .map(|(_, bitrate)| *bitrate)
+                .fold(self.available_bitrate(), i64::max)
+        })
     }
 
     /// Latest target bitrate.
@@ -775,7 +818,9 @@ impl SenderTransportCongestionController {
 
 #[cfg(test)]
 mod tests {
-    use super::SenderTransportCongestionControllerEvent::{SendProbePacket, TargetBitrate};
+    use super::SenderTransportCongestionControllerEvent::{
+        CongestedLink, SendProbePacket, TargetBitrate,
+    };
     use super::*;
     use crate::rtc::bwe::ccfb_generator::CcfbGenerator;
     use crate::rtc::bwe::pacer::{Pacer, PacketPriority};
@@ -803,6 +848,7 @@ mod tests {
         controller: SenderTransportCongestionController,
         now_us: i64,
         targets: Vec<i64>,
+        congested_link_bitrates: Vec<i64>,
         probes: Vec<(ProbePacket, PacketToBeSent)>,
     }
 
@@ -836,6 +882,7 @@ mod tests {
                 controller,
                 now_us: START_US,
                 targets: Vec::new(),
+                congested_link_bitrates: Vec::new(),
                 probes: Vec::new(),
             }
         }
@@ -846,6 +893,7 @@ mod tests {
             while let Some(event) = self.controller.poll_event() {
                 match event {
                     TargetBitrate(bitrate) => self.targets.push(bitrate),
+                    CongestedLink(bitrate) => self.congested_link_bitrates.push(bitrate),
                     SendProbePacket { packet, extensions } => {
                         self.probes.push((packet, extensions));
                         self.controller.on_packet_sent(
@@ -1600,6 +1648,45 @@ mod tests {
                 / 90;
 
             assert!(average > 1_000_000, "{seed}: {average}");
+        }
+    }
+
+    /// Whether the highest layer sent during the last second would not fit in the link at some instant of
+    /// the next ones, as far as it is known.
+    fn exceeds_the_link(relay: &mut Relay, duration_us: i64) -> bool {
+        let mut sent = VecDeque::new();
+        let mut exceeds = false;
+
+        for _ in 0..duration_us / 50_000 {
+            sent.push_back(relay.sent_bitrate());
+            relay.run(50_000);
+
+            if sent.len() > 20 {
+                sent.pop_front();
+            }
+
+            let link_bitrates = std::mem::take(&mut relay.simulation.congested_link_bitrates);
+
+            exceeds |= link_bitrates
+                .iter()
+                .any(|bitrate| Some(bitrate) < sent.iter().max());
+        }
+
+        exceeds
+    }
+
+    #[test]
+    fn link_bitrate_during_congestion_and_jitter() {
+        for seed in 1..=8 {
+            let mut relay = Relay::new(&[190_000, 440_000, 1_540_000], seed);
+
+            relay.jitter_us = 25_000;
+            relay.run(10_000_000);
+            assert!(!exceeds_the_link(&mut relay, 120_000_000), "{seed}");
+            relay.jitter_us = 0;
+            relay.run(5_000_000);
+            relay.capacity = Some(500_000);
+            assert!(exceeds_the_link(&mut relay, 1_500_000), "{seed}");
         }
     }
 

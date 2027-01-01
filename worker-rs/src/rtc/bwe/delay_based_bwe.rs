@@ -15,6 +15,9 @@ const STREAM_TIMEOUT_US: i64 = 2_000_000;
 /// A group has all packets sent within this time of the first one.
 const SEND_TIME_GROUP_LENGTH_US: i64 = 5000;
 
+/// How many times the recent bitrate the average one must be to take it as a fall of the capacity.
+const CAPACITY_FALL_FACTOR: f64 = 1.5;
+
 /// Bitrate acknowledged by the receiver.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct AckedBitrate {
@@ -24,11 +27,23 @@ pub(crate) struct AckedBitrate {
 }
 
 impl AckedBitrate {
-    /// What the link delivers during an overuse. Right after a higher layer is sent the average is still
-    /// the one of the previous layer, which says nothing about the link.
+    /// What the link delivers during an overuse. The average says nothing about it if the capacity has
+    /// just fallen, since it includes what was delivered before, nor right after a higher layer is sent,
+    /// since it is still the one of the previous layer.
+    ///
+    /// What is measured in such a short time as the recent one is usually a bit lower than the capacity,
+    /// so it only replaces the average if it is much lower. Otherwise every overuse would reduce the
+    /// bitrate more than needed.
     fn during_overuse(self) -> Option<i64> {
-        self.average
-            .map(|average| average.max(self.recent.unwrap_or(0)))
+        let average = self.average?;
+        let recent = self.recent.unwrap_or(average);
+        let has_capacity_fallen = apply_bitrate_factor(recent, CAPACITY_FALL_FACTOR) < average;
+
+        Some(if has_capacity_fallen {
+            recent
+        } else {
+            recent.max(average)
+        })
     }
 }
 
@@ -363,7 +378,8 @@ mod tests {
             (None, Some(1), None),
             (Some(2), None, Some(2)),
             (Some(1), Some(2), Some(2)),
-            (Some(2), Some(1), Some(2)),
+            (Some(100), Some(67), Some(100)),
+            (Some(100), Some(66), Some(66)),
         ] {
             assert_eq!(AckedBitrate { average, recent }.during_overuse(), expected);
         }
