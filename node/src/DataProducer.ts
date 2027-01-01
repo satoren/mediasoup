@@ -1,6 +1,7 @@
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
 import { Channel } from './Channel';
+import type { ChannelNotification } from './channelTypes';
 import type {
 	DataProducerType,
 	DataProducerDump,
@@ -120,6 +121,15 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 
 	get observer(): DataProducerObserver {
 		return this.#observer;
+	}
+
+	/**
+	 * Just for testing purposes.
+	 *
+	 * @private
+	 */
+	get channelForTesting(): Channel {
+		return this.#channel;
 	}
 
 	close(): void {
@@ -307,7 +317,35 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 	}
 
 	private handleWorkerNotifications(): void {
-		// No need to subscribe to any event.
+		this.#channel.on(
+			this.#internal.dataProducerId,
+			(notification: ChannelNotification) => {
+				switch (notification.event) {
+					case 'dataProducer.remoteClose': {
+						if (this.#closed) {
+							break;
+						}
+
+						this.#closed = true;
+
+						// Remove notification subscriptions.
+						this.#channel.removeAllListeners(this.#internal.dataProducerId);
+
+						this.emit('@remoteclose');
+						this.safeEmit('remoteclose');
+
+						// Emit observer event.
+						this.#observer.safeEmit('close');
+
+						break;
+					}
+
+					default: {
+						logger.error(`ignoring unknown event "${notification.event}"`);
+					}
+				}
+			}
+		);
 	}
 
 	private handleListenerError(): void {

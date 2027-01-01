@@ -1,4 +1,5 @@
 import * as mediasoup from '../';
+import type { DataProducerImpl } from '../DataProducer';
 import { enhancedOnce } from '../enhancedEvents';
 import { NotFoundError } from '../errors';
 import type { WorkerEvents, DataProducerEvents } from '../types';
@@ -401,6 +402,38 @@ test('DataProducer methods reject if closed', async () => {
 	await expect(dataProducer1.dump()).rejects.toThrow(NotFoundError);
 
 	await expect(dataProducer1.getStats()).rejects.toThrow(NotFoundError);
+}, 2000);
+
+test('DataProducer emits "remoteclose" if the remote endpoint closes the data channel', async () => {
+	const id = 'data-producer';
+	const dataProducer = await ctx.webRtcTransport1!.produceData({
+		...ctx.dataProducerOptions1,
+		id,
+	});
+	// API not exposed in the interface.
+	const channel = (dataProducer as DataProducerImpl).channelForTesting;
+	const events: string[] = [];
+
+	dataProducer.on('remoteclose', () => {
+		expect(dataProducer.closed).toBe(true);
+		events.push('remoteclose');
+	});
+	dataProducer.observer.on('close', () => events.push('close'));
+
+	// Simulate a 'remoteclose' notification coming through the channel.
+	const notification = { event: 'dataProducer.remoteClose' };
+
+	channel.emit(dataProducer.id, notification);
+	channel.emit(dataProducer.id, notification);
+	dataProducer.close();
+
+	expect(events).toEqual(['remoteclose', 'close']);
+	expect(dataProducer.closed).toBe(true);
+
+	// The Transport and the Router forgot it.
+	await expect(
+		ctx.webRtcTransport2!.consumeData({ dataProducerId: id })
+	).rejects.toThrow(Error);
 }, 2000);
 
 test('DataProducer emits "transportclose" if Transport is closed', async () => {

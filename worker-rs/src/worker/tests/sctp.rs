@@ -119,6 +119,14 @@ impl Peer {
         })
     }
 
+    /// Requests of the Worker to reset streams.
+    fn num_resets(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| matches!(event, AssociationEvent::InboundStreamsReset(_)))
+            .count()
+    }
+
     fn is_connected(&self) -> bool {
         self.events
             .iter()
@@ -141,6 +149,14 @@ impl Tester {
             peer.process(this.worker.shared.clock.now_us());
             f(this, peer)
         })
+    }
+
+    /// Gives some time to things that must not happen.
+    fn run_for_a_while_with_peer(&mut self, peer: &mut Peer) {
+        for _ in 0..20 {
+            self.step();
+            peer.process(self.worker.shared.clock.now_us());
+        }
     }
 
     fn direct_messages(&mut self) -> Vec<Vec<u8>> {
@@ -305,18 +321,59 @@ fn data_channels_over_web_rtc() {
     );
     tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(3).then_some(()));
 
+    // Closing both directions of a data channel needs just one reset.
+    tester.take_sent();
+    peer.events.clear();
+    peer.send_message(&tester, 1, b"last".to_vec());
     peer.association.reset_streams(&[1], now_us);
-    tester.run_with_peer(&mut peer, |tester, _| {
-        tester.has_sent(|body| matches!(body, Notification::DataConsumerRemoteClose))
-    });
-    assert!(tester.transport_base_dump("t").data_consumer_ids.is_empty());
-    tester.ok(
-        "t",
-        Request::TransportCloseDataProducer(DataProducerIdRequest {
-            data_producer_id: "dpt".to_owned(),
-        }),
-    );
     tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(1).then_some(()));
+    tester.run_for_a_while_with_peer(&mut peer);
+    assert_eq!(peer.num_resets(), 1);
+
+    let notifications: Vec<_> = tester
+        .take_sent()
+        .into_iter()
+        .filter_map(|sent| match sent {
+            Sent::Notification(id, body) => Some((id, body)),
+            Sent::Reply(_) => None,
+        })
+        .collect();
+
+    assert_eq!(
+        notifications,
+        [
+            (
+                "dcdirect".to_owned(),
+                Notification::DataConsumerMessage {
+                    ppid: 51,
+                    data: b"last".to_vec()
+                }
+            ),
+            ("dct".to_owned(), Notification::DataConsumerRemoteClose),
+            ("dpt".to_owned(), Notification::DataProducerRemoteClose),
+            (
+                "dcdirect".to_owned(),
+                Notification::DataConsumerDataProducerClose
+            ),
+        ]
+    );
+
+    let dump = tester.transport_base_dump("t");
+
+    assert!(dump.data_producer_ids.is_empty());
+    assert!(dump.data_consumer_ids.is_empty());
+    assert!(dump.sctp_listener.unwrap().stream_id_table.is_empty());
+
+    // The stream can be used again.
+    tester.produce_data("t", produce_data("dpt", Some(1)));
+    tester.consume_data("direct", consume_data("dcdirect", "dpt", None));
+    peer.send_message(&tester, 1, b"again".to_vec());
+    assert_eq!(
+        tester.run_with_peer(&mut peer, |tester, _| {
+            Some(tester.direct_messages()).filter(|messages| !messages.is_empty())
+        }),
+        [b"again"]
+    );
 }
 
 #[test]
@@ -332,8 +389,10 @@ fn data_channels_opened_in_band() {
     tester.run_with_peer(&mut peer, |_, peer| peer.is_connected().then_some(()));
     peer.events.clear();
 
+    tester.produce_data("t", produce_data("dpother", Some(3)));
+
     // There is no DataProducer for the last one.
-    for stream_id in [1, 5] {
+    for stream_id in [1, 3, 5] {
         peer.send_message_with_ppid(&tester, stream_id, DCEP_PPID, OPEN.to_vec());
     }
 
@@ -358,15 +417,90 @@ fn data_channels_opened_in_band() {
             }
             _ => None,
         }));
-        (answers.len() >= 2).then_some(())
+        (answers.len() >= 3).then_some(())
     });
-    assert_eq!(answers, [(1, DCEP_PPID, vec![2]), (5, DCEP_PPID, vec![2])]);
+    assert_eq!(answers, [1, 3, 5].map(|id| (id, DCEP_PPID, vec![2])));
 
     // Nobody else would reset it, so the remote side could not use the stream again.
     let now_us = tester.worker.shared.clock.now_us();
 
     peer.association.reset_streams(&[5], now_us);
     tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(5).then_some(()));
+
+    // The remote side answers to the closure by resetting its own side. Resetting ours again could close
+    // a newer data channel that uses the same stream.
+    peer.events.clear();
+    tester.close_data_producer("t", "dpother");
+    tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(3).then_some(()));
+    peer.association
+        .reset_streams(&[3], tester.worker.shared.clock.now_us());
+    tester.run_for_a_while_with_peer(&mut peer);
+    assert_eq!(peer.num_resets(), 1);
+}
+
+/// Once the application knows that it is closed it can use its id again, and nobody must take the copy of
+/// the closed one for the new one.
+#[test]
+fn copies_are_closed_before_telling_that_the_remote_side_did_it() {
+    use crate::threads::{LinkMessage, Message};
+
+    let mut tester = Tester::with_threads(2);
+
+    tester.create_direct("direct");
+
+    let mut peer = tester.connect_plain_peer(data_channel_options(), /*is_pipe*/ false);
+
+    tester.produce_data("t", produce_data("dp", Some(1)));
+    tester.consume_data("direct", consume_data("dcdirect", "dp", None));
+    // The ends of the link besides them.
+    assert_eq!(tester.transports_by_thread(), [2, 2]);
+    tester.run_with_peer(&mut peer, |_, peer| peer.is_connected().then_some(()));
+    tester.take_sent();
+
+    let clock = &tester.worker.shared.clock;
+    let (worker, poll) = &mut tester.others[0];
+    let mut events = Events::with_capacity(16);
+    let mut messages = Vec::new();
+    let is_notification = |message: &Message| {
+        matches!(
+            message,
+            Message::Output(WorkerMessage::Notification {
+                body: Notification::DataProducerRemoteClose,
+                ..
+            })
+        )
+    };
+    let start = Instant::now();
+
+    peer.association.reset_streams(&[1], clock.now_us());
+
+    // The main thread does nothing in the meantime.
+    while !messages.iter().any(is_notification) {
+        assert!(start.elapsed() < TIMEOUT);
+        peer.process(clock.now_us());
+        poll.poll(&mut events, Some(Duration::from_millis(1)))
+            .unwrap();
+        events
+            .iter()
+            .for_each(|event| worker.handle_net_event(event));
+        messages.extend(tester.worker.shared.threads.take());
+    }
+
+    messages.retain(|message| {
+        is_notification(message) || matches!(message, Message::Link(_, LinkMessage::Closed))
+    });
+    assert_eq!(messages.len(), 2);
+    assert!(is_notification(&messages[1]));
+
+    let threads = Arc::clone(tester.worker.shared.threads.threads().unwrap());
+
+    threads.send_now(MAIN_THREAD, messages.into_iter());
+    tester.settle_threads();
+    assert_eq!(
+        tester.take_notifications("dcdirect"),
+        [Notification::DataConsumerDataProducerClose]
+    );
+    assert_eq!(tester.transports_by_thread(), [1, 1]);
 }
 
 #[test]

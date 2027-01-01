@@ -846,6 +846,9 @@ pub enum WorkerNotification {
         #[serde(skip)]
         data: Vec<u8>,
     },
+    /// The remote endpoint closed the data channel.
+    #[serde(rename = "dataProducer.remoteClose")]
+    DataProducerRemoteClose,
     #[serde(rename = "dataConsumer.bufferedAmountLow")]
     DataConsumerBufferedAmountLow { buffered_amount: u32 },
     #[serde(rename = "dataConsumer.sctpSendBufferFull")]

@@ -738,6 +738,10 @@ export abstract class TransportImpl<
 			this.dataProducers.delete(dataProducer.id);
 			this.emit('@dataproducerclose', dataProducer);
 		});
+		dataProducer.on('@remoteclose', () => {
+			this.dataProducers.delete(dataProducer.id);
+			this.emit('@dataproducerclose', dataProducer);
+		});
 
 		this.emit('@newdataproducer', dataProducer);
 

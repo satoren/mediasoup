@@ -8,7 +8,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{expect_response, Channel};
+use crate::channel::{expect_response, Channel, SubscriptionHandler};
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
@@ -29,6 +29,7 @@ use std::sync::{Arc, Weak};
 struct Handlers {
     pause: Bag<Arc<dyn Fn() + Send + Sync>>,
     resume: Bag<Arc<dyn Fn() + Send + Sync>>,
+    remote_close: BagOnce<Box<dyn FnOnce() + Send>>,
     transport_close: BagOnce<Box<dyn FnOnce() + Send>>,
     close: BagOnce<Box<dyn FnOnce() + Send>>,
 }
@@ -47,6 +48,7 @@ struct Inner {
     app_data: AppData,
     transport: Arc<dyn TransportChildren>,
     closed: AtomicBool,
+    _subscription_handler: Mutex<Option<SubscriptionHandler>>,
     _on_transport_close_handler: Mutex<HandlerId>,
 }
 
@@ -208,6 +210,22 @@ impl DataProducer {
         let handlers = Arc::<Handlers>::default();
 
         let inner_weak = Arc::<Mutex<Option<Weak<Inner>>>>::default();
+        let subscription_handler = channel.subscribe_to_notifications(id.into(), {
+            let inner_weak = Arc::clone(&inner_weak);
+
+            move |notification| match notification {
+                WorkerNotification::DataProducerRemoteClose => {
+                    let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
+
+                    if let Some(inner) = maybe_inner {
+                        inner.close_with_event(false, || inner.handlers.remote_close.call_simple());
+                    }
+                }
+                _ => {
+                    error!("ignoring unknown notification");
+                }
+            }
+        });
         let on_transport_close_handler = transport.on_children_close({
             let inner_weak = Arc::clone(&inner_weak);
 
@@ -232,6 +250,7 @@ impl DataProducer {
             app_data,
             transport,
             closed: AtomicBool::new(false),
+            _subscription_handler: Mutex::new(subscription_handler),
             _on_transport_close_handler: Mutex::new(on_transport_close_handler),
         });
 
@@ -388,6 +407,16 @@ impl DataProducer {
             .handlers
             .transport_close
             .add(Box::new(callback))
+    }
+
+    /// Callback is called when the remote endpoint closes the data channel. The data producer itself
+    /// is also closed. A `on_data_producer_close` callback is called on all its associated consumers.
+    ///
+    /// # Notes on usage
+    /// Only applicable for producers of type `Sctp` created in a
+    /// [`WebRtcTransport`](crate::webrtc_transport::WebRtcTransport).
+    pub fn on_remote_close<F: FnOnce() + Send + 'static>(&self, callback: F) -> HandlerId {
+        self.inner().handlers.remote_close.add(Box::new(callback))
     }
 
     /// Callback is called when the data producer is paused.
