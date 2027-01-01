@@ -452,12 +452,12 @@ impl ProducerStreamManager {
         }
     }
 
-    /// A spatial layer of a stream with several ones started or stopped, which its score cannot tell.
-    pub(crate) fn producer_spatial_layer_activity_changed<S: ProducerStreams>(
+    /// Layers without a known bitrate are not used, which the score of their stream cannot tell.
+    pub(crate) fn producer_layer_bitrates_changed<S: ProducerStreams>(
         &mut self,
         state: ConsumerState<'_, S>,
     ) {
-        if matches!(self.strategy, Strategy::Svc(_)) && self.is_active(state) {
+        if self.is_active(state) {
             self.may_change_layers(state);
         }
     }

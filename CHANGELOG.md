@@ -34,10 +34,12 @@
 - Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), limit the bitrate of video retransmissions to what everything else leaves of the available one, with a minimum of 10%. Before, a full link could be kept full for a long time by retransmissions, which were lost and requested again.
 - Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), pace the packets of video while it is received, rather than sending each frame at once, which filled the queues of slow links. In exchange, they may be delayed for some tens of milliseconds.
 - Worker: Do not underestimate the available bitrate when it is probed while media is being sent, nor when there is congestion right after sending a higher layer.
+- Worker: Bring the video back sooner once the link recovers from an outage. Before, if the available bitrate became too low for any layer, the losses of the outage prevailed for ten seconds or more over the probes, even for more than one minute.
 - Worker: If the available bitrate is not enough for all the Consumers with the same priority, keep sending the ones that are already being sent. Before, they took turns several times per second, so none of them was properly seen.
 - Worker: Fix sockets that receive packets faster than they are handled being read more and more times before giving a chance to others, which delayed RTCP feedback and requests, and increased the latency.
 - Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.
 - `Producer`: Add `wantedLayers` and `wantedlayerschange` event, with the highest spatial layer that its Consumers want, so that the endpoint can stop sending the layers that nobody is watching.
+- Use the layers of a `Producer` soon after they start again. It took up to 5 seconds if they had been stopped for longer than 2.5.
 - `DataConsumer`: Add `remoteclose` event, emitted when the remote endpoint closes the data channel, which also closes the DataConsumer. Before, it was closed in the worker without telling the application.
 - `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
@@ -60,6 +62,7 @@
 - Worker: Limit the memory taken by an endpoint that sends SRTCP packets with lots of different SSRCs.
 - Worker: Fix packets that arrive late (reordered or retransmitted) being dropped, or sent when they should not, in Consumers of streams with several layers if the layers did not change for some minutes.
 - `Worker`: Add `numThreads` setting (default 1) to distribute the Transports of a Router among several threads, each one with its own port in WebRtcServers.
+- `ProducerOptions`: `keyFrameRequestDelay` is 1000 ms by default in simulcast Producers, rather than 0. Before, the layer changes of the Consumers of congested links could request so many key frames that browsers dropped most of the frames of some layers, also for the other Consumers. In exchange, layer changes and new Consumers may wait up to that time for the key frame. Besides, a postponed request is no longer sent if a key frame is received meanwhile.
 
 ### 3.40.0
 

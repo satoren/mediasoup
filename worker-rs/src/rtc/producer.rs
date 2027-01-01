@@ -41,6 +41,10 @@ use std::rc::Rc;
 const MS_CLASS: &str = "RTC::Producer";
 
 const SEND_NACK_DELAY_US: i64 = 10_000;
+/// The Consumers of a congested link switch layers often, and each time they need a key frame. If Chromium
+/// has to send them more often than about once per second, its rate control drops most of the frames of
+/// some streams, which every Consumer suffers and lasts for about 10 seconds more.
+const DEFAULT_SIMULCAST_KEY_FRAME_REQUEST_DELAY_MS: u32 = 1000;
 
 /// What the Router must do on behalf of a Producer.
 #[derive(Debug)]
@@ -53,7 +57,8 @@ pub(crate) enum ProducerEvent {
         score: u8,
         previous_score: u8,
     },
-    SpatialLayerActivityChanged,
+    /// The Consumers may have to choose their layers again.
+    LayerBitratesChanged,
     SendRtcpPacket(rtcp::Packet),
 }
 
@@ -215,9 +220,15 @@ impl Producer {
             .map(|codec| codec.payload_type)
             .collect();
         let key_frame_request_manager = if kind == MediaKind::Video {
-            Some(KeyFrameRequestManager::new(
-                i64::from(data.key_frame_request_delay) * 1000,
-            ))
+            let delay_ms = data.key_frame_request_delay.unwrap_or({
+                if type_ == RtpParametersType::Simulcast {
+                    DEFAULT_SIMULCAST_KEY_FRAME_REQUEST_DELAY_MS
+                } else {
+                    0
+                }
+            });
+
+            Some(KeyFrameRequestManager::new(i64::from(delay_ms) * 1000))
         } else {
             None
         };
@@ -488,7 +499,8 @@ impl Producer {
             },
             rtp_parameters,
             paused: self.paused,
-            key_frame_request_delay: 0,
+            // The original one already limits them.
+            key_frame_request_delay: Some(0),
             enable_mediasoup_packet_id_header_extension: false,
         }
     }
@@ -1073,9 +1085,12 @@ impl Producer {
                 });
                 self.notify_score();
             }
-            RtpStreamRecvEvent::SpatialLayerActivityChanged { .. } => {
-                self.events
-                    .push_back(ProducerEvent::SpatialLayerActivityChanged);
+            RtpStreamRecvEvent::SpatialLayerActivityChanged { .. }
+            | RtpStreamRecvEvent::LayersMeasured => {
+                // Otherwise there is nothing to choose.
+                if self.type_ != RtpParametersType::Simple {
+                    self.events.push_back(ProducerEvent::LayerBitratesChanged);
+                }
             }
             RtpStreamRecvEvent::Restarted { is_key_frame } => {
                 if !is_key_frame {

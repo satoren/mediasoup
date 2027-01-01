@@ -28,6 +28,9 @@ const INACTIVITY_CHECK_INTERVAL_WITH_DTX_US: i64 = 5_000_000;
 /// adds to that delay.
 const SPATIAL_LAYERS_ACTIVITY_CHECK_INTERVAL_US: i64 = 1_500_000;
 const LAYERS_WINDOW_WITH_DTX_US: i64 = 6_000_000;
+/// How often the bitrate of the layers is told to have changed since the stream starts until their whole
+/// window elapses. If it were shorter, some temporal layers may have no packets yet the first time.
+const LAYERS_MEASUREMENT_INTERVAL_US: i64 = 250_000;
 /// Difference between the transit times of two packets, in RTP timestamp units, from which it is left
 /// out of the jitter. It is 5 seconds at 90 kHz.
 const MIN_IGNORED_JITTER_TRANSIT_DIFFERENCE: u32 = 5 * 90000;
@@ -47,6 +50,8 @@ pub(crate) enum RtpStreamRecvEvent {
         spatial_layer: u8,
         is_active: bool,
     },
+    /// The bitrate of the layers, which was unknown when the stream started, is now known or known better.
+    LayersMeasured,
     /// The sender restarted the stream, whose first packet was discarded, so a key frame may be needed
     /// unless the packet being processed is one.
     Restarted {
@@ -110,6 +115,13 @@ impl LayersTransmission {
     }
 }
 
+/// The bitrate of the layers is being measured from scratch.
+#[derive(Debug)]
+struct LayersMeasurement {
+    next_event_at_us: i64,
+    finishes_at_us: i64,
+}
+
 /// Capture time carried by an 'abs-capture-time' RTP header extension, in the clock of the sender.
 #[derive(Debug, Clone, Copy)]
 struct AbsCaptureTime {
@@ -140,6 +152,8 @@ pub(crate) struct RtpStreamRecv {
     /// Packets that are forwarded, each one counted once whether it arrives in the media stream or
     /// recovered by RTX.
     layers_transmission: LayersTransmission,
+    layers_measurement: Option<LayersMeasurement>,
+    last_media_forwarded_at_us: Option<i64>,
     /// Bytes that the last forwarded packet gained once the Producer replaced its header extensions.
     header_growth: i64,
     /// Valid packets of the media stream, forwarded or not.
@@ -193,6 +207,15 @@ impl Deref for RtpStreamRecv {
     }
 }
 
+/// Time along which the bitrate of the layers is measured.
+fn layers_window_us(params: &RtpStreamParams) -> i64 {
+    if params.use_dtx {
+        LAYERS_WINDOW_WITH_DTX_US
+    } else {
+        rtp_rate_calculator::DEFAULT_WINDOW_US
+    }
+}
+
 impl RtpStreamRecv {
     pub(crate) fn new(
         params: RtpStreamParams,
@@ -204,11 +227,7 @@ impl RtpStreamRecv {
         // All spatial layers have the same SSRC, so the inactivity check cannot tell that just one of
         // them stopped.
         let has_spatial_layers = spatial_layers > 1;
-        let layers_window_us = if params.use_dtx {
-            LAYERS_WINDOW_WITH_DTX_US
-        } else {
-            rtp_rate_calculator::DEFAULT_WINDOW_US
-        };
+        let layers_window_us = layers_window_us(&params);
         let mut stream = Self {
             nack_generator: params
                 .use_nack
@@ -233,6 +252,8 @@ impl RtpStreamRecv {
                 temporal_layers,
                 layers_window_us,
             ),
+            layers_measurement: None,
+            last_media_forwarded_at_us: None,
             header_growth: 0,
             packets_received: 0,
             payload_bytes: 0,
@@ -271,6 +292,9 @@ impl RtpStreamRecv {
         [
             self.inactivity_timer_us,
             self.spatial_layers_timer_us,
+            self.layers_measurement
+                .as_ref()
+                .map(|measurement| measurement.next_event_at_us),
             self.nack_generator
                 .as_ref()
                 .and_then(NackGenerator::next_timeout),
@@ -302,6 +326,18 @@ impl RtpStreamRecv {
         if is_due(self.spatial_layers_timer_us) {
             self.spatial_layers_timer_us = Some(now_us + SPATIAL_LAYERS_ACTIVITY_CHECK_INTERVAL_US);
             self.check_spatial_layers_activity(now_us);
+        }
+
+        if let Some(measurement) = self
+            .layers_measurement
+            .take_if(|measurement| measurement.next_event_at_us <= now_us)
+        {
+            self.events.push_back(RtpStreamRecvEvent::LayersMeasured);
+            self.layers_measurement =
+                (now_us < measurement.finishes_at_us).then(|| LayersMeasurement {
+                    next_event_at_us: now_us + LAYERS_MEASUREMENT_INTERVAL_US,
+                    ..measurement
+                });
         }
 
         if let Some(nack_generator) = &mut self.nack_generator {
@@ -573,6 +609,21 @@ impl RtpStreamRecv {
         }
 
         self.restart_inactivity_timer(now_us);
+
+        // NOTE: Do not rely on being inactive, which neither happens if the Producer is paused nor lasts
+        // until the bitrate is unknown.
+        let window_us = layers_window_us(self.params());
+
+        if self
+            .last_media_forwarded_at_us
+            .replace(now_us)
+            .is_none_or(|last_us| now_us - last_us >= window_us)
+        {
+            self.layers_measurement = Some(LayersMeasurement {
+                next_event_at_us: now_us + LAYERS_MEASUREMENT_INTERVAL_US,
+                finishes_at_us: now_us + window_us,
+            });
+        }
     }
 
     fn restart_inactivity_timer(&mut self, now_us: i64) {
@@ -1591,10 +1642,10 @@ mod tests {
 
         stream.receive(1);
         stream.score();
-        assert_eq!(stream.stream.next_timeout(), Some(NOW_US + 1_500_000));
+        assert_eq!(stream.stream.inactivity_timer_us, Some(NOW_US + 1_500_000));
         stream.stream.receive_bye();
         assert_eq!(stream.events(), [score_changed(0, 10)]);
-        assert_eq!(stream.stream.next_timeout(), None);
+        assert_eq!(stream.stream.inactivity_timer_us, None);
         assert!(!stream.stream.has_report_block(NOW_US));
         assert_eq!(stream.stream.sender_report_received_at_us(), None);
         assert_eq!(stream.stream.sender_report_mapping(), None);
@@ -1602,7 +1653,7 @@ mod tests {
         // A packet activates it again.
         stream.receive(2);
         assert_eq!(stream.events(), [score_changed(10, 0)]);
-        assert_eq!(stream.stream.next_timeout(), Some(NOW_US + 1_500_000));
+        assert_eq!(stream.stream.inactivity_timer_us, Some(NOW_US + 1_500_000));
         assert_eq!(stream.report_block().last_sender_report, 0);
     }
 
@@ -1646,22 +1697,25 @@ mod tests {
             assert!(stream.events().is_empty());
             stream.stream.handle_timeout(timeout_us);
             assert_eq!(stream.events(), [score_changed(0, 10)]);
-            assert_eq!(stream.stream.next_timeout(), None);
+            assert_eq!(stream.stream.inactivity_timer_us, None);
             // It does not run until packets arrive.
             stream.stream.resume(timeout_us);
-            assert_eq!(stream.stream.next_timeout(), None);
+            assert_eq!(stream.stream.inactivity_timer_us, None);
             // Not even with just padding.
             assert!(stream.receive_payload(1, &[]));
-            assert_eq!(stream.stream.next_timeout(), None);
+            assert_eq!(stream.stream.inactivity_timer_us, None);
             stream.now_us = timeout_us;
             stream.receive(2);
             assert_eq!(stream.events(), [score_changed(10, 0)]);
-            assert_eq!(stream.stream.next_timeout(), Some(timeout_us + interval_us));
+            assert_eq!(
+                stream.stream.inactivity_timer_us,
+                Some(timeout_us + interval_us)
+            );
             stream.stream.pause();
-            assert_eq!(stream.stream.next_timeout(), None);
+            assert_eq!(stream.stream.inactivity_timer_us, None);
             stream.stream.resume(timeout_us + 1);
             assert_eq!(
-                stream.stream.next_timeout(),
+                stream.stream.inactivity_timer_us,
                 Some(timeout_us + 1 + interval_us)
             );
         }
@@ -1994,11 +2048,20 @@ mod tests {
         assert_eq!(by_layer.len(), 4);
         assert_eq!(by_layer["1.0"], layer.unsigned_abs() * 2);
 
-        assert_eq!(stream.stream.next_timeout(), Some(NOW_US + 1_500_000));
-        stream.now_us = NOW_US + 1_500_000;
-        stream.stream.handle_timeout(stream.now_us);
+        let handle_timeout = |stream: &mut TestStream| {
+            stream.stream.handle_timeout(stream.now_us);
+
+            let mut events = stream.events();
+
+            events.retain(|event| *event != RtpStreamRecvEvent::LayersMeasured);
+            events
+        };
+
+        stream.now_us = NOW_US + 1_500_000 - 1;
+        assert_eq!(handle_timeout(&mut stream), []);
+        stream.now_us += 1;
         assert_eq!(
-            stream.events(),
+            handle_timeout(&mut stream),
             [activity_changed(0, true), activity_changed(1, true)]
         );
 
@@ -2007,8 +2070,42 @@ mod tests {
             send(&mut stream, 301 + i * 100, &[(0, 0)]);
         }
 
-        stream.stream.handle_timeout(stream.now_us);
-        assert_eq!(stream.events(), [activity_changed(1, false)]);
+        assert_eq!(handle_timeout(&mut stream), [activity_changed(1, false)]);
+    }
+
+    #[test]
+    fn layers_are_measured_from_scratch_after_a_window_without_media() {
+        for (use_dtx, window_us) in [(false, 2_500_000), (true, 6_000_000)] {
+            let mut stream = TestStream::new(RtpStreamParams {
+                use_dtx,
+                ..params()
+            });
+            let measured_after_us = |stream: &mut TestStream| -> Vec<_> {
+                std::iter::from_fn(|| {
+                    let timeout_us = stream.stream.next_timeout()?;
+
+                    stream.stream.handle_timeout(timeout_us);
+                    assert_eq!(stream.events(), [RtpStreamRecvEvent::LayersMeasured]);
+
+                    Some(timeout_us - stream.now_us)
+                })
+                .collect()
+            };
+            let expected: Vec<_> = (1..=window_us / 250_000).map(|n| n * 250_000).collect();
+
+            stream.receive(1);
+            assert_eq!(measured_after_us(&mut stream), expected);
+            stream.now_us += window_us - 1;
+            stream.receive(2);
+            assert_eq!(measured_after_us(&mut stream), []);
+            // Padding is not measured.
+            stream.now_us += window_us - 1;
+            assert!(stream.receive_payload(3, &[]));
+            assert_eq!(measured_after_us(&mut stream), []);
+            stream.now_us += 1;
+            stream.receive(4);
+            assert_eq!(measured_after_us(&mut stream), expected);
+        }
     }
 
     #[test]

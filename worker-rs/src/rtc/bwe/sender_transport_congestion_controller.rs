@@ -134,6 +134,8 @@ pub(crate) struct SenderTransportCongestionController {
     transport_feedback: TransportFeedback,
     first_packet_sent: bool,
     last_sent_us: Option<i64>,
+    last_video_sent_us: Option<i64>,
+    was_video_stalled: bool,
     first_transport_feedback_received: bool,
     /// When the first packet of video after the last feedback was sent.
     waiting_for_feedback_since_us: Option<i64>,
@@ -167,6 +169,8 @@ impl SenderTransportCongestionController {
             transport_feedback: TransportFeedback::None,
             first_packet_sent: false,
             last_sent_us: None,
+            last_video_sent_us: None,
+            was_video_stalled: false,
             first_transport_feedback_received: false,
             waiting_for_feedback_since_us: None,
             previously_in_alr: false,
@@ -225,6 +229,7 @@ impl SenderTransportCongestionController {
     ) -> PacketToBeSent {
         if !packet.is_audio {
             self.waiting_for_feedback_since_us.get_or_insert(now_us);
+            self.last_video_sent_us = Some(now_us);
         }
 
         let (sequence_number, ecn) =
@@ -553,9 +558,12 @@ impl SenderTransportCongestionController {
     pub(crate) fn is_time_for_alr_probe(&self, now_us: i64) -> bool {
         self.enable_probing
             && now_us >= self.next_process_us
-            && self
+            && (self
                 .probe_controller
                 .is_time_for_alr_probe(self.measured_alr_start_us(), now_us)
+                || self
+                    .probe_controller
+                    .is_time_for_stalled_video_probe(self.is_video_stalled(now_us), now_us))
     }
 
     /// Bytes that every packet takes in the network besides its length.
@@ -614,12 +622,22 @@ impl SenderTransportCongestionController {
     }
 
     fn process(&mut self, now_us: i64) {
+        let is_video_stalled = self.is_video_stalled(now_us);
+
+        // NOTE: Losses get old as others are reported, which takes long if there is just audio. Those of
+        // the video would prevail for some seconds over the bursts that may bring it back.
+        if is_video_stalled && !self.was_video_stalled {
+            self.target_rate_controller.forget_losses();
+        }
+
+        self.was_video_stalled = is_video_stalled;
         self.target_rate_controller.update(now_us);
 
         self.alr_detector.process(now_us);
 
         self.probe_controller
             .set_alr_start_us(self.measured_alr_start_us());
+        self.probe_controller.set_video_stalled(is_video_stalled);
 
         let configs = self.probe_controller.process(now_us);
 
@@ -632,6 +650,14 @@ impl SenderTransportCongestionController {
         self.alr_detector
             .start_time_us()
             .filter(|_| self.first_transport_feedback_received)
+    }
+
+    /// Same as above about the feedback.
+    fn is_video_stalled(&self, now_us: i64) -> bool {
+        self.first_transport_feedback_received
+            && self
+                .last_video_sent_us
+                .is_some_and(|last_us| now_us - last_us > MEASURES_TIMEOUT_US)
     }
 
     fn add_probe_clusters(&mut self, configs: &[ProbeClusterConfig], now_us: i64) {
@@ -1282,10 +1308,13 @@ mod tests {
             relay
         }
 
-        fn send(&mut self, packet_len: usize) {
+        fn send(&mut self, packet_len: usize, is_audio: bool) {
             let now_us = self.simulation.now_us;
             let controller = &mut self.simulation.controller;
-            let packet = packet(self.next_rtp_sequence_number, packet_len);
+            let packet = OutgoingRtpPacket {
+                is_audio,
+                ..packet(self.next_rtp_sequence_number, packet_len)
+            };
             let extensions = controller.on_packet_to_be_sent(&packet, now_us);
 
             self.next_rtp_sequence_number = self.next_rtp_sequence_number.wrapping_add(1);
@@ -1405,13 +1434,13 @@ mod tests {
                     self.simulation.controller.available_bitrate(),
                     self.simulation.now_us,
                 ) {
-                    self.send(len);
+                    self.send(len, /*is_audio*/ false);
                 }
 
                 if let Some(next_audio_us) = &mut self.next_audio_us {
                     if self.simulation.now_us >= *next_audio_us {
                         *next_audio_us += 20_000;
-                        self.send(100);
+                        self.send(100, /*is_audio*/ true);
                     }
                 }
 
@@ -1439,7 +1468,7 @@ mod tests {
                     self.pacer
                         .push(packet_len, packet_len, PacketPriority::Media);
                 } else {
-                    self.send(packet_len);
+                    self.send(packet_len, /*is_audio*/ false);
                 }
             }
         }
@@ -1524,6 +1553,28 @@ mod tests {
                 relay.capacity = None;
                 relay.run(40_000_000);
                 assert_eq!(relay.sent_bitrate(), 1_500_000, "{capacity} {seed}");
+            }
+        }
+    }
+
+    /// The link almost disappears for a while. What was measured meanwhile must not prevail over the
+    /// bursts that are sent later.
+    #[test]
+    fn video_comes_back_soon_after_an_outage() {
+        for has_audio in [false, true] {
+            for seed in 1..=8 {
+                let mut relay = Relay::new(&[150_000, 500_000, 1_500_000], seed);
+
+                relay.next_audio_us = has_audio.then_some(START_US);
+                relay.run(10_000_000);
+                relay.capacity = Some(30_000);
+                relay.run(1_700_000);
+                relay.capacity = Some(2_300_000);
+
+                relay.run(3_500_000);
+                assert!(relay.sent_bitrate() > 0, "{has_audio} {seed}");
+                relay.run(10_000_000);
+                assert_eq!(relay.sent_bitrate(), 1_500_000, "{has_audio} {seed}");
             }
         }
     }

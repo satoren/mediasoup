@@ -4,6 +4,7 @@
 mod bitrate;
 mod observers;
 mod rtcp_packets;
+mod simulation;
 mod stats;
 mod streams;
 mod timers;
@@ -751,7 +752,7 @@ fn produce_request(
             ..Default::default()
         },
         paused: false,
-        key_frame_request_delay: 0,
+        key_frame_request_delay: None,
         enable_mediasoup_packet_id_header_extension: false,
     }
 }

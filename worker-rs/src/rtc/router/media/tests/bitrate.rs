@@ -3,10 +3,16 @@
 use super::*;
 use std::collections::HashMap;
 
+/// SSRC and payload length of streams of about 100 and 500 kbps.
+const STREAMS: [(u32, usize); 2] = [(SSRC, 238), (SSRC + 10, 1238)];
+
 /// Producer of 2 simulcast streams and a Transport called 'plain' that estimates the bitrate.
 struct Simulcast {
     tester: Tester,
-    seq: u16,
+    /// Number of packets sent if no stream had ever stopped.
+    sent: u16,
+    /// Last one of each stream.
+    seqs: HashMap<u32, u16>,
 }
 
 impl Simulcast {
@@ -22,32 +28,44 @@ impl Simulcast {
             },
         );
 
-        let mut this = Self { tester, seq: 0 };
+        let mut this = Self {
+            tester,
+            sent: 0,
+            seqs: HashMap::new(),
+        };
 
         this.send(2500, true);
         this
     }
 
-    /// Streams of about 100 and 500 kbps.
     fn send(&mut self, duration_ms: i64, is_key_frame: bool) {
-        for index in 0..duration_ms / 20 {
-            self.seq += 1;
+        self.send_streams(&STREAMS, duration_ms, is_key_frame);
+    }
 
-            for (ssrc, len) in [(SSRC, 238), (SSRC + 10, 1238)] {
+    /// Time passes even if there are no streams.
+    fn send_streams(&mut self, streams: &[(u32, usize)], duration_ms: i64, is_key_frame: bool) {
+        for index in 0..duration_ms / 20 {
+            self.sent += 1;
+
+            for &(ssrc, len) in streams {
                 let mut payload = vec![0; len];
 
                 payload[..4].copy_from_slice(&vp8(is_key_frame && index == 0));
 
-                let mut packet = packet(ssrc, self.seq, &payload);
+                let seq = self.seqs.entry(ssrc).or_default();
 
-                packet.set_timestamp(u32::from(self.seq) * 1800);
+                *seq += 1;
+
+                let mut packet = packet(ssrc, *seq, &payload);
+
+                packet.set_timestamp(u32::from(self.sent) * 1800);
 
                 if index == 0 {
                     self.tester.receive_rtcp(
                         "send",
                         sender_report(
                             ssrc,
-                            1_000_000 + i64::from(self.seq) * 20,
+                            1_000_000 + i64::from(self.sent) * 20,
                             packet.timestamp(),
                         ),
                     );
@@ -137,6 +155,31 @@ fn layers_depend_on_the_available_bitrate() {
     // Neither this.
     simulcast.receive_remb(50_000);
     assert_eq!(simulcast.layers(), ["consumer layers none"]);
+}
+
+/// NOTE: The available bitrate does not change, which would also make the Consumer choose its layers.
+#[test]
+fn streams_are_used_soon_after_they_start_again() {
+    for remaining in [&STREAMS[..1], &[]] {
+        // What was measured before is not known anymore after 2.5 seconds, and the Sender Reports are too
+        // old after 10.
+        for stopped_ms in [1000, 2000, 4000, 9000, 20_000] {
+            let mut simulcast = Simulcast::new(2_000_000);
+
+            simulcast.consume("consumer", CONSUMER_SSRC);
+
+            let mut layers = simulcast.layers();
+
+            simulcast.send_streams(remaining, stopped_ms, false);
+            layers.extend(simulcast.layers());
+            assert_eq!(
+                layers.last().unwrap(),
+                "consumer layers 1:0",
+                "{} {stopped_ms}: {layers:?}",
+                remaining.len()
+            );
+        }
+    }
 }
 
 #[test]

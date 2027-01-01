@@ -13,6 +13,9 @@ const INIT_HOLD_DURATION_US: i64 = 300_000;
 const MAX_HOLD_DURATION_US: i64 = 60_000_000;
 /// Time since the estimate was reduced from which the losses may be over.
 const MIN_TIME_WITHOUT_REDUCTIONS_US: i64 = 4_000_000;
+/// Time without packets from which the observations do not describe the link anymore. Same as in the delay
+/// based estimation.
+const OBSERVATIONS_TIMEOUT_US: i64 = 2_000_000;
 
 #[derive(Debug, Clone)]
 pub(crate) struct LossBasedControllerOptions {
@@ -533,6 +536,32 @@ impl LossBasedController {
             .max(BWE_MIN_BITRATE);
             self.recovering_after_loss_us = Some(last_send_time_us);
         }
+    }
+
+    /// Whether nothing was sent for so long before these packets that the observations do not describe
+    /// the link anymore.
+    pub(crate) fn are_observations_outdated(&self, packets: &[PacketResult]) -> bool {
+        let first_send_time_us = packets
+            .iter()
+            .map(|packet| packet.sent_packet.send_time_us)
+            .min();
+
+        matches!(
+            (self.last_send_time_us, first_send_time_us),
+            (Some(last_us), Some(first_us)) if first_us - last_us > OBSERVATIONS_TIMEOUT_US
+        )
+    }
+
+    /// Starts again from the delay based estimate.
+    pub(crate) fn forget_observations(&mut self) {
+        *self = Self {
+            acknowledged_bitrate: self.acknowledged_bitrate,
+            delay_based_estimate: self.delay_based_estimate,
+            min_bitrate: self.min_bitrate,
+            max_bitrate: self.max_bitrate,
+            immediate_lower_bound_bitrate: self.immediate_lower_bound_bitrate,
+            ..Self::new(self.options.clone())
+        };
     }
 
     /// Returns the last send time if a new observation was completed.

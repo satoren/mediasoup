@@ -201,7 +201,7 @@ pub(super) fn produce_request(id: &str, bwe_feedback: &str) -> TransportProduceR
             }],
         },
         paused: false,
-        key_frame_request_delay: 0,
+        key_frame_request_delay: None,
         enable_mediasoup_packet_id_header_extension: false,
     }
 }
