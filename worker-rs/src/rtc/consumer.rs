@@ -372,6 +372,8 @@ impl Consumer {
                 ProducerStreamManagerEvent::ClearRetransmissionBuffer => {
                     self.clear_pending_packets();
                 }
+                // The ones of other threads are told when they change, which is before their packets come.
+                ProducerStreamManagerEvent::Score if producer.has_remote_scores() => {}
                 ProducerStreamManagerEvent::Score => self.notify_score(producer),
             }
         }

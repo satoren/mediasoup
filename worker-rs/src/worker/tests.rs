@@ -61,6 +61,7 @@ struct Tester {
     sent: Vec<Sent>,
     logs: Vec<String>,
     last_reply: Option<Reply<Option<Response>>>,
+    last_reply_id: u32,
 }
 
 impl Tester {
@@ -138,6 +139,7 @@ impl Tester {
             sent: Vec::new(),
             logs: Vec::new(),
             last_reply: None,
+            last_reply_id: 0,
         };
 
         this.create_router("router");
@@ -204,7 +206,11 @@ impl Tester {
                     self.sent.push(Sent::Reply(
                         error.as_ref().map(|(_, reason)| reason.clone()),
                     ));
-                    assert!(self.last_reply.is_none(), "replied twice");
+                    assert!(
+                        self.last_reply.is_none() || self.last_reply_id != response.id,
+                        "replied twice"
+                    );
+                    self.last_reply_id = response.id;
                     self.last_reply = Some(error.map_or(Ok(response.body), Err));
                 }
                 ChannelSocketMessageBody::ChannelNotification(notification) => {

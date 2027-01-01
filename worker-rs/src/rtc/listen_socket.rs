@@ -5,6 +5,7 @@ use crate::net::SocketId;
 use crate::rtc::port_manager::{PortManager, PortRangeKey, Protocol, SocketFlags};
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
+use crate::threads::lock;
 use crate::utils::ip::{parse_ip, ScopedIp};
 use std::io;
 use std::net::IpAddr;
@@ -111,10 +112,8 @@ impl ListenSocket {
         };
         let (socket, port_range_key, local_port) = match port_range {
             Some(port_range) => {
-                let (socket, key, port) = shared
-                    .port_manager
-                    .borrow_mut()
-                    .bind_in_range(protocol, ip, port_range, flags)?;
+                let (socket, key, port) =
+                    lock(&shared.port_manager).bind_in_range(protocol, ip, port_range, flags)?;
 
                 (socket, Some(key), port)
             }
@@ -192,10 +191,7 @@ impl Drop for ListenSocket {
         }
 
         if let Some(key) = &self.port_range_key {
-            self.shared
-                .port_manager
-                .borrow_mut()
-                .unbind(key, self.local_port);
+            lock(&self.shared.port_manager).unbind(key, self.local_port);
         }
     }
 }

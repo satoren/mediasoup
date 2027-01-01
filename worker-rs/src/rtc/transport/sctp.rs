@@ -143,6 +143,16 @@ impl Sctp {
         Ok(())
     }
 
+    /// Bytes waiting to be sent in the stream, unless they are above its threshold.
+    pub(crate) fn buffered_amount_if_low(&self, stream_id: u16) -> Option<u32> {
+        let amount = self.association.stream_buffered_amount(stream_id);
+        let threshold = self
+            .association
+            .stream_buffered_amount_low_threshold(stream_id);
+
+        (amount <= threshold).then_some(amount as u32)
+    }
+
     pub(super) fn send_message(
         &mut self,
         stream: SctpStreamParameters,

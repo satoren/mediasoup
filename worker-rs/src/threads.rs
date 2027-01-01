@@ -10,6 +10,7 @@ use crate::fbs::channel::ChannelRequestResponseBody;
 use crate::fbs::rtc as fbs;
 use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{RouterKey, TransportKey};
+use crate::rtc::port_manager::PortManager;
 use mio::Waker;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
@@ -19,7 +20,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Media and data waiting to be handled by a thread are dropped beyond it.
+/// Media waiting to be handled by a thread is dropped beyond it, and so is data. Each one has its own
+/// limit, otherwise too much media would make reliable messages be lost.
 const MAX_QUEUED_LEN: usize = 16 * 1024 * 1024;
 
 /// When a Router that is in a thread goes on in other one.
@@ -57,23 +59,14 @@ pub(crate) enum LinkMessage {
     /// RTP or RTCP packet.
     Packet(Vec<u8>),
     Data(DataMessage, MessageFilter),
+    /// A message with that filter was dropped.
+    DataLost(MessageFilter),
     /// The Producer or DataProducer has been paused or resumed.
     Paused(bool),
     /// New scores of the streams of the Producer, by encoding.
     Scores(Vec<u8>),
     /// The other end has been closed.
     Closed,
-}
-
-impl LinkMessage {
-    /// Length of those that can be lost.
-    fn droppable_len(&self) -> Option<usize> {
-        match self {
-            Self::Packet(data) => Some(data.len()),
-            Self::Data(message, _) => Some(message.payload.len()),
-            Self::Paused(_) | Self::Scores(_) | Self::Closed => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -138,7 +131,8 @@ pub(crate) enum Message {
 #[derive(Default)]
 struct Queue {
     messages: Vec<Message>,
-    droppable_len: usize,
+    packets_len: usize,
+    data_len: usize,
 }
 
 /// What other threads send to the one that owns it.
@@ -148,7 +142,7 @@ struct Inbox {
 }
 
 impl Inbox {
-    /// Returns how many messages were dropped.
+    /// Returns how many packets were dropped.
     fn push(&self, messages: impl Iterator<Item = Message>) -> usize {
         let mut dropped = 0;
         let must_wake = {
@@ -156,18 +150,32 @@ impl Inbox {
             let was_empty = queue.messages.is_empty();
 
             for message in messages {
-                let len = match &message {
-                    Message::Link(_, message) => message.droppable_len(),
-                    _ => None,
+                let message = match message {
+                    Message::Link(_, LinkMessage::Packet(data))
+                        if queue.packets_len + data.len() > MAX_QUEUED_LEN =>
+                    {
+                        dropped += 1;
+
+                        continue;
+                    }
+                    // The application must know it, as when the SCTP buffer is full.
+                    Message::Link(id, LinkMessage::Data(data, filter))
+                        if queue.data_len + data.payload.len() > MAX_QUEUED_LEN =>
+                    {
+                        Message::Link(id, LinkMessage::DataLost(filter))
+                    }
+                    message => message,
                 };
 
-                match len {
-                    Some(len) if queue.droppable_len + len > MAX_QUEUED_LEN => dropped += 1,
-                    len => {
-                        queue.droppable_len += len.unwrap_or(0);
-                        queue.messages.push(message);
+                match &message {
+                    Message::Link(_, LinkMessage::Packet(data)) => queue.packets_len += data.len(),
+                    Message::Link(_, LinkMessage::Data(data, _)) => {
+                        queue.data_len += data.payload.len();
                     }
+                    _ => {}
                 }
+
+                queue.messages.push(message);
             }
 
             was_empty && !queue.messages.is_empty()
@@ -187,7 +195,7 @@ impl Inbox {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // NOTE: What they protect is always consistent, even if a thread panicked.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -210,12 +218,16 @@ pub(crate) enum Placement {
     RoundRobin(AtomicUsize),
 }
 
+/// It is waiting for events.
+const NOT_BUSY: u64 = u64::MAX;
+
 /// Fraction of time in which a thread was busy.
-#[derive(Default)]
 struct Load {
     percent: AtomicUsize,
     /// Milliseconds since the Worker started.
     updated_at_ms: AtomicU64,
+    /// Same but of when it started to handle the current events, or [`NOT_BUSY`].
+    busy_since_ms: AtomicU64,
 }
 
 /// What all threads of a Worker share.
@@ -226,6 +238,7 @@ pub(crate) struct Threads {
     loads: Vec<Load>,
     started_at: Instant,
     next_link_id: AtomicU64,
+    pub(crate) port_manager: Arc<Mutex<PortManager>>,
 }
 
 impl Threads {
@@ -247,10 +260,18 @@ impl Threads {
                 total_transports: vec![0; inboxes.len()],
             }),
             placement,
-            loads: inboxes.iter().map(|_| Load::default()).collect(),
+            loads: inboxes
+                .iter()
+                .map(|_| Load {
+                    percent: AtomicUsize::new(0),
+                    updated_at_ms: AtomicU64::new(0),
+                    busy_since_ms: AtomicU64::new(NOT_BUSY),
+                })
+                .collect(),
             inboxes,
             started_at: Instant::now(),
             next_link_id: AtomicU64::new(1),
+            port_manager: Arc::default(),
         })
     }
 
@@ -334,14 +355,22 @@ impl Threads {
         thread
     }
 
+    fn elapsed_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
+    }
+
     fn load(&self, thread: usize) -> usize {
         let load = &self.loads[thread];
-        let age = self
-            .started_at
-            .elapsed()
-            .saturating_sub(Duration::from_millis(load.updated_at_ms.load(Relaxed)));
+        let since = |ms: &AtomicU64| {
+            let started_at = Duration::from_millis(ms.load(Relaxed));
 
-        if age > LOAD_VALIDITY {
+            self.started_at.elapsed().saturating_sub(started_at)
+        };
+
+        // NOTE: It does not update its load until it ends.
+        if since(&load.busy_since_ms) > LOAD_WINDOW {
+            100
+        } else if since(&load.updated_at_ms) > LOAD_VALIDITY {
             0
         } else {
             load.percent.load(Relaxed)
@@ -378,6 +407,7 @@ fn choose_thread(limits: Limits, candidates: &[Candidate]) -> usize {
 /// Measures the load of a thread.
 pub(crate) struct LoadMeter {
     window_started_at: Instant,
+    busy_since: Instant,
     busy: Duration,
 }
 
@@ -385,32 +415,45 @@ impl LoadMeter {
     pub(crate) fn new() -> Self {
         Self {
             window_started_at: Instant::now(),
+            busy_since: Instant::now(),
             busy: Duration::ZERO,
         }
     }
 
-    /// To be called after handling some events. `busy_since` is when the thread started to do it.
-    pub(crate) fn update(&mut self, busy_since: Instant, links: &ThreadLinks) {
+    /// To be called before handling some events.
+    pub(crate) fn start(&mut self, links: &ThreadLinks) {
+        if let Some(Member { threads, index }) = &links.member {
+            self.busy_since = Instant::now();
+            threads.loads[*index]
+                .busy_since_ms
+                .store(threads.elapsed_ms(), Relaxed);
+        }
+    }
+
+    /// To be called after handling them.
+    pub(crate) fn end(&mut self, links: &ThreadLinks) {
         let Some(member) = &links.member else {
             return;
         };
+        let load = &member.threads.loads[member.index];
+
         let now = Instant::now();
         let elapsed = now - self.window_started_at;
 
-        self.busy += now - busy_since;
+        self.busy += now - self.busy_since;
 
         if elapsed < LOAD_WINDOW {
+            load.busy_since_ms.store(NOT_BUSY, Relaxed);
+
             return;
         }
 
-        let load = &member.threads.loads[member.index];
         let percent = self.busy.as_secs_f64() / elapsed.as_secs_f64() * 100.0;
 
         load.percent.store(percent as usize, Relaxed);
-        load.updated_at_ms.store(
-            member.threads.started_at.elapsed().as_millis() as u64,
-            Relaxed,
-        );
+        load.updated_at_ms
+            .store(member.threads.elapsed_ms(), Relaxed);
+        load.busy_since_ms.store(NOT_BUSY, Relaxed);
         self.window_started_at = now;
         self.busy = Duration::ZERO;
     }
@@ -516,7 +559,7 @@ impl ThreadLinks {
         })
     }
 
-    /// Packets and data not sent because the other thread was too busy, since the last call.
+    /// Packets not sent because the other thread was too busy, since the last call.
     pub(crate) fn take_dropped(&self) -> usize {
         self.dropped.take()
     }
@@ -527,6 +570,7 @@ mod tests {
     use super::*;
     use mio::{Events, Poll, Token};
     use slotmap::KeyData;
+    use std::thread;
 
     const TOKEN: Token = Token(5);
 
@@ -568,6 +612,75 @@ mod tests {
             ] if first == &[1] && second == &[2]
         ));
         assert!(sender.take().is_empty());
+    }
+
+    #[test]
+    fn too_much_media_does_not_drop_data() {
+        let (_polls, _threads, sender, receiver) = two_threads();
+        let id = LinkId(1);
+        let len = MAX_QUEUED_LEN / 2;
+        let data = || {
+            let message = DataMessage {
+                ppid: 51,
+                payload: vec![0; len],
+            };
+
+            Message::Link(id, LinkMessage::Data(message, MessageFilter::default()))
+        };
+
+        for _ in 0..3 {
+            sender.send(1, packet(id, &vec![0; len]));
+        }
+
+        for _ in 0..3 {
+            sender.send(1, data());
+        }
+
+        sender.flush();
+        assert_eq!(sender.take_dropped(), 1);
+        // The receiver knows which one was lost.
+        assert!(matches!(
+            receiver.take().as_slice(),
+            [
+                Message::Link(_, LinkMessage::Packet(_)),
+                Message::Link(_, LinkMessage::Packet(_)),
+                Message::Link(_, LinkMessage::Data(..)),
+                Message::Link(_, LinkMessage::Data(..)),
+                Message::Link(_, LinkMessage::DataLost(_)),
+            ]
+        ));
+
+        // There is room again.
+        sender.send(1, data());
+        sender.flush();
+        assert!(matches!(
+            receiver.take().as_slice(),
+            [Message::Link(_, LinkMessage::Data(..))]
+        ));
+    }
+
+    #[test]
+    fn load_of_a_stuck_thread() {
+        let (_polls, threads, _first, second) = two_threads();
+        let mut meter = LoadMeter::new();
+
+        // It has nothing to do.
+        meter.start(&second);
+        meter.end(&second);
+        assert_eq!(threads.load(1), 0);
+
+        // It has not finished yet, so it could not tell its load.
+        meter.start(&second);
+        thread::sleep(LOAD_WINDOW + Duration::from_millis(50));
+        assert_eq!(threads.load(1), 100);
+        assert_eq!(threads.load(0), 0);
+
+        meter.end(&second);
+        assert!(threads.load(1) > 50);
+
+        // And then nothing else.
+        thread::sleep(LOAD_VALIDITY + Duration::from_millis(50));
+        assert_eq!(threads.load(1), 0);
     }
 
     #[test]

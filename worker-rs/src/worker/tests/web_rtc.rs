@@ -121,7 +121,7 @@ impl Tester {
     }
 
     /// Producer for `RTP`.
-    fn produce_audio(&mut self, id: &str) {
+    pub(super) fn produce_audio(&mut self, id: &str) {
         self.ok(
             id,
             Request::TransportProduce(Box::new(rtc::TransportProduceRequest {

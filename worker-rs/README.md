@@ -24,6 +24,7 @@ With `--numThreads=N` (`numThreads` in Node, `num_threads` in Rust) the Transpor
 - A Router can only get Producers of itself, as with a single thread.
 - WebRtcServers need a port per thread, since the kernel does not know which thread has each Transport. For each listen info with `port` and without `portRange`, thread N (from 0) listens on `port` + N. A `portRange` must have at least a free port per thread. All those ports must be reachable by the clients.
 - Replies and notifications of different threads may come in other order than with a single one. For example, the reply to `dataProducer.pause()` may come before its DataConsumers of other threads notify it.
+- If a thread is so busy that 16 MB of media wait for it, more media is dropped. The same applies to messages of DataProducers, which have their own limit, and then its DataConsumers that do not get them notify `sctpsendbufferfull`.
 - If a thread fails, the whole Worker does.
 
 See `src/threads.rs`, `src/worker/dispatch.rs` and `src/rtc/router/links.rs`.

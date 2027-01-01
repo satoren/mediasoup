@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{io, iter, mem, panic, process};
 
 mod dispatch;
@@ -288,7 +288,7 @@ impl EventLoop {
                 Err(error) => return Err(error),
             }
 
-            let busy_since = Instant::now();
+            load_meter.start(&worker.shared.threads);
 
             worker.handle_timeout();
 
@@ -319,7 +319,7 @@ impl EventLoop {
                 }
             }
 
-            load_meter.update(busy_since, &worker.shared.threads);
+            load_meter.end(&worker.shared.threads);
         }
 
         Ok(())

@@ -88,7 +88,11 @@ impl Router {
                 fbs::TransportProduceRequestRef::read_as_root(&request)
                     .map_err(Error::from)
                     .and_then(|request| self.create_producer(transport, METHOD, request))
-                    .map(|key| self.producers[key].set_remote_scores(scores, now_us))
+                    .map(|key| {
+                        self.producers[key].set_remote_scores(scores, now_us);
+                        // Nobody consumes it yet, so there is nobody to be told about these ones.
+                        self.flush_producer(key, now_us);
+                    })
             }
             ProducerCopy::Data(request) => {
                 let request = serialize(*request);
@@ -237,6 +241,11 @@ impl Router {
             LinkMessage::Data(message, filter) => {
                 if let Some(producer) = data_producer {
                     self.receive_message(producer, message, &filter, now_us);
+                }
+            }
+            LinkMessage::DataLost(filter) => {
+                if let Some(producer) = data_producer {
+                    self.message_lost(producer, &filter);
                 }
             }
             LinkMessage::Paused(paused) => {

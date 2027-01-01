@@ -10,6 +10,7 @@ use super::web_rtc::{server, Client};
 use super::*;
 use crate::rtc::router::Router;
 use rtc::rtp::types::{MediaKind, RtpEncodingParameters, RtpParametersType};
+use rtc::transport_types::{PortRange, SocketFlags};
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -292,6 +293,181 @@ fn data_goes_through_links() {
     assert_eq!(tester.transports_by_thread(), [1, 2]);
 }
 
+/// As when the SCTP buffer is full, but it is the queue of a thread what is.
+#[test]
+fn lost_data_is_notified() {
+    let mut tester = Tester::with_threads(2);
+
+    for id in ["a", "b"] {
+        tester.create_direct(id);
+    }
+
+    tester.produce_data("a", produce_data("dp", None));
+    tester.consume_data("b", consume_data("dc", "dp", None));
+    tester.take_sent();
+
+    let data = vec![0; 200_000];
+    let num_sent = 90;
+
+    // The other thread does not handle anything meanwhile.
+    for _ in 0..num_sent {
+        tester.send(ChannelSocketMessageBody::ChannelNotification(Box::new(
+            ChannelNotification {
+                handler_id: "dp".to_owned(),
+                body: Notification::DataProducerSend(Box::new(send_message(&data))),
+            },
+        )));
+    }
+
+    tester.settle_threads();
+
+    let notifications = tester.take_notifications("dc");
+    let count = |is: fn(&Notification) -> bool| notifications.iter().filter(|it| is(it)).count();
+    let num_received = count(|it| matches!(it, Notification::DataConsumerMessage(_)));
+    let num_full = count(|it| matches!(it, Notification::DataConsumerSctpSendBufferFull(_)));
+    let num_low = count(|it| matches!(it, Notification::DataConsumerBufferedAmountLow(_)));
+
+    assert!(num_full > 0);
+    assert_eq!(num_received + num_full, num_sent);
+    // It can send again.
+    assert_eq!(num_low, num_full);
+}
+
+/// The Producer is in other thread than the RtpObserver.
+#[test]
+fn producers_are_removed_from_observers() {
+    for num_threads in [1, 2] {
+        let mut tester = Tester::with_threads(num_threads);
+
+        for id in ["a", "b"] {
+            tester.create_direct(id);
+        }
+
+        tester.produce_audio("b");
+        tester.ok(
+            "router",
+            Request::RouterCreateActiveSpeakerObserver(Box::new(
+                rtc::RouterCreateActiveSpeakerObserverRequest {
+                    rtp_observer_id: "o".to_owned(),
+                    options: Box::new(rtc::ActiveSpeakerObserverOptions { interval: 300 }),
+                },
+            )),
+        );
+
+        let add = || {
+            Request::RtpObserverAddProducer(Box::new(rtc::RtpObserverAddProducerRequest {
+                producer_id: "p".to_owned(),
+            }))
+        };
+        let remove = |id: &str| {
+            Request::RtpObserverRemoveProducer(Box::new(rtc::RtpObserverRemoveProducerRequest {
+                producer_id: id.to_owned(),
+            }))
+        };
+        let transports = tester.transports_by_thread();
+
+        // It does not matter whether it was added.
+        tester.ok("o", remove("p"));
+        tester.ok("o", add());
+        tester.ok("o", remove("p"));
+        tester.ok("o", remove("p"));
+        tester.request("o", remove("other")).unwrap_err();
+        assert_eq!(tester.transports_by_thread(), transports);
+
+        // Without waiting for the replies. The last one wins.
+        for bodies in [
+            vec![add(), remove("p")],
+            vec![add(), remove("p"), add()],
+            vec![remove("p")],
+        ] {
+            let is_added = bodies.len() == 3;
+            let num_requests = bodies.len();
+
+            tester.take_sent();
+
+            for (id, body) in (1..).zip(bodies) {
+                tester.last_reply = None;
+                tester.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
+                    OwnedRequest {
+                        id,
+                        handler_id: "o".to_owned(),
+                        body,
+                    },
+                )));
+            }
+
+            tester.settle_threads();
+
+            let replies: Vec<_> = tester
+                .take_sent()
+                .into_iter()
+                .filter_map(|sent| match sent {
+                    Sent::Reply(error) => Some(error),
+                    Sent::Notification(..) => None,
+                })
+                .collect();
+
+            assert_eq!(replies.len(), num_requests);
+            assert!(replies.iter().all(Option::is_none));
+
+            // There is just a link if the RtpObserver uses the Producer.
+            let num_links = usize::from(is_added && num_threads > 1);
+            let expected: Vec<_> = transports.iter().map(|count| count + num_links).collect();
+
+            assert_eq!(tester.transports_by_thread(), expected);
+        }
+    }
+}
+
+/// Although nothing has gone through the link yet.
+#[test]
+fn scores_of_an_idle_producer() {
+    for num_threads in [1, 2] {
+        let mut tester = Tester::with_threads(num_threads);
+
+        for id in ["direct", "r"] {
+            tester.create_direct(id);
+        }
+
+        let scores = |tester: &mut Tester, consumer: &str| -> Vec<_> {
+            tester
+                .take_notifications(consumer)
+                .into_iter()
+                .filter_map(|notification| match notification {
+                    Notification::ConsumerScore(body) => Some(body.score.producer_scores),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        tester.produce("direct", "goog-remb");
+        tester.consume("r", "pdirect", RtpParametersType::Simple, "goog-remb");
+        tester.send_through_direct(&key_frame(1, 500));
+        // Just once, although the copy of the stream is created later.
+        assert_eq!(scores(&mut tester, "cr"), [[10]], "{num_threads} threads");
+
+        // Now the copy of the Producer is new, and there are no more packets.
+        tester.close_consumer("r", "cr");
+        tester.consume("r", "pdirect", RtpParametersType::Simple, "goog-remb");
+        tester.take_sent();
+
+        let mut bye = rtcp::CompoundPacket::default();
+
+        bye.push(rtcp::Packet::Bye(rtcp::Bye {
+            ssrcs: vec![PRODUCER_SSRC],
+            reason: None,
+        }));
+        tester.notify(
+            "direct",
+            Notification::TransportSendRtcp(Box::new(rtc::TransportSendRtcpNotification {
+                data: bye.to_vec(),
+            })),
+        );
+
+        assert_eq!(scores(&mut tester, "cr"), [[0]], "{num_threads} threads");
+    }
+}
+
 /// Knowing the id of a Producer is not enough to consume it from other Router, wherever it is.
 #[test]
 fn routers_are_isolated() {
@@ -375,6 +551,42 @@ fn server_ports() {
         "no port for all threads [port:65534, thread:2]",
     );
     create("late", 0).unwrap();
+}
+
+/// Even if the operating system would let several threads use the same one.
+#[test]
+fn ports_of_a_range() {
+    let first_port = (20_000..60_000)
+        .step_by(7)
+        .find(|port| (0..3).all(|i| UdpSocket::bind(("127.0.0.1", port + i)).is_ok()))
+        .unwrap();
+
+    // They are chosen at random.
+    for _ in 0..10 {
+        let mut tester = Tester::with_threads(3);
+
+        tester.create_server(vec![ListenInfo {
+            port_range: Box::new(PortRange {
+                min: first_port,
+                max: first_port + 2,
+            }),
+            flags: Box::new(SocketFlags {
+                ipv6_only: false,
+                udp_reuse_port: true,
+            }),
+            ..listen_info(Protocol::Udp)
+        }]);
+
+        let mut ports: Vec<_> = tester
+            .server_dump()
+            .udp_sockets
+            .iter()
+            .map(|socket| socket.port)
+            .collect();
+
+        ports.sort_unstable();
+        assert_eq!(ports, [first_port, first_port + 1, first_port + 2]);
+    }
 }
 
 #[test]

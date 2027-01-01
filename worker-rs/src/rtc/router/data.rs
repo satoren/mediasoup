@@ -472,6 +472,37 @@ impl Router {
                 .push_back(Work::FlushSctp(consumer.transport));
         }
     }
+
+    /// A message of the DataProducer could not be given to its DataConsumers in this thread.
+    pub(super) fn message_lost(&mut self, key: DataProducerKey, filter: &MessageFilter) {
+        ms_warn_tag!(
+            Message,
+            "MessageLost",
+            "this thread is too busy, message dropped"
+        );
+
+        for consumer_key in self.data_producers[key].consumers.clone() {
+            let consumer = &mut self.data_consumers[consumer_key];
+
+            if consumer.wants(filter) {
+                let amount = match (
+                    &self.transports[consumer.transport].sctp,
+                    consumer.stream_id(),
+                ) {
+                    (Some(sctp), Some(stream_id)) => sctp.buffered_amount_if_low(stream_id),
+                    _ => Some(0),
+                };
+
+                consumer.sctp_send_buffer_full();
+
+                // What was full is the queue of this thread, which is not anymore. So nothing else would
+                // tell it unless the stream is above its threshold.
+                if let Some(amount) = amount {
+                    consumer.buffered_amount_low(amount);
+                }
+            }
+        }
+    }
 }
 
 /// SCTP.
@@ -598,15 +629,13 @@ impl Router {
                 // is still above its threshold, since then it will be told later.
                 for (stream_id, consumer) in &sctp.stream_consumers {
                     let consumer = &mut self.data_consumers[*consumer];
-                    let amount = sctp.association.stream_buffered_amount(*stream_id);
 
-                    if consumer.is_waiting_for_buffered_amount_low()
-                        && amount
-                            <= sctp
-                                .association
-                                .stream_buffered_amount_low_threshold(*stream_id)
-                    {
-                        consumer.buffered_amount_low(amount as u32);
+                    if !consumer.is_waiting_for_buffered_amount_low() {
+                        continue;
+                    }
+
+                    if let Some(amount) = sctp.buffered_amount_if_low(*stream_id) {
+                        consumer.buffered_amount_low(amount);
                     }
                 }
             }

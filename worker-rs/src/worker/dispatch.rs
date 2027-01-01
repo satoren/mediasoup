@@ -153,6 +153,10 @@ impl Worker {
             ChannelRequestBodyRef::RtpObserverAddProducer(body) => {
                 (ProducerKind::Media, body.producer_id().ok()?)
             }
+            // NOTE: It succeeds even if it was not added. And it must wait for the previous ones.
+            ChannelRequestBodyRef::RtpObserverRemoveProducer(body) => {
+                (ProducerKind::Media, body.producer_id().ok()?)
+            }
             ChannelRequestBodyRef::TransportConsumeData(body) => {
                 (ProducerKind::Data, body.data_producer_id().ok()?)
             }
@@ -204,16 +208,24 @@ impl Worker {
         producer: &RemoteProducer,
         link: Option<(LinkId, ProducerCopy)>,
     ) {
+        let mut is_created = false;
+
         // NOTE: If the Router is not here anymore it is being closed in all threads.
         if let (Some((id, copy)), Some(router)) = (link, self.router_mut(&producer.router_id)) {
-            if let Err(error) = router.create_copy(id, thread, copy) {
-                ms_error!("LinkOpened", "cannot create copy of Producer: {error}");
+            match router.create_copy(id, thread, copy) {
+                Ok(()) => is_created = true,
+                Err(error) => ms_error!("LinkOpened", "cannot create copy of Producer: {error}"),
             }
         }
 
         // NOTE: Without the Producer they fail as if there were no threads.
         for message in self.parked_messages.remove(producer).unwrap_or_default() {
-            self.handle_message(&message);
+            if is_created {
+                // The copy may have been closed because the previous ones do not use it anymore.
+                self.handle_or_park_message(&message);
+            } else {
+                self.handle_message(&message);
+            }
         }
 
         // They may have failed.

@@ -12,6 +12,7 @@ use mio::Registry;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// Who receives what comes through a socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,8 @@ pub(crate) enum SocketOwner {
 pub(crate) struct Shared {
     pub(crate) channel: Rc<ChannelSocket>,
     pub(crate) registrator: ChannelMessageRegistrator,
-    pub(crate) port_manager: RefCell<PortManager>,
+    /// The one of all threads, since each port can only be used by one of them.
+    pub(crate) port_manager: Arc<Mutex<PortManager>>,
     pub(crate) net: Net<SocketOwner>,
     pub(crate) threads: ThreadLinks,
     pub(crate) clock: Clock,
@@ -45,7 +47,10 @@ impl Shared {
         Self {
             channel,
             registrator: ChannelMessageRegistrator::default(),
-            port_manager: RefCell::default(),
+            port_manager: threads
+                .threads()
+                .map(|threads| Arc::clone(&threads.port_manager))
+                .unwrap_or_default(),
             net: Net::new(registry),
             threads,
             clock: Clock::new(),

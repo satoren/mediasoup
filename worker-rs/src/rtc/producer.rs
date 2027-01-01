@@ -27,6 +27,7 @@ use crate::shared::Shared;
 use crate::utils::bytes::get_u64;
 use crate::utils::time::us_to_q32x32;
 use std::collections::{HashMap, VecDeque};
+use std::mem;
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::Producer";
@@ -291,15 +292,31 @@ impl Producer {
         &self.scores
     }
 
+    /// Whether it is a copy of a Producer of other thread.
+    pub(crate) fn has_remote_scores(&self) -> bool {
+        self.has_remote_scores
+    }
+
     /// From now on the scores are just the given ones, by encoding.
     pub(crate) fn set_remote_scores(&mut self, scores: Vec<u8>, now_us: i64) {
         self.has_remote_scores = true;
-        self.scores = scores;
+
+        let previous_scores = mem::replace(&mut self.scores, scores);
+
         self.scores.resize(self.streams.streams.len(), 0);
 
-        for (stream, score) in self.streams.streams.iter_mut().zip(&self.scores) {
-            if let Some(stream) = stream {
-                stream.set_remote_score(*score);
+        for (index, previous_score) in previous_scores.into_iter().enumerate() {
+            let score = self.scores[index];
+
+            if let Some(stream) = &mut self.streams.streams[index] {
+                stream.set_remote_score(score);
+            } else if score != previous_score {
+                // Nothing has come through the link yet, so there is no stream that tells it.
+                self.events.push_back(ProducerEvent::RtpStreamScore {
+                    mapped_ssrc: self.streams.encodings[index].mapped_ssrc,
+                    score,
+                    previous_score,
+                });
             }
         }
 
