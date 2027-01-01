@@ -1,6 +1,7 @@
 //! DTLS transport.
 
 mod certificate;
+mod isolated;
 mod negotiation;
 mod transport;
 
