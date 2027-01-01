@@ -55,6 +55,10 @@ pub(crate) trait ProducerStream {
         temporal_layers: RangeInclusive<u8>,
         packet_overhead: usize,
     ) -> i64;
+
+    /// Same but of all the layers, and if there is just a key frame yet it is not taken as if more of them followed.
+    /// That would be much more than what the stream really takes, so a video without layers could be stopped.
+    fn known_sent_bitrate(&self, now_us: i64, packet_overhead: usize) -> i64;
 }
 
 /// Streams that the Producer is receiving.
@@ -498,8 +502,15 @@ impl ProducerStreamManager {
     ) -> BitrateOptions {
         let options = match &self.strategy {
             Strategy::Simple(manager) => {
-                return manager
-                    .bitrate_options(&self.common, self.desired_bitrate(state, packet_overhead))
+                let bitrate = self
+                    .common
+                    .first_mapped_ssrc()
+                    .and_then(|ssrc| state.streams.stream(ssrc))
+                    .map_or(0, |stream| {
+                        stream.known_sent_bitrate(state.now_us, packet_overhead)
+                    });
+
+                return manager.bitrate_options(&self.common, bitrate);
             }
             Strategy::Pipe(_) => {
                 return BitrateOptions::single(self.desired_bitrate(state, packet_overhead))
@@ -1002,6 +1013,10 @@ mod test_utils {
         }
 
         /// Every layer sends a packet per second.
+        fn known_sent_bitrate(&self, now_us: i64, packet_overhead: usize) -> i64 {
+            self.sent_bitrate(now_us, 0..=u8::MAX, 0..=u8::MAX, packet_overhead)
+        }
+
         fn sent_bitrate(
             &self,
             _now_us: i64,

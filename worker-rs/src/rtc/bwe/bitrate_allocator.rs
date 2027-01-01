@@ -36,6 +36,8 @@ pub(crate) struct AllocationCandidate<'a> {
     pub(crate) can_keep_sending: bool,
     /// Whether it is only stopped if it clearly exceeds `max_bitrate`, no matter the available one.
     pub(crate) must_keep_sending: bool,
+    /// Whether it was stopped and the link is not congested anymore.
+    pub(crate) may_resume: bool,
     /// Whether it is sent as it is or not at all.
     pub(crate) is_all_or_nothing: bool,
 }
@@ -101,6 +103,8 @@ pub(crate) struct BitrateAllocator {
     timeout_us: Option<i64>,
     /// Whether somebody was given bitrate without checking the available one, since the link is not congested.
     relies_on_free_link: bool,
+    /// Those that were stopped because they exceeded the maximum, rather than because of congestion.
+    stopped_by_maximum: Vec<String>,
 }
 
 impl BitrateAllocator {
@@ -152,6 +156,9 @@ impl BitrateAllocator {
         let max_excess = max_bitrate.saturating_sub(estimated_bitrate);
         let kept = self.kept.take();
         let is_kept = |id: &str| kept.as_ref().is_some_and(|kept| kept.id == id);
+
+        // If the estimate reached the maximum nobody knows whether the link delivers more.
+        let is_maximum_available = available_bitrate >= max_bitrate;
 
         self.timeout_us = None;
         self.relies_on_free_link = false;
@@ -206,7 +213,16 @@ impl BitrateAllocator {
 
         // First give one option to each one.
         for entry in &mut entries {
-            let bitrate = if entry.candidate.must_keep_sending {
+            // What was sent before the congestion must be sent again after it. But if it was stopped by the maximum, it
+            // would happen again soon.
+            let may_exceed_maximum = entry.candidate.must_keep_sending
+                || (entry.candidate.may_resume
+                    && is_maximum_available
+                    && !self
+                        .stopped_by_maximum
+                        .iter()
+                        .any(|id| id == entry.candidate.id));
+            let bitrate = if may_exceed_maximum {
                 max_kept_bitrate
             } else if entry.candidate.is_sending {
                 estimated_bitrate
@@ -219,7 +235,7 @@ impl BitrateAllocator {
                 .filter(|climb_bitrate| *climb_bitrate <= bitrate)
             {
                 entry.option += 1;
-                self.relies_on_free_link |= entry.candidate.must_keep_sending;
+                self.relies_on_free_link |= may_exceed_maximum;
                 estimated_bitrate -= climb_bitrate;
                 max_kept_bitrate = max_kept_bitrate.saturating_sub(climb_bitrate);
                 // It may be exceeded, so there is nothing else to distribute.
@@ -295,6 +311,19 @@ impl BitrateAllocator {
             self.timeout_us = Some(self.timeout_us.map_or(retry_us, |it| it.min(retry_us)));
         }
 
+        self.stopped_by_maximum = entries
+            .iter()
+            .filter(|entry| {
+                let id = entry.candidate.id;
+
+                entry.candidate.is_all_or_nothing
+                    && entry.option == 0
+                    && (entry.candidate.must_keep_sending
+                        || self.stopped_by_maximum.iter().any(|it| it == id))
+            })
+            .map(|entry| entry.candidate.id.to_owned())
+            .collect();
+
         entries
             .iter()
             .filter(|entry| entry.candidate.current_option != Some(entry.option))
@@ -318,6 +347,7 @@ mod tests {
             is_sending: current_option.is_some_and(|option| option > 0),
             can_keep_sending: current_option > Some(0),
             must_keep_sending: false,
+            may_resume: false,
             is_all_or_nothing: false,
         }
     }
@@ -858,6 +888,7 @@ mod tests {
                     is_sending: current_options[index].is_some_and(|option| option > 0),
                     can_keep_sending: current_options[index] > Some(0),
                     must_keep_sending: false,
+                    may_resume: false,
                     is_all_or_nothing: false,
                 })
                 .collect();

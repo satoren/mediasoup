@@ -1115,6 +1115,78 @@ fn video_without_layers_may_exceed_the_maximum_a_bit() {
     assert_eq!(stream.send(3000), (0, vec![]));
 }
 
+/// What was fine before the congestion is also fine after it.
+#[test]
+fn video_without_layers_that_exceeds_the_maximum_a_bit_is_resumed_after_congestion() {
+    let mut stream = SingleStream::new(true);
+
+    stream.set_max_bitrate(480_000);
+    stream.assert_sent();
+    stream.queue_us = 300_000;
+    assert_eq!(stream.send(1000).1, ["consumer layers none"]);
+    stream.queue_us = 0;
+    assert_eq!(stream.send(10_000).1, ["consumer layers 0:0"]);
+    stream.assert_sent();
+}
+
+/// Such as a shared screen. What the key frame takes during the first instants is not its bitrate.
+#[test]
+fn video_without_layers_is_not_stopped_by_its_first_key_frame() {
+    let mut stream = SingleStream::new(true);
+    let mut request = produce_request("video/VP8", vec![encoding(3000)]);
+
+    request.producer_id = "screen".to_owned();
+    request.rtp_parameters.mid = Some("screen".to_owned());
+    stream.request("send", Body::TransportProduce(Box::new(request)));
+    stream.request("consumer", Body::ConsumerPause);
+
+    let mut request = consume_request("video/VP8", 1);
+
+    request.consumer_id = "viewer".to_owned();
+    request.producer_id = "screen".to_owned();
+    request.rtp_parameters.encodings[0].ssrc = Some(CONSUMER_SSRC + 10);
+    request.rtp_parameters.encodings[0].rtx = Some(RtpEncodingParametersRtx {
+        ssrc: CONSUMER_SSRC + 11,
+    });
+    request.rtp_parameters.codecs[0]
+        .rtcp_feedback
+        .push(RtcpFeedback {
+            r#type: "transport-cc".to_owned(),
+            parameter: None,
+        });
+    stream.request("plain", Body::TransportConsume(Box::new(request)));
+    stream.tester.take();
+
+    let mut seq = 0;
+
+    // 100 KB, and then a packet every 400 ms.
+    for frame in 0..10 {
+        for index in 0..if frame == 0 { 80 } else { 1 } {
+            let mut payload = [0; 1238];
+
+            seq += 1;
+            payload[..4].copy_from_slice(&vp8(frame == 0 && index == 0));
+
+            let mut packet = packet(3000, seq, &payload);
+
+            packet.set_timestamp(frame * 36_000);
+            stream.tester.receive(&packet);
+        }
+
+        for _ in 0..20 {
+            stream.tester.advance(20);
+            stream.send_feedback();
+        }
+
+        let events = stream.tester.events();
+
+        assert!(
+            !events.iter().any(|event| event.contains("layers")),
+            "{frame}: {events:?}"
+        );
+    }
+}
+
 /// Such as a shared screen that starts moving.
 #[test]
 fn video_without_layers_stops_if_its_bitrate_exceeds_the_maximum() {

@@ -1293,6 +1293,7 @@ impl Router {
                 must_keep_sending: options.is_all_or_nothing
                     && !options.is_stopped
                     && !is_link_full,
+                may_resume: options.is_stopped && !is_link_full,
                 is_all_or_nothing: options.is_all_or_nothing,
             })
             .collect();

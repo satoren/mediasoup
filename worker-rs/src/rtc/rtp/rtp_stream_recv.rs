@@ -90,18 +90,33 @@ impl LayerTransmission {
     /// NOTE: The first key frame is much bigger than what follows. If it was measured just over the time
     /// elapsed since then, layers that fit in the link would seem not to.
     fn sustained_bitrate(&mut self, overhead: i64, now_us: i64) -> i64 {
-        let key_frames = self.key_frames.bitrate_over_window(overhead, now_us);
-        let others = self.all.bitrate_over_window(overhead, now_us) - key_frames;
+        let bitrate = self.known_bitrate(overhead, now_us);
 
         // There is nothing yet that tells how much follows the key frame.
-        if key_frames == 0 || others <= 0 {
-            return self
-                .all
-                .bitrate_with_overhead(overhead, now_us)
-                .unwrap_or(0);
+        if bitrate == self.key_frames.bitrate_over_window(overhead, now_us) {
+            return self.elapsed_bitrate(overhead, now_us);
         }
 
+        bitrate
+    }
+
+    /// Same but if nothing follows the key frame yet, just what the latter takes.
+    fn known_bitrate(&mut self, overhead: i64, now_us: i64) -> i64 {
+        let key_frames = self.key_frames.bitrate_over_window(overhead, now_us);
+
+        if key_frames == 0 {
+            return self.elapsed_bitrate(overhead, now_us);
+        }
+
+        let others = (self.all.bitrate_over_window(overhead, now_us) - key_frames).max(0);
+
         key_frames + (others as f64 * self.all.window_factor(now_us)) as i64
+    }
+
+    fn elapsed_bitrate(&mut self, overhead: i64, now_us: i64) -> i64 {
+        self.all
+            .bitrate_with_overhead(overhead, now_us)
+            .unwrap_or(0)
     }
 }
 
@@ -168,6 +183,13 @@ impl LayersTransmission {
     ) -> i64 {
         self.sum(spatial_layers, temporal_layers, |layer| {
             layer.sustained_bitrate(overhead, now_us)
+        })
+    }
+
+    /// See [`LayerTransmission::known_bitrate()`].
+    fn known_bitrate(&self, overhead: i64, now_us: i64) -> i64 {
+        self.sum(0..=u8::MAX, 0..=u8::MAX, |layer| {
+            layer.known_bitrate(overhead, now_us)
         })
     }
 
@@ -1289,6 +1311,11 @@ impl ProducerStream for RtpStreamRecv {
             packet_overhead as i64 + self.header_growth,
             now_us,
         )
+    }
+
+    fn known_sent_bitrate(&self, now_us: i64, packet_overhead: usize) -> i64 {
+        self.layers_transmission
+            .known_bitrate(packet_overhead as i64 + self.header_growth, now_us)
     }
 }
 
