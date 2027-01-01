@@ -316,6 +316,8 @@ impl Bwe {
 
         let sender = self.sender.as_mut()?;
 
+        // NOTE: While the queue of the link is being drained it is lower than the estimate, on purpose. Otherwise
+        // the retransmissions would take what is needed to drain it, and the video would be frozen for longer.
         sender.retransmission_limiter.refill(
             sender.controller.available_bitrate(),
             packet_overhead,

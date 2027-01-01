@@ -110,6 +110,7 @@ pub(crate) enum SenderTransportCongestionControllerEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Notified {
     target_bitrate: i64,
+    estimated_bitrate: i64,
     fraction_lost: u8,
     rtt_us: i64,
     loss_based_state: LossBasedState,
@@ -236,6 +237,9 @@ impl SenderTransportCongestionController {
         }
 
         self.l4s_controller = L4sController::default();
+        // Neither the delay nor the capacity have anything to do with the previous ones.
+        self.outage_detector = OutageDetector::default();
+        self.standing_queue = StandingQueue::default();
         self.delay_based_bwe.inhibit_increase(false);
     }
 
@@ -463,7 +467,8 @@ impl SenderTransportCongestionController {
         let acknowledged_bitrate = self.acknowledged_bitrate_estimator.bitrate();
         let recent_bitrate = self.acknowledged_bitrate_estimator.recent_bitrate();
 
-        if let Some(bitrate) = recent_bitrate {
+        // If nothing was received the bitrate is still the previous one.
+        if let Some(bitrate) = recent_bitrate.filter(|_| !received_packets.is_empty()) {
             self.delivered_bitrates.push_back((received_at_us, bitrate));
         }
 
@@ -518,8 +523,9 @@ impl SenderTransportCongestionController {
 
         // NOTE: Otherwise it would have to wait until the queue that the outage left is drained.
         if let Some(bitrate) = self
-            .sustained_delivered_bitrate(received_at_us)
-            .filter(|_| self.outage_detector.is_recovering(received_at_us))
+            .outage_detector
+            .recovering_since(received_at_us)
+            .and_then(|since_us| self.sustained_delivered_bitrate(since_us, received_at_us))
         {
             let bitrate = apply_bitrate_factor(bitrate, PROBE_DROP_THROUGHPUT_FRACTION);
 
@@ -538,7 +544,7 @@ impl SenderTransportCongestionController {
         self.outage_detector.handle_report(
             LinkReport {
                 num_packets: feedback.packets.len(),
-                num_lost_packets: feedback.packets.len() - received_packets.len(),
+                num_lost_packets: feedback.num_lost_packets(),
                 delay_state: self.delay_based_bwe.last_state(),
                 target_bitrate: self.estimated_bitrate(),
             },
@@ -592,6 +598,11 @@ impl SenderTransportCongestionController {
     }
 
     fn may_probe_after_outage(&mut self, now_us: i64) {
+        // If the link was back its queue would be gone soon.
+        if self.standing_queue.is_long() {
+            return;
+        }
+
         let Some(bitrate) = self.outage_detector.bitrate_to_probe(now_us) else {
             return;
         };
@@ -693,21 +704,23 @@ impl SenderTransportCongestionController {
             || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing
     }
 
-    /// Lowest bitrate that the link delivered during the last instants. `None` if it was not measured for
-    /// long enough.
-    fn sustained_delivered_bitrate(&self, now_us: i64) -> Option<i64> {
-        let is_long_enough = self
+    /// Lowest bitrate that the link delivered during the last instants, but after the given one. `None` if it
+    /// was not measured for long enough.
+    fn sustained_delivered_bitrate(&self, since_us: i64, now_us: i64) -> Option<i64> {
+        let measures: Vec<_> = self
             .delivered_bitrates
-            .front()
+            .iter()
+            .filter(|(at_us, _)| *at_us > since_us)
+            .collect();
+        let is_long_enough = measures
+            .first()
             .is_some_and(|(at_us, _)| now_us - at_us >= SUSTAINED_BITRATE_DURATION_US);
 
-        self.delivered_bitrates
+        measures
             .iter()
             .map(|(_, bitrate)| *bitrate)
             .min()
-            .filter(|_| {
-                is_long_enough && self.delivered_bitrates.len() >= MIN_SUSTAINED_BITRATE_MEASURES
-            })
+            .filter(|_| is_long_enough && measures.len() >= MIN_SUSTAINED_BITRATE_MEASURES)
     }
 
     /// Latest target bitrate. It is lower than [`Self::estimated_bitrate()`] while the queue of the link is being
@@ -819,6 +832,7 @@ impl SenderTransportCongestionController {
     fn may_notify_target_bitrate(&mut self, now_us: i64) {
         let current = Notified {
             target_bitrate: self.available_bitrate(),
+            estimated_bitrate: self.estimated_bitrate(),
             fraction_lost: self.target_rate_controller.fraction_lost(),
             rtt_us: self.target_rate_controller.rtt_us(),
             loss_based_state: self.target_rate_controller.loss_based_state(),
@@ -839,8 +853,9 @@ impl SenderTransportCongestionController {
         self.alr_detector
             .set_estimated_bitrate(current.target_bitrate);
 
+        // NOTE: Not the target one. If it is lower to drain a queue, that is not a drop of the estimate.
         let configs = self.probe_controller.set_estimated_bitrate(
-            current.target_bitrate,
+            current.estimated_bitrate,
             bandwidth_limited_cause,
             now_us,
         );
@@ -930,6 +945,7 @@ mod tests {
     use crate::rtc::bwe::ccfb_generator::CcfbGenerator;
     use crate::rtc::bwe::pacer::{Pacer, PacketPriority};
     use crate::rtc::bwe::receiver_transport_congestion_controller::ReceivedRtpPacket;
+    use crate::rtc::bwe::types::SentPacket;
     use crate::rtc::rtcp::{CcfbArrival, CcfbStream, Packet, TransportWideCcBuilder};
 
     const START_US: i64 = 100_000_000;
@@ -1208,6 +1224,101 @@ mod tests {
         assert!(targets[159] < with_feedback / 2);
         // It remains low enough to notice when the network is back.
         assert!(targets[159] >= BWE_MIN_BITRATE);
+    }
+
+    /// Lets the controller know that there is a queue, after some seconds without it.
+    fn fill_queue(controller: &mut SenderTransportCongestionController, queue_us: i64) -> i64 {
+        let mut now_us = START_US;
+
+        for index in 0..200 {
+            let queue_us = if index < 100 { 0 } else { queue_us };
+            let packet = ReceivedPacket {
+                sent_packet: SentPacket {
+                    send_time_us: now_us,
+                    ..Default::default()
+                },
+                receive_time_us: REMOTE_US + now_us + queue_us,
+            };
+
+            controller
+                .standing_queue
+                .handle_feedback(&[packet], 1_000_000, index >= 100, now_us);
+            now_us += 10_000;
+        }
+
+        assert!(controller.standing_queue.is_draining());
+
+        now_us
+    }
+
+    #[test]
+    fn draining_the_queue_is_not_a_drop_of_the_estimate() {
+        let mut simulation = Simulation::new();
+        let controller = &mut simulation.controller;
+
+        controller.set_network_available(true, START_US);
+
+        for bitrate in [2_000_000, 800_000] {
+            controller.target_rate_controller.set_send_bitrate(bitrate);
+            controller.may_notify_target_bitrate(START_US);
+        }
+
+        let now_us = fill_queue(controller, 250_000);
+
+        controller.may_notify_target_bitrate(now_us);
+        assert_eq!(controller.estimated_bitrate(), 800_000);
+        assert!(controller.available_bitrate() < 500_000);
+
+        controller.standing_queue.stop_draining();
+        controller.may_notify_target_bitrate(now_us);
+        controller.probe_controller.set_alr_start_us(Some(now_us));
+        // The initial probes are over.
+        let _ = controller.probe_controller.process(now_us);
+
+        // The one before the real drop.
+        let configs = controller.probe_controller.request_probe(now_us);
+
+        assert_eq!(configs.len(), 1);
+        assert_eq!(configs[0].target_bitrate, 1_700_000);
+    }
+
+    #[test]
+    fn what_was_measured_is_forgotten_if_the_path_changes() {
+        let mut simulation = Simulation::new();
+        let controller = &mut simulation.controller;
+        let now_us = fill_queue(controller, 250_000);
+
+        assert!(controller.available_bitrate() < controller.estimated_bitrate());
+        controller.path_changed(now_us);
+        assert_eq!(
+            controller.available_bitrate(),
+            controller.estimated_bitrate()
+        );
+        assert!(!controller.standing_queue.is_long());
+    }
+
+    #[test]
+    fn what_was_delivered_before_an_outage_does_not_count() {
+        let mut simulation = Simulation::new();
+        let controller = &mut simulation.controller;
+
+        controller.delivered_bitrates = (0..10)
+            .map(|index| {
+                let bitrate = if index < 4 { 50_000 } else { 2_000_000 + index };
+
+                (START_US + index * 50_000, bitrate)
+            })
+            .collect();
+
+        let now_us = START_US + 500_000;
+        let sustained = |since_ms: i64| {
+            controller.sustained_delivered_bitrate(START_US + since_ms * 1000, now_us)
+        };
+
+        assert_eq!(sustained(-1), Some(50_000));
+        assert_eq!(sustained(150), Some(2_000_004));
+        // For too short.
+        assert_eq!(sustained(200), None);
     }
 
     #[test]

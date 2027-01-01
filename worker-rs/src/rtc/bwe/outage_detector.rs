@@ -80,6 +80,15 @@ impl OutageDetector {
             self.last_outage_us = Some(now_us);
         }
 
+        // The link is not back if what was probed does not fit, so the capacity just fell.
+        if report.delay_state == BandwidthUsage::Overusing
+            && self.probing_interval_us > PROBING_INTERVAL_US
+            && self.is_recovering(now_us)
+        {
+            self.accept_bitrate(report.target_bitrate);
+            self.last_outage_us = None;
+        }
+
         // A single one may be lost for any other reason.
         if report.delay_state == BandwidthUsage::Overusing || report.num_lost_packets > 1 {
             self.uncongested_since_us = None;
@@ -90,11 +99,16 @@ impl OutageDetector {
 
     /// Whether the estimate is low because of an outage, no matter whether it is over.
     pub(crate) fn is_recovering(&self, now_us: i64) -> bool {
-        self.dropped_at_us.is_some_and(|dropped_at_us| {
-            now_us - dropped_at_us <= RECOVERY_TIMEOUT_US
+        self.recovering_since(now_us).is_some()
+    }
+
+    /// When the estimate fell because of an outage, if it has not recovered yet.
+    pub(crate) fn recovering_since(&self, now_us: i64) -> Option<i64> {
+        self.dropped_at_us.filter(|dropped_at_us| {
+            now_us - *dropped_at_us <= RECOVERY_TIMEOUT_US
                 && self
                     .last_outage_us
-                    .is_some_and(|outage_us| dropped_at_us - outage_us <= MAX_DROP_DELAY_US)
+                    .is_some_and(|outage_us| *dropped_at_us - outage_us <= MAX_DROP_DELAY_US)
         })
     }
 
@@ -132,13 +146,18 @@ impl OutageDetector {
                 .is_some_and(|dropped_at_us| now_us - dropped_at_us > MAX_DROP_DELAY_US);
 
         if has_recovered || is_accepted {
-            self.bitrate_before_drop = target_bitrate;
-            self.dropped_at_us = None;
-            self.next_probe_us = 0;
-            self.probing_interval_us = PROBING_INTERVAL_US;
+            self.accept_bitrate(target_bitrate);
         } else {
             self.dropped_at_us.get_or_insert(now_us);
         }
+    }
+
+    /// From now on it is the normal one.
+    fn accept_bitrate(&mut self, bitrate: i64) {
+        self.bitrate_before_drop = bitrate;
+        self.dropped_at_us = None;
+        self.next_probe_us = 0;
+        self.probing_interval_us = PROBING_INTERVAL_US;
     }
 
     fn is_almost_everything_lost(&mut self, report: LinkReport, now_us: i64) -> bool {
@@ -286,6 +305,25 @@ mod tests {
             tester.report(1, 0, BandwidthUsage::Normal, 30_000),
             Some(340_000)
         );
+    }
+
+    #[test]
+    fn it_gives_up_if_what_was_probed_does_not_fit() {
+        let mut tester = Tester::new();
+
+        tester.report(50, 49, BandwidthUsage::Overusing, 70_000);
+        assert!(tester.detector.is_recovering(tester.now_us));
+        // Before probing it is still the outage.
+        tester.report(1, 0, BandwidthUsage::Overusing, 70_000);
+
+        while tester
+            .report(1, 0, BandwidthUsage::Normal, 70_000)
+            .is_none()
+        {}
+
+        tester.report(1, 0, BandwidthUsage::Overusing, 70_000);
+        assert!(!tester.detector.is_recovering(tester.now_us));
+        assert_eq!(tester.probes(70_000, 0), [0; 0]);
     }
 
     #[test]

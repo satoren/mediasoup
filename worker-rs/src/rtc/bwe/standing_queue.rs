@@ -97,7 +97,7 @@ impl StandingQueue {
 
         self.update(now_us);
 
-        if is_congested && self.queue_us > LONG_QUEUE_US {
+        if is_congested && self.is_long() {
             self.draining_since_us.get_or_insert(now_us);
         }
     }
@@ -117,6 +117,11 @@ impl StandingQueue {
             self.draining_since_us = None;
             self.base_delays.clear();
         }
+    }
+
+    /// Whether it is worth draining it, no matter whether it is being done.
+    pub(crate) fn is_long(&self) -> bool {
+        self.queue_us > LONG_QUEUE_US
     }
 
     pub(crate) fn stop_draining(&mut self) {

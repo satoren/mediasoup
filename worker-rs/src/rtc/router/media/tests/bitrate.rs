@@ -740,6 +740,11 @@ fn lowest_layers_are_kept_while_the_queue_is_drained() {
 
     assert_eq!(keep(100, 2000), 1050);
     assert_eq!(keep(1200, 2000), 1200);
+    // The second option is given before the third one, no matter which one is cheaper.
+    assert_eq!(
+        keep_lowest_layers(100, 2000, std::iter::once(&[0, 150, 120][..])),
+        150
+    );
     // They do not fit even without the queue.
     assert_eq!(keep(100, 800), 800);
     assert_eq!(
