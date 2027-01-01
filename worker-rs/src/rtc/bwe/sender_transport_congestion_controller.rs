@@ -29,6 +29,9 @@ const MS_CLASS: &str = "RTC::BWE::SenderTransportCongestionController";
 
 /// How often everything that depends on the elapsed time is run.
 const PROCESS_INTERVAL_US: i64 = 100_000;
+/// Time without feedback about the sent packets after which it is taken as if it was not supported. Much
+/// longer than any round trip time.
+const FEEDBACK_TIMEOUT_US: i64 = 2_000_000;
 /// Time without sending anything after which the measures of the link are outdated.
 const MEASURES_TIMEOUT_US: i64 = 2_000_000;
 /// A probe cannot reduce the estimate below this fraction of the throughput.
@@ -132,6 +135,8 @@ pub(crate) struct SenderTransportCongestionController {
     first_packet_sent: bool,
     last_sent_us: Option<i64>,
     first_transport_feedback_received: bool,
+    /// When the first packet of video after the last feedback was sent.
+    waiting_for_feedback_since_us: Option<i64>,
     previously_in_alr: bool,
     last_notified: Option<Notified>,
     next_process_us: i64,
@@ -163,6 +168,7 @@ impl SenderTransportCongestionController {
             first_packet_sent: false,
             last_sent_us: None,
             first_transport_feedback_received: false,
+            waiting_for_feedback_since_us: None,
             previously_in_alr: false,
             last_notified: None,
             next_process_us: now_us + PROCESS_INTERVAL_US,
@@ -217,6 +223,10 @@ impl SenderTransportCongestionController {
         packet: &OutgoingRtpPacket,
         now_us: i64,
     ) -> PacketToBeSent {
+        if !packet.is_audio {
+            self.waiting_for_feedback_since_us.get_or_insert(now_us);
+        }
+
         let (sequence_number, ecn) =
             self.add_to_history(packet, self.probing_scheduler.cluster_for_media(), now_us);
 
@@ -229,9 +239,14 @@ impl SenderTransportCongestionController {
 
     /// Whether packets must be spread over the time by means of a [`super::pacer::Pacer`].
     ///
-    /// NOTE: Otherwise the available bitrate is not measured here, so it may be well below the real one.
-    pub(crate) fn must_pace(&self) -> bool {
+    /// NOTE: Without feedback the available bitrate is not measured here, so it may be well below the real
+    /// one. That it was negotiated does not mean that it comes.
+    pub(crate) fn must_pace(&self, now_us: i64) -> bool {
         self.transport_feedback != TransportFeedback::None
+            && self.first_transport_feedback_received
+            && self
+                .waiting_for_feedback_since_us
+                .is_none_or(|since_us| now_us - since_us < FEEDBACK_TIMEOUT_US)
     }
 
     fn must_mark(&self) -> bool {
@@ -394,6 +409,7 @@ impl SenderTransportCongestionController {
         let received_packets = feedback.received_packets();
 
         self.first_transport_feedback_received = true;
+        self.waiting_for_feedback_since_us = None;
 
         // The lowest one, without the time that packets wait for the feedback to be sent.
         if let Some(last) = received_packets.last() {
@@ -1417,7 +1433,9 @@ mod tests {
 
                 len -= packet_len as i64;
 
-                if self.simulation.controller.must_pace() || !self.pacer.is_empty() {
+                if self.simulation.controller.must_pace(self.simulation.now_us)
+                    || !self.pacer.is_empty()
+                {
                     self.pacer
                         .push(packet_len, packet_len, PacketPriority::Media);
                 } else {
@@ -1630,7 +1648,10 @@ mod tests {
                     .sum::<i64>()
                     / 100;
 
-                assert!(relay.simulation.controller.must_pace());
+                assert!(relay
+                    .simulation
+                    .controller
+                    .must_pace(relay.simulation.now_us));
                 assert!(
                     average > bitrate * 95 / 100,
                     "{capacity} {bitrate} {average}"
@@ -1717,17 +1738,38 @@ mod tests {
     }
 
     #[test]
-    fn video_is_paced_if_there_is_feedback() {
-        let mut controller = Simulation::new().controller;
+    fn video_is_paced_while_there_is_feedback() {
+        let mut simulation = Simulation::new();
+        let must_pace =
+            |simulation: &Simulation| simulation.controller.must_pace(simulation.now_us);
 
-        for (transport_feedback, expected) in [
-            (TransportFeedback::None, false),
-            (TransportFeedback::TransportCc, true),
-            (TransportFeedback::Ccfb, true),
+        // It was negotiated but it may never come.
+        simulation.send();
+        assert!(!must_pace(&simulation));
+
+        simulation.transmit(100_000, 0);
+        assert!(must_pace(&simulation));
+        // Nothing was sent, so there is nothing to report.
+        simulation.now_us += 60_000_000;
+        assert!(must_pace(&simulation));
+
+        for (elapsed_us, expected) in [
+            (0, true),
+            (FEEDBACK_TIMEOUT_US - 1, true),
+            (1, false),
+            (1_000_000, false),
         ] {
-            controller.set_transport_feedback(transport_feedback);
-            assert_eq!(controller.must_pace(), expected);
+            simulation.now_us += elapsed_us;
+            simulation.send();
+            assert_eq!(must_pace(&simulation), expected, "{elapsed_us}");
         }
+
+        simulation.transmit(100_000, 0);
+        assert!(must_pace(&simulation));
+        simulation
+            .controller
+            .set_transport_feedback(TransportFeedback::None);
+        assert!(!must_pace(&simulation));
     }
 
     /// Feedback of the mechanism that is not in use.

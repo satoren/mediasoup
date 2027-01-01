@@ -603,3 +603,85 @@ fn desired_bitrate_is_up_to_date_when_probing() {
     // It lasts 15 ms at twice the desired bitrate, rather than at the available one.
     assert!((1..10_000).contains(&burst_bytes), "{burst_bytes}");
 }
+
+/// Otherwise the available bitrate is not measured, so it may be well below the real one.
+#[test]
+fn video_is_paced_only_while_there_is_feedback() {
+    const BURST: usize = 20;
+
+    let mut tester = Tester::new();
+    let mut request = consume_request("video/VP8", 1);
+    let mut seq = 0;
+
+    tester.produce(produce_request("video/VP8", encodings(1)));
+    tester.create_plain_transport(
+        ("127.0.0.1", 9),
+        TransportOptions {
+            initial_available_outgoing_bitrate: Some(500_000),
+            max_outgoing_bitrate: Some(500_000),
+            ..Default::default()
+        },
+    );
+    request.rtp_parameters.codecs[0]
+        .rtcp_feedback
+        .push(RtcpFeedback {
+            r#type: "transport-cc".to_owned(),
+            parameter: None,
+        });
+    tester
+        .request("plain", Body::TransportConsume(Box::new(request)))
+        .unwrap();
+    tester
+        .request(
+            "consumer",
+            Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                events: vec![ConsumerTraceEventType::Rtp],
+            }),
+        )
+        .unwrap();
+
+    // Returns the transport-wide sequence numbers of those sent right away.
+    let mut burst = |tester: &mut Tester| {
+        tester.take();
+
+        for _ in 0..BURST {
+            let mut payload = [0; 1238];
+
+            seq += 1;
+            payload[..4].copy_from_slice(&vp8(seq == 1));
+
+            let mut packet = packet(SSRC, seq, &payload);
+
+            packet.set_timestamp(u32::from(seq) * 1800);
+            tester.receive(&packet);
+        }
+
+        tester.take().traced_wide_seqs
+    };
+
+    // It was negotiated, but there is none.
+    let wide_seqs = burst(&mut tester);
+
+    assert_eq!(wide_seqs.len(), BURST);
+    tester.advance(100);
+
+    let mut builder = rtcp::TransportWideCcBuilder::new(1200, true);
+
+    builder.set_base(wide_seqs[0], 1_000_000);
+    assert!(builder.add_received_packet(wide_seqs[0], 1_000_000));
+    tester.receive_rtcp("plain", builder.build());
+
+    let sent = burst(&mut tester).len();
+
+    assert!(sent < BURST / 4, "{sent}");
+    tester.advance(500);
+    assert_eq!(tester.take().traced_wide_seqs.len(), BURST - sent);
+
+    // It stops while packets are waiting, and more of them come all the time.
+    for _ in 0..25 {
+        burst(&mut tester);
+        tester.advance(100);
+    }
+
+    assert_eq!(burst(&mut tester).len(), BURST);
+}

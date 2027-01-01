@@ -23,7 +23,7 @@
 - Do not use FlatBuffers to communicate with the worker, and remove the `planus` dependency.
 - Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
 - Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), limit the bitrate of video retransmissions to what everything else leaves of the available one, with a minimum of 10%. Before, a full link could be kept full for a long time by retransmissions, which were lost and requested again.
-- Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), pace the packets of video rather than sending each frame at once, which filled the queues of slow links. In exchange, they may be delayed for some tens of milliseconds.
+- Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), pace the packets of video while it is received, rather than sending each frame at once, which filled the queues of slow links. In exchange, they may be delayed for some tens of milliseconds.
 - Worker: Do not underestimate the available bitrate when it is probed while media is being sent, nor when there is congestion right after sending a higher layer.
 - Worker: If the available bitrate is not enough for all the Consumers with the same priority, keep sending the ones that are already being sent. Before, they took turns several times per second, so none of them was properly seen.
 - Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.

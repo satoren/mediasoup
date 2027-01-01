@@ -171,19 +171,15 @@ impl RobustThroughputEstimator {
                 .rev()
                 .take_while(|packet| last_us - packet.receive_time_us <= RECENT_DURATION_US)
         };
-        let first_us = recent().last()?.receive_time_us;
-        let duration_us = last_us - first_us;
+        let received = |packet: &ReceivedPacket| packet.receive_time_us;
+        // Backwards, since the last ones are the ones to ignore when sending.
+        let sent = |packet: &ReceivedPacket| -packet.sent_packet.send_time_us;
+        // As above, packets that were held by the network and arrive together say nothing about its
+        // capacity, so the send rate limits the result.
+        let recv_bitrate = rate_after_first(recent(), received)?;
+        let send_bitrate = rate_after_first(recent(), sent)?;
 
-        // The time is the one needed to receive all but the first ones.
-        (duration_us > RECENT_DURATION_US / 2).then(|| {
-            bitrate_of(
-                recent()
-                    .filter(|packet| packet.receive_time_us > first_us)
-                    .map(|packet| packet.sent_packet.size as i64)
-                    .sum(),
-                duration_us,
-            )
-        })
+        Some(recv_bitrate.min(send_bitrate))
     }
 
     fn is_first_packet_outside_window(&self) -> bool {
@@ -197,6 +193,21 @@ impl RobustThroughputEstimator {
             || (self.window.len() > self.options.window_packets
                 && duration_us > self.options.min_window_duration_us)
     }
+}
+
+/// Rate of the packets without the ones with the lowest time. `None` if they are too close to each other.
+fn rate_after_first<'a>(
+    packets: impl Iterator<Item = &'a ReceivedPacket> + Clone,
+    time_us: impl Fn(&ReceivedPacket) -> i64,
+) -> Option<i64> {
+    let first_us = packets.clone().map(&time_us).min()?;
+    let last_us = packets.clone().map(&time_us).max()?;
+    let size = packets
+        .filter(|packet| time_us(packet) > first_us)
+        .map(|packet| packet.sent_packet.size as i64)
+        .sum();
+
+    (last_us - first_us > RECENT_DURATION_US / 2).then(|| bitrate_of(size, last_us - first_us))
 }
 
 #[cfg(test)]
@@ -412,5 +423,22 @@ mod tests {
             assert_near(estimator.recent_bitrate(), kbps);
             assert!((estimator.bitrate().unwrap() - kbps * 1000).abs() > 200_000);
         }
+    }
+
+    /// They were held for 300 ms.
+    #[test]
+    fn recent_rate_of_a_burst() {
+        let mut generator = Generator::new();
+        let mut estimator = RobustThroughputEstimator::default();
+
+        estimator.handle_packets(&generator.packets(200, 1000, 1000));
+        generator.receive_us += 300_000;
+        estimator.handle_packets(&generator.packets(60, 1000, 4000));
+        assert_near(estimator.recent_bitrate(), 1000);
+
+        // They are not even enough if they arrive faster.
+        generator.receive_us += 300_000;
+        estimator.handle_packets(&generator.packets(60, 1000, 8000));
+        assert_eq!(estimator.recent_bitrate(), None);
     }
 }

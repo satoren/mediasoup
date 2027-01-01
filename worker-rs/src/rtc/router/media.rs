@@ -522,6 +522,7 @@ impl Router {
                         paced,
                         consumer.kind == MediaKind::Audio,
                         packet_overhead,
+                        now_us,
                     ) {
                         Some(packet) => send_consumer_packet(
                             transport,
