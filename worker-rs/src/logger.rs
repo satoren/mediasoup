@@ -4,6 +4,7 @@
 //! libraries.
 
 use crate::channel::ChannelSocket;
+use crate::protocol::WorkerMessage;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -21,7 +22,7 @@ pub(crate) fn send(log: String) {
     let channel = CHANNEL.with(|channel| channel.borrow().clone());
 
     if let Some(channel) = channel {
-        channel.send_log(log);
+        channel.send(WorkerMessage::Log(log));
     }
 }
 
@@ -43,7 +44,7 @@ macro_rules! ms_warn_tag {
 
 macro_rules! ms_error {
     ($func:expr, $($arg:tt)+) => {
-        if $crate::settings::log_level() >= $crate::settings::LogLevel::Error {
+        if $crate::settings::has_error_level() {
             $crate::logger::send(format!("E{}::{}() | {}", MS_CLASS, $func, format_args!($($arg)+)));
         }
     };
@@ -51,7 +52,7 @@ macro_rules! ms_error {
 
 macro_rules! ms_error_std {
     ($func:expr, $($arg:tt)+) => {
-        if $crate::settings::log_level() >= $crate::settings::LogLevel::Error {
+        if $crate::settings::has_error_level() {
             eprintln!("{}::{}() | {}", MS_CLASS, $func, format_args!($($arg)+));
         }
     };
@@ -62,33 +63,24 @@ pub(crate) use {ms_debug_tag, ms_error, ms_error_std, ms_warn_tag};
 /// Logs, of all tags, sent by the closure.
 #[cfg(test)]
 pub(crate) fn capture_logs(f: impl FnOnce()) -> Vec<String> {
-    use crate::ffi::ChannelWriteCtx;
     use crate::settings;
 
-    thread_local! {
-        static LOGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    }
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let channel = ChannelSocket::new({
+        let logs = Rc::clone(&logs);
 
-    unsafe extern "C" fn write(data: *const u8, len: u32, _: ChannelWriteCtx) {
-        use crate::fbs::channel::{ChannelSocketMessageBodyRef as Body, ChannelSocketMessageRef};
-        use planus::ReadAsRoot;
-
-        let data = std::slice::from_raw_parts(data, len as usize);
-        let message = ChannelSocketMessageRef::read_as_root(&data[4..]).unwrap();
-
-        if let Body::ChannelSocketLog(log) = message.data().unwrap() {
-            LOGS.with_borrow_mut(|logs| logs.push(log.data().unwrap().to_owned()));
+        move |message| {
+            if let WorkerMessage::Log(log) = message {
+                logs.borrow_mut().push(log);
+            }
         }
-    }
+    });
 
     settings::enable_all_logs();
-    set_channel(Some(Rc::new(ChannelSocket::from_callback(
-        write,
-        ChannelWriteCtx(std::ptr::null()),
-    ))));
+    set_channel(Some(Rc::new(channel)));
     f();
     set_channel(None);
-    settings::set_configuration(&[]).unwrap();
+    settings::apply(settings::Settings::default()).unwrap();
 
-    LOGS.take()
+    logs.take()
 }

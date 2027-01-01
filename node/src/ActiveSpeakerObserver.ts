@@ -1,5 +1,6 @@
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
+import type { ChannelNotification } from './channelTypes';
 import type {
 	ActiveSpeakerObserverDominantSpeaker,
 	ActiveSpeakerObserverEvents,
@@ -10,9 +11,6 @@ import type {
 import type { RtpObserver } from './RtpObserverTypes';
 import { RtpObserverConstructorOptions, RtpObserverImpl } from './RtpObserver';
 import type { AppData } from './types';
-import type { ChannelNotification as FbsChannelNotification } from './fbs/channel/channel-notification';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
-import { ActiveSpeakerObserverDominantSpeakerNotification as FbsActiveSpeakerObserverDominantSpeakerNotification } from './fbs/rtc/active-speaker-observer-dominant-speaker-notification';
 
 type RtpObserverObserverConstructorOptions<ActiveSpeakerObserverAppData> =
 	RtpObserverConstructorOptions<ActiveSpeakerObserverAppData>;
@@ -52,17 +50,10 @@ export class ActiveSpeakerObserverImpl<
 	private handleWorkerNotifications(): void {
 		this.channel.on(
 			this.internal.rtpObserverId,
-			(notification: FbsChannelNotification) => {
-				switch (notification.bodyType()) {
-					case FbsChannelNotificationBody.ActiveSpeakerObserverDominantSpeaker: {
-						const dominantSpeakerNotification =
-							new FbsActiveSpeakerObserverDominantSpeakerNotification();
-
-						notification.body(dominantSpeakerNotification);
-
-						const producer = this.getProducerById(
-							dominantSpeakerNotification.producerId()!
-						);
+			(notification: ChannelNotification) => {
+				switch (notification.event) {
+					case 'activeSpeakerObserver.dominantSpeaker': {
+						const producer = this.getProducerById(notification.data.producerId);
 
 						if (!producer) {
 							break;
@@ -79,9 +70,7 @@ export class ActiveSpeakerObserverImpl<
 					}
 
 					default: {
-						logger.error(
-							`ignoring unknown event "${FbsChannelNotificationBody[notification.bodyType()]}"`
-						);
+						logger.error(`ignoring unknown event "${notification.event}"`);
 					}
 				}
 			}

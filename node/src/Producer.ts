@@ -1,10 +1,10 @@
 import { Logger } from './Logger';
 import { EnhancedEventEmitter } from './enhancedEvents';
 import { Channel } from './Channel';
+import type { ChannelNotification } from './channelTypes';
 import type {
 	ProducerType,
 	ProducerScore,
-	ProducerVideoOrientation,
 	ProducerDump,
 	ProducerTraceEventType,
 	ProducerTraceEventData,
@@ -22,23 +22,7 @@ import type {
 } from './statsTypes';
 import type { AppData } from './types';
 import * as utils from './utils';
-import * as fbsConversions from './fbsConversions';
-import type { ChannelNotification as FbsChannelNotification } from './fbs/channel/channel-notification';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from './fbs/channel/channel-notification-body';
-import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { ProducerDump as FbsProducerDump } from './fbs/rtc/producer-dump';
-import { ProducerDumpRequest as FbsProducerDumpRequest } from './fbs/rtc/producer-dump-request';
-import { ProducerEnableTraceEventRequestT as FbsProducerEnableTraceEventRequestT } from './fbs/rtc/producer-enable-trace-event-request';
-import { ProducerGetStatsRequest as FbsProducerGetStatsRequest } from './fbs/rtc/producer-get-stats-request';
-import { ProducerPauseRequest as FbsProducerPauseRequest } from './fbs/rtc/producer-pause-request';
-import { ProducerResumeRequest as FbsProducerResumeRequest } from './fbs/rtc/producer-resume-request';
-import { ProducerScoreNotification as FbsProducerScoreNotification } from './fbs/rtc/producer-score-notification';
-import { ProducerSendNotification as FbsProducerSendNotification } from './fbs/rtc/producer-send-notification';
-import type { TraceEventType as FbsProducerTraceEventType } from './fbs/rtc/producer-types/trace-event-type';
-import { ProducerTraceNotification as FbsProducerTraceNotification } from './fbs/rtc/producer-trace-notification';
-import { ProducerVideoOrientationChangeNotification as FbsProducerVideoOrientationChangeNotification } from './fbs/rtc/producer-video-orientation-change-notification';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
-import { TransportCloseProducerRequestT as FbsTransportCloseProducerRequestT } from './fbs/rtc/transport-close-producer-request';
+import * as protocolConversions from './protocolConversions';
 
 type ProducerInternal = TransportInternal & {
 	producerId: string;
@@ -174,17 +158,10 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 		// Remove notification subscriptions.
 		this.#channel.removeAllListeners(this.#internal.producerId);
 
-		/* Build Request. */
-		const requestOffset = new FbsTransportCloseProducerRequestT(
-			this.#internal.producerId
-		).pack(this.#channel.bufferBuilder);
-
 		this.#channel
-			.request(
-				FbsChannelRequestBody.TransportCloseProducer,
-				requestOffset,
-				this.#internal.transportId
-			)
+			.request('transport.closeProducer', this.#internal.transportId, {
+				producerId: this.#internal.producerId,
+			})
 			.catch(() => {});
 
 		this.emit('@close');
@@ -214,20 +191,7 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	async dump(): Promise<ProducerDump> {
 		logger.debug('dump()');
 
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.ProducerDump,
-			FbsProducerDumpRequest.createProducerDumpRequest(
-				this.#channel.bufferBuilder
-			),
-			this.#internal.producerId
-		);
-
-		/* Decode Response. */
-		const dumpResponse = new FbsProducerDump();
-
-		response.body(dumpResponse);
-
-		return fbsConversions.producerDumpFromFbs(dumpResponse);
+		return this.#channel.request('producer.dump', this.#internal.producerId);
 	}
 
 	async getStats(): Promise<
@@ -235,34 +199,16 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	> {
 		logger.debug('getStats()');
 
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.ProducerGetStats,
-			FbsProducerGetStatsRequest.createProducerGetStatsRequest(
-				this.#channel.bufferBuilder
-			),
+		return this.#channel.request(
+			'producer.getStats',
 			this.#internal.producerId
 		);
-
-		/* Decode Response. */
-		const data = new FbsStatsCollectorGetStatsResponse();
-
-		response.body(data);
-
-		return fbsConversions.statsFromFbs<
-			InboundRtpStats | RemoteOutboundRtpStats | CodecStats
-		>(data);
 	}
 
 	async pause(): Promise<void> {
 		logger.debug('pause()');
 
-		await this.#channel.request(
-			FbsChannelRequestBody.ProducerPause,
-			FbsProducerPauseRequest.createProducerPauseRequest(
-				this.#channel.bufferBuilder
-			),
-			this.#internal.producerId
-		);
+		await this.#channel.request('producer.pause', this.#internal.producerId);
 
 		const wasPaused = this.#paused;
 
@@ -277,13 +223,7 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	async resume(): Promise<void> {
 		logger.debug('resume()');
 
-		await this.#channel.request(
-			FbsChannelRequestBody.ProducerResume,
-			FbsProducerResumeRequest.createProducerResumeRequest(
-				this.#channel.bufferBuilder
-			),
-			this.#internal.producerId
-		);
+		await this.#channel.request('producer.resume', this.#internal.producerId);
 
 		const wasPaused = this.#paused;
 
@@ -306,27 +246,20 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 		}
 
 		// Convert event types.
-		const fbsEventTypes: FbsProducerTraceEventType[] = [];
+		const events: ProducerTraceEventType[] = [];
 
 		for (const eventType of types) {
 			try {
-				fbsEventTypes.push(
-					fbsConversions.producerTraceEventTypeToFbs(eventType)
-				);
+				events.push(protocolConversions.checkProducerTraceEventType(eventType));
 			} catch (error) {
-				logger.warn('enableTraceEvent() | [error:${error}]');
+				logger.warn(`enableTraceEvent() | ignoring event: ${error}`);
 			}
 		}
 
-		/* Build Request. */
-		const requestOffset = new FbsProducerEnableTraceEventRequestT(
-			fbsEventTypes
-		).pack(this.#channel.bufferBuilder);
-
 		await this.#channel.request(
-			FbsChannelRequestBody.ProducerEnableTraceEvent,
-			requestOffset,
-			this.#internal.producerId
+			'producer.enableTraceEvent',
+			this.#internal.producerId,
+			{ events }
 		);
 	}
 
@@ -335,38 +268,25 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 			throw new TypeError('rtpPacket must be a Buffer');
 		}
 
-		const builder = this.#channel.bufferBuilder;
-		const dataOffset = FbsProducerSendNotification.createDataVector(
-			builder,
-			rtpPacket
-		);
-		const notificationOffset =
-			FbsProducerSendNotification.createProducerSendNotification(
-				builder,
-				dataOffset
-			);
-
 		this.#channel.notify(
-			FbsChannelNotificationBody.ProducerSend,
-			notificationOffset,
-			this.#internal.producerId
+			'producer.send',
+			this.#internal.producerId,
+			{},
+			rtpPacket
 		);
 	}
 
 	private handleWorkerNotifications(): void {
 		this.#channel.on(
 			this.#internal.producerId,
-			(notification: FbsChannelNotification) => {
-				switch (notification.bodyType()) {
-					case FbsChannelNotificationBody.ProducerScore: {
-						const scoreNotification = new FbsProducerScoreNotification();
-
-						notification.body(scoreNotification);
-
-						const score: ProducerScore[] = fbsConversions.vectorFromFbs(
-							scoreNotification,
-							'scores',
-							fbsConversions.producerScoreFromFbs
+			(notification: ChannelNotification) => {
+				switch (notification.event) {
+					case 'producer.score': {
+						const score: ProducerScore[] = notification.data.scores.map(
+							producerScore => ({
+								...producerScore,
+								rid: producerScore.rid ?? undefined,
+							})
 						);
 
 						this.#score = score;
@@ -379,16 +299,8 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 						break;
 					}
 
-					case FbsChannelNotificationBody.ProducerVideoOrientationChange: {
-						const videoOrientationChangeNotification =
-							new FbsProducerVideoOrientationChangeNotification();
-
-						notification.body(videoOrientationChangeNotification);
-
-						const videoOrientation: ProducerVideoOrientation =
-							fbsConversions.producerVideoOrientationFromFbs(
-								videoOrientationChangeNotification
-							);
+					case 'producer.videoOrientationChange': {
+						const videoOrientation = notification.data;
 
 						this.safeEmit('videoorientationchange', videoOrientation);
 
@@ -398,13 +310,8 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 						break;
 					}
 
-					case FbsChannelNotificationBody.ProducerTrace: {
-						const traceNotification = new FbsProducerTraceNotification();
-
-						notification.body(traceNotification);
-
-						const trace: ProducerTraceEventData =
-							fbsConversions.producerTraceEventDataFromFbs(traceNotification);
+					case 'producer.trace': {
+						const trace: ProducerTraceEventData = notification.data;
 
 						this.safeEmit('trace', trace);
 
@@ -415,9 +322,7 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 					}
 
 					default: {
-						logger.error(
-							`ignoring unknown event "${FbsChannelNotificationBody[notification.bodyType()]}"`
-						);
+						logger.error(`ignoring unknown event "${notification.event}"`);
 					}
 				}
 			}

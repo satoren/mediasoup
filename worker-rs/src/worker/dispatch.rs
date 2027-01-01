@@ -1,20 +1,20 @@
 //! Distribution of what the owner of the Worker sends among the threads.
 
 use super::Worker;
-use crate::channel::{ChannelRequest, HandlerId, Reply};
-use crate::error::{Error, Result};
-use crate::fbs::channel::{
-    ChannelNotificationBodyRef, ChannelRequestBodyRef, ChannelRequestRef,
-    ChannelRequestResponseBody, ChannelSocketMessageBodyRef, ChannelSocketMessageRef,
-};
-use crate::fbs::rtc::WebRtcTransportListenRef;
+use crate::channel::{ChannelRequest, ChannelSocket, HandlerId};
+use crate::error::Error;
 use crate::logger::{ms_error, ms_warn_tag};
+use crate::protocol::{
+    OwnerMessage, OwnerMessageBody, OwnerNotification, RequestBody, ResponseData,
+    WebRtcTransportListen, WorkerMessage,
+};
 use crate::rtc::router::Router;
+use crate::sys;
 use crate::threads::{
     LinkId, Message, ProducerCopy, ProducerKind, RemoteProducer, Threads, MAIN_THREAD,
 };
-use planus::ReadAsRoot;
-use std::cell::RefCell;
+use crate::types::DumpEntries;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::mem;
 use std::rc::Rc;
@@ -28,53 +28,46 @@ enum Destination {
 }
 
 impl Worker {
-    /// Handles a message received through the channel, or gives it to the thread that must do it.
-    pub(super) fn dispatch_message(&mut self, message: &[u8]) {
+    /// Handles a message of the owner, or gives it to the thread that must do it.
+    pub(super) fn dispatch_message(&mut self, message: OwnerMessage) {
+        let shared = Rc::clone(&self.shared);
+        let Some(threads) = shared.threads.threads() else {
+            self.handle_message(message);
+
+            return;
+        };
+
         if let Some(messages) = &mut self.waiting_messages {
-            messages.push(message.to_vec());
+            messages.push(message);
 
             return;
         }
 
-        if let Some(threads) = self.shared.threads.threads() {
-            // The owner of the Worker does not wait for the reply when it closes something, so it expects
-            // that its id and its ports can be used from then on.
-            let must_wait = (self.is_closing_entities && uses_something_closed(message, threads))
-                // It would overtake the previous one.
-                || (self.is_closing_in_all_threads && !is_for_all_threads(message));
+        // The owner of the Worker does not wait for the reply when it closes something, so it expects
+        // that its id and its ports can be used from then on.
+        let must_wait = (self.is_closing_entities && uses_something_closed(&message, threads))
+            // It would overtake the previous one.
+            || (self.is_closing_in_all_threads && !is_for_all_threads(&message));
 
-            if must_wait {
-                self.is_closing_entities = false;
-                self.is_closing_in_all_threads = false;
-                self.waiting_messages = Some(vec![message.to_vec()]);
-                self.shared.threads.send(MAIN_THREAD + 1, Message::Barrier);
-                self.flush_threads();
+        if must_wait {
+            self.is_closing_entities = false;
+            self.is_closing_in_all_threads = false;
+            self.waiting_messages = Some(vec![message]);
+            shared.threads.send(MAIN_THREAD + 1, Message::Barrier);
+            self.flush_threads();
 
-                return;
-            }
-
-            if closes_something(message) {
-                self.is_closing_entities = true;
-                self.is_closing_in_all_threads |= is_for_all_threads(message);
-            }
+            return;
         }
 
-        let destination = match self.shared.threads.threads() {
-            // NOTE: Wrong messages are reported by the main thread.
-            Some(threads) => {
-                destination(message, threads).unwrap_or(Destination::Thread(MAIN_THREAD))
-            }
-            None => Destination::Thread(MAIN_THREAD),
-        };
+        if closes_something(&message) {
+            self.is_closing_entities = true;
+            self.is_closing_in_all_threads |= is_for_all_threads(&message);
+        }
 
-        match destination {
+        match destination(&message, threads) {
             Destination::Thread(MAIN_THREAD) => self.handle_or_park_message(message),
-            Destination::Thread(thread) => {
-                self.shared
-                    .threads
-                    .send(thread, Message::Channel(message.to_vec()));
-            }
-            Destination::AllThreads => self.handle_broadcast(message.to_vec(), None),
+            Destination::Thread(thread) => shared.threads.send(thread, Message::Owner(message)),
+            Destination::AllThreads => self.handle_broadcast(message, None),
         }
 
         self.flush_threads();
@@ -87,7 +80,7 @@ impl Worker {
 
         for message in shared.threads.take() {
             match message {
-                Message::Output(message) => shared.channel.write(&message),
+                Message::Output(message) => shared.channel.send(message),
                 // Nothing else matters.
                 _ if self.closed => {}
                 Message::Link(id, message) => {
@@ -97,14 +90,14 @@ impl Worker {
                         }
                     }
                 }
-                Message::Channel(message) => {
-                    self.handle_or_park_message(&message);
+                Message::Owner(message) => {
+                    self.handle_or_park_message(message);
                     // If it closed a Producer, the threads that have a copy must know it before its id is
                     // used again.
                     self.flush_threads();
                 }
                 Message::Broadcast { message, response } => {
-                    self.handle_broadcast(message, response);
+                    self.handle_broadcast(message, Some(response));
                 }
                 Message::Barrier => self.handle_barrier(),
                 Message::Undo { message, error } => {
@@ -156,20 +149,20 @@ impl Worker {
                 return;
             }
 
-            self.dispatch_message(&message);
+            self.dispatch_message(message);
         }
     }
 
     /// Handles a message, unless something of other thread is needed first.
-    fn handle_or_park_message(&mut self, message: &[u8]) {
-        let Some((thread, producer)) = self.missing_producer(message) else {
+    fn handle_or_park_message(&mut self, message: OwnerMessage) {
+        let Some((thread, producer)) = self.missing_producer(&message) else {
             self.handle_message(message);
 
             return;
         };
 
         if let Some(messages) = self.parked_messages.get_mut(&producer) {
-            messages.push(message.to_vec());
+            messages.push(message);
 
             return;
         }
@@ -181,35 +174,25 @@ impl Worker {
                 producer: producer.clone(),
             },
         );
-        self.parked_messages
-            .insert(producer, vec![message.to_vec()]);
+        self.parked_messages.insert(producer, vec![message]);
     }
 
     /// Producer that a request needs and is in other thread, along with that thread.
-    fn missing_producer(&self, message: &[u8]) -> Option<(usize, RemoteProducer)> {
+    fn missing_producer(&self, message: &OwnerMessage) -> Option<(usize, RemoteProducer)> {
         let threads = self.shared.threads.threads()?;
-
-        let request = parse_request(message)?;
-        let (kind, id) = match request.body().ok()? {
-            ChannelRequestBodyRef::TransportConsume(body) => {
-                (ProducerKind::Media, body.producer_id().ok()?)
+        let (kind, id) = match request_body(message)? {
+            RequestBody::TransportConsume(body) => (ProducerKind::Media, &body.producer_id),
+            // NOTE: Removing it succeeds even if it was not added. And it must wait for the previous
+            // ones.
+            RequestBody::RtpObserverAddProducer(body)
+            | RequestBody::RtpObserverRemoveProducer(body) => {
+                (ProducerKind::Media, &body.producer_id)
             }
-            ChannelRequestBodyRef::RtpObserverAddProducer(body) => {
-                (ProducerKind::Media, body.producer_id().ok()?)
-            }
-            // NOTE: It succeeds even if it was not added. And it must wait for the previous ones.
-            ChannelRequestBodyRef::RtpObserverRemoveProducer(body) => {
-                (ProducerKind::Media, body.producer_id().ok()?)
-            }
-            ChannelRequestBodyRef::TransportConsumeData(body) => {
-                (ProducerKind::Data, body.data_producer_id().ok()?)
-            }
+            RequestBody::TransportConsumeData(body) => (ProducerKind::Data, &body.data_producer_id),
             _ => return None,
         };
-        let HandlerId::RouterEntity(router, _) = self
-            .shared
-            .registrator
-            .handler(request.handler_id().ok()?)?
+        let HandlerId::RouterEntity(router, _) =
+            self.shared.registrator.handler(&message.handler_id)?
         else {
             return None;
         };
@@ -225,7 +208,7 @@ impl Worker {
         let producer = RemoteProducer {
             router_id: router.id().to_owned(),
             kind,
-            id: id.to_owned(),
+            id: id.clone(),
             serial: entity.serial,
         };
 
@@ -276,9 +259,9 @@ impl Worker {
         for message in self.parked_messages.remove(producer).unwrap_or_default() {
             if is_created {
                 // The copy may have been closed because the previous ones do not use it anymore.
-                self.handle_or_park_message(&message);
+                self.handle_or_park_message(message);
             } else {
-                self.handle_message(&message);
+                self.handle_message(message);
             }
         }
 
@@ -293,88 +276,86 @@ impl Worker {
     }
 
     /// Handles a request that all threads must handle, and gives it to the next one.
-    fn handle_broadcast(
-        &mut self,
-        message: Vec<u8>,
-        previous_response: Option<ChannelRequestResponseBody>,
-    ) {
-        let shared = Rc::clone(&self.shared);
-        let index = shared.threads.index();
-        let num_threads = shared
-            .threads
-            .threads()
-            .map_or(1, |threads| threads.count());
-        let request = || {
-            parse_request(&message)
-                .and_then(|request| ChannelRequest::new(&shared.channel, request).ok())
-        };
-        let captured = RefCell::new(None);
-        let (Some(request), Some(mut captured_request)) = (request(), request()) else {
+    fn handle_broadcast(&mut self, message: OwnerMessage, previous_response: Option<ResponseData>) {
+        let Some(result) = self.handle_captured_request(&message) else {
             return;
         };
+        let threads = &self.shared.threads;
+        let next = threads.index() + 1;
 
-        captured_request.capture_reply(&captured);
+        match result {
+            Ok(response) => {
+                let response = merge_responses(previous_response, response);
 
-        if let Err(error) = self.handle_request(&captured_request) {
-            captured_request.reject(&error);
+                if threads
+                    .threads()
+                    .is_some_and(|threads| next < threads.count())
+                {
+                    threads.send(next, Message::Broadcast { message, response });
+                } else {
+                    self.reply_broadcast(&message, Ok(response));
+                }
+            }
+            Err(error) => self.reject_broadcast(message, error),
+        }
+    }
+
+    /// Returns what would be replied to the request. `None` if the message is not one.
+    fn handle_captured_request(
+        &mut self,
+        message: &OwnerMessage,
+    ) -> Option<Result<ResponseData, Error>> {
+        let OwnerMessageBody::Request { id, body } = &message.body else {
+            return None;
+        };
+        let reply = Rc::new(Cell::new(None));
+        let channel = ChannelSocket::new({
+            let reply = Rc::clone(&reply);
+
+            move |message| {
+                if let WorkerMessage::Response { result, .. } = message {
+                    reply.set(Some(result));
+                }
+            }
+        });
+        let request = ChannelRequest::new(&channel, *id, body.method(), &message.handler_id);
+
+        if let Err(error) = self.handle_request(&request, body.clone()) {
+            request.reject(error);
         }
 
-        let reply: Reply = match captured.take() {
-            Some(Ok(response)) => Ok(merge_responses(previous_response, response)),
-            Some(Err(error)) => {
-                self.reject_broadcast(message, error);
+        reply.take()
+    }
 
-                return;
-            }
-            None => return,
-        };
-
-        match reply {
-            Ok(response) if index + 1 < num_threads => {
-                shared.threads.send(
-                    index + 1,
-                    Message::Broadcast {
-                        message: message.clone(),
-                        response,
-                    },
-                );
-            }
-            reply => request.reply(reply),
+    fn reply_broadcast(&self, message: &OwnerMessage, result: Result<ResponseData, Error>) {
+        if let OwnerMessageBody::Request { id, .. } = message.body {
+            self.shared
+                .channel
+                .send(WorkerMessage::Response { id, result });
         }
     }
 
     /// The request failed in this thread, or this one has undone it. It is rejected once the previous ones
     /// have undone it too, since the owner of the Worker may try again with the same ports.
-    fn reject_broadcast(&self, message: Vec<u8>, error: Error) {
+    fn reject_broadcast(&self, message: OwnerMessage, error: Error) {
         match self.shared.threads.index().checked_sub(1) {
             Some(previous) => self
                 .shared
                 .threads
                 .send(previous, Message::Undo { message, error }),
-            None => {
-                if let Some(request) = parse_request(&message)
-                    .and_then(|request| ChannelRequest::new(&self.shared.channel, request).ok())
-                {
-                    request.reply(Err(error));
-                }
-            }
+            None => self.reply_broadcast(&message, Err(error)),
         }
     }
 
     /// A later thread failed to create what this one created.
-    fn undo(&mut self, message: &[u8]) {
-        let Some(Ok(body)) = parse_request(message).map(|request| request.body()) else {
-            return;
-        };
-        let result = match body {
-            ChannelRequestBodyRef::WorkerCreateRouter(body) => body
-                .router_id()
-                .map_err(Into::into)
-                .and_then(|id| self.close_router(id, "undo")),
-            ChannelRequestBodyRef::WorkerCreateWebRtcServer(body) => body
-                .web_rtc_server_id()
-                .map_err(Into::into)
-                .and_then(|id| self.close_web_rtc_server(id, "undo")),
+    fn undo(&mut self, message: &OwnerMessage) {
+        let result = match request_body(message) {
+            Some(RequestBody::WorkerCreateRouter(body)) => {
+                self.close_router(&body.router_id, "undo")
+            }
+            Some(RequestBody::WorkerCreateWebRtcServer(body)) => {
+                self.close_web_rtc_server(&body.web_rtc_server_id, "undo")
+            }
             _ => Ok(()),
         };
 
@@ -384,143 +365,117 @@ impl Worker {
     }
 }
 
-fn parse_request(message: &[u8]) -> Option<ChannelRequestRef<'_>> {
-    match ChannelSocketMessageRef::read_as_root(message)
-        .and_then(|message| message.data())
-        .ok()?
-    {
-        ChannelSocketMessageBodyRef::ChannelRequest(request) => Some(request),
-        _ => None,
+fn request_body(message: &OwnerMessage) -> Option<&RequestBody> {
+    match &message.body {
+        OwnerMessageBody::Request { body, .. } => Some(body),
+        OwnerMessageBody::Notification(_) => None,
     }
 }
 
 /// Whether it is a request that may need the port or the id of something that is being closed.
-fn uses_something_closed(message: &[u8], threads: &Threads) -> bool {
-    use ChannelRequestBodyRef as Body;
+fn uses_something_closed(message: &OwnerMessage, threads: &Threads) -> bool {
+    use RequestBody as Body;
 
-    let Some(Ok(body)) = parse_request(message).map(|request| request.body()) else {
-        return false;
-    };
-    let id = match &body {
-        Body::RouterCreateWebRtcTransport(body) => {
-            let listens = body.options().and_then(|options| options.listen());
-
-            // Otherwise it uses a WebRtcServer.
-            return matches!(
-                listens,
-                Ok(WebRtcTransportListenRef::WebRtcTransportListenIndividual(_))
-            );
+    let id = match request_body(message) {
+        // Otherwise it uses a WebRtcServer.
+        Some(Body::RouterCreateWebRtcTransport(body)) => {
+            return matches!(body.listen, WebRtcTransportListen::Individual { .. });
         }
-        Body::WorkerCreateWebRtcServer(_)
-        | Body::RouterCreatePlainTransport(_)
-        | Body::RouterCreatePipeTransport(_) => return true,
+        Some(
+            Body::WorkerCreateWebRtcServer(_)
+            | Body::RouterCreatePlainTransport(_)
+            | Body::RouterCreatePipeTransport(_),
+        ) => return true,
         // NOTE: The ids of other entities are never chosen by the application.
-        Body::TransportProduce(body) => body.producer_id(),
-        Body::TransportProduceData(body) => body.data_producer_id(),
+        Some(Body::TransportProduce(body)) => &body.producer_id,
+        Some(Body::TransportProduceData(body)) => &body.data_producer_id,
         _ => return false,
     };
 
-    id.is_ok_and(|id| threads.entity_thread(id).is_some())
+    threads.entity_thread(id).is_some()
 }
 
 /// Whether it is about the Worker rather than about something of a Router.
-fn is_for_all_threads(message: &[u8]) -> bool {
-    use ChannelRequestBodyRef as Body;
+fn is_for_all_threads(message: &OwnerMessage) -> bool {
+    use RequestBody as Body;
 
-    let Ok(message) = ChannelSocketMessageRef::read_as_root(message).and_then(|it| it.data())
-    else {
-        return false;
-    };
-
-    match message {
-        ChannelSocketMessageBodyRef::ChannelRequest(request) => matches!(
-            request.body(),
-            Ok(Body::WorkerDump(_)
-                | Body::WorkerGetResourceUsage(_)
+    match &message.body {
+        OwnerMessageBody::Request { body, .. } => matches!(
+            body,
+            Body::WorkerDump
+                | Body::WorkerGetResourceUsage
                 | Body::WorkerUpdateSettings(_)
                 | Body::WorkerCreateRouter(_)
                 | Body::WorkerCloseRouter(_)
                 | Body::WorkerCreateWebRtcServer(_)
-                | Body::WorkerCloseWebRtcServer(_))
+                | Body::WorkerCloseWebRtcServer(_)
         ),
-        ChannelSocketMessageBodyRef::ChannelNotification(notification) => matches!(
-            notification.body(),
-            Ok(ChannelNotificationBodyRef::WorkerClose(_))
-        ),
-        _ => false,
+        OwnerMessageBody::Notification(notification) => {
+            matches!(notification, OwnerNotification::WorkerClose)
+        }
     }
 }
 
-fn closes_something(message: &[u8]) -> bool {
-    use ChannelRequestBodyRef as Body;
+fn closes_something(message: &OwnerMessage) -> bool {
+    use RequestBody as Body;
 
     matches!(
-        parse_request(message).map(|request| request.body()),
-        Some(Ok(Body::WorkerCloseWebRtcServer(_)
-            | Body::WorkerCloseRouter(_)
-            | Body::RouterCloseTransport(_)
-            | Body::TransportCloseProducer(_)
-            | Body::TransportCloseDataProducer(_)))
+        request_body(message),
+        Some(
+            Body::WorkerCloseWebRtcServer(_)
+                | Body::WorkerCloseRouter(_)
+                | Body::RouterCloseTransport(_)
+                | Body::TransportCloseProducer(_)
+                | Body::TransportCloseDataProducer(_)
+        )
     )
 }
 
-/// Fails if the message is wrong.
-fn destination(message: &[u8], threads: &Threads) -> Result<Destination> {
-    use ChannelRequestBodyRef as Body;
+fn destination(message: &OwnerMessage, threads: &Threads) -> Destination {
+    use RequestBody as Body;
 
+    let handler_id = &message.handler_id;
     // NOTE: If nobody has it, the main thread will tell it.
-    let thread_of = |id| Destination::Thread(threads.entity_thread(id).unwrap_or(MAIN_THREAD));
-
-    let message = ChannelSocketMessageRef::read_as_root(message)?.data()?;
-    let place = |id: &str| -> Result<_> {
-        let ChannelSocketMessageBodyRef::ChannelRequest(request) = &message else {
-            unreachable!("it is a request");
-        };
-
-        Ok(Destination::Thread(
-            threads.place_transport(request.handler_id()?, id),
-        ))
+    let thread_of =
+        |id: &str| Destination::Thread(threads.entity_thread(id).unwrap_or(MAIN_THREAD));
+    // NOTE: If the id is already used, the thread that has it rejects it.
+    let place = |id: &str| Destination::Thread(threads.place_transport(handler_id, id));
+    let body = match &message.body {
+        OwnerMessageBody::Request { body, .. } => body,
+        OwnerMessageBody::Notification(OwnerNotification::WorkerClose) => {
+            return Destination::Thread(MAIN_THREAD);
+        }
+        OwnerMessageBody::Notification(_) => return thread_of(handler_id),
     };
 
-    Ok(match &message {
-        ChannelSocketMessageBodyRef::ChannelRequest(request) => match request.body()? {
-            Body::WorkerDump(_)
-            | Body::WorkerUpdateSettings(_)
-            | Body::WorkerCreateRouter(_)
-            | Body::WorkerCloseRouter(_)
-            | Body::WorkerCreateWebRtcServer(_)
-            | Body::WorkerCloseWebRtcServer(_) => Destination::AllThreads,
-            // NOTE: It may be wrongly sent to something that is only in a thread.
-            Body::RouterDump(_) | Body::WebRtcServerDump(_) => threads
-                .entity_thread(request.handler_id()?)
-                .map_or(Destination::AllThreads, Destination::Thread),
-            // NOTE: It is the one of the process.
-            Body::WorkerGetResourceUsage(_) => Destination::Thread(MAIN_THREAD),
-            // NOTE: If the id is already used, the thread that has it rejects it.
-            Body::RouterCreateWebRtcTransport(body) => place(body.transport_id()?)?,
-            Body::RouterCreatePlainTransport(body) => place(body.transport_id()?)?,
-            Body::RouterCreatePipeTransport(body) => place(body.transport_id()?)?,
-            Body::RouterCreateDirectTransport(body) => place(body.transport_id()?)?,
-            Body::RouterCreateAudioLevelObserver(body) => thread_of(body.rtp_observer_id()?),
-            Body::RouterCreateActiveSpeakerObserver(body) => thread_of(body.rtp_observer_id()?),
-            Body::RouterCloseTransport(body) => thread_of(body.transport_id()?),
-            Body::RouterCloseRtpObserver(body) => thread_of(body.rtp_observer_id()?),
-            _ => thread_of(request.handler_id()?),
-        },
-        ChannelSocketMessageBodyRef::ChannelNotification(notification) => {
-            match notification.body()? {
-                ChannelNotificationBodyRef::WorkerClose(_) => Destination::Thread(MAIN_THREAD),
-                _ => thread_of(notification.handler_id()?),
-            }
-        }
-        _ => Destination::Thread(MAIN_THREAD),
-    })
+    match body {
+        Body::WorkerDump
+        | Body::WorkerGetResourceUsage
+        | Body::WorkerUpdateSettings(_)
+        | Body::WorkerCreateRouter(_)
+        | Body::WorkerCloseRouter(_)
+        | Body::WorkerCreateWebRtcServer(_)
+        | Body::WorkerCloseWebRtcServer(_) => Destination::AllThreads,
+        // NOTE: It may be wrongly sent to something that is only in a thread.
+        Body::RouterDump | Body::WebRtcServerDump => threads
+            .entity_thread(handler_id)
+            .map_or(Destination::AllThreads, Destination::Thread),
+        Body::RouterCreateWebRtcTransport(body) => place(&body.transport_id),
+        Body::RouterCreatePlainTransport(body) => place(&body.transport_id),
+        Body::RouterCreatePipeTransport(body) => place(&body.transport_id),
+        Body::RouterCreateDirectTransport(body) => place(&body.transport_id),
+        Body::RouterCreateAudioLevelObserver(body) => thread_of(&body.rtp_observer_id),
+        Body::RouterCreateActiveSpeakerObserver(body) => thread_of(&body.rtp_observer_id),
+        Body::RouterCloseTransport(body) => thread_of(&body.transport_id),
+        Body::RouterCloseRtpObserver(body) => thread_of(&body.rtp_observer_id),
+        _ => thread_of(handler_id),
+    }
 }
 
 /// If so, it counts as a Transport of the thread since it was given to it, see
 /// [`Threads::place_transport()`].
-pub(super) fn creates_transport(body: &ChannelRequestBodyRef<'_>) -> bool {
-    use ChannelRequestBodyRef as Body;
+pub(super) fn creates_transport(body: &RequestBody) -> bool {
+    use RequestBody as Body;
 
     matches!(
         body,
@@ -532,15 +487,12 @@ pub(super) fn creates_transport(body: &ChannelRequestBodyRef<'_>) -> bool {
 }
 
 /// Adds the response of a thread to the merged one of the previous threads.
-fn merge_responses(
-    previous: Option<ChannelRequestResponseBody>,
-    response: Option<ChannelRequestResponseBody>,
-) -> Option<ChannelRequestResponseBody> {
-    use ChannelRequestResponseBody as Body;
+fn merge_responses(previous: Option<ResponseData>, response: ResponseData) -> ResponseData {
+    use ResponseData as Data;
 
     match (previous, response) {
         // NOTE: Routers and WebRtcServers are in all threads.
-        (Some(Body::WorkerDump(mut dump)), Some(Body::WorkerDump(other))) => {
+        (Some(Data::WorkerDump(mut dump)), Data::WorkerDump(other)) => {
             let handlers = &mut dump.channel_message_handlers;
             let others = other.channel_message_handlers;
 
@@ -553,37 +505,32 @@ fn merge_responses(
                 others.channel_notification_handlers,
             );
 
-            Some(Body::WorkerDump(dump))
+            Data::WorkerDump(dump)
         }
-        (Some(Body::WebRtcServerDump(mut dump)), Some(Body::WebRtcServerDump(other))) => {
+        (Some(Data::WorkerResourceUsage(usage)), Data::WorkerResourceUsage(other)) => {
+            Data::WorkerResourceUsage(Box::new(sys::merge_resource_usage(&usage, &other)))
+        }
+        (Some(Data::WebRtcServerDump(mut dump)), Data::WebRtcServerDump(other)) => {
             dump.udp_sockets.extend(other.udp_sockets);
             dump.tcp_servers.extend(other.tcp_servers);
-            dump.web_rtc_transport_ids
-                .extend(other.web_rtc_transport_ids);
+            dump.webrtc_transport_ids.extend(other.webrtc_transport_ids);
             dump.local_ice_username_fragments
                 .extend(other.local_ice_username_fragments);
 
-            Some(Body::WebRtcServerDump(dump))
+            Data::WebRtcServerDump(dump)
         }
-        (Some(Body::RouterDump(mut dump)), Some(Body::RouterDump(other))) => {
-            // Copies of Producers have the same id.
-            macro_rules! merge_maps {
-                ($map:ident, $key:ident, $values:ident) => {
-                    for entry in other.$map {
-                        match dump.$map.iter_mut().find(|it| it.$key == entry.$key) {
-                            Some(existing) => existing.$values.extend(entry.$values),
-                            None => dump.$map.push(entry),
-                        }
-                    }
-                };
-            }
-
-            merge_maps!(map_producer_id_consumer_ids, producer_id, consumer_ids);
-            merge_maps!(map_producer_id_observer_ids, producer_id, observer_ids);
-            merge_maps!(
-                map_data_producer_id_data_consumer_ids,
-                data_producer_id,
-                data_consumer_ids
+        (Some(Data::RouterDump(mut dump)), Data::RouterDump(other)) => {
+            merge_entries(
+                &mut dump.map_producer_id_consumer_ids,
+                other.map_producer_id_consumer_ids,
+            );
+            merge_entries(
+                &mut dump.map_producer_id_observer_ids,
+                other.map_producer_id_observer_ids,
+            );
+            merge_entries(
+                &mut dump.map_data_producer_id_data_consumer_ids,
+                other.map_data_producer_id_data_consumer_ids,
             );
             dump.transport_ids.extend(other.transport_ids);
             dump.rtp_observer_ids.extend(other.rtp_observer_ids);
@@ -592,9 +539,22 @@ fn merge_responses(
             dump.map_data_consumer_id_data_producer_id
                 .extend(other.map_data_consumer_id_data_producer_id);
 
-            Some(Body::RouterDump(dump))
+            Data::RouterDump(dump)
         }
         (_, response) => response,
+    }
+}
+
+/// Copies of Producers have the same id.
+fn merge_entries(
+    entries: &mut Vec<DumpEntries<String, String>>,
+    others: Vec<DumpEntries<String, String>>,
+) {
+    for other in others {
+        match entries.iter_mut().find(|entry| entry.key == other.key) {
+            Some(entry) => entry.values.extend(other.values),
+            None => entries.push(other),
+        }
     }
 }
 

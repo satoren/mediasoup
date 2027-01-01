@@ -1,7 +1,8 @@
 //! Types exposed by the association.
 
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs::rtc::sctp::types as fbs;
+use crate::protocol;
+use crate::types::{SctpState, SctpZeroChecksum};
 use std::borrow::Cow;
 
 const MS_CLASS: &str = "RTC::SCTP::Types";
@@ -18,13 +19,13 @@ pub(crate) enum AssociationState {
 }
 
 impl AssociationState {
-    pub(crate) fn to_fbs(self) -> fbs::SctpState {
+    pub(crate) fn dump(self) -> SctpState {
         // NOTE: There is never a permanent `Failed` state.
         match self {
-            Self::New => fbs::SctpState::New,
-            Self::Connecting => fbs::SctpState::Connecting,
-            Self::Connected => fbs::SctpState::Connected,
-            Self::ShuttingDown | Self::Closed => fbs::SctpState::Closed,
+            Self::New => SctpState::New,
+            Self::Connecting => SctpState::Connecting,
+            Self::Connected => SctpState::Connected,
+            Self::ShuttingDown | Self::Closed => SctpState::Closed,
         }
     }
 }
@@ -91,9 +92,15 @@ impl ZeroChecksumMethod {
             .find(|method| *method as u32 == value)
             .unwrap_or_default()
     }
+}
 
-    pub(crate) fn from_fbs(method: fbs::SctpZeroChecksum) -> Self {
-        Self::from_u32(method as u32)
+impl From<SctpZeroChecksum> for ZeroChecksumMethod {
+    fn from(method: SctpZeroChecksum) -> Self {
+        match method {
+            SctpZeroChecksum::None => Self::None,
+            SctpZeroChecksum::SctpOverDtls => Self::SctpOverDtls,
+            SctpZeroChecksum::TrustedNetwork => Self::TrustedNetwork,
+        }
     }
 }
 
@@ -201,23 +208,15 @@ pub(crate) struct SctpStreamParameters {
 }
 
 impl SctpStreamParameters {
-    pub(crate) fn from_fbs(data: fbs::SctpStreamParametersRef<'_>) -> Result<Self> {
-        Self::new(
-            data.stream_id()?,
-            data.ordered()?,
-            data.max_packet_life_time()?,
-            data.max_retransmits()?,
-        )
-    }
-
-    fn new(
-        stream_id: u16,
-        ordered: Option<bool>,
-        max_packet_life_time: Option<u16>,
-        max_retransmits: Option<u16>,
-    ) -> Result<Self> {
+    pub(crate) fn new(data: protocol::SctpStreamParameters) -> Result<Self> {
         const FUNC: &str = "SctpStreamParameters";
 
+        let protocol::SctpStreamParameters {
+            stream_id,
+            ordered,
+            max_packet_life_time,
+            max_retransmits,
+        } = data;
         let is_partially_reliable = max_packet_life_time.is_some() || max_retransmits.is_some();
 
         if stream_id > 65534 {
@@ -249,10 +248,10 @@ impl SctpStreamParameters {
         })
     }
 
-    pub(crate) fn to_fbs(self) -> fbs::SctpStreamParameters {
-        fbs::SctpStreamParameters {
+    pub(crate) fn dump(self) -> crate::types::SctpStreamParameters {
+        crate::types::SctpStreamParameters {
             stream_id: self.stream_id,
-            ordered: Some(self.ordered),
+            ordered: self.ordered,
             max_packet_life_time: self.max_packet_life_time,
             max_retransmits: self.max_retransmits,
         }
@@ -266,9 +265,14 @@ mod tests {
     #[test]
     fn stream_parameters() {
         let is_ordered = |stream_id, ordered, life_time, retransmits| {
-            SctpStreamParameters::new(stream_id, ordered, life_time, retransmits)
-                .ok()
-                .map(|parameters| parameters.ordered)
+            SctpStreamParameters::new(protocol::SctpStreamParameters {
+                stream_id,
+                ordered,
+                max_packet_life_time: life_time,
+                max_retransmits: retransmits,
+            })
+            .ok()
+            .map(|parameters| parameters.ordered)
         };
 
         assert_eq!(is_ordered(1, None, None, None), Some(true));
@@ -292,7 +296,7 @@ mod tests {
             assert_eq!(ZeroChecksumMethod::from_u32(value), method);
         }
         assert_eq!(
-            ZeroChecksumMethod::from_fbs(fbs::SctpZeroChecksum::TrustedNetwork),
+            ZeroChecksumMethod::from(SctpZeroChecksum::TrustedNetwork),
             ZeroChecksumMethod::TrustedNetwork
         );
     }

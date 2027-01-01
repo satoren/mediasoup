@@ -28,6 +28,7 @@ import type {
 	DataConsumerOptions,
 	DataConsumerType,
 	DataConsumer,
+	DataConsumerDump,
 } from './DataConsumerTypes';
 import { DataConsumerImpl } from './DataConsumer';
 import type { RtpParameters, RtpCapabilities } from './rtpTypes';
@@ -45,26 +46,7 @@ import { NotFoundError } from './errors';
 import type { AppData } from './types';
 import * as utils from './utils';
 import * as ortc from './ortc';
-import * as fbsConversions from './fbsConversions';
-import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import type { ChannelRequestResponse as FbsChannelRequestResponse } from './fbs/channel/channel-request-response';
-import { DataConsumerDump as FbsDataConsumerDump } from './fbs/rtc/data-consumer-dump';
-import { DataProducerDump as FbsDataProducerDump } from './fbs/rtc/data-producer-dump';
-import { RouterCloseTransportRequestT as FbsRouterCloseTransportRequestT } from './fbs/rtc/router-close-transport-request';
-import { RtpParametersType as FbsRtpParametersType } from './fbs/rtc/rtp/types/rtp-parameters-type';
-import { StatsCollectorGetStatsResponse as FbsStatsCollectorGetStatsResponse } from './fbs/rtc/stats-collector-get-stats-response';
-import { TransportConsumeDataRequest as FbsTransportConsumeDataRequest } from './fbs/rtc/transport-consume-data-request';
-import { TransportConsumeRequest as FbsTransportConsumeRequest } from './fbs/rtc/transport-consume-request';
-import { TransportConsumeResponse as FbsTransportConsumeResponse } from './fbs/rtc/transport-consume-response';
-import { TransportEnableTraceEventRequestT as FbsTransportEnableTraceEventRequestT } from './fbs/rtc/transport-enable-trace-event-request';
-import { TransportGetStatsRequest as FbsTransportGetStatsRequest } from './fbs/rtc/transport-get-stats-request';
-import { TransportProduceDataRequest as FbsTransportProduceDataRequest } from './fbs/rtc/transport-produce-data-request';
-import { TransportProduceRequest as FbsTransportProduceRequest } from './fbs/rtc/transport-produce-request';
-import { TransportProduceResponse as FbsTransportProduceResponse } from './fbs/rtc/transport-produce-response';
-import { TransportSetMaxIncomingBitrateRequest as FbsTransportSetMaxIncomingBitrateRequest } from './fbs/rtc/transport-set-max-incoming-bitrate-request';
-import { TransportSetMaxOutgoingBitrateRequestT as FbsTransportSetMaxOutgoingBitrateRequestT } from './fbs/rtc/transport-set-max-outgoing-bitrate-request';
-import { TransportSetMinOutgoingBitrateRequestT as FbsTransportSetMinOutgoingBitrateRequestT } from './fbs/rtc/transport-set-min-outgoing-bitrate-request';
-import type { TraceEventType as FbsTransportTraceEventType } from './fbs/rtc/transport-types/trace-event-type';
+import * as protocolConversions from './protocolConversions';
 
 export type TransportConstructorOptions<TransportAppData> = {
 	internal: TransportInternal;
@@ -88,6 +70,9 @@ type TransportData =
 	| DirectTransportData;
 
 const logger = new Logger('Transport');
+
+// Maximum number of streams in a SCTP association.
+const MAX_SCTP_STREAMS = 65535;
 
 export abstract class TransportImpl<
 	TransportAppData extends AppData = AppData,
@@ -148,8 +133,8 @@ export abstract class TransportImpl<
 	// Next MID for Consumers. It's converted into string when used.
 	#nextMidForConsumers = 0;
 
-	// Buffer with available SCTP stream ids.
-	#sctpStreamIds?: Buffer;
+	// SCTP stream ids used by DataConsumers.
+	readonly #usedSctpStreamIds: Set<number> = new Set();
 
 	// Max number of negotiated outbound SCTP streams.
 	#sctpNegotiatedMaxOutboundStreams?: number;
@@ -224,53 +209,13 @@ export abstract class TransportImpl<
 
 		logger.debug('close()');
 
-		this.#closed = true;
-
-		// Remove notification subscriptions.
-		this.channel.removeAllListeners(this.internal.transportId);
-
-		/* Build Request. */
-		const requestOffset = new FbsRouterCloseTransportRequestT(
-			this.internal.transportId
-		).pack(this.channel.bufferBuilder);
-
 		this.channel
-			.request(
-				FbsChannelRequestBody.RouterCloseTransport,
-				requestOffset,
-				this.internal.routerId
-			)
+			.request('router.closeTransport', this.internal.routerId, {
+				transportId: this.internal.transportId,
+			})
 			.catch(() => {});
 
-		// Close every Producer.
-		for (const producer of this.#producers.values()) {
-			producer.transportClosed();
-
-			// Must tell the Router.
-			this.emit('@producerclose', producer);
-		}
-		this.#producers.clear();
-
-		// Close every Consumer.
-		for (const consumer of this.consumers.values()) {
-			consumer.transportClosed();
-		}
-		this.consumers.clear();
-
-		// Close every DataProducer.
-		for (const dataProducer of this.dataProducers.values()) {
-			dataProducer.transportClosed();
-
-			// Must tell the Router.
-			this.emit('@dataproducerclose', dataProducer);
-		}
-		this.dataProducers.clear();
-
-		// Close every DataConsumer.
-		for (const dataConsumer of this.dataConsumers.values()) {
-			dataConsumer.transportClosed();
-		}
-		this.dataConsumers.clear();
+		this.closeAll();
 
 		this.emit('@close');
 
@@ -285,40 +230,7 @@ export abstract class TransportImpl<
 
 		logger.debug('routerClosed()');
 
-		this.#closed = true;
-
-		// Remove notification subscriptions.
-		this.channel.removeAllListeners(this.internal.transportId);
-
-		// Close every Producer.
-		for (const producer of this.#producers.values()) {
-			producer.transportClosed();
-
-			// NOTE: No need to tell the Router since it already knows (it has
-			// been closed in fact).
-		}
-		this.#producers.clear();
-
-		// Close every Consumer.
-		for (const consumer of this.consumers.values()) {
-			consumer.transportClosed();
-		}
-		this.consumers.clear();
-
-		// Close every DataProducer.
-		for (const dataProducer of this.dataProducers.values()) {
-			dataProducer.transportClosed();
-
-			// NOTE: No need to tell the Router since it already knows (it has
-			// been closed in fact).
-		}
-		this.dataProducers.clear();
-
-		// Close every DataConsumer.
-		for (const dataConsumer of this.dataConsumers.values()) {
-			dataConsumer.transportClosed();
-		}
-		this.dataConsumers.clear();
+		this.closeAll();
 
 		this.safeEmit('routerclose');
 
@@ -333,7 +245,25 @@ export abstract class TransportImpl<
 
 		logger.debug('listenServerClosed()');
 
+		this.closeAll();
+
+		// Need to emit this event to let the parent Router know since
+		// transport.listenServerClosed() is called by the listen server.
+		// NOTE: Currently there is just WebRtcServer for WebRtcTransports.
+		this.emit('@listenserverclose');
+
+		this.safeEmit('listenserverclose');
+
+		// Emit observer event.
+		this.#observer.safeEmit('close');
+	}
+
+	/**
+	 * Marks this Transport as closed and closes everything in it.
+	 */
+	private closeAll(): void {
 		this.#closed = true;
+		this.handleClosed();
 
 		// Remove notification subscriptions.
 		this.channel.removeAllListeners(this.internal.transportId);
@@ -367,16 +297,22 @@ export abstract class TransportImpl<
 			dataConsumer.transportClosed();
 		}
 		this.dataConsumers.clear();
+	}
 
-		// Need to emit this event to let the parent Router know since
-		// transport.listenServerClosed() is called by the listen server.
-		// NOTE: Currently there is just WebRtcServer for WebRtcTransports.
-		this.emit('@listenserverclose');
+	/**
+	 * Called when this Transport is closed, before closing everything in it. To be
+	 * overridden by subclasses with states to update.
+	 */
+	protected handleClosed(): void {}
 
-		this.safeEmit('listenserverclose');
-
-		// Emit observer event.
-		this.#observer.safeEmit('close');
+	/**
+	 * To be called once the worker creates something. If this Transport was closed
+	 * in the meanwhile, the worker already closed it too.
+	 */
+	protected assertNotClosed(): void {
+		if (this.#closed) {
+			throw new NotFoundError('Transport closed');
+		}
 	}
 
 	abstract dump(): Promise<TransportBaseDump>;
@@ -386,22 +322,10 @@ export abstract class TransportImpl<
 	> {
 		logger.debug('getStats()');
 
-		const response = await this.channel.request(
-			FbsChannelRequestBody.TransportGetStats,
-			FbsTransportGetStatsRequest.createTransportGetStatsRequest(
-				this.channel.bufferBuilder
-			),
+		return this.channel.request(
+			'transport.getStats',
 			this.internal.transportId
 		);
-
-		/* Decode Response. */
-		const data = new FbsStatsCollectorGetStatsResponse();
-
-		response.body(data);
-
-		return fbsConversions.statsFromFbs<
-			TransportStats | TupleStats | CertificateStats | SctpTransportStats
-		>(data);
 	}
 
 	abstract connect(params: unknown): Promise<void>;
@@ -413,17 +337,10 @@ export abstract class TransportImpl<
 			throw new TypeError('bitrate must be an unsigned integer');
 		}
 
-		/* Build Request. */
-		const requestOffset =
-			FbsTransportSetMaxIncomingBitrateRequest.createTransportSetMaxIncomingBitrateRequest(
-				this.channel.bufferBuilder,
-				BigInt(bitrate)
-			);
-
 		await this.channel.request(
-			FbsChannelRequestBody.TransportSetMaxIncomingBitrate,
-			requestOffset,
-			this.internal.transportId
+			'transport.setMaxIncomingBitrate',
+			this.internal.transportId,
+			{ bitrate }
 		);
 	}
 
@@ -434,15 +351,10 @@ export abstract class TransportImpl<
 			throw new TypeError('bitrate must be an unsigned integer');
 		}
 
-		/* Build Request. */
-		const requestOffset = new FbsTransportSetMaxOutgoingBitrateRequestT(
-			BigInt(bitrate)
-		).pack(this.channel.bufferBuilder);
-
 		await this.channel.request(
-			FbsChannelRequestBody.TransportSetMaxOutgoingBitrate,
-			requestOffset,
-			this.internal.transportId
+			'transport.setMaxOutgoingBitrate',
+			this.internal.transportId,
+			{ bitrate }
 		);
 	}
 
@@ -453,15 +365,10 @@ export abstract class TransportImpl<
 			throw new TypeError('bitrate must be an unsigned integer');
 		}
 
-		/* Build Request. */
-		const requestOffset = new FbsTransportSetMinOutgoingBitrateRequestT(
-			BigInt(bitrate)
-		).pack(this.channel.bufferBuilder);
-
 		await this.channel.request(
-			FbsChannelRequestBody.TransportSetMinOutgoingBitrate,
-			requestOffset,
-			this.internal.transportId
+			'transport.setMinOutgoingBitrate',
+			this.internal.transportId,
+			{ bitrate }
 		);
 	}
 
@@ -549,54 +456,31 @@ export abstract class TransportImpl<
 
 		const producerId = id ?? utils.generateUUIDv4();
 
-		/* Build Request. */
-		const builder = this.channel.bufferBuilder;
-		const producerIdOffset = builder.createString(producerId);
-		const rtpParametersOffset = fbsConversions.rtpParametersToFbs(
-			builder,
-			clonedRtpParameters
-		);
-		const rtpMappingOffset = fbsConversions.producerRtpMappingToFbs(
-			builder,
-			rtpMapping
-		);
-
-		FbsTransportProduceRequest.startTransportProduceRequest(builder);
-		FbsTransportProduceRequest.addProducerId(builder, producerIdOffset);
-		FbsTransportProduceRequest.addKind(
-			builder,
-			fbsConversions.mediaKindToFbs(kind)
-		);
-		FbsTransportProduceRequest.addRtpParameters(builder, rtpParametersOffset);
-		FbsTransportProduceRequest.addRtpMapping(builder, rtpMappingOffset);
-		FbsTransportProduceRequest.addPaused(builder, paused);
-		FbsTransportProduceRequest.addKeyFrameRequestDelay(
-			builder,
-			keyFrameRequestDelay ?? 0
-		);
-		FbsTransportProduceRequest.addEnableMediasoupPacketIdHeaderExtension(
-			builder,
-			enableMediasoupPacketIdHeaderExtension ?? false
+		const { type } = await this.channel.request(
+			'transport.produce',
+			this.internal.transportId,
+			{
+				producerId,
+				kind,
+				rtpParameters:
+					protocolConversions.rtpParametersToJson(clonedRtpParameters),
+				rtpMapping: protocolConversions.rtpMappingToJson(rtpMapping),
+				paused: Boolean(paused),
+				keyFrameRequestDelay: protocolConversions.toUint32(
+					keyFrameRequestDelay ?? 0
+				),
+				enableMediasoupPacketIdHeaderExtension: Boolean(
+					enableMediasoupPacketIdHeaderExtension
+				),
+			}
 		);
 
-		const requestOffset =
-			FbsTransportProduceRequest.endTransportProduceRequest(builder);
-
-		const response = await this.channel.request(
-			FbsChannelRequestBody.TransportProduce,
-			requestOffset,
-			this.internal.transportId
-		);
-
-		/* Decode Response. */
-		const produceResponse = new FbsTransportProduceResponse();
-
-		response.body(produceResponse);
+		this.assertNotClosed();
 
 		const data = {
 			kind,
 			rtpParameters: clonedRtpParameters,
-			type: fbsConversions.producerTypeFromFbs(produceResponse.type()),
+			type,
 			consumableRtpParameters,
 		};
 
@@ -675,84 +559,61 @@ export abstract class TransportImpl<
 			enableBwe: this.enableBwe,
 		});
 
+		const rtpCodecsMapping = ortc.getConsumerRtpCodecsMapping(
+			producer.consumableRtpParameters,
+			clonedRtpCapabilities
+		);
+
 		// Set MID. A pipe Consumer only gets one if given.
 		if (mid) {
 			rtpParameters.mid = mid;
 		} else if (enableMid) {
-			rtpParameters.mid = `${this.#nextMidForConsumers++}`;
+			// The remote side may use the same connection for its Producers.
+			const usedMids = new Set(
+				[...this.#producers.values()].map(
+					transportProducer => transportProducer.rtpParameters.mid
+				)
+			);
 
-			// We use up to 8 bytes for MID (string).
-			if (this.#nextMidForConsumers === 100000000) {
-				logger.error(
-					`consume() | reaching max MID value "${this.#nextMidForConsumers}"`
-				);
+			do {
+				rtpParameters.mid = `${this.#nextMidForConsumers++}`;
 
-				this.#nextMidForConsumers = 0;
-			}
+				// We use up to 8 bytes for MID (string).
+				if (this.#nextMidForConsumers === 100000000) {
+					logger.error(
+						`consume() | reaching max MID value "${this.#nextMidForConsumers}"`
+					);
+
+					this.#nextMidForConsumers = 0;
+				}
+			} while (usedMids.has(rtpParameters.mid));
 		}
 
 		const consumerId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const builder = this.channel.bufferBuilder;
-		const rtpParametersOffset = fbsConversions.rtpParametersToFbs(
-			builder,
-			rtpParameters
-		);
-		const consumerIdOffset = builder.createString(consumerId);
-		const producerIdOffset = builder.createString(producer.id);
-		const consumableRtpEncodingsOffset =
-			fbsConversions.rtpEncodingParametersToFbs(
-				builder,
-				producer.consumableRtpParameters.encodings
-			);
-		const preferredLayersOffset = preferredLayers
-			? fbsConversions.consumerLayersToFbs(builder, preferredLayers)
-			: undefined;
-
-		FbsTransportConsumeRequest.startTransportConsumeRequest(builder);
-		FbsTransportConsumeRequest.addConsumerId(builder, consumerIdOffset);
-		FbsTransportConsumeRequest.addProducerId(builder, producerIdOffset);
-		FbsTransportConsumeRequest.addKind(
-			builder,
-			fbsConversions.mediaKindToFbs(producer.kind)
-		);
-		FbsTransportConsumeRequest.addRtpParameters(builder, rtpParametersOffset);
-		FbsTransportConsumeRequest.addType(
-			builder,
-			pipe
-				? FbsRtpParametersType.PIPE
-				: fbsConversions.producerTypeToFbs(producer.type)
-		);
-
-		FbsTransportConsumeRequest.addConsumableRtpEncodings(
-			builder,
-			consumableRtpEncodingsOffset
-		);
-		FbsTransportConsumeRequest.addPaused(builder, paused);
-
-		if (preferredLayersOffset) {
-			FbsTransportConsumeRequest.addPreferredLayers(
-				builder,
-				preferredLayersOffset
-			);
-		}
-
-		FbsTransportConsumeRequest.addIgnoreDtx(builder, Boolean(ignoreDtx));
-
-		const requestOffset =
-			FbsTransportConsumeRequest.endTransportConsumeRequest(builder);
-
 		const response = await this.channel.request(
-			FbsChannelRequestBody.TransportConsume,
-			requestOffset,
-			this.internal.transportId
+			'transport.consume',
+			this.internal.transportId,
+			{
+				consumerId,
+				producerId: producer.id,
+				kind: producer.kind,
+				rtpParameters: protocolConversions.rtpParametersToJson(rtpParameters),
+				type: pipe ? 'pipe' : producer.type,
+				consumableRtpEncodings: protocolConversions.rtpEncodingParametersToJson(
+					producer.consumableRtpParameters.encodings
+				),
+				paused: Boolean(paused),
+				preferredLayers: preferredLayers
+					? protocolConversions.consumerLayersToJson(preferredLayers)
+					: undefined,
+				ignoreDtx: Boolean(ignoreDtx),
+				codecsMapping:
+					protocolConversions.codecsMappingToJson(rtpCodecsMapping),
+			}
 		);
 
-		/* Decode Response. */
-		const consumeResponse = new FbsTransportConsumeResponse();
-
-		response.body(consumeResponse);
+		this.assertNotClosed();
 
 		const data = {
 			producerId,
@@ -769,16 +630,10 @@ export abstract class TransportImpl<
 			data,
 			channel: this.channel,
 			appData,
-			paused: consumeResponse.paused(),
-			producerPaused: consumeResponse.producerPaused(),
-			score: consumeResponse.score()
-				? fbsConversions.consumerScoreFromFbs(consumeResponse.score()!)
-				: undefined,
-			preferredLayers: consumeResponse.preferredLayers()
-				? fbsConversions.consumerLayersFromFbs(
-						consumeResponse.preferredLayers()!
-					)
-				: undefined,
+			paused: response.paused,
+			producerPaused: response.producerPaused,
+			score: response.score,
+			preferredLayers: response.preferredLayers,
 		});
 
 		this.consumers.set(consumer.id, consumer);
@@ -840,57 +695,24 @@ export abstract class TransportImpl<
 
 		const dataProducerId = id ?? utils.generateUUIDv4();
 
-		/* Build Request. */
-		const builder = this.channel.bufferBuilder;
-		const dataProducerIdOffset = builder.createString(dataProducerId);
-		const labelOffset = builder.createString(label);
-		const protocolOffset = builder.createString(protocol);
-
-		let sctpStreamParametersOffset = 0;
-
-		if (clonedSctpStreamParameters) {
-			sctpStreamParametersOffset = fbsConversions.sctpStreamParametersToFbs(
-				builder,
-				clonedSctpStreamParameters
-			);
-		}
-
-		FbsTransportProduceDataRequest.startTransportProduceDataRequest(builder);
-		FbsTransportProduceDataRequest.addDataProducerId(
-			builder,
-			dataProducerIdOffset
-		);
-		FbsTransportProduceDataRequest.addType(
-			builder,
-			fbsConversions.dataProducerTypeToFbs(type)
+		const dump = await this.channel.request(
+			'transport.produceData',
+			this.internal.transportId,
+			{
+				dataProducerId,
+				type,
+				sctpStreamParameters: clonedSctpStreamParameters
+					? protocolConversions.sctpStreamParametersToJson(
+							clonedSctpStreamParameters
+						)
+					: undefined,
+				label: String(label ?? ''),
+				protocol: String(protocol ?? ''),
+				paused: Boolean(paused),
+			}
 		);
 
-		if (sctpStreamParametersOffset) {
-			FbsTransportProduceDataRequest.addSctpStreamParameters(
-				builder,
-				sctpStreamParametersOffset
-			);
-		}
-
-		FbsTransportProduceDataRequest.addLabel(builder, labelOffset);
-		FbsTransportProduceDataRequest.addProtocol(builder, protocolOffset);
-		FbsTransportProduceDataRequest.addPaused(builder, paused);
-
-		const requestOffset =
-			FbsTransportProduceDataRequest.endTransportProduceDataRequest(builder);
-
-		const response = await this.channel.request(
-			FbsChannelRequestBody.TransportProduceData,
-			requestOffset,
-			this.internal.transportId
-		);
-
-		/* Decode Response. */
-		const produceDataResponse = new FbsDataProducerDump();
-
-		response.body(produceDataResponse);
-
-		const dump = fbsConversions.dataProducerDumpFromFbs(produceDataResponse);
+		this.assertNotClosed();
 
 		const dataProducer: DataProducer<DataProducerAppData> =
 			new DataProducerImpl({
@@ -1017,80 +839,37 @@ export abstract class TransportImpl<
 		const { label, protocol } = dataProducer;
 		const dataConsumerId = utils.generateUUIDv4();
 
-		let response: FbsChannelRequestResponse;
+		let dump: DataConsumerDump;
 
 		try {
-			/* Build Request. */
-			const builder = this.channel.bufferBuilder;
-			const dataConsumerIdOffset = builder.createString(dataConsumerId);
-			const dataProducerIdOffset = builder.createString(dataProducerId);
-			const labelOffset = builder.createString(label);
-			const protocolOffset = builder.createString(protocol);
-
-			let sctpStreamParametersOffset = 0;
-
-			if (sctpStreamParameters) {
-				sctpStreamParametersOffset = fbsConversions.sctpStreamParametersToFbs(
-					builder,
-					sctpStreamParameters
-				);
-			}
-
-			const subchannelsOffset =
-				FbsTransportConsumeDataRequest.createSubchannelsVector(
-					builder,
-					subchannels ?? []
-				);
-
-			FbsTransportConsumeDataRequest.startTransportConsumeDataRequest(builder);
-			FbsTransportConsumeDataRequest.addDataConsumerId(
-				builder,
-				dataConsumerIdOffset
-			);
-			FbsTransportConsumeDataRequest.addDataProducerId(
-				builder,
-				dataProducerIdOffset
-			);
-			FbsTransportConsumeDataRequest.addType(
-				builder,
-				fbsConversions.dataConsumerTypeToFbs(type)
-			);
-
-			if (sctpStreamParametersOffset) {
-				FbsTransportConsumeDataRequest.addSctpStreamParameters(
-					builder,
-					sctpStreamParametersOffset
-				);
-			}
-
-			FbsTransportConsumeDataRequest.addLabel(builder, labelOffset);
-			FbsTransportConsumeDataRequest.addProtocol(builder, protocolOffset);
-			FbsTransportConsumeDataRequest.addPaused(builder, paused);
-			FbsTransportConsumeDataRequest.addSubchannels(builder, subchannelsOffset);
-
-			const requestOffset =
-				FbsTransportConsumeDataRequest.endTransportConsumeDataRequest(builder);
-
-			response = await this.channel.request(
-				FbsChannelRequestBody.TransportConsumeData,
-				requestOffset,
-				this.internal.transportId
+			dump = await this.channel.request(
+				'transport.consumeData',
+				this.internal.transportId,
+				{
+					dataConsumerId,
+					dataProducerId,
+					type,
+					sctpStreamParameters: sctpStreamParameters
+						? protocolConversions.sctpStreamParametersToJson(
+								sctpStreamParameters
+							)
+						: undefined,
+					label,
+					protocol,
+					paused: Boolean(paused),
+					subchannels,
+				}
 			);
 		} catch (error) {
 			// No DataConsumer will use the allocated SCTP stream id, so release it.
-			if (this.#sctpStreamIds && sctpStreamId !== undefined) {
-				this.#sctpStreamIds[sctpStreamId] = 0;
+			if (sctpStreamId !== undefined) {
+				this.#usedSctpStreamIds.delete(sctpStreamId);
 			}
 
 			throw error;
 		}
 
-		/* Decode Response. */
-		const consumeDataResponse = new FbsDataConsumerDump();
-
-		response.body(consumeDataResponse);
-
-		const dump = fbsConversions.dataConsumerDumpFromFbs(consumeDataResponse);
+		this.assertNotClosed();
 
 		const dataConsumer: DataConsumer<DataConsumerAppData> =
 			new DataConsumerImpl({
@@ -1117,15 +896,22 @@ export abstract class TransportImpl<
 		dataConsumer.on('@close', () => {
 			this.dataConsumers.delete(dataConsumer.id);
 
-			if (this.#sctpStreamIds && sctpStreamId !== undefined) {
-				this.#sctpStreamIds[sctpStreamId] = 0;
+			if (sctpStreamId !== undefined) {
+				this.#usedSctpStreamIds.delete(sctpStreamId);
 			}
 		});
 		dataConsumer.on('@dataproducerclose', () => {
 			this.dataConsumers.delete(dataConsumer.id);
 
-			if (this.#sctpStreamIds && sctpStreamId !== undefined) {
-				this.#sctpStreamIds[sctpStreamId] = 0;
+			if (sctpStreamId !== undefined) {
+				this.#usedSctpStreamIds.delete(sctpStreamId);
+			}
+		});
+		dataConsumer.on('@remoteclose', () => {
+			this.dataConsumers.delete(dataConsumer.id);
+
+			if (sctpStreamId !== undefined) {
+				this.#usedSctpStreamIds.delete(sctpStreamId);
 			}
 		});
 
@@ -1145,27 +931,22 @@ export abstract class TransportImpl<
 		}
 
 		// Convert event types.
-		const fbsEventTypes: FbsTransportTraceEventType[] = [];
+		const events: TransportTraceEventType[] = [];
 
 		for (const eventType of types) {
 			try {
-				fbsEventTypes.push(
-					fbsConversions.transportTraceEventTypeToFbs(eventType)
+				events.push(
+					protocolConversions.checkTransportTraceEventType(eventType)
 				);
 			} catch (error) {
 				// Ignore invalid event types.
 			}
 		}
 
-		/* Build Request. */
-		const requestOffset = new FbsTransportEnableTraceEventRequestT(
-			fbsEventTypes
-		).pack(this.channel.bufferBuilder);
-
 		await this.channel.request(
-			FbsChannelRequestBody.TransportEnableTraceEvent,
-			requestOffset,
-			this.internal.transportId
+			'transport.enableTraceEvent',
+			this.internal.transportId,
+			{ events }
 		);
 	}
 
@@ -1177,13 +958,6 @@ export abstract class TransportImpl<
 	}
 
 	private allocateSctpStreamId(): number {
-		if (!this.#sctpStreamIds) {
-			// Allocate a buffer with 65535 elements set to 0.
-			// Notice that 65535 is the maximum number of streams in a SCTP
-			// association.
-			this.#sctpStreamIds = Buffer.alloc(65535, 0);
-		}
-
 		// It may happen that the SCTP association is connected after having
 		// created many DataConsumers and hence some of them could have
 		// exceeded the max number of SCTP outgoing streams.
@@ -1203,14 +977,22 @@ export abstract class TransportImpl<
 			this.#nextSctpStreamId = 0;
 		}
 
-		let sctpStreamId;
+		// The remote side may use the same connection for its DataProducers, and a
+		// WebRTC data channel takes the stream in both directions.
+		const producerStreamIds = new Set(
+			[...this.dataProducers.values()].map(
+				({ sctpStreamParameters }) => sctpStreamParameters?.streamId
+			)
+		);
 
-		for (let idx = 0; idx < this.#sctpStreamIds.length; ++idx) {
-			sctpStreamId =
-				(this.#nextSctpStreamId + idx) % this.#sctpStreamIds.length;
+		for (let idx = 0; idx < MAX_SCTP_STREAMS; ++idx) {
+			const sctpStreamId = (this.#nextSctpStreamId + idx) % MAX_SCTP_STREAMS;
 
-			if (this.#sctpStreamIds[sctpStreamId] === 0) {
-				this.#sctpStreamIds[sctpStreamId] = 1;
+			if (
+				!this.#usedSctpStreamIds.has(sctpStreamId) &&
+				!producerStreamIds.has(sctpStreamId)
+			) {
+				this.#usedSctpStreamIds.add(sctpStreamId);
 				this.#nextSctpStreamId = sctpStreamId + 1;
 
 				return sctpStreamId;

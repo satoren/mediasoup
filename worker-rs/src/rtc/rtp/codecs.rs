@@ -14,6 +14,7 @@ pub(crate) mod dependency_descriptor;
 pub(crate) mod dependency_descriptor_payload_descriptor;
 pub(crate) mod encoding_context;
 pub(crate) mod h264;
+mod h265;
 pub(crate) mod opus;
 pub(crate) mod picture_id_unwrapper;
 pub(crate) mod vp8;
@@ -22,7 +23,8 @@ pub(crate) mod vp9;
 pub(crate) use encoding_context::{EncodingContext, EncodingContextParams};
 
 use super::packet::Packet;
-use super::parameters::{CodecMimeType, MediaKind, MimeSubtype};
+use super::parameters::CodecMimeType;
+use crate::types::{MimeType, MimeTypeAudio, MimeTypeVideo};
 use dependency_descriptor::DependencyDescriptor;
 use dependency_descriptor_payload_descriptor::DependencyDescriptorPayloadDescriptor;
 use picture_id_unwrapper::PictureIdUnwrapper;
@@ -76,30 +78,36 @@ pub(crate) enum CodecKind {
     Vp8,
     Vp9,
     H264,
+    H265,
     Av1,
 }
 
 impl CodecKind {
     /// `None` if nothing is known about the payload of the codec.
     pub(crate) fn new(mime_type: CodecMimeType) -> Option<Self> {
-        match (mime_type.kind, mime_type.subtype) {
-            (MediaKind::Audio, MimeSubtype::Opus | MimeSubtype::Multiopus) => Some(Self::Opus),
-            (MediaKind::Video, MimeSubtype::Vp8) => Some(Self::Vp8),
-            (MediaKind::Video, MimeSubtype::Vp9) => Some(Self::Vp9),
-            (MediaKind::Video, MimeSubtype::H264) => Some(Self::H264),
-            (MediaKind::Video, MimeSubtype::Av1) => Some(Self::Av1),
+        match mime_type.0 {
+            MimeType::Audio(MimeTypeAudio::Opus | MimeTypeAudio::MultiChannelOpus) => {
+                Some(Self::Opus)
+            }
+            MimeType::Video(MimeTypeVideo::Vp8) => Some(Self::Vp8),
+            MimeType::Video(MimeTypeVideo::Vp9) => Some(Self::Vp9),
+            MimeType::Video(MimeTypeVideo::H264) => Some(Self::H264),
+            MimeType::Video(MimeTypeVideo::H265) => Some(Self::H265),
+            MimeType::Video(MimeTypeVideo::AV1) => Some(Self::Av1),
             _ => None,
         }
     }
 
     /// Bits that the codec numbers its frames with.
     ///
-    /// H264 and AV1 do not number them, so they are the ones of the Dependency Descriptor. Opus frame
-    /// ids are never used.
+    /// H264, H265 and AV1 do not number them, so they are the ones of the Dependency Descriptor. Opus
+    /// frame ids are never used.
     fn frame_id_length(self) -> u32 {
         match self {
             Self::Vp8 | Self::Vp9 => 15,
-            Self::Opus | Self::H264 | Self::Av1 => dependency_descriptor::FRAME_ID_LENGTH,
+            Self::Opus | Self::H264 | Self::H265 | Self::Av1 => {
+                dependency_descriptor::FRAME_ID_LENGTH
+            }
         }
     }
 }
@@ -114,19 +122,15 @@ pub(crate) struct ParsingContext {
 /// How the payload of a packet was rewritten for a Consumer, so that its retransmissions are rewritten
 /// the very same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Encoder {
-    /// Which of the handlers of the packet made this encoder.
-    prefer_dependency_descriptor: bool,
-    data: EncodingData,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EncodingData {
+pub(crate) enum Encoder {
     Vp8 {
         picture_id: u16,
         tl0_picture_index: u8,
     },
-    DependencyDescriptor(dependency_descriptor::RewriteParams),
+    DependencyDescriptor {
+        frame_number: u16,
+        active_decode_targets_bitmask: u32,
+    },
 }
 
 /// Result of processing a packet that must be sent.
@@ -144,6 +148,7 @@ pub(crate) enum PayloadDescriptorHandler {
     Opus(opus::PayloadDescriptor),
     Vp8(vp8::PayloadDescriptor),
     Vp9(vp9::PayloadDescriptor),
+    /// Also H265.
     H264(h264::PayloadDescriptor),
     Av1(av1::PayloadDescriptor),
     DependencyDescriptor(DependencyDescriptorPayloadDescriptor),
@@ -170,19 +175,22 @@ impl PayloadDescriptorHandler {
 
     /// Rewrites the packet as `process()` did.
     pub(crate) fn encode(&self, packet: &mut impl PacketPayload, encoder: &Encoder) {
-        match (self, encoder.data) {
+        match (self, *encoder) {
             (
                 Self::Vp8(descriptor),
-                EncodingData::Vp8 {
+                Encoder::Vp8 {
                     picture_id,
                     tl0_picture_index,
                 },
             ) => descriptor.encode(packet.payload_mut(), picture_id, tl0_picture_index),
             (
                 Self::DependencyDescriptor(descriptor),
-                EncodingData::DependencyDescriptor(params),
+                Encoder::DependencyDescriptor {
+                    frame_number,
+                    active_decode_targets_bitmask,
+                },
             ) => {
-                descriptor.dependency_descriptor().rewrite(&params, packet);
+                descriptor.encode(packet, frame_number, active_decode_targets_bitmask);
             }
             _ => (),
         }
@@ -289,7 +297,10 @@ impl PayloadDescriptorHandlers {
     }
 
     pub(crate) fn encode(&self, packet: &mut impl PacketPayload, encoder: &Encoder) {
-        if let Some(handler) = self.get(encoder.prefer_dependency_descriptor) {
+        // NOTE: In AV1 it is the handler of the payload, but then there is no other one.
+        let is_dependency_descriptor = matches!(encoder, Encoder::DependencyDescriptor { .. });
+
+        if let Some(handler) = self.get(is_dependency_descriptor) {
             handler.encode(packet, encoder);
         }
     }
@@ -356,8 +367,12 @@ pub(crate) fn process_rtp_packet(
             &mut context.picture_id_unwrapper,
         )?
         .map(Handler::Vp9),
-        CodecKind::H264 => Some(Handler::H264(h264::PayloadDescriptor::parse(
-            packet.payload(),
+        CodecKind::H264 | CodecKind::H265 => Some(Handler::H264(h264::PayloadDescriptor::new(
+            if codec == CodecKind::H264 {
+                h264::is_key_frame(packet.payload())
+            } else {
+                h265::is_key_frame(packet.payload())
+            },
             dependency_descriptor
                 .as_ref()
                 .map(|descriptor| descriptor.dependency_descriptor()),
@@ -509,12 +524,13 @@ mod tests {
     use super::test_utils::{Random, TestPacket, L1T2_KEY_FRAME, L3T3_KEY_KEY_FRAME};
     use super::*;
     use crate::rtc::rtp::packet::Extension;
-    use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUriType};
+    use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUri};
 
-    const VIDEO_CODECS: [CodecKind; 4] = [
+    const VIDEO_CODECS: [CodecKind; 5] = [
         CodecKind::Vp8,
         CodecKind::Vp9,
         CodecKind::H264,
+        CodecKind::H265,
         CodecKind::Av1,
     ];
 
@@ -526,9 +542,9 @@ mod tests {
             ("video/VP8", Some(CodecKind::Vp8)),
             ("video/VP9", Some(CodecKind::Vp9)),
             ("video/H264", Some(CodecKind::H264)),
+            ("video/H265", Some(CodecKind::H265)),
             ("video/AV1", Some(CodecKind::Av1)),
             ("audio/PCMA", None),
-            ("video/opus", None),
             ("video/rtx", None),
         ] {
             assert_eq!(CodecKind::new(mime_type.parse().unwrap()), expected);
@@ -539,7 +555,7 @@ mod tests {
     fn real_packet() {
         let mut mapping = ExtensionMapping::default();
         let mut packet = Packet::new();
-        let uri = RtpHeaderExtensionUriType::DependencyDescriptor;
+        let uri = RtpHeaderExtensionUri::DependencyDescriptor;
 
         mapping.set(uri, 1);
         assert!(packet.set_extensions(&[Extension {

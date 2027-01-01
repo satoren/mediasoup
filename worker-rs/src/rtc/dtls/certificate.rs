@@ -1,17 +1,18 @@
 use crate::error::{ms_new_error, Error, Result};
-use crate::fbs::rtc::dtls::types as fbs;
 use crate::logger::ms_debug_tag;
 use crate::rtc::consts::OUTGOING_DTLS_PACKET_MAX_SIZE;
 use crate::rtc::dtls::{DtlsFingerprint, DtlsFingerprintAlgorithm};
+use crate::types::CertificateStats;
 use crate::utils::crypto::random_index;
 use base64ct::{Base64, Encoding};
 use der::DateTime;
 use dimpl::crypto::rust_crypto;
 use dimpl::crypto::{Buf, CryptoProvider, SignatureScheme};
-use dimpl::Config;
+use dimpl::{Config, NamedGroup};
 use sha1::{Digest, Sha1};
 use sha2::{Sha224, Sha256, Sha384, Sha512};
 use std::fmt::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
@@ -32,6 +33,18 @@ const MAX_RETRANSMISSIONS: usize = 8;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(37);
 /// Datagrams, so that huge certificates can be exchanged.
 const MAX_QUEUE_LEN: usize = 64;
+/// From the most to the least preferred.
+///
+/// NOTE: X25519MLKEM768 is post-quantum and just exists in DTLS 1.3. As server it needs a 10% more of
+/// CPU time than X25519 and sends another datagram. As client it also takes another round trip, since
+/// dimpl first sends a classical key share and waits for the server to ask for the other one. See
+/// `bench_dtls_handshake()`.
+const KEY_EXCHANGE_GROUPS: [NamedGroup; 4] = [
+    NamedGroup::X25519MLKEM768,
+    NamedGroup::X25519,
+    NamedGroup::Secp256r1,
+    NamedGroup::Secp384r1,
+];
 /// 10 years.
 const CERTIFICATE_VALIDITY: Duration = Duration::from_secs(315_360_000);
 
@@ -72,8 +85,8 @@ impl DtlsCertificate {
         }
     }
 
-    pub(crate) fn to_fbs_stats(&self, timestamp_ms: i64) -> fbs::DtlsCertificateStats {
-        fbs::DtlsCertificateStats {
+    pub(crate) fn stats(&self, timestamp_ms: i64) -> CertificateStats {
+        CertificateStats {
             id: self.stats_id.clone(),
             timestamp: timestamp_ms,
             fingerprint: self.fingerprint.value.clone(),
@@ -89,6 +102,9 @@ pub(crate) struct DtlsContext {
     pub(super) key_pair: dimpl::DtlsCertificate,
     certificate: DtlsCertificate,
     fingerprints: Vec<DtlsFingerprint>,
+    /// To test how we deal with peers that just support a version.
+    #[cfg(test)]
+    pub(crate) only_version: Option<dimpl::ProtocolVersion>,
 }
 
 impl DtlsContext {
@@ -114,19 +130,28 @@ impl DtlsContext {
     }
 
     /// Reads a certificate and its private key from PEM files.
-    pub(crate) fn from_files(certificate_file: &str, private_key_file: &str) -> Result<Self> {
+    pub(crate) fn from_files(certificate_file: &Path, private_key_file: &Path) -> Result<Self> {
         const FUNC: &str = "ReadCertificateAndPrivateKeyFromFiles";
 
-        let read = |file: &str, labels: &[&str]| {
+        let read = |file: &Path, labels: &[&str]| {
             let pem = fs::read_to_string(file).map_err(|error| read_error(file, &error))?;
 
             decode_pem(&pem, labels).ok_or_else(|| {
-                ms_new_error!(FUNC, "no valid {} found in PEM file '{file}'", labels[0])
+                ms_new_error!(
+                    FUNC,
+                    "no valid {} found in PEM file '{}'",
+                    labels[0],
+                    file.display()
+                )
             })
         };
 
-        fn read_error(file: &str, error: &io::Error) -> Error {
-            ms_new_error!(FUNC, "error reading DTLS PEM file '{file}': {error}")
+        fn read_error(file: &Path, error: &io::Error) -> Error {
+            ms_new_error!(
+                FUNC,
+                "error reading DTLS PEM file '{}': {error}",
+                file.display()
+            )
         }
 
         let key_pair = dimpl::DtlsCertificate {
@@ -147,18 +172,7 @@ impl DtlsContext {
             )
         })?;
 
-        let config = Config::builder()
-            .with_crypto_provider(provider)
-            .mtu(OUTGOING_DTLS_PACKET_MAX_SIZE)
-            .max_queue_rx(MAX_QUEUE_LEN)
-            .max_queue_tx(MAX_QUEUE_LEN)
-            .flight_start_rto(RETRANSMISSION_START_TIMEOUT)
-            .flight_retries(MAX_RETRANSMISSIONS)
-            .handshake_timeout(HANDSHAKE_TIMEOUT)
-            .require_client_certificate(true)
-            // ICE already proves that the peer owns its address.
-            .use_server_cookie(false)
-            .build()
+        let config = build_config(provider, &KEY_EXCHANGE_GROUPS)
             .map_err(|error| ms_new_error!(FUNC, "DTLS context creation failed: {error}"))?;
         let fingerprints: Vec<_> = FINGERPRINT_ALGORITHMS
             .into_iter()
@@ -180,7 +194,19 @@ impl DtlsContext {
             certificate: DtlsCertificate::from_der(&key_pair.certificate),
             key_pair,
             fingerprints,
+            #[cfg(test)]
+            only_version: None,
         })
+    }
+
+    /// As [`Self::generate()`], but with other key exchange groups.
+    #[cfg(test)]
+    pub(crate) fn generate_with_groups(groups: &[NamedGroup]) -> Self {
+        let mut context = Self::generate().unwrap();
+
+        context.config = Arc::new(build_config(rust_crypto::default_provider(), groups).unwrap());
+
+        context
     }
 
     /// Fingerprints of the local certificate, one per supported algorithm.
@@ -191,6 +217,22 @@ impl DtlsContext {
     pub(crate) fn certificate(&self) -> &DtlsCertificate {
         &self.certificate
     }
+}
+
+fn build_config(provider: CryptoProvider, groups: &[NamedGroup]) -> Result<Config, dimpl::Error> {
+    Config::builder()
+        .with_crypto_provider(provider)
+        .mtu(OUTGOING_DTLS_PACKET_MAX_SIZE)
+        .max_queue_rx(MAX_QUEUE_LEN)
+        .max_queue_tx(MAX_QUEUE_LEN)
+        .flight_start_rto(RETRANSMISSION_START_TIMEOUT)
+        .flight_retries(MAX_RETRANSMISSIONS)
+        .handshake_timeout(HANDSHAKE_TIMEOUT)
+        .kx_groups(groups)
+        .require_client_certificate(true)
+        // ICE already proves that the peer owns its address.
+        .use_server_cookie(false)
+        .build()
 }
 
 /// Fingerprint in uppercase hexadecimal with colons.
@@ -412,15 +454,12 @@ mod tests {
             DtlsContext::generate().unwrap().fingerprints(),
             fingerprints
         );
-        assert_eq!(
-            certificate.to_fbs_stats(1).base64_certificate,
-            certificate.base64
-        );
+        assert_eq!(certificate.stats(1).base64_certificate, certificate.base64);
     }
 
     #[test]
     fn certificate_from_files() {
-        let context = DtlsContext::from_files(CERTIFICATE, KEY).unwrap();
+        let context = DtlsContext::from_files(CERTIFICATE.as_ref(), KEY.as_ref()).unwrap();
 
         // Given by `openssl x509 -fingerprint`.
         for (fingerprint, expected) in context.fingerprints().iter().zip([
@@ -444,7 +483,7 @@ mod tests {
             (CERTIFICATE, CERTIFICATE),
             ("/notfound", KEY),
         ] {
-            assert!(DtlsContext::from_files(certificate, key).is_err());
+            assert!(DtlsContext::from_files(certificate.as_ref(), key.as_ref()).is_err());
         }
     }
 

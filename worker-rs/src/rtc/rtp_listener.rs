@@ -1,10 +1,10 @@
 //! Finds the Producer to which a received RTP packet belongs.
 
 use crate::error::{ms_new_error, Result};
-use crate::fbs::rtc as fbs;
 use crate::rtc::keys::ProducerKey;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::parameters::RtpParameters;
+use crate::types::{DumpEntry, RtpListenerDump};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
@@ -129,30 +129,30 @@ impl RtpListener {
         self.ssrcs.get(&ssrc).copied()
     }
 
-    pub(crate) fn dump(&self, producer_id: impl Fn(ProducerKey) -> String) -> fbs::RtpListenerDump {
-        fbs::RtpListenerDump {
+    pub(crate) fn dump(&self, producer_id: impl Fn(ProducerKey) -> String) -> RtpListenerDump {
+        RtpListenerDump {
             ssrc_table: self
                 .ssrcs
                 .iter()
-                .map(|(ssrc, producer)| fbs::RtpListenerSsrcEntry {
-                    ssrc: *ssrc,
-                    producer_id: producer_id(*producer),
+                .map(|(ssrc, producer)| DumpEntry {
+                    key: *ssrc,
+                    value: producer_id(*producer),
                 })
                 .collect(),
             mid_table: self
                 .mids
                 .iter()
-                .map(|(mid, producer)| fbs::RtpListenerMidEntry {
-                    mid: mid.clone(),
-                    producer_id: producer_id(*producer),
+                .map(|(mid, producer)| DumpEntry {
+                    key: mid.clone(),
+                    value: producer_id(*producer),
                 })
                 .collect(),
             rid_table: self
                 .rids
                 .iter()
-                .map(|(rid, producer)| fbs::RtpListenerRidEntry {
-                    rid: rid.clone(),
-                    producer_id: producer_id(*producer),
+                .map(|(rid, producer)| DumpEntry {
+                    key: rid.clone(),
+                    value: producer_id(*producer),
                 })
                 .collect(),
         }
@@ -173,10 +173,10 @@ fn declared_ssrcs(parameters: &RtpParameters) -> impl Iterator<Item = (&'static 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fbs::rtc::rtp::types::{RtpEncodingParameters, RtpRtxParameters};
     use crate::rtc::rtp::packet::Extension;
     use crate::rtc::rtp::parameters::tests::{codec, rtp_parameters};
-    use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
+    use crate::rtc::rtp::parameters::RtpHeaderExtensionUri;
+    use crate::types::{RtpEncodingParameters, RtpEncodingParametersRtx};
     use slotmap::SlotMap;
 
     fn parameters(mid: &str, encodings: &[(Option<u32>, Option<u32>, &str)]) -> RtpParameters {
@@ -186,7 +186,7 @@ mod tests {
                 .iter()
                 .map(|(ssrc, rtx_ssrc, rid)| RtpEncodingParameters {
                     ssrc: *ssrc,
-                    rtx: rtx_ssrc.map(|ssrc| Box::new(RtpRtxParameters { ssrc })),
+                    rtx: rtx_ssrc.map(|ssrc| RtpEncodingParametersRtx { ssrc }),
                     rid: Some((*rid).to_owned()),
                     ..Default::default()
                 })
@@ -201,8 +201,8 @@ mod tests {
     fn packet(ssrc: u32, mid: &str, rid: &str) -> Packet {
         let mut packet = Packet::new();
         let extensions: Vec<_> = [
-            (RtpHeaderExtensionUriType::Mid, 1, mid),
-            (RtpHeaderExtensionUriType::RtpStreamId, 2, rid),
+            (RtpHeaderExtensionUri::Mid, 1, mid),
+            (RtpHeaderExtensionUri::RtpStreamId, 2, rid),
         ]
         .into_iter()
         .filter(|(_, _, value)| !value.is_empty())
@@ -246,12 +246,12 @@ mod tests {
         let mut ssrcs: Vec<_> = dump
             .ssrc_table
             .iter()
-            .map(|entry| (entry.ssrc, &entry.producer_id[..]))
+            .map(|entry| (entry.key, &entry.value[..]))
             .collect();
         let mut rids: Vec<_> = dump
             .rid_table
             .iter()
-            .map(|entry| (&entry.rid[..], &entry.producer_id[..]))
+            .map(|entry| (&entry.key[..], &entry.value[..]))
             .collect();
 
         ssrcs.sort_unstable();
@@ -259,8 +259,8 @@ mod tests {
         assert_eq!(ssrcs, [(1, "a"), (2, "a"), (4, "a"), (6, "b")]);
         assert_eq!(rids, [("r0", "b"), ("r1", "b")]);
         assert_eq!(dump.mid_table.len(), 1);
-        assert_eq!(dump.mid_table[0].mid, "a");
-        assert_eq!(dump.mid_table[0].producer_id, "a");
+        assert_eq!(dump.mid_table[0].key, "a");
+        assert_eq!(dump.mid_table[0].value, "a");
 
         listener.remove_ssrc(6, &parameters_b);
         assert_eq!(listener.producer_for_ssrc(6), None);

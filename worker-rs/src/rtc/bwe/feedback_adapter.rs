@@ -53,25 +53,40 @@ impl FeedbackAdapter {
         };
         self.last_base_time_us = Some(feedback.base_time_us());
 
-        let packets: Vec<_> = feedback
-            .packets()
-            .filter_map(|(wire_sequence_number, since_base_us)| {
-                let sequence_number = history.unwrap_sequence_number(wire_sequence_number);
+        let base_sequence_number = history.unwrap_sequence_number(feedback.base_sequence_number());
+        let mut packets = Vec::new();
 
-                Some(PacketResult {
-                    sent_packet: history
-                        .retrieve_packet(sequence_number, since_base_us.is_some())?,
-                    receive_time_us: since_base_us
-                        .map(|since_base_us| self.current_offset_us + since_base_us),
-                })
-            })
-            .collect();
+        for run in feedback.packet_runs() {
+            let first = base_sequence_number + run.offsets.start as i64;
+            let end = base_sequence_number + run.offsets.end as i64;
+
+            match run.received_us {
+                Some(since_base_us) => {
+                    packets.extend(history.retrieve_packet(first).map(|sent_packet| {
+                        PacketResult {
+                            sent_packet,
+                            received: true,
+                            receive_time_us: Some(self.current_offset_us + since_base_us),
+                            ..Default::default()
+                        }
+                    }));
+                }
+                None => {
+                    packets.extend(history.report_lost(first..end).into_iter().map(
+                        |sent_packet| PacketResult {
+                            sent_packet,
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+        }
 
         if packets.len() < usize::from(feedback.packet_status_count()) {
             ms_debug_tag!(
                 Bwe,
                 "ProcessTransportWideCcFeedback",
-                "could not resolve {} of the {} reported packets, packets reordered or history too small",
+                "ignoring {} of the {} reported packets, which are unknown or were already reported",
                 usize::from(feedback.packet_status_count()) - packets.len(),
                 feedback.packet_status_count()
             );
@@ -88,7 +103,7 @@ impl FeedbackAdapter {
 mod tests {
     use super::*;
     use crate::rtc::rtcp::transport_wide_cc::{BASE_TIME_TICK_US, TIME_WRAP_PERIOD_US};
-    use crate::rtc::rtcp::TransportWideCcBuilder;
+    use crate::rtc::rtcp::{Packet, TransportWideCcBuilder};
 
     const START_US: i64 = 100_000_000;
     const REMOTE_US: i64 = 1_000_000_000_000;
@@ -265,5 +280,47 @@ mod tests {
         }
 
         assert_eq!(process(&mut history, 2), Some(vec![(2, Some(0))]));
+    }
+
+    /// A few bytes can announce thousands of lost packets, so the time taken by them must not depend on how
+    /// many they are but on how many were sent.
+    #[test]
+    fn many_packets_never_sent() {
+        const MAX_RUN: u16 = 0x1FFF;
+        const NUM_RUNS: u16 = 8;
+
+        let mut data = vec![0x80 | 15, 205, 0, 8];
+
+        data.extend_from_slice(&[0; 8]);
+        data.extend_from_slice(&0u16.to_be_bytes());
+        data.extend_from_slice(&(MAX_RUN * NUM_RUNS).to_be_bytes());
+        data.extend_from_slice(&[0, 0, 1, 0]);
+
+        for _ in 0..NUM_RUNS {
+            data.extend_from_slice(&MAX_RUN.to_be_bytes());
+        }
+
+        let Some((Packet::TransportWideCc(feedback), _)) = Packet::parse(&data) else {
+            panic!("invalid feedback");
+        };
+
+        assert!(feedback.has_deltas());
+        assert_eq!(feedback.packet_runs().count(), usize::from(NUM_RUNS));
+
+        let mut history = history(&[0, 10_000, 20_000]);
+        let mut adapter = FeedbackAdapter::default();
+        let result = adapter.process(&feedback, &mut history, START_US).unwrap();
+
+        assert_eq!(result.packets.len(), 3);
+        assert!(result.packets.iter().all(|packet| !packet.received));
+        // They are only told once.
+        assert_eq!(adapter.process(&feedback, &mut history, START_US), None);
+
+        // It did not change how the next ones are numbered.
+        assert_eq!(history.add_packet(1000, None, START_US), 3);
+        assert_eq!(
+            process(&mut adapter, &mut history, REMOTE_US, &[(1, REMOTE_US)], 0).map(|it| it.len()),
+            Some(1)
+        );
     }
 }

@@ -5,8 +5,11 @@ use portpicker::pick_unused_port;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::{NonZeroU32, NonZeroU8};
+use std::sync::Arc;
+use std::time::Duration;
 
 struct Context {
+    worker_manager: WorkerManager,
     worker1: Worker,
     worker2: Worker,
     router1: Router,
@@ -300,6 +303,7 @@ async fn create_context() -> Context {
         .expect("Failed to produce data");
 
     Context {
+        worker_manager,
         worker1,
         worker2,
         router1,
@@ -798,6 +802,125 @@ fn pipe_to_router_can_be_retried_after_failing_to_create_the_pipe_transport_pair
 }
 
 #[test]
+fn pipe_to_router_does_not_leak_a_pipe_transport_if_the_other_one_cannot_be_created() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let dump1 = ctx.router1.dump().await.expect("Failed to dump router1");
+        let dump2 = ctx.router2.dump().await.expect("Failed to dump router2");
+
+        // Fails because both PipeTransports cannot listen in the same port.
+        assert!(ctx
+            .router1
+            .pipe_producer_to_router(ctx.video_producer.id(), {
+                let mut options = PipeToRouterOptions::new(ctx.router2.id());
+
+                options.listen_info = TransportListenInfo {
+                    port: Some(pick_unused_port().unwrap()),
+                    ..udp_listen_info()
+                };
+
+                options
+            })
+            .await
+            .is_err());
+
+        // The close request may still be on its way.
+        for _ in 0..100 {
+            if ctx.router1.dump().await.unwrap().transport_ids == dump1.transport_ids
+                && ctx.router2.dump().await.unwrap().transport_ids == dump2.transport_ids
+            {
+                return;
+            }
+
+            async_io::Timer::after(Duration::from_millis(10)).await;
+        }
+
+        panic!("PipeTransport leaked");
+    });
+}
+
+#[test]
+fn pipe_to_router_can_be_called_when_the_pipe_transport_pair_is_closed() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let data_producer = ctx
+            .webrtc_transport2
+            .produce_data(data_producer_options())
+            .await
+            .expect("Failed to produce data");
+        let (closed_tx, closed_rx) = async_oneshot::oneshot::<()>();
+        let closed_tx = Arc::new(Mutex::new(Some(closed_tx)));
+        // Tells that any of the PipeTransports is closed.
+        let handlers = [&ctx.router1, &ctx.router2].map(|router| {
+            let closed_tx = Arc::clone(&closed_tx);
+
+            router.on_new_transport(move |transport| {
+                if let NewTransport::Pipe(pipe_transport) = transport {
+                    let closed_tx = Arc::clone(&closed_tx);
+
+                    pipe_transport
+                        .on_close(Box::new(move || {
+                            if let Some(mut closed_tx) = closed_tx.lock().take() {
+                                let _ = closed_tx.send(());
+                            }
+                        }))
+                        .detach();
+                }
+            })
+        });
+
+        let PipeProducerToRouterPair {
+            pipe_consumer,
+            pipe_producer,
+        } = ctx
+            .router1
+            .pipe_producer_to_router(
+                ctx.video_producer.id(),
+                PipeToRouterOptions::new(ctx.router2.id()),
+            )
+            .await
+            .expect("Failed to pipe video producer to router");
+
+        // This closes the PipeTransports, since nothing else uses them.
+        drop((pipe_consumer, pipe_producer.into_inner()));
+        closed_rx.await.expect("PipeTransport not closed");
+        drop(handlers);
+
+        // Pipe in the opposite direction.
+        let _data_pair = ctx
+            .router2
+            .pipe_data_producer_to_router(data_producer.id(), {
+                let mut options = PipeToRouterOptions::new(ctx.router1.id());
+
+                options.keep_id = false;
+
+                options
+            })
+            .await
+            .expect("Failed to pipe data producer to router");
+        let _pair = ctx
+            .router1
+            .pipe_producer_to_router(
+                ctx.video_producer.id(),
+                PipeToRouterOptions::new(ctx.router2.id()),
+            )
+            .await
+            .expect("Failed to pipe video producer to router again");
+
+        // Those of WebRTC and a single pair of PipeTransports.
+        for router in [&ctx.router1, &ctx.router2] {
+            let dump = router.dump().await.expect("Failed to dump router");
+
+            assert_eq!(dump.transport_ids.len(), 2);
+        }
+    });
+}
+
+#[test]
 fn create_pipe_transport_with_wrong_arguments_fails() {
     init();
 
@@ -1136,6 +1259,8 @@ fn get_stats_succeeds() {
                 send_probation_rtp_bitrate: 0,
                 available_outgoing_bitrate: None,
                 available_incoming_bitrate: None,
+                ccfb_messages_sent: 0,
+                ccfb_messages_received: 0,
                 round_trip_time: None,
                 ice_role: None,
                 ice_local_username_fragment: None,
@@ -1381,6 +1506,141 @@ fn producer_pause_and_resume_are_transmitted_to_pipe_consumer() {
         assert!(video_consumer.producer_paused());
         assert!(!video_consumer.paused());
         assert!(pipe_video_producer.paused());
+    });
+}
+
+#[test]
+fn pipe_producer_is_in_sync_with_a_producer_that_is_paused_and_resumed_while_calling_pipe_to_router(
+) {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let (change_sender, change_receiver) = async_channel::unbounded();
+
+        // Both changes happen while the pipe producer is being created and synced.
+        ctx.router1
+            .on_new_transport({
+                let change_sender = change_sender.clone();
+
+                move |transport| {
+                    if let NewTransport::Pipe(transport) = transport {
+                        let change_sender = change_sender.clone();
+
+                        transport
+                            .on_new_consumer(Arc::new(move |_consumer| {
+                                let _ = change_sender.try_send(true);
+                            }))
+                            .detach();
+                    }
+                }
+            })
+            .detach();
+        ctx.router2
+            .on_new_transport(move |transport| {
+                if let NewTransport::Pipe(transport) = transport {
+                    let change_sender = change_sender.clone();
+
+                    transport
+                        .on_new_producer(Arc::new(move |_producer| {
+                            let _ = change_sender.try_send(false);
+                        }))
+                        .detach();
+                }
+            })
+            .detach();
+
+        for _ in 0..50 {
+            let change_producer = async {
+                for _ in 0..2 {
+                    if change_receiver.recv().await.expect("Closed channel") {
+                        ctx.video_producer.pause().await.expect("Failed to pause");
+                    } else {
+                        ctx.video_producer.resume().await.expect("Failed to resume");
+                    }
+                }
+            };
+            let (pair, ()) = future::zip(
+                ctx.router1
+                    .pipe_producer_to_router(ctx.video_producer.id(), {
+                        let mut options = PipeToRouterOptions::new(ctx.router2.id());
+
+                        options.keep_id = false;
+
+                        options
+                    }),
+                change_producer,
+            )
+            .await;
+            let pipe_producer = pair
+                .expect("Failed to pipe video producer to router")
+                .pipe_producer
+                .into_inner();
+
+            // The last change may be still on its way to the pipe producer.
+            for _ in 0..50 {
+                if !pipe_producer.paused() {
+                    break;
+                }
+
+                async_io::Timer::after(Duration::from_millis(10)).await;
+            }
+
+            assert!(!ctx.video_producer.paused());
+            assert!(!pipe_producer.paused());
+        }
+    });
+}
+
+#[test]
+fn closing_the_worker_of_the_pipe_producer_while_it_is_being_paused_or_resumed_does_not_panic() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+
+        for pause in [true, false] {
+            let worker = ctx
+                .worker_manager
+                .create_worker(WorkerSettings::default())
+                .await
+                .expect("Failed to create worker");
+            let router = worker
+                .create_router(RouterOptions::new(media_codecs()))
+                .await
+                .expect("Failed to create router");
+            let PipeProducerToRouterPair {
+                pipe_consumer,
+                pipe_producer,
+            } = ctx
+                .router1
+                .pipe_producer_to_router(
+                    ctx.video_producer.id(),
+                    PipeToRouterOptions::new(router.id()),
+                )
+                .await
+                .expect("Failed to pipe video producer to router");
+            let (closed_tx, closed_rx) = async_oneshot::oneshot::<()>();
+            // Dropping them closes the Worker once the pipe Producer is asked to do the same.
+            let entities = Mutex::new(Some((worker, router, pipe_producer, closed_tx)));
+            let callback = move || {
+                if let Some((worker, router, pipe_producer, mut closed_tx)) = entities.lock().take()
+                {
+                    drop((worker, router, pipe_producer));
+                    let _ = closed_tx.send(());
+                }
+            };
+
+            if pause {
+                pipe_consumer.on_pause(callback).detach();
+                ctx.video_producer.pause().await.unwrap();
+            } else {
+                pipe_consumer.on_resume(callback).detach();
+                ctx.video_producer.resume().await.unwrap();
+            }
+
+            closed_rx.await.expect("Worker not closed");
+        }
     });
 }
 
@@ -2000,6 +2260,7 @@ fn pipe_transport_removes_bwe_stuff_from_rtp_parameters() {
                             RtcpFeedback::NackPli,
                             RtcpFeedback::GoogRemb,
                             RtcpFeedback::TransportCc,
+                            RtcpFeedback::AckCcfb,
                         ],
                     }],
                     header_extensions: vec![
@@ -2066,6 +2327,7 @@ fn pipe_transport_removes_bwe_stuff_from_rtp_parameters() {
         for codec in &consumer.rtp_parameters().codecs {
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::GoogRemb));
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::TransportCc));
+            assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::AckCcfb));
         }
     });
 }

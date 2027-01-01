@@ -1,5 +1,3 @@
-import * as flatbuffers from 'flatbuffers';
-
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { ProducerImpl } from '../Producer';
@@ -13,10 +11,6 @@ import type {
 } from '../types';
 import * as utils from '../utils';
 import { createRtpPacket, createRtcpSenderReportPacket } from './testUtils';
-import { ChannelNotification as FbsChannelNotification } from '../fbs/channel/channel-notification';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from '../fbs/channel/channel-notification-body';
-import { ProducerScoreT as FbsProducerScoreT } from '../fbs/rtc/producer-score';
-import { ProducerScoreNotificationT as FbsProducerScoreNotificationT } from '../fbs/rtc/producer-score-notification';
 
 type TestContext = {
 	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
@@ -752,14 +746,14 @@ test('producer.dump() succeeds', async () => {
 		{ codecPayloadType: 112, ssrc: 22222228, rtx: { ssrc: 22222229 } },
 	]);
 	// These encodings have no rid, so it must be undefined in rtpMapping.
-	expect(dump2.rtpMapping).toMatchObject({
-		encodings: [
-			{ rid: undefined, ssrc: 22222222 },
-			{ rid: undefined, ssrc: 22222224 },
-			{ rid: undefined, ssrc: 22222226 },
-			{ rid: undefined, ssrc: 22222228 },
-		],
-	});
+	expect(
+		dump2.rtpMapping.encodings.map(({ rid, ssrc }) => ({ rid, ssrc }))
+	).toEqual([
+		{ rid: undefined, ssrc: 22222222 },
+		{ rid: undefined, ssrc: 22222224 },
+		{ rid: undefined, ssrc: 22222226 },
+		{ rid: undefined, ssrc: 22222228 },
+	]);
 	expect(dump2.rtpStreams).toEqual([]);
 	expect(dump2.type).toBe('simulcast');
 }, 2000);
@@ -790,13 +784,13 @@ test('producer.dump() exposes rid in rtpMapping.encodings', async () => {
 	const dump = await videoProducer.dump();
 
 	expect(dump.type).toBe('simulcast');
-	expect(dump.rtpMapping).toMatchObject({
-		encodings: [
-			{ rid: 'r0', ssrc: undefined },
-			{ rid: 'r1', ssrc: undefined },
-			{ rid: 'r2', ssrc: undefined },
-		],
-	});
+	expect(
+		dump.rtpMapping.encodings.map(({ rid, ssrc }) => ({ rid, ssrc }))
+	).toEqual([
+		{ rid: 'r0', ssrc: undefined },
+		{ rid: 'r1', ssrc: undefined },
+		{ rid: 'r2', ssrc: undefined },
+	]);
 }, 2000);
 
 test('producer.dump() exposes rtpStreams once RTP is received', async () => {
@@ -843,10 +837,10 @@ test('producer.dump() exposes rtpStreams once RTP is received', async () => {
 		mimeType: 'audio/opus',
 		clockRate: 48000,
 		cname: 'audio-rtp',
-		rid: undefined,
-		rtxSsrc: undefined,
-		rtxPayloadType: undefined,
 	});
+	expect(dump.rtpStreams[0]!.params.rid).toBeUndefined();
+	expect(dump.rtpStreams[0]!.params.rtxSsrc).toBeUndefined();
+	expect(dump.rtpStreams[0]!.params.rtxPayloadType).toBeUndefined();
 }, 2000);
 
 test('producer.getStats() succeeds', async () => {
@@ -1072,8 +1066,22 @@ test('producer.enableTraceEvent() succeed', async () => {
 
 	expect(dump2.traceEventTypes).toEqual(expect.arrayContaining([]));
 
-	// @ts-expect-error --- Testing purposes.
-	await audioProducer.enableTraceEvent(['nack', 'FOO', 'fir']);
+	const onWarn = jest.fn();
+
+	mediasoup.setLogEventListeners({ onwarn: onWarn });
+
+	try {
+		// @ts-expect-error --- Testing purposes.
+		await audioProducer.enableTraceEvent(['nack', 'FOO', 'fir']);
+	} finally {
+		mediasoup.setLogEventListeners();
+	}
+
+	expect(onWarn).toHaveBeenCalledTimes(1);
+	expect(onWarn).toHaveBeenCalledWith(
+		'mediasoup:WARN:Producer',
+		expect.stringContaining('FOO')
+	);
 
 	const dump3 = await audioProducer.dump();
 
@@ -1119,33 +1127,15 @@ test('Producer emits "score"', async () => {
 	videoProducer.on('score', onScore);
 
 	// Simulate a 'score' notification coming through the channel.
-	const builder = new flatbuffers.Builder();
-	const producerScoreNotification = new FbsProducerScoreNotificationT([
-		new FbsProducerScoreT(
-			/* encodingIdx */ 0,
-			/* ssrc */ 11,
-			/* rid */ undefined,
-			/* score */ 10
-		),
-		new FbsProducerScoreT(
-			/* encodingIdx */ 1,
-			/* ssrc */ 22,
-			/* rid */ undefined,
-			/* score */ 9
-		),
-	]);
-	const notificationOffset = FbsChannelNotification.createChannelNotification(
-		builder,
-		builder.createString(videoProducer.id),
-		FbsChannelNotificationBody.ProducerScore,
-		producerScoreNotification.pack(builder)
-	);
-
-	builder.finish(notificationOffset);
-
-	const notification = FbsChannelNotification.getRootAsChannelNotification(
-		new flatbuffers.ByteBuffer(builder.asUint8Array())
-	);
+	const notification = {
+		event: 'producer.score',
+		data: {
+			scores: [
+				{ encodingIdx: 0, ssrc: 11, rid: null, score: 10 },
+				{ encodingIdx: 1, ssrc: 22, rid: null, score: 9 },
+			],
+		},
+	};
 
 	channel.emit(videoProducer.id, notification);
 	channel.emit(videoProducer.id, notification);

@@ -3,15 +3,15 @@
 
 use super::web_rtc::{individual, options, Client};
 use super::*;
+use crate::rtc::ecn::Ecn;
 use crate::rtc::rtcp::{ExtendedReport, Fir, FirItem, Nack, NackItem, Pli};
 use crate::rtc::rtp::parameters::tests::{codec, rtx_codec};
+use crate::sys::udp_ecn;
 use crate::utils::time::Ntp;
 use base64ct::{Base64, Encoding};
-use rtc::rtp::types::{
-    MediaKind, RtcpFeedback, RtcpParameters, RtpEncodingParameters, RtpHeaderExtensionParameters,
-    RtpHeaderExtensionUriType as Uri, RtpParameters, RtpParametersType, RtpRtxParameters,
-};
-use rtc::srtp::types::SrtpParameters;
+use socket2::SockRef;
+use std::ops::Deref;
+use RtpHeaderExtensionUri as Uri;
 
 pub(super) const PAYLOAD_TYPE: u8 = 100;
 pub(super) const PRODUCER_SSRC: u32 = 1000;
@@ -19,22 +19,25 @@ pub(super) const CONSUMER_SSRC: u32 = 7000;
 const CONSUMER_RTX_SSRC: u32 = 7001;
 pub(super) const MAPPED_SSRC: u32 = 5000;
 /// Header extensions of the packets of the remote side.
-pub(super) const EXTENSIONS: [(Uri, u8); 2] = [(Uri::AbsSendTime, 4), (Uri::TransportWideCc01, 5)];
+pub(super) const EXTENSIONS: [(Uri, u8); 2] =
+    [(Uri::AbsSendTime, 4), (Uri::TransportWideCcDraft01, 5)];
 
 /// Remote side of the Transport 't'.
 pub(super) enum Remote {
     WebRtc(Box<Client>),
     Plain {
-        socket: UdpSocket,
+        socket: mio::net::UdpSocket,
         /// If it does not use RTCP-mux.
-        rtcp_socket: Option<UdpSocket>,
+        rtcp_socket: Option<mio::net::UdpSocket>,
         srtp: Box<SrtpPeer>,
+        /// Marks of the packets in `srtp.rtp`, if they are wanted.
+        marks: Vec<Ecn>,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum RemoteKind {
-    WebRtc(Protocol),
+    WebRtc(TransportProtocol),
     Plain { rtcp_mux: bool },
     Pipe,
 }
@@ -55,12 +58,23 @@ impl Remote {
                 socket,
                 rtcp_socket,
                 srtp,
+                marks,
             } => {
                 let mut buffer = [0; 65536];
 
                 for (is_rtcp, socket) in [(false, Some(&*socket)), (true, rtcp_socket.as_ref())] {
-                    while let Some(Ok(len)) = socket.map(|socket| socket.recv(&mut buffer)) {
+                    while let Some(Ok((len, _, ecn))) =
+                        socket.map(|socket| udp_ecn::recv_from(socket, &mut buffer))
+                    {
                         assert!(!is_rtcp || rtcp::is_rtcp(&buffer[..len]));
+
+                        // Only RTP is marked.
+                        if rtcp::is_rtcp(&buffer[..len]) {
+                            assert_eq!(ecn, Ecn::NotEct);
+                        } else {
+                            marks.push(ecn);
+                        }
+
                         assert!(srtp.receive(&buffer[..len]));
                     }
                 }
@@ -106,44 +120,112 @@ impl Remote {
 
 pub(super) fn feedback(type_: &str, parameter: &str) -> RtcpFeedback {
     RtcpFeedback {
-        type_: type_.to_owned(),
+        r#type: type_.to_owned(),
         parameter: Some(parameter.to_owned()),
     }
 }
 
-pub(super) fn rtp_parameters(ssrc: u32, bwe_feedback: &str) -> Box<RtpParameters> {
-    let mut codec = codec("video/VP8", PAYLOAD_TYPE);
+fn to_non_blocking(socket: UdpSocket) -> mio::net::UdpSocket {
+    udp_ecn::enable_receiving(SockRef::from(&socket).deref()).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    mio::net::UdpSocket::from_std(socket)
+}
 
-    codec.rtcp_feedback = Some(vec![
+/// `bwe_feedback` is the type and the optional parameter.
+pub(super) fn rtp_parameters(ssrc: u32, bwe_feedback: &str) -> RtpParameters {
+    let mut codec = codec("video/VP8", PAYLOAD_TYPE);
+    let (type_, parameter) = bwe_feedback.split_once(' ').unwrap_or((bwe_feedback, ""));
+
+    codec.rtcp_feedback = vec![
         feedback("nack", ""),
         feedback("nack", "pli"),
         feedback("ccm", "fir"),
-        feedback(bwe_feedback, ""),
-    ]);
+        feedback(type_, parameter),
+    ];
 
-    Box::new(RtpParameters {
-        codecs: vec![codec, rtx_codec(PAYLOAD_TYPE + 1, PAYLOAD_TYPE.into())],
+    let mut rtx_codec = rtx_codec(PAYLOAD_TYPE + 1, PAYLOAD_TYPE.into());
+
+    if type_ == "ack" {
+        // It must be in all of them.
+        rtx_codec.rtcp_feedback = vec![feedback(type_, parameter)];
+    }
+
+    RtpParameters {
+        codecs: vec![codec, rtx_codec],
         header_extensions: EXTENSIONS
             .iter()
             // Those that need the other one are not used.
-            .filter(|(uri, _)| (*uri == Uri::TransportWideCc01) == (bwe_feedback == "transport-cc"))
+            .filter(|(uri, _)| {
+                (*uri == Uri::TransportWideCcDraft01) == (bwe_feedback == "transport-cc")
+            })
             .map(|(uri, id)| RtpHeaderExtensionParameters {
                 uri: *uri,
                 id: *id,
-                ..Default::default()
+                encrypt: None,
+                parameters: Default::default(),
             })
             .collect(),
         encodings: vec![RtpEncodingParameters {
             ssrc: Some(ssrc),
-            rtx: Some(Box::new(RtpRtxParameters { ssrc: ssrc + 1 })),
+            rtx: Some(RtpEncodingParametersRtx { ssrc: ssrc + 1 }),
             ..Default::default()
         }],
-        rtcp: Box::new(RtcpParameters {
+        rtcp: RtcpParameters {
             cname: Some("cname".to_owned()),
-            reduced_size: true,
-        }),
+            reduced_size: Some(true),
+        },
         ..Default::default()
-    })
+    }
+}
+
+pub(super) fn produce_request(id: &str, bwe_feedback: &str) -> TransportProduceRequest {
+    TransportProduceRequest {
+        producer_id: id.to_owned(),
+        kind: MediaKind::Video,
+        rtp_parameters: rtp_parameters(PRODUCER_SSRC, bwe_feedback),
+        rtp_mapping: RtpCodecsEncodingsMapping {
+            codecs: vec![
+                RtpCodecsEncodingsMappingCodec {
+                    payload_type: PAYLOAD_TYPE,
+                    mapped_payload_type: PAYLOAD_TYPE,
+                },
+                RtpCodecsEncodingsMappingCodec {
+                    payload_type: PAYLOAD_TYPE + 1,
+                    mapped_payload_type: PAYLOAD_TYPE + 1,
+                },
+            ],
+            encodings: vec![RtpCodecsEncodingsMappingEncoding {
+                ssrc: Some(PRODUCER_SSRC),
+                mapped_ssrc: MAPPED_SSRC,
+                ..Default::default()
+            }],
+        },
+        paused: false,
+        key_frame_request_delay: 0,
+        enable_mediasoup_packet_id_header_extension: false,
+    }
+}
+
+pub(super) fn consume_request(
+    id: &str,
+    producer: &str,
+    bwe_feedback: &str,
+) -> TransportConsumeRequest {
+    TransportConsumeRequest {
+        consumer_id: id.to_owned(),
+        producer_id: producer.to_owned(),
+        kind: MediaKind::Video,
+        rtp_parameters: rtp_parameters(CONSUMER_SSRC, bwe_feedback),
+        r#type: ConsumerType::Simple,
+        consumable_rtp_encodings: vec![RtpEncodingParameters {
+            ssrc: Some(MAPPED_SSRC),
+            ..Default::default()
+        }],
+        paused: false,
+        preferred_layers: None,
+        ignore_dtx: false,
+        codecs_mapping: Vec::new(),
+    }
 }
 
 /// Whole key frame of VP8 with the given sequence number.
@@ -163,14 +245,13 @@ pub(super) fn key_frame(seq: u16, len: usize) -> Packet {
 
 impl Tester {
     /// Creates the Transport 't' and connects it. There is also a DirectTransport called 'direct'.
-    pub(super) fn with_remote(kind: RemoteKind, base: rtc::TransportOptions) -> (Self, Remote) {
+    pub(super) fn with_remote(kind: RemoteKind, base: TransportOptions) -> (Self, Remote) {
         let mut tester = Self::new();
 
         tester.create_direct("direct");
 
-        let base = Box::new(base);
         let remote = match kind {
-            RemoteKind::WebRtc(protocol) => tester.connect_web_rtc(protocol, base),
+            RemoteKind::WebRtc(protocol) => tester.connect_web_rtc("t", protocol, base),
             RemoteKind::Plain { rtcp_mux } => tester.connect_plain_with_srtp(rtcp_mux, base),
             RemoteKind::Pipe => tester.connect_pipe_with_srtp(base),
         };
@@ -183,81 +264,71 @@ impl Tester {
     pub(super) fn create_direct(&mut self, id: &str) {
         self.ok(
             "router",
-            Request::RouterCreateDirectTransport(Box::new(
-                rtc::RouterCreateDirectTransportRequest {
-                    transport_id: id.to_owned(),
-                    options: Box::new(rtc::DirectTransportOptions {
-                        base: Box::new(rtc::TransportOptions {
-                            direct: true,
-                            max_send_message_size: 262_144,
-                            max_receive_message_size: 262_144,
-                            ..Default::default()
-                        }),
-                    }),
+            direct_request(
+                id,
+                TransportOptions {
+                    max_send_message_size: 262_144,
+                    max_receive_message_size: 262_144,
+                    ..Default::default()
                 },
-            )),
+            ),
         );
     }
 
-    fn connect_web_rtc(&mut self, protocol: Protocol, base: Box<rtc::TransportOptions>) -> Remote {
-        let options = rtc::WebRtcTransportOptions {
+    pub(super) fn connect_web_rtc(
+        &mut self,
+        id: &str,
+        protocol: TransportProtocol,
+        base: TransportOptions,
+    ) -> Remote {
+        let options = RouterCreateWebRtcTransportRequest {
             base,
-            ..options(individual(vec![listen_info(protocol)]))
+            ..options(id, individual(vec![listen_info(protocol)]))
         };
-        let dump = self.try_web_rtc("t", options).unwrap();
+        let dump = self.try_web_rtc(options).unwrap();
         let mut client = Client::new(&dump, protocol);
 
-        self.connect_client("t", &mut client);
+        self.connect_client(id, &mut client);
 
         Remote::WebRtc(Box::new(client))
     }
 
-    fn connect_plain_with_srtp(
-        &mut self,
-        rtcp_mux: bool,
-        base: Box<rtc::TransportOptions>,
-    ) -> Remote {
+    fn connect_plain_with_srtp(&mut self, rtcp_mux: bool, base: TransportOptions) -> Remote {
         let crypto_suite = SrtpCryptoSuite::AesCm128HmacSha180;
         let key = [7; 30];
         let response = self.ok(
             "router",
-            Request::RouterCreatePlainTransport(Box::new(rtc::RouterCreatePlainTransportRequest {
-                transport_id: "t".to_owned(),
-                options: Box::new(rtc::PlainTransportOptions {
-                    base,
-                    listen_info: Box::new(listen_info(Protocol::Udp)),
-                    rtcp_listen_info: (!rtcp_mux).then(|| Box::new(listen_info(Protocol::Udp))),
-                    enable_srtp: true,
-                    srtp_crypto_suite: Some(crypto_suite),
-                    ..Default::default()
-                }),
+            Request::RouterCreatePlainTransport(Box::new(RouterCreatePlainTransportRequest {
+                rtcp_listen_info: (!rtcp_mux).then(|| listen_info(TransportProtocol::Udp)),
+                enable_srtp: true,
+                srtp_crypto_suite: Some(crypto_suite),
+                ..plain_request("t", base)
             })),
         );
-        let Some(Response::PlainTransportDump(dump)) = response else {
+        let ResponseData::PlainTransportDump(dump) = response else {
             panic!("not a dump: {response:?}");
         };
         let connect = |port| {
             let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
 
             socket.connect(("127.0.0.1", port)).unwrap();
-            socket.set_nonblocking(true).unwrap();
-            socket
+            to_non_blocking(socket)
         };
-        let socket = connect(dump.tuple.local_port);
-        let rtcp_socket = dump.rtcp_tuple.map(|tuple| connect(tuple.local_port));
-        let port = |socket: &UdpSocket| socket.local_addr().unwrap().port();
+        let socket = connect(dump.tuple.local_port());
+        let rtcp_socket = dump.rtcp_tuple.map(|tuple| connect(tuple.local_port()));
+        let port = |socket: &mio::net::UdpSocket| socket.local_addr().unwrap().port();
 
         self.ok(
             "t",
-            Request::PlainTransportConnect(Box::new(rtc::PlainTransportConnectRequest {
+            Request::PlainTransportConnect(PlainTransportConnectRequest {
                 ip: Some("127.0.0.1".to_owned()),
                 port: Some(port(&socket)),
                 rtcp_port: rtcp_socket.as_ref().map(port),
-                srtp_parameters: Some(Box::new(SrtpParameters {
+                srtp_parameters: Some(SrtpParameters {
                     crypto_suite,
                     key_base64: Base64::encode_string(&key),
-                })),
-            })),
+                }),
+            }),
         );
 
         let their_key = Base64::decode_vec(&dump.srtp_parameters.unwrap().key_base64).unwrap();
@@ -266,43 +337,47 @@ impl Tester {
             socket,
             rtcp_socket,
             srtp: Box::new(SrtpPeer::new(crypto_suite, &key, &their_key)),
+            marks: Vec::new(),
         }
     }
 
-    fn connect_pipe_with_srtp(&mut self, base: Box<rtc::TransportOptions>) -> Remote {
+    fn connect_pipe_with_srtp(&mut self, base: TransportOptions) -> Remote {
         let key = [7; 44];
         let response = self.ok(
             "router",
-            Request::RouterCreatePipeTransport(Box::new(rtc::RouterCreatePipeTransportRequest {
-                transport_id: "t".to_owned(),
-                options: Box::new(rtc::PipeTransportOptions {
-                    base,
-                    listen_info: Box::new(listen_info(Protocol::Udp)),
-                    enable_rtx: true,
-                    enable_srtp: true,
-                }),
+            Request::RouterCreatePipeTransport(Box::new(RouterCreatePipeTransportRequest {
+                enable_rtx: true,
+                enable_srtp: true,
+                ..pipe_request("t", base)
             })),
         );
-        let Some(Response::PipeTransportDump(dump)) = response else {
+        let ResponseData::PipeTransportDump(dump) = response else {
             panic!("not a dump: {response:?}");
         };
         let parameters = dump.srtp_parameters.unwrap();
+        // The only one that these Transports use.
+        let crypto_suite = SrtpCryptoSuite::AeadAes256Gcm;
+
+        assert_eq!(parameters.crypto_suite, crypto_suite);
+
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
 
         socket
-            .connect(("127.0.0.1", dump.tuple.local_port))
+            .connect(("127.0.0.1", dump.tuple.local_port()))
             .unwrap();
-        socket.set_nonblocking(true).unwrap();
+
+        let socket = to_non_blocking(socket);
+
         self.ok(
             "t",
-            Request::PipeTransportConnect(Box::new(rtc::PipeTransportConnectRequest {
+            Request::PipeTransportConnect(PipeTransportConnectRequest {
                 ip: "127.0.0.1".to_owned(),
-                port: Some(socket.local_addr().unwrap().port()),
-                srtp_parameters: Some(Box::new(SrtpParameters {
-                    crypto_suite: parameters.crypto_suite,
+                port: socket.local_addr().unwrap().port(),
+                srtp_parameters: Some(SrtpParameters {
+                    crypto_suite,
                     key_base64: Base64::encode_string(&key),
-                })),
-            })),
+                }),
+            }),
         );
 
         let their_key = Base64::decode_vec(&parameters.key_base64).unwrap();
@@ -310,38 +385,16 @@ impl Tester {
         Remote::Plain {
             socket,
             rtcp_socket: None,
-            srtp: Box::new(SrtpPeer::new(parameters.crypto_suite, &key, &their_key)),
+            srtp: Box::new(SrtpPeer::new(crypto_suite, &key, &their_key)),
+            marks: Vec::new(),
         }
     }
 
     /// Creates a Producer whose id is that of its Transport preceded by 'p'.
     pub(super) fn produce(&mut self, transport: &str, bwe_feedback: &str) {
-        self.ok(
-            transport,
-            Request::TransportProduce(Box::new(rtc::TransportProduceRequest {
-                producer_id: format!("p{transport}"),
-                kind: MediaKind::Video,
-                rtp_parameters: rtp_parameters(PRODUCER_SSRC, bwe_feedback),
-                rtp_mapping: Box::new(rtc::ProducerRtpMapping {
-                    codecs: vec![
-                        rtc::ProducerRtpCodecMapping {
-                            payload_type: PAYLOAD_TYPE,
-                            mapped_payload_type: PAYLOAD_TYPE,
-                        },
-                        rtc::ProducerRtpCodecMapping {
-                            payload_type: PAYLOAD_TYPE + 1,
-                            mapped_payload_type: PAYLOAD_TYPE + 1,
-                        },
-                    ],
-                    encodings: vec![rtc::ProducerRtpEncodingMapping {
-                        ssrc: Some(PRODUCER_SSRC),
-                        mapped_ssrc: MAPPED_SSRC,
-                        ..Default::default()
-                    }],
-                }),
-                ..Default::default()
-            })),
-        );
+        let request = produce_request(&format!("p{transport}"), bwe_feedback);
+
+        self.ok(transport, Request::TransportProduce(Box::new(request)));
     }
 
     /// Creates a Consumer whose id is that of its Transport preceded by 'c'.
@@ -349,33 +402,24 @@ impl Tester {
         &mut self,
         transport: &str,
         producer: &str,
-        type_: RtpParametersType,
+        r#type: ConsumerType,
         bwe_feedback: &str,
     ) {
-        self.ok(
-            transport,
-            Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
-                consumer_id: format!("c{transport}"),
-                producer_id: producer.to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters: rtp_parameters(CONSUMER_SSRC, bwe_feedback),
-                type_,
-                consumable_rtp_encodings: vec![RtpEncodingParameters {
-                    ssrc: Some(MAPPED_SSRC),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })),
-        );
+        let request = TransportConsumeRequest {
+            r#type,
+            ..consume_request(&format!("c{transport}"), producer, bwe_feedback)
+        };
+
+        self.ok(transport, Request::TransportConsume(Box::new(request)));
     }
 
     /// Gives a packet to the Producer of the DirectTransport.
     pub(super) fn send_through_direct(&mut self, packet: &Packet) {
         self.notify(
             "pdirect",
-            Notification::ProducerSend(Box::new(rtc::ProducerSendNotification {
+            OwnerNotification::ProducerSend {
                 data: packet.data().to_vec(),
-            })),
+            },
         );
     }
 
@@ -384,35 +428,35 @@ impl Tester {
         self.take_notifications("direct")
             .into_iter()
             .flat_map(|body| match body {
-                Notification::DirectTransportRtcp(body) => {
-                    rtcp::CompoundPacket::parse(&body.data).unwrap().packets
+                Notification::DirectTransportRtcp { data } => {
+                    rtcp::CompoundPacket::parse(&data).unwrap().packets
                 }
                 body => panic!("unexpected notification: {body:?}"),
             })
             .collect()
     }
 
-    pub(super) fn transport_base_dump(&mut self, id: &str) -> rtc::TransportBaseDump {
-        match self.ok(id, Request::TransportDump(Box::default())) {
-            Some(Response::WebRtcTransportDump(dump)) => *dump.base,
-            Some(Response::PlainTransportDump(dump)) => *dump.base,
-            Some(Response::PipeTransportDump(dump)) => *dump.base,
-            Some(Response::DirectTransportDump(dump)) => *dump.base,
+    pub(super) fn transport_base_dump(&mut self, id: &str) -> types::TransportBaseDump {
+        match self.ok(id, Request::TransportDump) {
+            ResponseData::WebRtcTransportDump(dump) => dump.base,
+            ResponseData::PlainTransportDump(dump) => dump.base,
+            ResponseData::PipeTransportDump(dump) => dump.base,
+            ResponseData::DirectTransportDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
     }
 }
 
 const REMOTES: [RemoteKind; 5] = [
-    RemoteKind::WebRtc(Protocol::Udp),
-    RemoteKind::WebRtc(Protocol::Tcp),
+    RemoteKind::WebRtc(TransportProtocol::Udp),
+    RemoteKind::WebRtc(TransportProtocol::Tcp),
     RemoteKind::Plain { rtcp_mux: true },
     RemoteKind::Plain { rtcp_mux: false },
     RemoteKind::Pipe,
 ];
 
-fn without_bwe() -> rtc::TransportOptions {
-    rtc::TransportOptions {
+fn without_bwe() -> TransportOptions {
+    TransportOptions {
         enable_bwe: false,
         ..Default::default()
     }
@@ -423,8 +467,8 @@ fn sent_media_and_its_feedback() {
     for kind in REMOTES {
         let (mut tester, mut remote) = Tester::with_remote(kind, without_bwe());
         let type_ = match kind {
-            RemoteKind::Pipe => RtpParametersType::Pipe,
-            _ => RtpParametersType::Simple,
+            RemoteKind::Pipe => ConsumerType::Pipe,
+            _ => ConsumerType::Simple,
         };
 
         tester.produce("direct", "goog-remb");
@@ -532,9 +576,9 @@ fn sent_media_and_its_feedback() {
             rtx.len() as u64 + trailer_len
         );
 
-        let entry = |ssrc| rtc::TransportSsrcConsumerEntry {
-            ssrc,
-            consumer_id: "ct".to_owned(),
+        let entry = |ssrc| types::DumpEntry {
+            key: ssrc,
+            value: "ct".to_owned(),
         };
         let dump = tester.transport_base_dump("t");
 
@@ -543,9 +587,9 @@ fn sent_media_and_its_feedback() {
         assert_eq!(dump.map_rtx_ssrc_consumer_id, [entry(CONSUMER_RTX_SSRC)]);
 
         let close = || {
-            Request::TransportCloseConsumer(Box::new(rtc::TransportCloseConsumerRequest {
+            Request::TransportCloseConsumer(ConsumerIdRequest {
                 consumer_id: "ct".to_owned(),
-            }))
+            })
         };
 
         tester.ok("t", close());
@@ -574,7 +618,7 @@ fn received_media() {
         let (mut tester, mut remote) = Tester::with_remote(kind, without_bwe());
 
         tester.produce("t", "goog-remb");
-        tester.consume("direct", "pt", RtpParametersType::Simple, "goog-remb");
+        tester.consume("direct", "pt", ConsumerType::Simple, "goog-remb");
 
         for seq in 1..=3 {
             remote.send_rtp(&key_frame(seq, 100));
@@ -584,17 +628,24 @@ fn received_media() {
 
         tester.run_until(|this| {
             received.extend(this.take_notifications("cdirect"));
-            (received.len() >= 3).then_some(())
+
+            // NOTE: There are also scores. All packets must have arrived for the stats below.
+            let num_packets = received
+                .iter()
+                .filter(|body| matches!(body, Notification::ConsumerRtp { .. }))
+                .count();
+
+            (num_packets == 3).then_some(())
         });
 
         for (body, seq) in received.iter().zip(1..) {
-            let Notification::ConsumerRtp(body) = body else {
+            let Notification::ConsumerRtp { data } = body else {
                 // The score is told as soon as it is known.
                 assert!(matches!(body, Notification::ConsumerScore(_)), "{body:?}");
 
                 continue;
             };
-            let packet = Packet::parse(body.data.clone()).unwrap();
+            let packet = Packet::parse(data.clone()).unwrap();
 
             assert_eq!(packet.ssrc(), CONSUMER_SSRC);
             assert_eq!(packet.payload_len(), 100);
@@ -668,19 +719,21 @@ fn received_media() {
         assert_eq!(new_stats.rtp_bytes_received, stats.rtp_bytes_received);
         tester.take_sent();
         remote.send_rtp(&key_frame(4, 100));
-        tester.run_until(|this| this.has_sent(|body| matches!(body, Notification::ConsumerRtp(_))));
+        tester.run_until(|this| {
+            this.has_sent(|body| matches!(body, Notification::ConsumerRtp { .. }))
+        });
 
         // The stream can start again from anywhere once closed.
         tester.ok(
             "t",
-            Request::TransportCloseProducer(Box::new(rtc::TransportCloseProducerRequest {
+            Request::TransportCloseProducer(ProducerIdRequest {
                 producer_id: "pt".to_owned(),
-            })),
+            }),
         );
         assert!(tester
             .take_notifications("cdirect")
             .iter()
-            .any(|body| matches!(body, Notification::ConsumerProducerClose(_))));
+            .any(|body| matches!(body, Notification::ConsumerProducerClose)));
         assert_eq!(tester.transport_base_dump("t").producer_ids, [""; 0]);
     }
 }
@@ -688,10 +741,10 @@ fn received_media() {
 #[test]
 fn periodic_reports() {
     let (mut tester, mut remote) =
-        Tester::with_remote(RemoteKind::WebRtc(Protocol::Udp), without_bwe());
+        Tester::with_remote(RemoteKind::WebRtc(TransportProtocol::Udp), without_bwe());
 
     tester.produce("direct", "goog-remb");
-    tester.consume("t", "pdirect", RtpParametersType::Simple, "goog-remb");
+    tester.consume("t", "pdirect", ConsumerType::Simple, "goog-remb");
     tester.send_through_direct(&key_frame(1, 100));
 
     let reference_time = |ssrc| rtcp::Xr {
@@ -769,13 +822,11 @@ fn rtcp_through_a_direct_transport() {
         Tester::with_remote(RemoteKind::Plain { rtcp_mux: true }, without_bwe());
 
     tester.produce("t", "goog-remb");
-    tester.consume("direct", "pt", RtpParametersType::Simple, "goog-remb");
+    tester.consume("direct", "pt", ConsumerType::Simple, "goog-remb");
     remote.send_rtp(&key_frame(1, 100));
-    tester.run_until(|this| this.has_sent(|body| matches!(body, Notification::ConsumerRtp(_))));
+    tester.run_until(|this| this.has_sent(|body| matches!(body, Notification::ConsumerRtp { .. })));
 
-    let send_rtcp = |data: Vec<u8>| {
-        Notification::TransportSendRtcp(Box::new(rtc::TransportSendRtcpNotification { data }))
-    };
+    let send_rtcp = |data: Vec<u8>| OwnerNotification::TransportSendRtcp { data };
     let pli = [
         &[0x81, 206, 0, 2, 0, 0, 0, 1][..],
         &CONSUMER_SSRC.to_be_bytes(),

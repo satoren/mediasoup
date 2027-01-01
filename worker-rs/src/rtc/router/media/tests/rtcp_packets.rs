@@ -28,9 +28,9 @@ fn xr(ssrc: u32, report: rtcp::ExtendedReport) -> rtcp::Xr {
     }
 }
 
-fn inbound(stats: &[Stats]) -> &fbs::rtp::InboundRtpStats {
+fn inbound(stats: &[Stats]) -> &crate::types::InboundRtpStats {
     match &stats[0] {
-        Stats::InboundRtpStats(stats) => stats,
+        Stats::InboundRtp(stats) => stats,
         stats => panic!("{stats:?}"),
     }
 }
@@ -110,9 +110,9 @@ fn receiver_reports() {
         .any(|log| log.ends_with("no Consumer found for received report block [ssrc:4321]")));
 
     let stats = tester.stats("consumer");
-    let Some(Stats::RemoteInboundRtpStats(stats)) = stats
+    let Some(Stats::RemoteInboundRtp(stats)) = stats
         .iter()
-        .find(|stats| matches!(stats, Stats::RemoteInboundRtpStats(_)))
+        .find(|stats| matches!(stats, Stats::RemoteInboundRtp(_)))
     else {
         panic!("{stats:?}");
     };
@@ -128,7 +128,7 @@ fn receiver_reports() {
 
     // It is also the one of the Transport.
     match &tester.stats("recv")[0] {
-        Stats::TransportStats(stats) => assert_eq!(to_ms(stats.round_trip_time), Some(50)),
+        Stats::Transport(stats) => assert_eq!(to_ms(stats.round_trip_time), Some(50)),
         stats => panic!("{stats:?}"),
     }
 
@@ -173,7 +173,7 @@ fn extended_reports_tell_the_rtt() {
         )
     };
     let transport_rtt = |tester: &mut Tester| match &tester.stats("send")[0] {
-        Stats::TransportStats(stats) => to_ms(stats.round_trip_time),
+        Stats::Transport(stats) => to_ms(stats.round_trip_time),
         stats => panic!("{stats:?}"),
     };
 
@@ -188,7 +188,7 @@ fn extended_reports_tell_the_rtt() {
     tester.receive_rtcp("send", sender_report(SSRC, 5000, 90_000));
 
     let stats = tester.stats("producer");
-    let Some(Stats::RemoteOutboundRtpStats(stats)) = stats.get(1) else {
+    let Some(Stats::RemoteOutboundRtp(stats)) = stats.get(1) else {
         panic!("{stats:?}");
     };
 
@@ -369,22 +369,12 @@ fn senders_that_leave() {
 /// The sender must know what the worst receiver loses, since it is who adds the redundancy.
 #[test]
 fn worst_loss_is_reported_with_in_band_fec() {
-    use crate::fbs::rtc::rtp::types::{
-        KeyValueParametersEntry, KeyValueParametersInteger, KeyValueParametersValue,
-    };
-
     for (use_in_band_fec, expected) in [(0, 0), (1, 128)] {
         let mut tester = Tester::new();
         let mut request = produce_request("audio/opus", encodings(1));
 
-        request.rtp_parameters.codecs[0].parameters = Some(vec![KeyValueParametersEntry {
-            key: "useinbandfec".to_owned(),
-            value: KeyValueParametersValue::KeyValueParametersInteger(Box::new(
-                KeyValueParametersInteger {
-                    value: use_in_band_fec,
-                },
-            )),
-        }]);
+        request.rtp_parameters.codecs[0].parameters =
+            KeyValueParameters(vec![integer_parameter("useinbandfec", use_in_band_fec)]);
         tester.produce(request);
         tester.consume(consume_request("audio/opus", 1));
 
@@ -573,7 +563,6 @@ fn reports_after_a_reconnection() {
             .router
             .transport_connected_changed(transport, connected, tester.now_us);
         tester.router.settle(tester.now_us);
-        tester.router.schedule_transport(transport);
     }
 
     tester.wait_for(is_report);

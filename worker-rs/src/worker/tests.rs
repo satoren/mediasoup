@@ -1,5 +1,6 @@
 //! Tests of a whole Worker: requests go through its channel and packets through real sockets.
 
+mod bench;
 mod bwe;
 mod data;
 mod media;
@@ -7,32 +8,26 @@ mod requests;
 #[cfg(target_os = "linux")]
 mod rooms;
 mod sctp;
-#[cfg(target_os = "linux")]
 mod threads;
 mod transports;
 mod web_rtc;
 
 use super::*;
-use crate::error::ErrorKind;
-use crate::fbs::channel::{
-    ChannelNotification, ChannelRequest as OwnedRequest, ChannelRequestBody as Request,
-    ChannelRequestErrorType, ChannelRequestResponseBody as Response, ChannelSocketMessage,
-    ChannelSocketMessageBody,
-};
-use crate::fbs::rtc;
-use crate::fbs::rtc::transport_types::{ListenInfo, Protocol};
 use crate::logger;
+use crate::protocol::{
+    RtcpFeedback, RtpCodecParameters, RtpParameters, SctpStreamParameters,
+    WebRtcTransportListen as Listen, WorkerNotification as Notification, *,
+};
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::srtp::{SrtpCryptoSuite, SrtpSession};
-use std::fs::File;
-use std::io::{Read, Write};
+use crate::types::{self as types, *};
+use std::cell::RefCell;
 use std::net::{SocketAddr, UdpSocket};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream as StdUnixStream;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use ChannelNotificationBody as Notification;
+use RequestBody as Request;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -49,85 +44,119 @@ enum Sent {
 /// Of the requests whose reply is not waited for.
 const NOT_AWAITED_ID: u32 = 99;
 
+/// What is sent to a Worker that runs in its own threads.
+#[derive(Default, Clone)]
+struct RemoteInput {
+    messages: Arc<Mutex<VecDeque<OwnerMessage>>>,
+    /// It is known once the Worker reads for first time.
+    waker: Arc<OnceLock<Waker>>,
+}
+
+impl RemoteInput {
+    fn give(&self, message: OwnerMessage) {
+        self.messages.lock().unwrap().push_back(message);
+
+        // NOTE: Otherwise it has not read anything yet.
+        if let Some(waker) = self.waker.get() {
+            waker.wake();
+        }
+    }
+}
+
+impl WorkerInput for RemoteInput {
+    fn next(&mut self, waker: &Waker) -> Option<OwnerMessage> {
+        self.waker.get_or_init(|| waker.clone());
+
+        self.messages.lock().unwrap().pop_front()
+    }
+}
+
 struct Tester {
     worker: Worker,
     poll: Poll,
     /// The other threads, which are run by the same one in the tests.
     others: Vec<(Worker, Poll)>,
-    channel: StdUnixStream,
-    /// Whether the channel is the one of a Worker that runs by itself, instead of `worker`.
-    is_remote: bool,
-    /// Bytes read from the channel that are not a whole message yet.
-    received: Vec<u8>,
+    /// The input of a Worker that runs by itself, which is used instead of `worker`.
+    remote: Option<RemoteInput>,
+    /// Messages sent through the channel that were not read yet.
+    received: mpsc::Receiver<WorkerMessage>,
     sent: Vec<Sent>,
     logs: Vec<String>,
-    last_reply: Option<Reply<Option<Response>>>,
+    last_reply: Option<Reply<ResponseData>>,
 }
 
 impl Tester {
     /// It has a Router called 'router'.
     fn new() -> Self {
+        Self::with_dtls_context(DtlsContext::generate().unwrap())
+    }
+
+    fn with_dtls_context(dtls_context: DtlsContext) -> Self {
         // So that the whole suite can also be run with it.
         let num_threads = std::env::var("MEDIASOUP_TEST_THREADS")
             .map_or(1, |num_threads| num_threads.parse().unwrap());
 
-        Self::with_options(num_threads, num_threads > 1)
+        Self::with_options(num_threads, dtls_context)
     }
 
     /// Each Transport is handled by the thread that follows the one of the previous Transport, being
     /// the first one the main thread.
     fn with_threads(num_threads: usize) -> Self {
-        Self::with_options(num_threads, num_threads > 1)
+        Self::with_options(num_threads, DtlsContext::generate().unwrap())
     }
 
-    /// `linked` tells whether threads can be told something, even if there is just one.
-    fn with_options(num_threads: usize, linked: bool) -> Self {
-        let (ours, theirs) = StdUnixStream::pair().unwrap();
+    fn with_options(num_threads: usize, dtls_context: DtlsContext) -> Self {
         let mut polls: VecDeque<_> = (0..num_threads).map(|_| Poll::new().unwrap()).collect();
         let threads = Threads::new(
             &create_wakers(&polls).unwrap(),
             Placement::RoundRobin(AtomicUsize::new(0)),
         );
-
-        ours.set_nonblocking(true).unwrap();
-        theirs.set_nonblocking(true).unwrap();
-
-        let channel = Rc::new(ChannelSocket::from_pipe(File::from(OwnedFd::from(theirs))));
+        let create_links = |index| {
+            Rc::new(if num_threads > 1 {
+                ThreadLinks::new(Arc::clone(&threads), index)
+            } else {
+                ThreadLinks::default()
+            })
+        };
+        let (sender, received) = mpsc::channel();
+        let channel = Rc::new(ChannelSocket::new(move |message| {
+            // NOTE: The Tester may be gone when what remains of the Worker is dropped.
+            let _ = sender.send(message);
+        }));
 
         // They tell why something was ignored, see [`Self::has_logged()`].
         logger::set_channel(Some(Rc::clone(&channel)));
-        settings::set_configuration(&[]).unwrap();
+        settings::apply(settings::Settings::default()).unwrap();
         settings::enable_all_logs();
 
-        let create_worker = |poll: &Poll, channel, index| {
+        let create_worker = |poll: &Poll, channel, dtls_context, links| {
             let shared = Shared::new(
                 channel,
                 poll.registry().try_clone().unwrap(),
-                DtlsContext::generate().unwrap(),
-                if linked {
-                    ThreadLinks::new(Arc::clone(&threads), index)
-                } else {
-                    ThreadLinks::default()
-                },
+                dtls_context,
+                links,
             );
 
             Worker::new(Rc::new(shared))
         };
         let poll = polls.pop_front().unwrap();
-        let mut this = Self {
-            worker: create_worker(&poll, channel, MAIN_THREAD),
-            poll,
-            others: (MAIN_THREAD + 1..)
-                .zip(polls)
-                .map(|(index, poll)| {
-                    let channel = ChannelSocket::from_main_thread(Arc::clone(&threads));
+        let worker = create_worker(&poll, channel, dtls_context, create_links(MAIN_THREAD));
+        let others = (MAIN_THREAD + 1..)
+            .zip(polls)
+            .map(|(index, poll)| {
+                let links = create_links(index);
+                let channel = Rc::new(links.channel());
+                let dtls_context = DtlsContext::generate().unwrap();
 
-                    (create_worker(&poll, Rc::new(channel), index), poll)
-                })
-                .collect(),
-            channel: ours,
-            is_remote: false,
-            received: Vec::new(),
+                (create_worker(&poll, channel, dtls_context, links), poll)
+            })
+            .collect();
+        let mut this = Self {
+            worker,
+            poll,
+            others,
+            remote: None,
+            received,
             sent: Vec::new(),
             logs: Vec::new(),
             last_reply: None,
@@ -151,88 +180,46 @@ impl Tester {
     fn create_router(&mut self, id: &str) {
         self.ok(
             "",
-            Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
+            Request::WorkerCreateRouter(RouterIdRequest {
                 router_id: id.to_owned(),
-            })),
+            }),
         );
     }
 
     fn read_channel(&mut self) {
-        loop {
-            let mut chunk = [0; 65536];
-
-            self.worker.shared.channel.flush();
-
-            match self.channel.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(len) => self.received.extend_from_slice(&chunk[..len]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => panic!("{error}"),
-            }
-        }
-
-        while let Some(prefix) = self.received.first_chunk::<4>() {
-            let end = 4 + u32::from_le_bytes(*prefix) as usize;
-            let Some(data) = self.received.get(4..end) else {
-                break;
-            };
-            let message = ChannelSocketMessageRef::read_as_root(data)
-                .and_then(ChannelSocketMessage::try_from)
-                .unwrap();
-
-            self.received.drain(..end);
-
-            match message.data {
-                ChannelSocketMessageBody::ChannelRequestResponse(response) => {
-                    let error = response.error.map(|error| {
-                        let kind = match error.type_ {
-                            ChannelRequestErrorType::GenericError => ErrorKind::Generic,
-                            ChannelRequestErrorType::TypeError => ErrorKind::Type,
-                            ChannelRequestErrorType::NotFoundError => ErrorKind::NotFound,
-                        };
-
-                        (kind, error.reason)
-                    });
+        while let Ok(message) = self.received.try_recv() {
+            match message {
+                WorkerMessage::Response { id, result } => {
+                    let reply = result.map_err(|error| (error.kind(), error.to_string()));
 
                     self.sent.push(Sent::Reply(
-                        error.as_ref().map(|(_, reason)| reason.clone()),
+                        reply.as_ref().err().map(|(_, reason)| reason.clone()),
                     ));
 
-                    if response.id == NOT_AWAITED_ID {
+                    if id == NOT_AWAITED_ID {
                         continue;
                     }
 
                     assert!(self.last_reply.is_none(), "replied twice");
-                    self.last_reply = Some(error.map_or(Ok(response.body), Err));
+                    self.last_reply = Some(reply);
                 }
-                ChannelSocketMessageBody::ChannelNotification(notification) => {
-                    self.sent.push(Sent::Notification(
-                        notification.handler_id,
-                        notification.body,
-                    ));
+                WorkerMessage::Notification { handler_id, body } => {
+                    self.sent.push(Sent::Notification(handler_id, body));
                 }
-                ChannelSocketMessageBody::ChannelSocketLog(log) => self.logs.push(log.data),
-                ChannelSocketMessageBody::ChannelRequest(_) => panic!("unexpected request"),
+                WorkerMessage::Log(log) => self.logs.push(log),
             }
         }
     }
 
-    fn send(&mut self, data: ChannelSocketMessageBody) {
-        let message = planus::Builder::new()
-            .finish(ChannelSocketMessage { data }, None)
-            .to_vec();
+    fn send(&mut self, handler_id: &str, body: OwnerMessageBody) {
+        let message = OwnerMessage {
+            handler_id: handler_id.to_owned(),
+            body,
+        };
 
-        if self.is_remote {
-            let len = (message.len() as u32).to_le_bytes();
-
-            // NOTE: The Worker always reads, so it is not blocked for long.
-            self.channel.set_nonblocking(false).unwrap();
-            self.channel
-                .write_all(&[&len[..], &message].concat())
-                .unwrap();
-            self.channel.set_nonblocking(true).unwrap();
-        } else {
-            self.worker.dispatch_message(&message);
+        match &self.remote {
+            Some(input) => input.give(message),
+            None => self.worker.dispatch_message(message),
         }
 
         self.read_channel();
@@ -259,45 +246,34 @@ impl Tester {
     /// Sends a request without waiting for its reply, as the libraries do when something is closed. The
     /// other threads do not know it yet.
     fn send_request(&mut self, handler_id: &str, body: Request) {
-        self.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
-            OwnedRequest {
+        self.send(
+            handler_id,
+            OwnerMessageBody::Request {
                 id: NOT_AWAITED_ID,
-                handler_id: handler_id.to_owned(),
                 body,
             },
-        )));
+        );
     }
 
-    /// Returns the body of the response, or the error.
-    fn request(&mut self, handler_id: &str, body: Request) -> Reply<Option<Response>> {
+    /// Returns the data of the response, or the error.
+    fn request(&mut self, handler_id: &str, body: Request) -> Reply<ResponseData> {
         self.last_reply = None;
-        self.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
-            OwnedRequest {
-                id: 1,
-                handler_id: handler_id.to_owned(),
-                body,
-            },
-        )));
+        self.send(handler_id, OwnerMessageBody::Request { id: 1, body });
         self.settle_threads();
 
-        if self.is_remote && self.last_reply.is_none() {
+        if self.remote.is_some() && self.last_reply.is_none() {
             self.run_until(|this| this.last_reply.is_some().then_some(()));
         }
 
         self.last_reply.take().expect("no reply")
     }
 
-    fn ok(&mut self, handler_id: &str, body: Request) -> Option<Response> {
+    fn ok(&mut self, handler_id: &str, body: Request) -> ResponseData {
         self.request(handler_id, body).unwrap()
     }
 
-    fn notify(&mut self, handler_id: &str, body: Notification) {
-        self.send(ChannelSocketMessageBody::ChannelNotification(Box::new(
-            ChannelNotification {
-                handler_id: handler_id.to_owned(),
-                body,
-            },
-        )));
+    fn notify(&mut self, handler_id: &str, body: OwnerNotification) {
+        self.send(handler_id, OwnerMessageBody::Notification(body));
         self.settle_threads();
     }
 
@@ -320,7 +296,7 @@ impl Tester {
     }
 
     fn step(&mut self) {
-        if self.is_remote {
+        if self.remote.is_some() {
             thread::sleep(Duration::from_micros(200));
             self.read_channel();
 
@@ -384,33 +360,31 @@ impl Tester {
             .then_some(())
     }
 
-    fn stats(&mut self, handler_id: &str) -> Vec<rtc::StatsCollectorStatsData> {
+    fn stats(&mut self, handler_id: &str) -> Vec<Stats> {
         let request = if handler_id.starts_with("dp") {
-            Request::DataProducerGetStats(Box::default())
+            Request::DataProducerGetStats
         } else if handler_id.starts_with("dc") {
-            Request::DataConsumerGetStats(Box::default())
+            Request::DataConsumerGetStats
         } else {
-            Request::TransportGetStats(Box::default())
+            Request::TransportGetStats
         };
 
         match self.ok(handler_id, request) {
-            Some(Response::StatsCollectorGetStatsResponse(response)) => {
-                response.stats.into_iter().map(|stats| stats.data).collect()
-            }
+            ResponseData::Stats(stats) => stats,
             other => panic!("not stats: {other:?}"),
         }
     }
 
-    fn transport_stats(&mut self, handler_id: &str) -> rtc::TransportStats {
+    fn transport_stats(&mut self, handler_id: &str) -> TransportStats {
         match self.stats(handler_id).remove(0) {
-            rtc::StatsCollectorStatsData::TransportStats(stats) => *stats,
+            Stats::Transport(stats) => stats,
             other => panic!("not transport stats: {other:?}"),
         }
     }
 
-    fn router_dump(&mut self) -> rtc::RouterDump {
-        match self.ok("router", Request::RouterDump(Box::default())) {
-            Some(Response::RouterDump(dump)) => *dump,
+    fn router_dump(&mut self) -> types::RouterDump {
+        match self.ok("router", Request::RouterDump) {
+            ResponseData::RouterDump(dump) => *dump,
             other => panic!("not a dump: {other:?}"),
         }
     }
@@ -418,24 +392,31 @@ impl Tester {
     fn close_transport(&mut self, id: &str) {
         self.ok(
             "router",
-            Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
+            Request::RouterCloseTransport(TransportIdRequest {
                 transport_id: id.to_owned(),
-            })),
+            }),
         );
     }
 }
 
-fn listen_info(protocol: Protocol) -> ListenInfo {
+fn listen_info(protocol: TransportProtocol) -> ListenInfo {
     ListenInfo {
         protocol,
         ip: "127.0.0.1".to_owned(),
-        ..Default::default()
+        announced_address: None,
+        expose_internal_ip: false,
+        port: 0,
+        port_range: PortRange::default(),
+        flags: SocketFlags::default(),
+        send_buffer_size: 0,
+        recv_buffer_size: 0,
+        tcp_validation_timeout_ms: ListenInfo::default_tcp_validation_timeout_ms(),
     }
 }
 
 /// With SCTP.
-fn transport_options() -> Box<rtc::TransportOptions> {
-    Box::new(rtc::TransportOptions {
+fn transport_options() -> TransportOptions {
+    TransportOptions {
         enable_sctp: true,
         max_send_message_size: 262_144,
         max_receive_message_size: 262_144,
@@ -443,13 +424,50 @@ fn transport_options() -> Box<rtc::TransportOptions> {
         sctp_per_stream_send_queue_limit: 262_144,
         sctp_max_receiver_window_buffer_size: 1_000_000,
         ..Default::default()
-    })
+    }
+}
+
+fn plain_request(id: &str, base: TransportOptions) -> RouterCreatePlainTransportRequest {
+    RouterCreatePlainTransportRequest {
+        transport_id: id.to_owned(),
+        base,
+        listen_info: listen_info(TransportProtocol::Udp),
+        rtcp_listen_info: None,
+        comedia: false,
+        enable_srtp: false,
+        srtp_crypto_suite: None,
+    }
+}
+
+fn pipe_request(id: &str, base: TransportOptions) -> RouterCreatePipeTransportRequest {
+    RouterCreatePipeTransportRequest {
+        transport_id: id.to_owned(),
+        base,
+        listen_info: listen_info(TransportProtocol::Udp),
+        enable_rtx: false,
+        enable_srtp: false,
+    }
+}
+
+fn direct_request(id: &str, base: TransportOptions) -> Request {
+    Request::RouterCreateDirectTransport(Box::new(RouterCreateDirectTransportRequest {
+        transport_id: id.to_owned(),
+        base,
+    }))
 }
 
 fn assert_error<T: std::fmt::Debug>(reply: Reply<T>, kind: ErrorKind, text: &str) {
     let (error_kind, error_text) = reply.unwrap_err();
 
     assert_eq!((error_kind, error_text.as_str()), (kind, text));
+}
+
+fn protect_rtp(session: &mut SrtpSession, data: &[u8]) -> Vec<u8> {
+    let mut protected = [data, &vec![0; session.rtp_trailer_len()]].concat();
+    let len = session.encrypt_rtp(&mut protected, data.len()).unwrap();
+
+    protected.truncate(len);
+    protected
 }
 
 /// The other side of the SRTP of a Transport.
@@ -492,11 +510,7 @@ impl SrtpPeer {
     }
 
     fn protect_rtp(&mut self, data: &[u8]) -> Vec<u8> {
-        let mut protected = [data, &vec![0; self.send.rtp_trailer_len()]].concat();
-        let len = self.send.encrypt_rtp(&mut protected, data.len()).unwrap();
-
-        protected.truncate(len);
-        protected
+        protect_rtp(&mut self.send, data)
     }
 
     fn protect_rtcp(&mut self, data: &[u8]) -> Vec<u8> {

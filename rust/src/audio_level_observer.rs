@@ -11,17 +11,17 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::protocol::*;
+use mediasoup_worker::types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 /// Represents volume of one audio producer.
-pub type AudioLevelObserverVolume = mediasoup_types::AudioLevelObserverVolume<Producer>;
+pub type AudioLevelObserverVolume = mediasoup_worker::types::AudioLevelObserverVolume<Producer>;
 
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
@@ -76,17 +76,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::RouterCloseRtpObserverRequest, _, _>(
-                        fbs::rtc::RouterCloseRtpObserverRequest::builder()
-                            .rtp_observer_id(self.id.to_string()),
-                        self.router.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    RequestBody::RouterCloseRtpObserver(RtpObserverIdRequest {
+                        rtp_observer_id: self.id.to_string(),
+                    }),
+                    self.router.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::rtc::RouterCloseRtpObserverRequest>(
+                        match Channel::wait_for_response(
                             pending_request,
                         )
                         .await
@@ -151,12 +150,15 @@ impl RtpObserver for AudioLevelObserver {
     async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        self.inner
+        let was_paused = self
+            .inner
             .channel
-            .request(fbs::rtc::RtpObserverPauseRequest::builder(), self.id())
-            .await?;
+            .request_updating(RequestBody::RtpObserverPause, self.id(), {
+                let inner = Arc::clone(&self.inner);
 
-        let was_paused = self.inner.paused.swap(true, Ordering::SeqCst);
+                move |_| inner.paused.swap(true, Ordering::SeqCst)
+            })
+            .await?;
 
         if !was_paused {
             self.inner.handlers.pause.call_simple();
@@ -168,12 +170,15 @@ impl RtpObserver for AudioLevelObserver {
     async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        self.inner
+        let was_paused = self
+            .inner
             .channel
-            .request(fbs::rtc::RtpObserverResumeRequest::builder(), self.id())
-            .await?;
+            .request_updating(RequestBody::RtpObserverResume, self.id(), {
+                let inner = Arc::clone(&self.inner);
 
-        let was_paused = self.inner.paused.swap(false, Ordering::SeqCst);
+                move |_| inner.paused.swap(false, Ordering::SeqCst)
+            })
+            .await?;
 
         if was_paused {
             self.inner.handlers.resume.call_simple();
@@ -197,8 +202,9 @@ impl RtpObserver for AudioLevelObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverAddProducerRequest::builder()
-                    .producer_id(producer_id.to_string()),
+                RequestBody::RtpObserverAddProducer(ProducerIdRequest {
+                    producer_id: producer_id.to_string(),
+                }),
                 self.id(),
             )
             .await?;
@@ -220,8 +226,9 @@ impl RtpObserver for AudioLevelObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverRemoveProducerRequest::builder()
-                    .producer_id(producer_id.to_string()),
+                RequestBody::RtpObserverRemoveProducer(ProducerIdRequest {
+                    producer_id: producer_id.to_string(),
+                }),
                 self.id(),
             )
             .await?;
@@ -285,20 +292,21 @@ impl AudioLevelObserver {
 
             channel.subscribe_to_notifications(id.into(), move |notification| {
                 let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification.body()? {
-                        fbs::channel::ChannelNotificationBodyRef::AudioLevelObserverVolumes(
-                            body,
-                        ) => {
+                    match notification {
+                        WorkerNotification::AudioLevelObserverVolumes { volumes: levels } => {
                             let mut volumes = Vec::new();
 
-                            for volume in body.volumes()?.iter() {
-                                let volume = volume?;
-                                let producer_id: ProducerId = volume.producer_id()?.parse()?;
+                            for AudioLevelVolume {
+                                producer_id,
+                                volume,
+                            } in levels
+                            {
+                                let producer_id: ProducerId = producer_id.parse()?;
 
                                 if let Some(producer) = router.get_producer(&producer_id) {
                                     volumes.push(AudioLevelObserverVolume {
                                         producer,
-                                        volume: volume.volume()?,
+                                        volume: *volume,
                                     });
                                 }
                             }
@@ -309,7 +317,7 @@ impl AudioLevelObserver {
                                 });
                             }
                         }
-                        fbs::channel::ChannelNotificationBodyRef::AudioLevelObserverSilence(_) => {
+                        WorkerNotification::AudioLevelObserverSilence => {
                             handlers.silence.call_simple();
                         }
                         _ => {
@@ -355,7 +363,7 @@ impl AudioLevelObserver {
         Self { inner }
     }
 
-    /// Callback is called at most every interval (see [`mediasoup_types::AudioLevelObserverOptions`]).
+    /// Callback is called at most every interval (see [`mediasoup_worker::types::AudioLevelObserverOptions`]).
     ///
     /// Audio volumes entries ordered by volume (louder ones go first).
     pub fn on_volumes<F: Fn(&[AudioLevelObserverVolume]) + Send + Sync + 'static>(

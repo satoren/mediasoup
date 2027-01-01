@@ -80,6 +80,19 @@ type WebRtcTransportOptionsBase<WebRtcTransportAppData> = {
 	minOutgoingBitrate?: number;
 
 	/**
+	 * Send RTP packets marked as ECT(1), so that the routers that support L4S
+	 * (RFC 9330) tell about congestion before delay and losses appear. It is only
+	 * used in UDP, with Consumers whose endpoint supports congestion control
+	 * feedback (RFC 8888), and as long as the path preserves the marks.
+	 *
+	 * Packets of video are paced instead of being sent as they arrive, since
+	 * otherwise such routers would mark each burst. So they may be delayed for some
+	 * tens of milliseconds. It has no effect in macOS nor Windows.
+	 * Default false.
+	 */
+	enableL4s?: boolean;
+
+	/**
 	 * Create a SCTP association. Default false.
 	 */
 	enableSctp?: boolean;

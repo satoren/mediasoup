@@ -4,8 +4,7 @@ pub(crate) mod active_speaker;
 pub(crate) mod audio_level;
 
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs::channel::ChannelNotificationBody;
-use crate::fbs::rtc as fbs;
+use crate::protocol::WorkerNotification;
 use crate::rtc::keys::ProducerKey;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::parameters::MediaKind;
@@ -30,27 +29,23 @@ pub(crate) struct RtpObserver {
 }
 
 impl RtpObserver {
-    pub(crate) fn new_active_speaker(
-        options: &fbs::ActiveSpeakerObserverOptions,
-        now_us: i64,
-    ) -> Self {
+    pub(crate) fn new_active_speaker(interval_ms: u16, now_us: i64) -> Self {
         Self::new(
             Kind::ActiveSpeaker(ActiveSpeakerObserver::default()),
-            options.interval.clamp(100, 5000),
+            interval_ms.clamp(100, 5000),
             now_us,
         )
     }
 
     pub(crate) fn new_audio_level(
-        options: &fbs::AudioLevelObserverOptions,
+        max_entries: u16,
+        threshold: i8,
+        interval_ms: u16,
         now_us: i64,
     ) -> Result<Self> {
         Ok(Self::new(
-            Kind::AudioLevel(AudioLevelObserver::new(
-                options.max_entries,
-                options.threshold,
-            )?),
-            options.interval.clamp(250, 5000),
+            Kind::AudioLevel(AudioLevelObserver::new(max_entries, threshold)?),
+            interval_ms.clamp(250, 5000),
             now_us,
         ))
     }
@@ -73,7 +68,7 @@ impl RtpObserver {
         self.timer_us
     }
 
-    pub(crate) fn handle_timeout(&mut self, now_us: i64) -> Option<ChannelNotificationBody> {
+    pub(crate) fn handle_timeout(&mut self, now_us: i64) -> Option<WorkerNotification> {
         self.timer_us = Some(
             self.timer_us
                 .filter(|timer_us| *timer_us <= now_us)
@@ -86,7 +81,7 @@ impl RtpObserver {
         }
     }
 
-    pub(crate) fn pause(&mut self) -> Option<ChannelNotificationBody> {
+    pub(crate) fn pause(&mut self) -> Option<WorkerNotification> {
         self.timer_us.take()?;
 
         match &mut self.kind {
@@ -127,7 +122,7 @@ impl RtpObserver {
         &mut self,
         key: ProducerKey,
         now_us: i64,
-    ) -> Option<ChannelNotificationBody> {
+    ) -> Option<WorkerNotification> {
         match &mut self.kind {
             Kind::ActiveSpeaker(observer) => {
                 let must_update = observer.remove_producer(key);
@@ -196,7 +191,7 @@ impl RtpObserver {
 mod tests {
     use super::*;
     use crate::rtc::rtp::packet::Extension;
-    use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
+    use crate::rtc::rtp::parameters::RtpHeaderExtensionUri;
 
     const NOW_US: i64 = 1_000_000;
 
@@ -205,7 +200,7 @@ mod tests {
 
         if let Some(level) = level {
             assert!(packet.set_extensions(&[Extension {
-                uri: RtpHeaderExtensionUriType::SsrcAudioLevel,
+                uri: RtpHeaderExtensionUri::SsrcAudioLevel,
                 id: 1,
                 value: &[0x80 | level],
             }]));
@@ -215,15 +210,7 @@ mod tests {
     }
 
     fn audio_level(interval: u16) -> RtpObserver {
-        RtpObserver::new_audio_level(
-            &fbs::AudioLevelObserverOptions {
-                max_entries: 1,
-                threshold: -80,
-                interval,
-            },
-            NOW_US,
-        )
-        .unwrap()
+        RtpObserver::new_audio_level(1, -80, interval, NOW_US).unwrap()
     }
 
     #[test]
@@ -236,10 +223,7 @@ mod tests {
         }
 
         for (interval, expected_ms) in [(0, 100), (300, 300), (6000, 5000)] {
-            let observer = RtpObserver::new_active_speaker(
-                &fbs::ActiveSpeakerObserverOptions { interval },
-                NOW_US,
-            );
+            let observer = RtpObserver::new_active_speaker(interval, NOW_US);
 
             assert_eq!(observer.next_timeout(), Some(NOW_US + expected_ms * 1000));
         }
@@ -252,30 +236,19 @@ mod tests {
         assert!(observer
             .add_producer(ProducerKey::default(), "", MediaKind::Video, false, NOW_US)
             .is_err());
-        assert!(RtpObserver::new_audio_level(
-            &fbs::AudioLevelObserverOptions {
-                max_entries: 1,
-                threshold: 1,
-                interval: 250
-            },
-            NOW_US
-        )
-        .is_err());
+        assert!(RtpObserver::new_audio_level(1, 1, 250, NOW_US).is_err());
     }
 
     #[test]
     fn dominant_speaker_removed_while_paused() {
         let mut keys = slotmap::SlotMap::<ProducerKey, ()>::with_key();
         let [a, b] = [(); 2].map(|()| keys.insert(()));
-        let mut observer = RtpObserver::new_active_speaker(
-            &fbs::ActiveSpeakerObserverOptions { interval: 300 },
-            NOW_US,
-        );
+        let mut observer = RtpObserver::new_active_speaker(300, NOW_US);
         let is_dominant = |body, expected_id: &str| {
             matches!(
                 body,
-                Some(ChannelNotificationBody::ActiveSpeakerObserverDominantSpeaker(body))
-                    if body.producer_id == expected_id
+                Some(WorkerNotification::ActiveSpeakerObserverDominantSpeaker { producer_id })
+                    if producer_id == expected_id
             )
         };
 
@@ -310,12 +283,12 @@ mod tests {
         assert_eq!(observer.handle_timeout(NOW_US + 249_999), None);
         assert!(matches!(
             observer.handle_timeout(NOW_US + 250_000),
-            Some(ChannelNotificationBody::AudioLevelObserverVolumes(_))
+            Some(WorkerNotification::AudioLevelObserverVolumes { .. })
         ));
         assert_eq!(observer.next_timeout(), Some(NOW_US + 500_000));
         assert!(matches!(
             observer.pause(),
-            Some(ChannelNotificationBody::AudioLevelObserverSilence(_))
+            Some(WorkerNotification::AudioLevelObserverSilence)
         ));
         assert_eq!(observer.pause(), None);
         assert!(observer.is_paused());

@@ -236,9 +236,12 @@ fn producer_close_succeeds() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(webrtc_transport_dump.id, webrtc_transport.id());
-        assert_eq!(webrtc_transport_dump.producer_ids, vec![]);
-        assert_eq!(webrtc_transport_dump.consumer_ids, vec![]);
+        assert_eq!(
+            webrtc_transport_dump.base.id,
+            webrtc_transport.id().to_string()
+        );
+        assert!(webrtc_transport_dump.base.producer_ids.is_empty());
+        assert!(webrtc_transport_dump.base.consumer_ids.is_empty());
     });
 }
 

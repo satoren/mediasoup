@@ -86,7 +86,7 @@ fn create_active_speaker_observer_succeeds() {
 
         assert_eq!(
             router_dump.rtp_observer_ids,
-            [active_speaker_observer.id()].into_iter().collect()
+            vec![active_speaker_observer.id().to_string()]
         );
     });
 }
@@ -163,6 +163,56 @@ fn resume_calls_on_resume_only_if_paused() {
 }
 
 #[test]
+fn pause_and_resume_call_on_pause_and_on_resume_once_each_even_if_called_at_once() {
+    init();
+
+    future::block_on(async move {
+        let (_worker, router) = create_worker_and_router().await;
+
+        let active_speaker_observer = router
+            .create_active_speaker_observer(ActiveSpeakerObserverOptions::default())
+            .await
+            .expect("Failed to create ActiveSpeakerObserver");
+
+        let pause_count = Arc::new(AtomicUsize::new(0));
+        let resume_count = Arc::new(AtomicUsize::new(0));
+
+        active_speaker_observer
+            .on_pause({
+                let pause_count = Arc::clone(&pause_count);
+
+                Box::new(move || {
+                    pause_count.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+            .detach();
+        active_speaker_observer
+            .on_resume({
+                let resume_count = Arc::clone(&resume_count);
+
+                Box::new(move || {
+                    resume_count.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+            .detach();
+
+        future::try_zip(
+            future::try_zip(
+                active_speaker_observer.pause(),
+                active_speaker_observer.pause(),
+            ),
+            active_speaker_observer.resume(),
+        )
+        .await
+        .expect("Failed to pause and resume ActiveSpeakerObserver");
+
+        assert!(!active_speaker_observer.paused());
+        assert_eq!(pause_count.load(Ordering::SeqCst), 1);
+        assert_eq!(resume_count.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
 fn weak() {
     init();
 
@@ -219,7 +269,7 @@ fn drop_closes_active_speaker_observer() {
 
         assert_eq!(
             router_dump.rtp_observer_ids,
-            [active_speaker_observer1.id()].into_iter().collect()
+            vec![active_speaker_observer1.id().to_string()]
         );
     });
 }

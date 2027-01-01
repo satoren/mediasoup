@@ -5,21 +5,19 @@
 
 use super::data::{consume_data, produce_data, send_message};
 use super::media::{
-    key_frame, rtp_parameters, CONSUMER_SSRC, MAPPED_SSRC, PAYLOAD_TYPE, PRODUCER_SSRC,
+    consume_request, key_frame, produce_request, CONSUMER_SSRC, MAPPED_SSRC, PAYLOAD_TYPE,
+    PRODUCER_SSRC,
 };
 use super::requests::create_plain;
-use super::rooms::start_worker;
 use super::web_rtc::{options, server, Client};
 use super::*;
 use crate::rtc::router::Router;
-use rtc::rtp::types::{MediaKind, RtpCodecParameters, RtpEncodingParameters, RtpParametersType};
-use rtc::transport_types::{PortRange, SocketFlags};
 use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
 
 impl Tester {
     fn connect_to_server(&mut self, id: &str) -> Client {
         let dump = self.create_web_rtc(id, server("server"));
-        let mut client = Client::new(&dump, Protocol::Udp);
+        let mut client = Client::new(&dump, TransportProtocol::Udp);
 
         self.connect_client(id, &mut client);
         client
@@ -40,17 +38,7 @@ impl Tester {
     fn try_consume(&mut self, transport: &str, consumer: &str, producer: &str) -> Reply<()> {
         self.request(
             transport,
-            Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
-                consumer_id: consumer.to_owned(),
-                producer_id: producer.to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters: rtp_parameters(CONSUMER_SSRC, "goog-remb"),
-                consumable_rtp_encodings: vec![RtpEncodingParameters {
-                    ssrc: Some(MAPPED_SSRC),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })),
+            Request::TransportConsume(Box::new(consume_request(consumer, producer, "goog-remb"))),
         )
         .map(drop)
     }
@@ -58,18 +46,18 @@ impl Tester {
     fn close_producer(&mut self, transport: &str, producer: &str) {
         self.ok(
             transport,
-            Request::TransportCloseProducer(Box::new(rtc::TransportCloseProducerRequest {
+            Request::TransportCloseProducer(ProducerIdRequest {
                 producer_id: producer.to_owned(),
-            })),
+            }),
         );
     }
 
     fn close_consumer(&mut self, transport: &str, consumer: &str) {
         self.ok(
             transport,
-            Request::TransportCloseConsumer(Box::new(rtc::TransportCloseConsumerRequest {
+            Request::TransportCloseConsumer(ConsumerIdRequest {
                 consumer_id: consumer.to_owned(),
-            })),
+            }),
         );
     }
 }
@@ -97,11 +85,45 @@ fn received_media(client: &Client) -> Vec<&Packet> {
         .collect()
 }
 
+/// Runs a Worker by itself. `index` is the one of its first thread.
+pub(super) fn start_worker(
+    index: usize,
+    num_threads: usize,
+    limits: Option<Limits>,
+) -> (Tester, thread::JoinHandle<()>) {
+    let mut tester = Tester::with_threads(1);
+    let input = RemoteInput::default();
+    let (sender, received) = mpsc::channel();
+
+    tester.remote = Some(input.clone());
+    tester.received = received;
+
+    let worker = thread::Builder::new()
+        .name(format!("mediasoup-{index}"))
+        .spawn(move || {
+            let channel = Rc::new(ChannelSocket::new(move |message| {
+                // NOTE: The Tester may be gone when the Worker terminates.
+                let _ = sender.send(message);
+            }));
+            let placement = limits.map_or_else(
+                || Placement::RoundRobin(AtomicUsize::new(0)),
+                Placement::Load,
+            );
+
+            logger::set_channel(Some(Rc::clone(&channel)));
+            settings::apply(Settings::default()).unwrap();
+            run_threads(&channel, input, num_threads, placement).unwrap();
+        })
+        .unwrap();
+
+    (tester, worker)
+}
+
 #[test]
 fn media_and_key_frame_requests() {
     let mut tester = Tester::with_threads(3);
 
-    tester.create_server(vec![listen_info(Protocol::Udp)]);
+    tester.create_server(vec![listen_info(TransportProtocol::Udp)]);
 
     let mut sender = tester.connect_to_server("s");
     let mut receivers = ["r1", "r2", "r3"].map(|id| tester.connect_to_server(id));
@@ -109,7 +131,7 @@ fn media_and_key_frame_requests() {
     tester.produce("s", "goog-remb");
 
     for id in ["r1", "r2", "r3"] {
-        tester.consume(id, "ps", RtpParametersType::Simple, "goog-remb");
+        tester.consume(id, "ps", ConsumerType::Simple, "goog-remb");
     }
 
     // There is a link with each of the other threads.
@@ -197,7 +219,7 @@ fn links_are_closed() {
     assert_eq!(dump.transport_ids, ["a", "c", "b", "d"]);
     assert_eq!(dump.map_producer_id_consumer_ids.len(), 1);
     assert_eq!(
-        dump.map_producer_id_consumer_ids[0].consumer_ids,
+        dump.map_producer_id_consumer_ids[0].values,
         ["cc", "cb", "cd"]
     );
 
@@ -219,28 +241,26 @@ fn links_are_closed() {
     tester.close_producer("a", "pa");
     assert_eq!(
         tester.take_notifications("cb"),
-        [Notification::ConsumerProducerClose(Box::default())]
+        [Notification::ConsumerProducerClose]
     );
     assert_eq!(tester.transports_by_thread(), [2, 1]);
 
     // RtpObservers need it too. They are in the main thread.
-    let speaker = || rtc::RtpObserverAddProducerRequest {
+    let speaker = || ProducerIdRequest {
         producer_id: "pb".to_owned(),
     };
 
     tester.produce("b", "goog-remb");
     tester.ok(
         "router",
-        Request::RouterCreateActiveSpeakerObserver(Box::new(
-            rtc::RouterCreateActiveSpeakerObserverRequest {
-                rtp_observer_id: "o".to_owned(),
-                options: Box::new(rtc::ActiveSpeakerObserverOptions { interval: 300 }),
-            },
-        )),
+        Request::RouterCreateActiveSpeakerObserver(RouterCreateActiveSpeakerObserverRequest {
+            rtp_observer_id: "o".to_owned(),
+            interval: 300,
+        }),
     );
     // It is a video.
     tester
-        .request("o", Request::RtpObserverAddProducer(Box::new(speaker())))
+        .request("o", Request::RtpObserverAddProducer(speaker()))
         .unwrap_err();
     assert_eq!(tester.transports_by_thread(), [2, 1]);
 }
@@ -268,8 +288,8 @@ fn data_goes_through_links() {
             .take_sent()
             .iter()
             .filter(|sent| {
-                matches!(sent, Sent::Notification(_, Notification::DataConsumerMessage(message))
-                    if message.data == data)
+                matches!(sent, Sent::Notification(_, Notification::DataConsumerMessage { data: received, .. })
+                    if received == data)
             })
             .count()
     };
@@ -286,21 +306,21 @@ fn data_goes_through_links() {
     };
 
     assert_eq!(received(&mut tester, b"hi"), 3);
-    tester.ok("dp", Request::DataProducerPause(Box::default()));
+    tester.ok("dp", Request::DataProducerPause);
 
     assert_eq!(
         notified(&mut tester),
-        vec![Notification::DataConsumerDataProducerPause(Box::default()); 3]
+        vec![Notification::DataConsumerDataProducerPause; 3]
     );
     assert_eq!(received(&mut tester, b"lost"), 0);
-    tester.ok("dp", Request::DataProducerResume(Box::default()));
+    tester.ok("dp", Request::DataProducerResume);
     assert_eq!(received(&mut tester, b"bye"), 3);
 
     tester.close_transport("a");
 
     assert_eq!(
         notified(&mut tester),
-        vec![Notification::DataConsumerDataProducerClose(Box::default()); 3]
+        vec![Notification::DataConsumerDataProducerClose; 3]
     );
     assert_eq!(tester.transports_by_thread(), [1, 2]);
 }
@@ -323,21 +343,21 @@ fn lost_data_is_notified() {
 
     // The other thread does not handle anything meanwhile.
     for _ in 0..num_sent {
-        tester.send(ChannelSocketMessageBody::ChannelNotification(Box::new(
-            ChannelNotification {
-                handler_id: "dp".to_owned(),
-                body: Notification::DataProducerSend(Box::new(send_message(&data))),
-            },
-        )));
+        tester.send(
+            "dp",
+            OwnerMessageBody::Notification(OwnerNotification::DataProducerSend(send_message(
+                &data,
+            ))),
+        );
     }
 
     tester.settle_threads();
 
     let notifications = tester.take_notifications("dc");
     let count = |is: fn(&Notification) -> bool| notifications.iter().filter(|it| is(it)).count();
-    let num_received = count(|it| matches!(it, Notification::DataConsumerMessage(_)));
-    let num_full = count(|it| matches!(it, Notification::DataConsumerSctpSendBufferFull(_)));
-    let num_low = count(|it| matches!(it, Notification::DataConsumerBufferedAmountLow(_)));
+    let num_received = count(|it| matches!(it, Notification::DataConsumerMessage { .. }));
+    let num_full = count(|it| matches!(it, Notification::DataConsumerSctpSendBufferFull));
+    let num_low = count(|it| matches!(it, Notification::DataConsumerBufferedAmountLow { .. }));
 
     assert!(num_received < num_sent);
     // It can send again.
@@ -357,23 +377,21 @@ fn producers_are_removed_from_observers() {
         tester.produce_audio("b");
         tester.ok(
             "router",
-            Request::RouterCreateActiveSpeakerObserver(Box::new(
-                rtc::RouterCreateActiveSpeakerObserverRequest {
-                    rtp_observer_id: "o".to_owned(),
-                    options: Box::new(rtc::ActiveSpeakerObserverOptions { interval: 300 }),
-                },
-            )),
+            Request::RouterCreateActiveSpeakerObserver(RouterCreateActiveSpeakerObserverRequest {
+                rtp_observer_id: "o".to_owned(),
+                interval: 300,
+            }),
         );
 
         let add = || {
-            Request::RtpObserverAddProducer(Box::new(rtc::RtpObserverAddProducerRequest {
+            Request::RtpObserverAddProducer(ProducerIdRequest {
                 producer_id: "p".to_owned(),
-            }))
+            })
         };
         let remove = |id: &str| {
-            Request::RtpObserverRemoveProducer(Box::new(rtc::RtpObserverRemoveProducerRequest {
+            Request::RtpObserverRemoveProducer(ProducerIdRequest {
                 producer_id: id.to_owned(),
-            }))
+            })
         };
         let transports = tester.transports_by_thread();
 
@@ -438,8 +456,8 @@ fn scores_of_an_idle_producer() {
                 .take_notifications(consumer)
                 .into_iter()
                 .filter_map(|notification| match notification {
-                    Notification::ConsumerScore(body) => {
-                        Some((body.score.producer_score, body.score.producer_scores))
+                    Notification::ConsumerScore(score) => {
+                        Some((score.producer_score, score.producer_scores))
                     }
                     _ => None,
                 })
@@ -447,7 +465,7 @@ fn scores_of_an_idle_producer() {
         };
 
         tester.produce("direct", "goog-remb");
-        tester.consume("r", "pdirect", RtpParametersType::Simple, "goog-remb");
+        tester.consume("r", "pdirect", ConsumerType::Simple, "goog-remb");
         tester.send_through_direct(&key_frame(1, 500));
         // Just once, although the copy of the stream is created later.
         assert_eq!(
@@ -458,7 +476,7 @@ fn scores_of_an_idle_producer() {
 
         // Now the copy of the Producer is new, and there are no more packets.
         tester.close_consumer("r", "cr");
-        tester.consume("r", "pdirect", RtpParametersType::Simple, "goog-remb");
+        tester.consume("r", "pdirect", ConsumerType::Simple, "goog-remb");
         tester.take_sent();
 
         let mut bye = rtcp::CompoundPacket::default();
@@ -469,9 +487,7 @@ fn scores_of_an_idle_producer() {
         }));
         tester.notify(
             "direct",
-            Notification::TransportSendRtcp(Box::new(rtc::TransportSendRtcpNotification {
-                data: bye.to_vec(),
-            })),
+            OwnerNotification::TransportSendRtcp { data: bye.to_vec() },
         );
 
         assert_eq!(
@@ -495,15 +511,7 @@ fn routers_are_isolated() {
     tester.create_router("router2");
 
     for id in ["stranger1", "stranger2"] {
-        tester.ok(
-            "router2",
-            Request::RouterCreateDirectTransport(Box::new(
-                rtc::RouterCreateDirectTransportRequest {
-                    transport_id: id.to_owned(),
-                    options: Box::default(),
-                },
-            )),
-        );
+        tester.ok("router2", direct_request(id, TransportOptions::default()));
         assert_error(
             tester.try_consume(id, "stolen", "ps"),
             ErrorKind::NotFound,
@@ -518,7 +526,7 @@ fn server_ports() {
     let port = free_ports(3);
     let info = |port| ListenInfo {
         port,
-        ..listen_info(Protocol::Udp)
+        ..listen_info(TransportProtocol::Udp)
     };
 
     tester.create_server(vec![info(port)]);
@@ -543,10 +551,10 @@ fn server_ports() {
     let mut create = |id: &str, port| {
         tester.request(
             "",
-            Request::WorkerCreateWebRtcServer(Box::new(fbs::WorkerCreateWebRtcServerRequest {
+            Request::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
                 web_rtc_server_id: id.to_owned(),
                 listen_infos: vec![info(port)],
-            })),
+            }),
         )
     };
 
@@ -565,21 +573,19 @@ fn ports_are_released_before_rejecting() {
     let _other = UdpSocket::bind(("127.0.0.1", first_port + 2)).unwrap();
     let mut tester = Tester::with_threads(3);
 
-    tester.send(ChannelSocketMessageBody::ChannelRequest(Box::new(
-        OwnedRequest {
+    tester.send(
+        "",
+        OwnerMessageBody::Request {
             id: 1,
-            handler_id: String::new(),
-            body: Request::WorkerCreateWebRtcServer(Box::new(
-                fbs::WorkerCreateWebRtcServerRequest {
-                    web_rtc_server_id: "server".to_owned(),
-                    listen_infos: vec![ListenInfo {
-                        port: first_port,
-                        ..listen_info(Protocol::Udp)
-                    }],
-                },
-            )),
+            body: Request::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
+                web_rtc_server_id: "server".to_owned(),
+                listen_infos: vec![ListenInfo {
+                    port: first_port,
+                    ..listen_info(TransportProtocol::Udp)
+                }],
+            }),
         },
-    )));
+    );
 
     // The last one fails.
     for (worker, _) in &mut tester.others {
@@ -610,7 +616,7 @@ fn ports_can_be_used_once_closed() {
         let create = |tester: &mut Tester, id: &str| {
             let mut request = create_plain(ListenInfo {
                 port,
-                ..listen_info(Protocol::Udp)
+                ..listen_info(TransportProtocol::Udp)
             });
 
             if let Request::RouterCreatePlainTransport(request) = &mut request {
@@ -627,24 +633,24 @@ fn ports_can_be_used_once_closed() {
             create(&mut tester, "other").unwrap_err();
             tester.send_request(
                 "router",
-                Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
+                Request::RouterCloseTransport(TransportIdRequest {
                     transport_id: (index - 1).to_string(),
-                })),
+                }),
             );
             create(&mut tester, &index.to_string()).unwrap();
         }
 
         tester.send_request(
             "",
-            Request::WorkerCloseRouter(Box::new(fbs::WorkerCloseRouterRequest {
+            Request::WorkerCloseRouter(RouterIdRequest {
                 router_id: "router".to_owned(),
-            })),
+            }),
         );
         tester.send_request(
             "",
-            Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
+            Request::WorkerCreateRouter(RouterIdRequest {
                 router_id: "router".to_owned(),
-            })),
+            }),
         );
         create(&mut tester, "last").unwrap();
     }
@@ -658,7 +664,7 @@ fn nothing_overtakes_what_is_closed() {
         for num_transports in 0..num_threads {
             let mut tester = Tester::with_threads(num_threads);
 
-            tester.create_server(vec![listen_info(Protocol::Udp)]);
+            tester.create_server(vec![listen_info(TransportProtocol::Udp)]);
 
             for index in 0..num_transports {
                 tester.create_direct(&index.to_string());
@@ -666,21 +672,21 @@ fn nothing_overtakes_what_is_closed() {
 
             tester.send_request(
                 "",
-                Request::WorkerCloseWebRtcServer(Box::new(fbs::WorkerCloseWebRtcServerRequest {
+                Request::WorkerCloseWebRtcServer(WebRtcServerIdRequest {
                     web_rtc_server_id: "server".to_owned(),
-                })),
+                }),
             );
             tester
-                .try_web_rtc("t", options(server("server")))
+                .try_web_rtc(options("t", server("server")))
                 .unwrap_err();
 
             // Also with something that existed.
             tester.create_direct("last");
             tester.send_request(
                 "",
-                Request::WorkerCloseRouter(Box::new(fbs::WorkerCloseRouterRequest {
+                Request::WorkerCloseRouter(RouterIdRequest {
                     router_id: "router".to_owned(),
-                })),
+                }),
             );
             tester
                 .request(
@@ -721,17 +727,15 @@ fn ids_can_be_used_once_closed() {
 
             tester.send_request(
                 from,
-                Request::TransportCloseProducer(Box::new(rtc::TransportCloseProducerRequest {
+                Request::TransportCloseProducer(ProducerIdRequest {
                     producer_id: "p".to_owned(),
-                })),
+                }),
             );
             tester.send_request(
                 from,
-                Request::TransportCloseDataProducer(Box::new(
-                    rtc::TransportCloseDataProducerRequest {
-                        data_producer_id: "dp".to_owned(),
-                    },
-                )),
+                Request::TransportCloseDataProducer(DataProducerIdRequest {
+                    data_producer_id: "dp".to_owned(),
+                }),
             );
             produce(&mut tester, to);
         }
@@ -739,9 +743,9 @@ fn ids_can_be_used_once_closed() {
         // Also if they are closed along with their Transport.
         tester.send_request(
             "router",
-            Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
+            Request::RouterCloseTransport(TransportIdRequest {
                 transport_id: "b".to_owned(),
-            })),
+            }),
         );
         produce(&mut tester, "a");
     }
@@ -774,9 +778,9 @@ fn late_answer_about_a_closed_producer() {
     assert!(messages.is_empty());
     tester.ok(
         "c",
-        Request::TransportCloseDataProducer(Box::new(rtc::TransportCloseDataProducerRequest {
+        Request::TransportCloseDataProducer(DataProducerIdRequest {
             data_producer_id: "dp".to_owned(),
-        })),
+        }),
     );
     tester.produce_data("a", produce_data("dp", None));
     tester.take_sent();
@@ -809,7 +813,7 @@ fn late_answer_about_a_closed_producer() {
         .collect();
 
     assert_eq!(errors, [true, false]);
-    tester.ok("new", Request::DataConsumerDump(Box::default()));
+    tester.ok("new", Request::DataConsumerDump);
 }
 
 /// Same with threads that run at the same time, so what each one knows may be old.
@@ -818,9 +822,11 @@ fn ids_are_used_again_and_again() {
     const NUM_TRANSPORTS: usize = 6;
 
     let (mut tester, handle) = start_worker(0, 3, None);
-    let create_router = Request::WorkerCreateRouter(Box::new(fbs::WorkerCreateRouterRequest {
+
+    tester.create_server(vec![listen_info(TransportProtocol::Udp)]);
+    let create_router = Request::WorkerCreateRouter(RouterIdRequest {
         router_id: "router".to_owned(),
-    }));
+    });
     let mut transports: Vec<_> = (0..NUM_TRANSPORTS).map(|i| format!("t{i}")).collect();
 
     tester.ok("", create_router);
@@ -851,32 +857,30 @@ fn ids_are_used_again_and_again() {
         // They do not use the previous one.
         assert!(!tester.take_sent().iter().any(|sent| matches!(
             sent,
-            Sent::Notification(id, Notification::DataConsumerDataProducerClose(_))
+            Sent::Notification(id, Notification::DataConsumerDataProducerClose)
                 if consumers.contains(id)
         )));
 
         if round % 2 == 0 {
             tester.send_request(
                 &producer,
-                Request::TransportCloseDataProducer(Box::new(
-                    rtc::TransportCloseDataProducerRequest {
-                        data_producer_id: "dp".to_owned(),
-                    },
-                )),
+                Request::TransportCloseDataProducer(DataProducerIdRequest {
+                    data_producer_id: "dp".to_owned(),
+                }),
             );
         } else {
             tester.send_request(
                 "router",
-                Request::RouterCloseTransport(Box::new(rtc::RouterCloseTransportRequest {
+                Request::RouterCloseTransport(TransportIdRequest {
                     transport_id: producer,
-                })),
+                }),
             );
             transports[index] = format!("t{index}-{round}");
             tester.create_direct(&transports[index].clone());
         }
     }
 
-    tester.notify("", Notification::WorkerClose(Box::default()));
+    tester.notify("", OwnerNotification::WorkerClose);
     handle.join().unwrap();
 }
 
@@ -891,67 +895,43 @@ fn key_frame_requests_of_a_layer() {
         }
 
         let ssrcs = [PRODUCER_SSRC, PRODUCER_SSRC + 50];
-        let mut parameters = rtp_parameters(PRODUCER_SSRC, "goog-remb");
+        let mut request = produce_request("pdirect", "goog-remb");
 
-        parameters.encodings = ssrcs
+        request.rtp_parameters.encodings = ssrcs
             .iter()
             .map(|ssrc| RtpEncodingParameters {
                 ssrc: Some(*ssrc),
                 ..Default::default()
             })
             .collect();
-
-        tester.ok(
-            "direct",
-            Request::TransportProduce(Box::new(rtc::TransportProduceRequest {
-                producer_id: "pdirect".to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters: parameters,
-                rtp_mapping: Box::new(rtc::ProducerRtpMapping {
-                    codecs: [PAYLOAD_TYPE, PAYLOAD_TYPE + 1]
-                        .map(|payload_type| rtc::ProducerRtpCodecMapping {
-                            payload_type,
-                            mapped_payload_type: payload_type,
-                        })
-                        .to_vec(),
-                    encodings: (MAPPED_SSRC..)
-                        .zip(ssrcs)
-                        .map(|(mapped_ssrc, ssrc)| rtc::ProducerRtpEncodingMapping {
-                            ssrc: Some(ssrc),
-                            mapped_ssrc,
-                            ..Default::default()
-                        })
-                        .collect(),
-                }),
+        request.rtp_mapping.encodings = (MAPPED_SSRC..)
+            .zip(ssrcs)
+            .map(|(mapped_ssrc, ssrc)| RtpCodecsEncodingsMappingEncoding {
+                ssrc: Some(ssrc),
+                mapped_ssrc,
                 ..Default::default()
-            })),
-        );
+            })
+            .collect();
+        tester.ok("direct", Request::TransportProduce(Box::new(request)));
 
-        let mut parameters = rtp_parameters(CONSUMER_SSRC, "goog-remb");
+        let mut request = TransportConsumeRequest {
+            r#type: ConsumerType::Simulcast,
+            consumable_rtp_encodings: (MAPPED_SSRC..MAPPED_SSRC + 2)
+                .map(|ssrc| RtpEncodingParameters {
+                    ssrc: Some(ssrc),
+                    ..Default::default()
+                })
+                .collect(),
+            // It just uses the first layer.
+            preferred_layers: Some(ConsumerLayers {
+                spatial_layer: 0,
+                temporal_layer: Some(0),
+            }),
+            ..consume_request("cr", "pdirect", "goog-remb")
+        };
 
-        parameters.encodings[0].scalability_mode = Some("L2T1".to_owned());
-        // It just uses the first layer.
-        tester.ok(
-            "r",
-            Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
-                consumer_id: "cr".to_owned(),
-                producer_id: "pdirect".to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters: parameters,
-                type_: RtpParametersType::Simulcast,
-                consumable_rtp_encodings: (MAPPED_SSRC..MAPPED_SSRC + 2)
-                    .map(|ssrc| RtpEncodingParameters {
-                        ssrc: Some(ssrc),
-                        ..Default::default()
-                    })
-                    .collect(),
-                preferred_layers: Some(Box::new(rtc::ConsumerLayers {
-                    spatial_layer: 0,
-                    temporal_layer: Some(0),
-                })),
-                ..Default::default()
-            })),
-        );
+        request.rtp_parameters.encodings[0].scalability_mode = Some("L2T1".to_owned());
+        tester.ok("r", Request::TransportConsume(Box::new(request)));
 
         // So previous requests are fulfilled.
         for ssrc in ssrcs {
@@ -962,7 +942,7 @@ fn key_frame_requests_of_a_layer() {
         }
 
         tester.take_sent();
-        tester.ok("cr", Request::ConsumerRequestKeyFrame(Box::default()));
+        tester.ok("cr", Request::ConsumerRequestKeyFrame);
 
         let requested: Vec<_> = tester
             .take_direct_rtcp()
@@ -987,7 +967,8 @@ fn repeated_codecs_go_through_links() {
             tester.create_direct(id);
         }
 
-        let mut parameters = rtp_parameters(PRODUCER_SSRC, "goog-remb");
+        let mut request = produce_request("pdirect", "goog-remb");
+        let parameters = &mut request.rtp_parameters;
         let other_type = PAYLOAD_TYPE + 10;
         let other = RtpCodecParameters {
             payload_type: other_type,
@@ -996,40 +977,21 @@ fn repeated_codecs_go_through_links() {
 
         parameters.codecs.insert(0, other);
         parameters.encodings[0].codec_payload_type = Some(PAYLOAD_TYPE);
-
-        let mapping = |payload_type, mapped_payload_type| rtc::ProducerRtpCodecMapping {
-            payload_type,
-            mapped_payload_type,
-        };
-
-        tester.ok(
-            "direct",
-            Request::TransportProduce(Box::new(rtc::TransportProduceRequest {
-                producer_id: "pdirect".to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters: parameters,
-                rtp_mapping: Box::new(rtc::ProducerRtpMapping {
-                    codecs: vec![
-                        mapping(other_type, PAYLOAD_TYPE),
-                        mapping(PAYLOAD_TYPE, PAYLOAD_TYPE),
-                        mapping(PAYLOAD_TYPE + 1, PAYLOAD_TYPE + 1),
-                    ],
-                    encodings: vec![rtc::ProducerRtpEncodingMapping {
-                        ssrc: Some(PRODUCER_SSRC),
-                        mapped_ssrc: MAPPED_SSRC,
-                        ..Default::default()
-                    }],
-                }),
-                ..Default::default()
-            })),
-        );
-        tester.consume("r", "pdirect", RtpParametersType::Simple, "goog-remb");
+        request
+            .rtp_mapping
+            .codecs
+            .push(RtpCodecsEncodingsMappingCodec {
+                payload_type: other_type,
+                mapped_payload_type: PAYLOAD_TYPE,
+            });
+        tester.ok("direct", Request::TransportProduce(Box::new(request)));
+        tester.consume("r", "pdirect", ConsumerType::Simple, "goog-remb");
         tester.take_sent();
         tester.send_through_direct(&key_frame(1, 500));
         assert!(tester
             .take_notifications("cr")
             .iter()
-            .any(|it| matches!(it, Notification::ConsumerRtp(_))));
+            .any(|it| matches!(it, Notification::ConsumerRtp { .. })));
     }
 }
 
@@ -1041,17 +1003,17 @@ fn ports_of_several_servers() {
         tester
             .request(
                 "",
-                Request::WorkerCreateWebRtcServer(Box::new(fbs::WorkerCreateWebRtcServerRequest {
+                Request::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
                     web_rtc_server_id: id.to_owned(),
                     listen_infos: vec![ListenInfo {
                         port,
-                        flags: Box::new(SocketFlags {
+                        flags: SocketFlags {
                             ipv6_only: false,
                             udp_reuse_port: true,
-                        }),
-                        ..listen_info(Protocol::Udp)
+                        },
+                        ..listen_info(TransportProtocol::Udp)
                     }],
-                })),
+                }),
             )
             .map(drop)
     };
@@ -1068,9 +1030,9 @@ fn ports_of_several_servers() {
         for id in ["a", "c"] {
             tester.ok(
                 "",
-                Request::WorkerCloseWebRtcServer(Box::new(fbs::WorkerCloseWebRtcServerRequest {
+                Request::WorkerCloseWebRtcServer(WebRtcServerIdRequest {
                     web_rtc_server_id: id.to_owned(),
-                })),
+                }),
             );
         }
 
@@ -1094,15 +1056,15 @@ fn ports_of_a_range() {
         let mut tester = Tester::with_threads(3);
 
         tester.create_server(vec![ListenInfo {
-            port_range: Box::new(PortRange {
+            port_range: PortRange {
                 min: first_port,
                 max: first_port + 2,
-            }),
-            flags: Box::new(SocketFlags {
+            },
+            flags: SocketFlags {
                 ipv6_only: false,
                 udp_reuse_port: true,
-            }),
-            ..listen_info(Protocol::Udp)
+            },
+            ..listen_info(TransportProtocol::Udp)
         }]);
 
         let mut ports: Vec<_> = tester
@@ -1131,15 +1093,13 @@ fn routers_are_in_all_threads() {
     tester.consume_data("b", consume_data("dcb", "dpa", None));
     tester.ok(
         "",
-        Request::WorkerCloseRouter(Box::new(fbs::WorkerCloseRouterRequest {
+        Request::WorkerCloseRouter(RouterIdRequest {
             router_id: "router".to_owned(),
-        })),
+        }),
     );
 
     for id in ["a", "b", "dpa", "dpb", "dca"] {
-        tester
-            .request(id, Request::TransportDump(Box::default()))
-            .unwrap_err();
+        tester.request(id, Request::TransportDump).unwrap_err();
     }
 
     assert!(tester.worker.routers.is_empty());
@@ -1158,13 +1118,14 @@ fn a_thread_fails() {
     let [_, poll] = polls;
     let mut other_threads = OtherThreads::default();
 
+    let settings = Settings {
+        rtc_min_port: 0,
+        ..Default::default()
+    };
+
     // So the owner of the Worker is not told that it is running.
     let error = other_threads
-        .spawn(
-            &["".to_owned(), "--rtcMinPort=0".to_owned()],
-            &threads,
-            [poll],
-        )
+        .spawn(&settings, &threads, [poll])
         .unwrap_err();
 
     assert!(error.to_string().contains("rtcMinPort"), "{error}");
@@ -1172,4 +1133,29 @@ fn a_thread_fails() {
         main_thread.take().last(),
         Some(crate::threads::Message::Failed)
     ));
+}
+
+#[test]
+fn resource_usage_is_the_one_of_all_threads() {
+    let cpu_ms = |tester: &mut Tester| match tester.ok("", Request::WorkerGetResourceUsage) {
+        ResponseData::WorkerResourceUsage(usage) => usage.ru_utime + usage.ru_stime,
+        other => panic!("not the usage: {other:?}"),
+    };
+    let mut tester = Tester::with_threads(3);
+    let mut single = Tester::with_threads(1);
+    let start = Instant::now();
+
+    while cpu_ms(&mut single) < 100 {
+        assert!(start.elapsed() < Duration::from_secs(10), "timeout");
+    }
+
+    let before = cpu_ms(&mut single);
+    let usage = cpu_ms(&mut tester);
+
+    // NOTE: All of them run in the current one here. In other platforms it is the one of the process.
+    if cfg!(any(target_os = "linux", windows)) {
+        assert!(usage >= before * 3, "{usage} {before}");
+    } else {
+        assert!(usage < before * 2, "{usage} {before}");
+    }
 }

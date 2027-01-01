@@ -49,31 +49,7 @@ import { NotFoundError } from './errors';
 import type { AppData } from './types';
 import * as utils from './utils';
 import * as ortc from './ortc';
-import * as fbsConversions from './fbsConversions';
-import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { ActiveSpeakerObserverOptionsT as FbsActiveSpeakerObserverOptionsT } from './fbs/rtc/active-speaker-observer-options';
-import { AudioLevelObserverOptionsT as FbsAudioLevelObserverOptionsT } from './fbs/rtc/audio-level-observer-options';
-import { DirectTransportDump as FbsDirectTransportDump } from './fbs/rtc/direct-transport-dump';
-import { DirectTransportOptionsT as FbsDirectTransportOptionsT } from './fbs/rtc/direct-transport-options';
-import { PipeTransportDump as FbsPipeTransportDump } from './fbs/rtc/pipe-transport-dump';
-import { PipeTransportOptionsT as FbsPipeTransportOptionsT } from './fbs/rtc/pipe-transport-options';
-import { PlainTransportDump as FbsPlainTransportDump } from './fbs/rtc/plain-transport-dump';
-import { PlainTransportOptionsT as FbsPlainTransportOptionsT } from './fbs/rtc/plain-transport-options';
-import { RouterCreateActiveSpeakerObserverRequestT as FbsRouterCreateActiveSpeakerObserverRequestT } from './fbs/rtc/router-create-active-speaker-observer-request';
-import { RouterCreateAudioLevelObserverRequestT as FbsRouterCreateAudioLevelObserverRequestT } from './fbs/rtc/router-create-audio-level-observer-request';
-import { RouterCreateDirectTransportRequestT as FbsRouterCreateDirectTransportRequestT } from './fbs/rtc/router-create-direct-transport-request';
-import { RouterCreatePipeTransportRequestT as FbsRouterCreatePipeTransportRequestT } from './fbs/rtc/router-create-pipe-transport-request';
-import { RouterCreatePlainTransportRequestT as FbsRouterCreatePlainTransportRequestT } from './fbs/rtc/router-create-plain-transport-request';
-import { RouterCreateWebRtcTransportRequestT as FbsRouterCreateWebRtcTransportRequestT } from './fbs/rtc/router-create-web-rtc-transport-request';
-import { RouterDump as FbsRouterDump } from './fbs/rtc/router-dump';
-import { RouterDumpRequest as FbsRouterDumpRequest } from './fbs/rtc/router-dump-request';
-import { TransportOptionsT as FbsTransportOptionsT } from './fbs/rtc/transport-options';
-import { WebRtcTransportDump as FbsWebRtcTransportDump } from './fbs/rtc/web-rtc-transport-dump';
-import { WebRtcTransportListen as FbsWebRtcTransportListen } from './fbs/rtc/web-rtc-transport-listen';
-import { WebRtcTransportListenIndividualT as FbsWebRtcTransportListenIndividualT } from './fbs/rtc/web-rtc-transport-listen-individual';
-import { WebRtcTransportListenServerT as FbsWebRtcTransportListenServerT } from './fbs/rtc/web-rtc-transport-listen-server';
-import { WebRtcTransportOptionsT as FbsWebRtcTransportOptionsT } from './fbs/rtc/web-rtc-transport-options';
-import { WorkerCloseRouterRequestT as FbsWorkerCloseRouterRequestT } from './fbs/worker-close-router-request';
+import * as protocolConversions from './protocolConversions';
 
 export type RouterInternal = {
 	routerId: string;
@@ -210,13 +186,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		this.#closed = true;
 
-		/* Build Request. */
-		const requestOffset = new FbsWorkerCloseRouterRequestT(
-			this.#internal.routerId
-		).pack(this.#channel.bufferBuilder);
-
 		this.#channel
-			.request(FbsChannelRequestBody.WorkerCloseRouter, requestOffset)
+			.request('worker.closeRouter', '', { routerId: this.#internal.routerId })
 			.catch(() => {});
 
 		// Close every Transport.
@@ -280,18 +251,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		logger.debug('dump()');
 
 		// Send the request and wait for the response.
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.RouterDump,
-			FbsRouterDumpRequest.createRouterDumpRequest(this.#channel.bufferBuilder),
-			this.#internal.routerId
-		);
-
-		/* Decode Response. */
-		const dump = new FbsRouterDump();
-
-		response.body(dump);
-
-		return fbsConversions.routerDumpFromFbs(dump);
+		return this.#channel.request('router.dump', this.#internal.routerId);
 	}
 
 	async createWebRtcTransport<
@@ -308,6 +268,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		maxIncomingBitrate,
 		maxOutgoingBitrate,
 		minOutgoingBitrate,
+		enableL4s = false,
 		enableSctp = false,
 		maxSendMessageSize = 262144,
 		maxReceiveMessageSize = 262144,
@@ -375,76 +336,60 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const transportId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		let webRtcTransportListenServer:
-			FbsWebRtcTransportListenServerT | undefined;
-		let webRtcTransportListenIndividual:
-			FbsWebRtcTransportListenIndividualT | undefined;
+		const webRtcTransportData = await this.#channel.request(
+			'router.createWebRtcTransport',
+			this.#internal.routerId,
+			{
+				transportId,
+				base: {
+					enableBwe: Boolean(enableBwe),
+					initialAvailableOutgoingBitrate,
+					maxIncomingBitrate,
+					maxOutgoingBitrate,
+					minOutgoingBitrate,
+					enableL4s: Boolean(enableL4s),
+					enableSctp: Boolean(enableSctp),
+					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
+					maxReceiveMessageSize: protocolConversions.toUint32(
+						maxReceiveMessageSize
+					),
+					sctpSendBufferSize: protocolConversions.toUint32(sctpSendBufferSize),
+					sctpPerStreamSendQueueLimit: protocolConversions.toUint32(
+						sctpPerStreamSendQueueLimit
+					),
+					sctpMaxReceiverWindowBufferSize: protocolConversions.toUint32(
+						sctpMaxReceiverWindowBufferSize
+					),
+					sctpDefaultStreamBufferedAmountLowThreshold:
+						protocolConversions.toUint32(
+							sctpDefaultStreamBufferedAmountLowThreshold
+						),
+					sctpZeroChecksum:
+						protocolConversions.checkSctpZeroChecksum(sctpZeroChecksum),
+					isDataChannel: true,
+				},
+				listen: webRtcServer
+					? { server: { webRtcServerId: webRtcServer.id } }
+					: {
+							individual: {
+								listenInfos: listenInfos!.map(
+									protocolConversions.listenInfoToJson
+								),
+							},
+						},
+				enableUdp: Boolean(enableUdp),
+				enableTcp: Boolean(enableTcp),
+				preferUdp: Boolean(preferUdp),
+				preferTcp: Boolean(preferTcp),
+				iceConsentTimeout: protocolConversions.toUint8(iceConsentTimeout),
+			}
+		);
 
-		if (webRtcServer) {
-			webRtcTransportListenServer = new FbsWebRtcTransportListenServerT(
-				webRtcServer.id
-			);
-		} else {
-			webRtcTransportListenIndividual = new FbsWebRtcTransportListenIndividualT(
-				listenInfos!.map(listenInfo =>
-					fbsConversions.transportListenInfoToFbs(listenInfo)
-				)
-			);
+		this.assertNotClosed();
+
+		if (webRtcServer?.closed) {
+			throw new NotFoundError('WebRtcServer closed');
 		}
-
-		const baseTransportOptions = new FbsTransportOptionsT(
-			/* direct */ undefined,
-			enableBwe,
-			initialAvailableOutgoingBitrate !== undefined
-				? BigInt(initialAvailableOutgoingBitrate)
-				: undefined,
-			maxIncomingBitrate !== undefined ? BigInt(maxIncomingBitrate) : undefined,
-			maxOutgoingBitrate !== undefined ? BigInt(maxOutgoingBitrate) : undefined,
-			minOutgoingBitrate !== undefined ? BigInt(minOutgoingBitrate) : undefined,
-			enableSctp,
-			maxSendMessageSize,
-			maxReceiveMessageSize,
-			sctpSendBufferSize,
-			sctpPerStreamSendQueueLimit,
-			sctpMaxReceiverWindowBufferSize,
-			sctpDefaultStreamBufferedAmountLowThreshold,
-			fbsConversions.sctpZeroChecksumToFbs(sctpZeroChecksum),
-			/* isDataChannel */ true
-		);
-
-		const webRtcTransportOptions = new FbsWebRtcTransportOptionsT(
-			baseTransportOptions,
-			webRtcServer
-				? FbsWebRtcTransportListen.WebRtcTransportListenServer
-				: FbsWebRtcTransportListen.WebRtcTransportListenIndividual,
-			webRtcServer
-				? webRtcTransportListenServer
-				: webRtcTransportListenIndividual,
-			enableUdp,
-			enableTcp,
-			preferUdp,
-			preferTcp,
-			iceConsentTimeout
-		);
-
-		const requestOffset = new FbsRouterCreateWebRtcTransportRequestT(
-			transportId,
-			webRtcTransportOptions
-		).pack(this.#channel.bufferBuilder);
-
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.RouterCreateWebRtcTransport,
-			requestOffset,
-			this.#internal.routerId
-		);
-
-		/* Decode Response. */
-		const data = new FbsWebRtcTransportDump();
-
-		response.body(data);
-
-		const webRtcTransportData = fbsConversions.webRtcTransportDumpFromFbs(data);
 
 		const transport: WebRtcTransport<WebRtcTransportAppData> =
 			new WebRtcTransportImpl({
@@ -465,26 +410,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		if (webRtcServer) {
 			webRtcServer.handleWebRtcTransport(transport);
@@ -502,6 +428,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		maxIncomingBitrate,
 		maxOutgoingBitrate,
 		minOutgoingBitrate,
+		enableL4s = false,
 		enableSctp = false,
 		maxSendMessageSize = 262144,
 		maxReceiveMessageSize = 262144,
@@ -554,55 +481,49 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const transportId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const baseTransportOptions = new FbsTransportOptionsT(
-			/* direct */ undefined,
-			enableBwe,
-			initialAvailableOutgoingBitrate !== undefined
-				? BigInt(initialAvailableOutgoingBitrate)
-				: undefined,
-			maxIncomingBitrate !== undefined ? BigInt(maxIncomingBitrate) : undefined,
-			maxOutgoingBitrate !== undefined ? BigInt(maxOutgoingBitrate) : undefined,
-			minOutgoingBitrate !== undefined ? BigInt(minOutgoingBitrate) : undefined,
-			enableSctp,
-			maxSendMessageSize,
-			maxReceiveMessageSize,
-			sctpSendBufferSize,
-			sctpPerStreamSendQueueLimit,
-			sctpMaxReceiverWindowBufferSize,
-			sctpDefaultStreamBufferedAmountLowThreshold,
-			fbsConversions.sctpZeroChecksumToFbs(sctpZeroChecksum),
-			/* isDataChannel */ false
+		const plainTransportData = await this.#channel.request(
+			'router.createPlainTransport',
+			this.#internal.routerId,
+			{
+				transportId,
+				base: {
+					enableBwe: Boolean(enableBwe),
+					initialAvailableOutgoingBitrate,
+					maxIncomingBitrate,
+					maxOutgoingBitrate,
+					minOutgoingBitrate,
+					enableL4s: Boolean(enableL4s),
+					enableSctp: Boolean(enableSctp),
+					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
+					maxReceiveMessageSize: protocolConversions.toUint32(
+						maxReceiveMessageSize
+					),
+					sctpSendBufferSize: protocolConversions.toUint32(sctpSendBufferSize),
+					sctpPerStreamSendQueueLimit: protocolConversions.toUint32(
+						sctpPerStreamSendQueueLimit
+					),
+					sctpMaxReceiverWindowBufferSize: protocolConversions.toUint32(
+						sctpMaxReceiverWindowBufferSize
+					),
+					sctpDefaultStreamBufferedAmountLowThreshold:
+						protocolConversions.toUint32(
+							sctpDefaultStreamBufferedAmountLowThreshold
+						),
+					sctpZeroChecksum:
+						protocolConversions.checkSctpZeroChecksum(sctpZeroChecksum),
+				},
+				listenInfo: protocolConversions.listenInfoToJson(listenInfo),
+				rtcpListenInfo: rtcpListenInfo
+					? protocolConversions.listenInfoToJson(rtcpListenInfo)
+					: undefined,
+				comedia: Boolean(comedia),
+				enableSrtp: Boolean(enableSrtp),
+				srtpCryptoSuite:
+					protocolConversions.checkSrtpCryptoSuite(srtpCryptoSuite),
+			}
 		);
 
-		const plainTransportOptions = new FbsPlainTransportOptionsT(
-			baseTransportOptions,
-			fbsConversions.transportListenInfoToFbs(listenInfo),
-			rtcpListenInfo
-				? fbsConversions.transportListenInfoToFbs(rtcpListenInfo)
-				: undefined,
-			comedia,
-			enableSrtp,
-			fbsConversions.srtpCryptoSuiteToFbs(srtpCryptoSuite)
-		);
-
-		const requestOffset = new FbsRouterCreatePlainTransportRequestT(
-			transportId,
-			plainTransportOptions
-		).pack(this.#channel.bufferBuilder);
-
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.RouterCreatePlainTransport,
-			requestOffset,
-			this.#internal.routerId
-		);
-
-		/* Decode Response. */
-		const data = new FbsPlainTransportDump();
-
-		response.body(data);
-
-		const plainTransportData = fbsConversions.plainTransportDumpFromFbs(data);
+		this.assertNotClosed();
 
 		const transport: PlainTransport<PlainTransportAppData> =
 			new PlainTransportImpl({
@@ -623,26 +544,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		return transport;
 	}
@@ -673,49 +575,39 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const transportId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const baseTransportOptions = new FbsTransportOptionsT(
-			/* direct */ undefined,
-			/* enableBwe */ false,
-			/* initialAvailableOutgoingBitrate */ undefined,
-			/* maxIncomingBitrate */ undefined,
-			/* maxOutgoingBitrate */ undefined,
-			/* minOutgoingBitrate */ undefined,
-			enableSctp,
-			maxSendMessageSize,
-			maxReceiveMessageSize,
-			sctpSendBufferSize,
-			sctpPerStreamSendQueueLimit,
-			sctpMaxReceiverWindowBufferSize,
-			sctpDefaultStreamBufferedAmountLowThreshold,
-			fbsConversions.sctpZeroChecksumToFbs(sctpZeroChecksum),
-			/* isDataChannel */ false
+		const pipeTransportData = await this.#channel.request(
+			'router.createPipeTransport',
+			this.#internal.routerId,
+			{
+				transportId,
+				base: {
+					enableBwe: false,
+					enableSctp: Boolean(enableSctp),
+					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
+					maxReceiveMessageSize: protocolConversions.toUint32(
+						maxReceiveMessageSize
+					),
+					sctpSendBufferSize: protocolConversions.toUint32(sctpSendBufferSize),
+					sctpPerStreamSendQueueLimit: protocolConversions.toUint32(
+						sctpPerStreamSendQueueLimit
+					),
+					sctpMaxReceiverWindowBufferSize: protocolConversions.toUint32(
+						sctpMaxReceiverWindowBufferSize
+					),
+					sctpDefaultStreamBufferedAmountLowThreshold:
+						protocolConversions.toUint32(
+							sctpDefaultStreamBufferedAmountLowThreshold
+						),
+					sctpZeroChecksum:
+						protocolConversions.checkSctpZeroChecksum(sctpZeroChecksum),
+				},
+				listenInfo: protocolConversions.listenInfoToJson(listenInfo),
+				enableRtx: Boolean(enableRtx),
+				enableSrtp: Boolean(enableSrtp),
+			}
 		);
 
-		const pipeTransportOptions = new FbsPipeTransportOptionsT(
-			baseTransportOptions,
-			fbsConversions.transportListenInfoToFbs(listenInfo),
-			enableRtx,
-			enableSrtp
-		);
-
-		const requestOffset = new FbsRouterCreatePipeTransportRequestT(
-			transportId,
-			pipeTransportOptions
-		).pack(this.#channel.bufferBuilder);
-
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.RouterCreatePipeTransport,
-			requestOffset,
-			this.#internal.routerId
-		);
-
-		/* Decode Response. */
-		const data = new FbsPipeTransportDump();
-
-		response.body(data);
-
-		const pipeTransportData = fbsConversions.pipeTransportDumpFromFbs(data);
+		this.assertNotClosed();
 
 		const transport: PipeTransport<PipeTransportAppData> =
 			new PipeTransportImpl({
@@ -736,26 +628,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		return transport;
 	}
@@ -777,46 +650,22 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const transportId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const baseTransportOptions = new FbsTransportOptionsT(
-			/* direct */ true,
-			/* enableBwe */ false,
-			/* initialAvailableOutgoingBitrate */ undefined,
-			/* maxIncomingBitrate */ undefined,
-			/* maxOutgoingBitrate */ undefined,
-			/* minOutgoingBitrate */ undefined,
-			/* enableSctp */ undefined,
-			maxSendMessageSize,
-			maxReceiveMessageSize,
-			/* sctpSendBufferSize */ undefined,
-			/* sctpPerStreamSendQueueLimit */ undefined,
-			/* sctpMaxReceiverWindowBufferSize */ undefined,
-			/* sctpDefaultStreamBufferedAmountLowThreshold */ undefined,
-			/* sctpZeroChecksum */ undefined,
-			/* isDataChannel */ undefined
+		const directTransportData = await this.#channel.request(
+			'router.createDirectTransport',
+			this.#internal.routerId,
+			{
+				transportId,
+				base: {
+					enableBwe: false,
+					maxSendMessageSize: protocolConversions.toUint32(maxSendMessageSize),
+					maxReceiveMessageSize: protocolConversions.toUint32(
+						maxReceiveMessageSize
+					),
+				},
+			}
 		);
 
-		const directTransportOptions = new FbsDirectTransportOptionsT(
-			baseTransportOptions
-		);
-
-		const requestOffset = new FbsRouterCreateDirectTransportRequestT(
-			transportId,
-			directTransportOptions
-		).pack(this.#channel.bufferBuilder);
-
-		const response = await this.#channel.request(
-			FbsChannelRequestBody.RouterCreateDirectTransport,
-			requestOffset,
-			this.#internal.routerId
-		);
-
-		/* Decode Response. */
-		const data = new FbsDirectTransportDump();
-
-		response.body(data);
-
-		const directTransportData = fbsConversions.directTransportDumpFromFbs(data);
+		this.assertNotClosed();
 
 		const transport: DirectTransport<DirectTransportAppData> =
 			new DirectTransportImpl({
@@ -837,26 +686,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 				): DataProducer | undefined => this.#dataProducers.get(dataProducerId),
 			});
 
-		this.#transports.set(transport.id, transport);
-		transport.on('@close', () => this.#transports.delete(transport.id));
-		transport.on('@listenserverclose', () =>
-			this.#transports.delete(transport.id)
-		);
-		transport.on('@newproducer', (producer: Producer) =>
-			this.#producers.set(producer.id, producer)
-		);
-		transport.on('@producerclose', (producer: Producer) =>
-			this.#producers.delete(producer.id)
-		);
-		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
-			this.#dataProducers.set(dataProducer.id, dataProducer)
-		);
-		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
-			this.#dataProducers.delete(dataProducer.id)
-		);
-
-		// Emit observer event.
-		this.#observer.safeEmit('newtransport', transport);
+		this.handleNewTransport(transport);
 
 		return transport;
 	}
@@ -910,130 +740,51 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		const pipeTransportPairKey = router.id;
 		let pipeTransportPairPromise =
 			this.#mapRouterPairPipeTransportPairPromise.get(pipeTransportPairKey);
-		let pipeTransportPair: PipeTransportPair;
-		let localPipeTransport: PipeTransport;
-		let remotePipeTransport: PipeTransport;
 
-		if (pipeTransportPairPromise) {
-			pipeTransportPair = await pipeTransportPairPromise;
-			localPipeTransport = pipeTransportPair[this.id]!;
-			remotePipeTransport = pipeTransportPair[router.id]!;
-		} else {
-			pipeTransportPairPromise = new Promise((resolve, reject) => {
-				Promise.all([
-					this.createPipeTransport({
-						listenInfo: listenInfo,
-						enableSctp,
-						maxSendMessageSize,
-						maxReceiveMessageSize,
-						sctpSendBufferSize,
-						sctpPerStreamSendQueueLimit,
-						sctpMaxReceiverWindowBufferSize,
-						sctpDefaultStreamBufferedAmountLowThreshold,
-						sctpZeroChecksum,
-						enableRtx,
-						enableSrtp,
-					}),
-					router.createPipeTransport({
-						listenInfo: listenInfo,
-						enableSctp,
-						maxSendMessageSize,
-						maxReceiveMessageSize,
-						sctpSendBufferSize,
-						sctpPerStreamSendQueueLimit,
-						sctpMaxReceiverWindowBufferSize,
-						sctpDefaultStreamBufferedAmountLowThreshold,
-						sctpZeroChecksum,
-						enableRtx,
-						enableSrtp,
-					}),
-				])
-					.then(pipeTransports => {
-						localPipeTransport = pipeTransports[0];
-						remotePipeTransport = pipeTransports[1];
-					})
-					.then(() => {
-						return Promise.all([
-							localPipeTransport.connect({
-								ip: remotePipeTransport.tuple.localAddress,
-								port: remotePipeTransport.tuple.localPort,
-								srtpParameters: remotePipeTransport.srtpParameters,
-							}),
-							remotePipeTransport.connect({
-								ip: localPipeTransport.tuple.localAddress,
-								port: localPipeTransport.tuple.localPort,
-								srtpParameters: localPipeTransport.srtpParameters,
-							}),
-						]);
-					})
-					.then(() => {
-						localPipeTransport.observer.on('close', () => {
-							remotePipeTransport.close();
-							this.#mapRouterPairPipeTransportPairPromise.delete(
-								pipeTransportPairKey
-							);
-						});
-
-						remotePipeTransport.observer.on('close', () => {
-							localPipeTransport.close();
-							this.#mapRouterPairPipeTransportPairPromise.delete(
-								pipeTransportPairKey
-							);
-						});
-
-						resolve({
-							[this.id]: localPipeTransport,
-							[router.id]: remotePipeTransport,
-						});
-					})
-					.catch(error => {
-						logger.error(
-							'pipeToRouter() | error creating PipeTransport pair:',
-							error
-						);
-
-						// Do not keep the rejected promise, otherwise any later call to
-						// pipeToRouter() for this pair of Routers would fail with the same
-						// error.
-						this.#mapRouterPairPipeTransportPairPromise.delete(
-							pipeTransportPairKey
-						);
-
-						if (localPipeTransport) {
-							localPipeTransport.close();
-						}
-
-						if (remotePipeTransport) {
-							remotePipeTransport.close();
-						}
-
-						reject(error instanceof Error ? error : new Error(String(error)));
-					});
+		if (!pipeTransportPairPromise) {
+			pipeTransportPairPromise = this.createPipeTransportPair(router, {
+				listenInfo,
+				enableSctp,
+				maxSendMessageSize,
+				maxReceiveMessageSize,
+				sctpSendBufferSize,
+				sctpPerStreamSendQueueLimit,
+				sctpMaxReceiverWindowBufferSize,
+				sctpDefaultStreamBufferedAmountLowThreshold,
+				sctpZeroChecksum,
+				enableRtx,
+				enableSrtp,
 			});
 
-			this.#mapRouterPairPipeTransportPairPromise.set(
-				pipeTransportPairKey,
-				pipeTransportPairPromise
-			);
-
+			// Both Routers must always keep the same pairs, otherwise one of them may
+			// create another pair. This includes a pending pair that is already closed.
+			this.addPipeTransportPair(pipeTransportPairKey, pipeTransportPairPromise);
 			(router as RouterImpl).addPipeTransportPair(
 				this.id,
 				pipeTransportPairPromise
 			);
 
-			await pipeTransportPairPromise;
+			// Do not keep the rejected promise, otherwise any later call to
+			// pipeToRouter() for this pair of Routers would fail with the same error.
+			pipeTransportPairPromise.catch(() =>
+				this.removePipeTransportPair(router)
+			);
 		}
+
+		const pipeTransportPair = await pipeTransportPairPromise;
+		const localPipeTransport = pipeTransportPair[this.id]!;
+		const remotePipeTransport = pipeTransportPair[router.id]!;
 
 		if (producer) {
 			let pipeConsumer: Consumer | undefined;
 			let pipeProducer: Producer | undefined;
 
 			try {
-				pipeConsumer = await localPipeTransport!.consume({
+				pipeConsumer = await localPipeTransport.consume({
 					producerId: producerId!,
 				});
 
-				pipeProducer = await remotePipeTransport!.produce({
+				pipeProducer = await remotePipeTransport.produce({
 					// If requested, generate a new id for the pipeProducer.
 					id: keepId ? producer.id : utils.generateUUIDv4(),
 					kind: pipeConsumer.kind,
@@ -1042,28 +793,44 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 					appData: producer.appData,
 				});
 
-				// Ensure that the producer has not been closed in the meanwhile.
-				if (producer.closed) {
-					throw new NotFoundError('original Producer closed');
-				}
+				// Pipe events from the pipe Consumer to the pipe Producer.
+				pipeConsumer.observer.on('close', () => pipeProducer!.close());
+				// NOTE: They fail if the pipe Producer is closed in the meanwhile.
+				pipeConsumer.observer.on('pause', () => {
+					pipeProducer!.pause().catch((error: unknown) => {
+						logger.warn(
+							`pipeToRouter() | cannot pause pipe Producer: ${error}`
+						);
+					});
+				});
+				pipeConsumer.observer.on('resume', () => {
+					pipeProducer!.resume().catch((error: unknown) => {
+						logger.warn(
+							`pipeToRouter() | cannot resume pipe Producer: ${error}`
+						);
+					});
+				});
 
-				// Ensure that producer.paused has not changed in the meanwhile and, if
-				// so, sync the pipeProducer.
-				if (pipeProducer.paused !== producer.paused) {
-					if (producer.paused) {
+				// Pipe events from the pipe Producer to the pipe Consumer.
+				pipeProducer.observer.on('close', () => pipeConsumer!.close());
+
+				// If the producer was paused or resumed in the meanwhile, sync the
+				// pipeProducer.
+				// NOTE: Do it once the events above are being handled, and by looking at
+				// the pipeConsumer, which is the one that emits them. Otherwise later
+				// changes would be missed.
+				if (pipeProducer.paused !== pipeConsumer.producerPaused) {
+					if (pipeConsumer.producerPaused) {
 						await pipeProducer.pause();
 					} else {
 						await pipeProducer.resume();
 					}
 				}
 
-				// Pipe events from the pipe Consumer to the pipe Producer.
-				pipeConsumer.observer.on('close', () => pipeProducer!.close());
-				pipeConsumer.observer.on('pause', () => void pipeProducer!.pause());
-				pipeConsumer.observer.on('resume', () => void pipeProducer!.resume());
-
-				// Pipe events from the pipe Producer to the pipe Consumer.
-				pipeProducer.observer.on('close', () => pipeConsumer!.close());
+				// Ensure that the producer has not been closed in the meanwhile.
+				if (producer.closed) {
+					throw new NotFoundError('original Producer closed');
+				}
 
 				return { pipeConsumer, pipeProducer };
 			} catch (error) {
@@ -1087,11 +854,11 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			let pipeDataProducer: DataProducer | undefined;
 
 			try {
-				pipeDataConsumer = await localPipeTransport!.consumeData({
+				pipeDataConsumer = await localPipeTransport.consumeData({
 					dataProducerId: dataProducerId!,
 				});
 
-				pipeDataProducer = await remotePipeTransport!.produceData({
+				pipeDataProducer = await remotePipeTransport.produceData({
 					// If requested, generate a new id for the pipeDataProducer.
 					id: keepId ? dataProducer.id : utils.generateUUIDv4(),
 					sctpStreamParameters: pipeDataConsumer.sctpStreamParameters,
@@ -1148,21 +915,13 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const rtpObserverId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const activeRtpObserverOptions = new FbsActiveSpeakerObserverOptionsT(
-			interval
-		);
-
-		const requestOffset = new FbsRouterCreateActiveSpeakerObserverRequestT(
-			rtpObserverId,
-			activeRtpObserverOptions
-		).pack(this.#channel.bufferBuilder);
-
 		await this.#channel.request(
-			FbsChannelRequestBody.RouterCreateActiveSpeakerObserver,
-			requestOffset,
-			this.#internal.routerId
+			'router.createActiveSpeakerObserver',
+			this.#internal.routerId,
+			{ rtpObserverId, interval: protocolConversions.toUint16(interval) }
 		);
+
+		this.assertNotClosed();
 
 		const activeSpeakerObserver: ActiveSpeakerObserver<ActiveSpeakerObserverAppData> =
 			new ActiveSpeakerObserverImpl({
@@ -1217,23 +976,18 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const rtpObserverId = utils.generateUUIDv4();
 
-		/* Build Request. */
-		const audioLevelObserverOptions = new FbsAudioLevelObserverOptionsT(
-			maxEntries,
-			threshold,
-			interval
-		);
-
-		const requestOffset = new FbsRouterCreateAudioLevelObserverRequestT(
-			rtpObserverId,
-			audioLevelObserverOptions
-		).pack(this.#channel.bufferBuilder);
-
 		await this.#channel.request(
-			FbsChannelRequestBody.RouterCreateAudioLevelObserver,
-			requestOffset,
-			this.#internal.routerId
+			'router.createAudioLevelObserver',
+			this.#internal.routerId,
+			{
+				rtpObserverId,
+				maxEntries: protocolConversions.toUint16(maxEntries),
+				threshold: protocolConversions.toInt8(threshold),
+				interval: protocolConversions.toUint16(interval),
+			}
 		);
+
+		this.assertNotClosed();
 
 		const audioLevelObserver: AudioLevelObserver<AudioLevelObserverAppData> =
 			new AudioLevelObserverImpl({
@@ -1303,6 +1057,118 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		this.#data.rtpCapabilities = rtpCapabilities;
 	}
 
+	/**
+	 * To be called once the worker creates something. If this Router was closed in
+	 * the meanwhile, the worker already closed it too.
+	 */
+	private assertNotClosed(): void {
+		if (this.#closed) {
+			throw new NotFoundError('Router closed');
+		}
+	}
+
+	private handleNewTransport(transport: Transport): void {
+		this.#transports.set(transport.id, transport);
+		transport.on('@close', () => this.#transports.delete(transport.id));
+		transport.on('@listenserverclose', () =>
+			this.#transports.delete(transport.id)
+		);
+		transport.on('@newproducer', (producer: Producer) =>
+			this.#producers.set(producer.id, producer)
+		);
+		transport.on('@producerclose', (producer: Producer) =>
+			this.#producers.delete(producer.id)
+		);
+		transport.on('@newdataproducer', (dataProducer: DataProducer) =>
+			this.#dataProducers.set(dataProducer.id, dataProducer)
+		);
+		transport.on('@dataproducerclose', (dataProducer: DataProducer) =>
+			this.#dataProducers.delete(dataProducer.id)
+		);
+
+		// Emit observer event.
+		this.#observer.safeEmit('newtransport', transport);
+	}
+
+	/**
+	 * Creates two connected PipeTransports, one in this Router and another one in
+	 * the given one. If it fails none of them remains open.
+	 */
+	private async createPipeTransportPair(
+		router: Router,
+		options: PipeTransportOptions
+	): Promise<PipeTransportPair> {
+		// NOTE: Wait for both of them even if one fails, since the other one must be
+		// closed then.
+		const results = await Promise.allSettled([
+			this.createPipeTransport(options),
+			router.createPipeTransport(options),
+		]);
+		let connected = false;
+
+		try {
+			const [localPipeTransport, remotePipeTransport] = results.map(result => {
+				if (result.status === 'rejected') {
+					throw result.reason;
+				}
+
+				return result.value;
+			}) as [PipeTransport, PipeTransport];
+
+			const onClose = (): void => {
+				// NOTE: Just once and before closing the other one, since the app may call
+				// pipeToRouter() when any of them is closed.
+				if (connected) {
+					connected = false;
+					this.removePipeTransportPair(router);
+				}
+
+				localPipeTransport.close();
+				remotePipeTransport.close();
+			};
+
+			localPipeTransport.observer.on('close', onClose);
+			remotePipeTransport.observer.on('close', onClose);
+
+			await Promise.all([
+				localPipeTransport.connect({
+					ip: remotePipeTransport.tuple.localAddress,
+					port: remotePipeTransport.tuple.localPort,
+					srtpParameters: remotePipeTransport.srtpParameters,
+				}),
+				remotePipeTransport.connect({
+					ip: localPipeTransport.tuple.localAddress,
+					port: localPipeTransport.tuple.localPort,
+					srtpParameters: localPipeTransport.srtpParameters,
+				}),
+			]);
+
+			if (localPipeTransport.closed || remotePipeTransport.closed) {
+				throw new NotFoundError('PipeTransport closed');
+			}
+
+			connected = true;
+
+			return {
+				[this.id]: localPipeTransport,
+				[router.id]: remotePipeTransport,
+			};
+		} catch (error) {
+			logger.error(
+				'pipeToRouter() | error creating PipeTransport pair:',
+				error as Error
+			);
+
+			for (const result of results) {
+				if (result.status === 'fulfilled') {
+					result.value.close();
+				}
+			}
+
+			throw error;
+		}
+	}
+
 	private addPipeTransportPair(
 		pipeTransportPairKey: string,
 		pipeTransportPairPromise: Promise<PipeTransportPair>
@@ -1317,24 +1183,16 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 			pipeTransportPairKey,
 			pipeTransportPairPromise
 		);
+	}
 
-		pipeTransportPairPromise
-			.then(pipeTransportPair => {
-				const localPipeTransport = pipeTransportPair[this.id]!;
-
-				// NOTE: No need to do any other cleanup here since that is done by the
-				// Router calling this method on us.
-				localPipeTransport.observer.on('close', () => {
-					this.#mapRouterPairPipeTransportPairPromise.delete(
-						pipeTransportPairKey
-					);
-				});
-			})
-			.catch(() => {
-				this.#mapRouterPairPipeTransportPairPromise.delete(
-					pipeTransportPairKey
-				);
-			});
+	/**
+	 * Removes the pair of this Router and the given one from both of them.
+	 */
+	private removePipeTransportPair(router: Router): void {
+		this.#mapRouterPairPipeTransportPairPromise.delete(router.id);
+		(router as RouterImpl).#mapRouterPairPipeTransportPairPromise.delete(
+			this.id
+		);
 	}
 
 	private handleListenerError(): void {

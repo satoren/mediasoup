@@ -534,7 +534,7 @@ fn negotiation() {
     assert_eq!(
         test.a
             .association
-            .negotiated_capabilities_to_fbs()
+            .dump_negotiated_capabilities()
             .negotiated_max_outbound_streams,
         23
     );
@@ -1241,7 +1241,7 @@ fn too_large_received_messages_are_dropped() {
         },
         false,
     );
-    let parameters = association.to_fbs();
+    let parameters = association.dump_parameters();
 
     assert!(parameters.max_receiver_window_buffer_size > 1_111_000);
     assert_eq!(parameters.max_receive_message_size, 1_000_000);
@@ -2189,34 +2189,108 @@ fn reset_responses() {
 }
 
 #[test]
-fn too_large_reset_requests() {
+fn reset_of_many_streams() {
     // 12 bytes of the packet + 4 of the chunk + 16 of the parameter + 2 per stream.
-    for (count, fits) in [(578, true), (579, false)] {
+    const MAX_STREAMS: usize = 578;
+
+    for (count, num_requests) in [(MAX_STREAMS, 1), (MAX_STREAMS + 1, 2), (MAX_STREAMS * 3, 3)] {
         let mut test = Test::connected();
-        let stream_ids = (0..count).collect::<Vec<_>>();
+        let stream_ids = (0..count as u16).collect::<Vec<_>>();
 
         test.a.call(|a| a.reset_streams(&stream_ids, test.now_us));
-        if fits {
-            assert_eq!(test.a.packets[0].len(), 1188);
-            test.exchange();
-            assert_eq!(
-                test.a.events,
-                [AssociationEvent::StreamsResetPerformed(stream_ids)]
-            );
-        } else {
-            assert!(test.a.packets.is_empty());
-            assert_eq!(
-                test.a.events,
-                [AssociationEvent::StreamsResetFailed {
-                    stream_ids,
-                    message: "stream reset request too large to be sent",
-                }]
-            );
-            // They can be reset again.
-            test.a.call(|a| a.reset_streams(&[5], test.now_us));
-            assert_eq!(test.a.sent_chunk_types(), ["ReConfig"]);
-        }
+        // There can only be one request at a time.
+        assert_eq!(test.a.packets.len(), 1);
+        assert_eq!(test.a.packets[0].len(), 1188);
+        test.exchange();
+
+        let requests = stream_ids.chunks(MAX_STREAMS).map(<[_]>::to_vec);
+
+        assert_eq!(requests.len(), num_requests);
+        assert_eq!(
+            test.a.events,
+            requests
+                .clone()
+                .map(AssociationEvent::StreamsResetPerformed)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            test.z.events,
+            requests
+                .map(AssociationEvent::InboundStreamsReset)
+                .collect::<Vec<_>>()
+        );
     }
+}
+
+/// The streams of all abandoned messages do not fit in a single FORWARD-TSN.
+#[test]
+fn messages_abandoned_in_many_streams() {
+    for options in [test_options(), without_interleaving()] {
+        let mut test = Test::connected_with(
+            SctpOptions {
+                initial_cwnd_mtus: 50,
+                max_burst: 50,
+                ..options.clone()
+            },
+            options,
+        );
+
+        for stream_id in 0..1000 {
+            test.send_with(stream_id, 1, 10, &rtx_limit(0));
+        }
+        assert!(test.a.packets.len() > 1);
+        test.a.packets.clear();
+        // The T3-rtx timer expires just once.
+        test.exchange_during(2000 * MS);
+        for stream_id in 0..1000 {
+            test.send(stream_id, 2, 10);
+        }
+        test.exchange();
+        assert_eq!(test.z.take_ppids(), [2; 1000]);
+        assert_eq!(test.a.closure(), None);
+    }
+}
+
+#[test]
+fn forward_tsn_is_not_repeated_with_less_room() {
+    let mut test = Test::connected_with(
+        SctpOptions {
+            initial_cwnd_mtus: 50,
+            max_burst: 50,
+            ..without_interleaving()
+        },
+        without_interleaving(),
+    );
+    let first_tsn = test.a_parameters().remote_initial_tsn;
+    let take_forward_tsns = |test: &mut Test| {
+        mem::take(&mut test.a.packets)
+            .iter()
+            .flat_map(|packet| Packet::parse(packet).unwrap().chunks)
+            .filter(|chunk| matches!(chunk, Chunk::ForwardTsn(_)))
+            .count()
+    };
+
+    for stream_id in 0..1000 {
+        test.send_with(stream_id, 1, 10, &rtx_limit(0));
+    }
+    test.a.packets.clear();
+
+    let timeout_us = test.a.association.next_timeout().unwrap();
+
+    test.advance(timeout_us - test.now_us);
+    assert_eq!(take_forward_tsns(&mut test), 1);
+
+    // The SACK of this data goes along with the message, so there is less room in that packet.
+    for index in 0..10 {
+        test.inject(&[data_chunk(
+            first_tsn.wrapping_add(index),
+            1,
+            index as u16,
+            &[1],
+        )]);
+        test.send(0, 2, 10);
+    }
+    assert_eq!(take_forward_tsns(&mut test), 0);
 }
 
 #[test]
@@ -2791,40 +2865,46 @@ fn heartbeats_with_different_intervals() {
 
 #[test]
 fn reset_request_bundled_with_other_chunks() {
-    let mut test = Test::connected();
-    let (tcb, mut ctx) = test.a.association.tcb(test.now_us).unwrap();
+    // It needs 4 bytes for the chunk, 16 for the parameter and 2 per stream, plus the padding.
+    for (len, available_len, expected_stream_ids) in [
+        (1140, 20, &[][..]),
+        (1136, 24, &[40, 41]),
+        (1132, 28, &[40, 41, 42, 43]),
+        (1128, 32, &[40, 41, 42, 43, 44]),
+    ] {
+        let mut test = Test::connected();
+        let (tcb, mut ctx) = test.a.association.tcb(test.now_us).unwrap();
 
-    for stream_ids in [&[42][..], &[43, 44, 41], &[42, 40]] {
-        tcb.reset_streams(&mut ctx, stream_ids);
-    }
+        for stream_ids in [&[42][..], &[43, 44, 41], &[42, 40]] {
+            tcb.reset_streams(&mut ctx, stream_ids);
+        }
 
-    // There must be 32 bytes available: 4 of the chunk, 16 of the parameter, 10 with the streams
-    // and 2 of padding.
-    for (len, available_len, fits) in [(1132, 28, false), (1128, 32, true)] {
         let mut packet = tcb.create_packet();
 
         packet.add(&data_chunk(1, 1, 0, &vec![0; len]));
         assert_eq!(packet.available_len(), available_len);
         assert!(tcb.should_send_stream_reset_request(&ctx));
-        assert_eq!(tcb.add_stream_reset_request(&mut ctx, &mut packet), fits);
+        tcb.add_stream_reset_request(&mut ctx, &mut packet);
+        assert_eq!(
+            tcb.should_send_stream_reset_request(&ctx),
+            expected_stream_ids.is_empty()
+        );
 
         let packet = packet.build(/*write_checksum*/ true);
         let chunks = Packet::parse(&packet).unwrap().chunks;
 
-        // All of them go in a single request.
+        // All those that fit go in a single request.
         match &chunks[1..] {
-            [Chunk::ReConfig(parameters)] if fits => {
+            [Chunk::ReConfig(parameters)] => {
                 let [Parameter::OutgoingSsnResetRequest(request)] = &parameters[..] else {
                     panic!("{parameters:?}");
                 };
 
-                assert_eq!(request.stream_ids, [40, 41, 42, 43, 44]);
+                assert_eq!(request.stream_ids, expected_stream_ids);
             }
-            chunks => assert!(!fits && chunks.is_empty()),
+            chunks => assert!(expected_stream_ids.is_empty() && chunks.is_empty()),
         }
     }
-
-    assert!(!tcb.should_send_stream_reset_request(&ctx));
 }
 
 #[test]

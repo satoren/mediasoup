@@ -9,12 +9,6 @@ import type { RouterInternal } from './Router';
 import type { Producer } from './ProducerTypes';
 import { NotFoundError } from './errors';
 import type { AppData } from './types';
-import { ChannelRequestBody as FbsChannelRequestBody } from './fbs/channel/channel-request-body';
-import { RouterCloseRtpObserverRequestT as FbsRouterCloseRtpObserverRequestT } from './fbs/rtc/router-close-rtp-observer-request';
-import { RtpObserverAddProducerRequestT as FbsRtpObserverAddProducerRequestT } from './fbs/rtc/rtp-observer-add-producer-request';
-import { RtpObserverPauseRequest as FbsRtpObserverPauseRequest } from './fbs/rtc/rtp-observer-pause-request';
-import { RtpObserverRemoveProducerRequestT as FbsRtpObserverRemoveProducerRequestT } from './fbs/rtc/rtp-observer-remove-producer-request';
-import { RtpObserverResumeRequest as FbsRtpObserverResumeRequest } from './fbs/rtc/rtp-observer-resume-request';
 
 export type RtpObserverConstructorOptions<RtpObserverAppData> = {
 	internal: RtpObserverObserverInternal;
@@ -113,17 +107,10 @@ export abstract class RtpObserverImpl<
 		// Remove notification subscriptions.
 		this.channel.removeAllListeners(this.internal.rtpObserverId);
 
-		/* Build Request. */
-		const requestOffset = new FbsRouterCloseRtpObserverRequestT(
-			this.internal.rtpObserverId
-		).pack(this.channel.bufferBuilder);
-
 		this.channel
-			.request(
-				FbsChannelRequestBody.RouterCloseRtpObserver,
-				requestOffset,
-				this.internal.routerId
-			)
+			.request('router.closeRtpObserver', this.internal.routerId, {
+				rtpObserverId: this.internal.rtpObserverId,
+			})
 			.catch(() => {});
 
 		this.emit('@close');
@@ -153,15 +140,12 @@ export abstract class RtpObserverImpl<
 	async pause(): Promise<void> {
 		logger.debug('pause()');
 
-		const wasPaused = this.#paused;
-
 		await this.channel.request(
-			FbsChannelRequestBody.RtpObserverPause,
-			FbsRtpObserverPauseRequest.createRtpObserverPauseRequest(
-				this.channel.bufferBuilder
-			),
+			'rtpObserver.pause',
 			this.internal.rtpObserverId
 		);
+
+		const wasPaused = this.#paused;
 
 		this.#paused = true;
 
@@ -174,15 +158,12 @@ export abstract class RtpObserverImpl<
 	async resume(): Promise<void> {
 		logger.debug('resume()');
 
-		const wasPaused = this.#paused;
-
 		await this.channel.request(
-			FbsChannelRequestBody.RtpObserverResume,
-			FbsRtpObserverResumeRequest.createRtpObserverResumeRequest(
-				this.channel.bufferBuilder
-			),
+			'rtpObserver.resume',
 			this.internal.rtpObserverId
 		);
+
+		const wasPaused = this.#paused;
 
 		this.#paused = false;
 
@@ -201,14 +182,10 @@ export abstract class RtpObserverImpl<
 			throw new NotFoundError(`Producer with id "${producerId}" not found`);
 		}
 
-		const requestOffset = new FbsRtpObserverAddProducerRequestT(
-			producerId
-		).pack(this.channel.bufferBuilder);
-
 		await this.channel.request(
-			FbsChannelRequestBody.RtpObserverAddProducer,
-			requestOffset,
-			this.internal.rtpObserverId
+			'rtpObserver.addProducer',
+			this.internal.rtpObserverId,
+			{ producerId }
 		);
 
 		// Emit observer event.
@@ -224,14 +201,10 @@ export abstract class RtpObserverImpl<
 			throw new NotFoundError(`Producer with id "${producerId}" not found`);
 		}
 
-		const requestOffset = new FbsRtpObserverRemoveProducerRequestT(
-			producerId
-		).pack(this.channel.bufferBuilder);
-
 		await this.channel.request(
-			FbsChannelRequestBody.RtpObserverRemoveProducer,
-			requestOffset,
-			this.internal.rtpObserverId
+			'rtpObserver.removeProducer',
+			this.internal.rtpObserverId,
+			{ producerId }
 		);
 
 		// Emit observer event.

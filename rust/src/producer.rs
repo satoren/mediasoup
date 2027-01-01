@@ -4,18 +4,17 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{Channel, SubscriptionHandler};
-use crate::fbs_conversions;
+use crate::channel::{expect_response, Channel, SubscriptionHandler};
 use crate::transport::TransportChildren;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::protocol::*;
+use mediasoup_worker::types::{
     AppData, MediaKind, NotificationError, ProducerDump, ProducerId, ProducerScore,
     ProducerTraceEventData, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
-    RequestError, RtpParameters, Stats,
+    RequestError, RtpParameters, Stats, TransportId,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::future::Future;
@@ -78,21 +77,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::TransportCloseProducerRequest, _, _>(
-                        fbs::rtc::TransportCloseProducerRequest::builder()
-                            .producer_id(self.id.to_string()),
-                        self.transport.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    RequestBody::TransportCloseProducer(ProducerIdRequest {
+                        producer_id: self.id.to_string(),
+                    }),
+                    self.transport.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::rtc::TransportCloseProducerRequest>(
-                            pending_request,
-                        )
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!("producer closing failed on drop: Channel already closed");
                             }
@@ -219,48 +213,24 @@ impl Producer {
             let handlers = Arc::clone(&handlers);
             let score = Arc::clone(&score);
 
-            channel.subscribe_to_notifications(id.into(), move |notification| {
-                let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification.body()? {
-                        fbs::channel::ChannelNotificationBodyRef::ProducerScore(body) => {
-                            let scores = body
-                                .scores()?
-                                .iter()
-                                .map(|score| fbs_conversions::producer_score_from_fbs(score?))
-                                .collect::<Result<Vec<_>, _>>()?;
+            channel.subscribe_to_notifications(id.into(), move |notification| match notification {
+                WorkerNotification::ProducerScore { scores } => {
+                    score.lock().clone_from(scores);
 
-                            score.lock().clone_from(&scores);
-
-                            handlers.score.call(|callback| {
-                                callback(&scores);
-                            });
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::ProducerVideoOrientationChange(
-                            body,
-                        ) => {
-                            let video_orientation =
-                                fbs_conversions::producer_video_orientation_from_fbs(body)?;
-
-                            handlers.video_orientation_change.call(|callback| {
-                                callback(video_orientation);
-                            });
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::ProducerTrace(body) => {
-                            let trace_event_data =
-                                fbs_conversions::producer_trace_event_data_from_fbs(body)?;
-
-                            handlers.trace.call_simple(&trace_event_data);
-                        }
-                        _ => {
-                            error!("ignoring unknown notification");
-                        }
-                    }
-
-                    Ok(())
-                })();
-
-                if let Err(error) = result {
-                    error!("failed to parse notification: {error}");
+                    handlers.score.call(|callback| {
+                        callback(scores);
+                    });
+                }
+                WorkerNotification::ProducerVideoOrientationChange(orientation) => {
+                    handlers.video_orientation_change.call(|callback| {
+                        callback(*orientation);
+                    });
+                }
+                WorkerNotification::ProducerTrace(trace) => {
+                    handlers.trace.call_simple(trace);
+                }
+                _ => {
+                    error!("ignoring unknown notification");
                 }
             })
         };
@@ -302,6 +272,10 @@ impl Producer {
         } else {
             Self::Regular(RegularProducer { inner })
         }
+    }
+
+    pub(crate) fn transport_id(&self) -> TransportId {
+        self.inner().transport.id()
     }
 
     /// Producer identifier.
@@ -364,11 +338,10 @@ impl Producer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::ProducerDumpRequest::builder(), self.id())
+            .request(RequestBody::ProducerDump, self.id())
             .await?;
 
-        fbs_conversions::producer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*expect_response!(response, ResponseData::ProducerDump(dump) => dump))
     }
 
     /// Returns current RTC statistics of the producer.
@@ -381,10 +354,10 @@ impl Producer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::ProducerGetStatsRequest::builder(), self.id())
+            .request(RequestBody::ProducerGetStats, self.id())
             .await?;
 
-        fbs_conversions::stats_from_fbs(response.body()?).map_err(RequestError::ResponseConversion)
+        Ok(expect_response!(response, ResponseData::Stats(stats) => stats))
     }
 
     /// Pauses the producer (no RTP is sent to its associated consumers).  Calls
@@ -400,17 +373,16 @@ impl Producer {
         debug!("pause()");
 
         let inner = Arc::clone(self.inner());
-        let pending_request = inner
+        let request = inner
             .channel
-            .send_request::<fbs::rtc::ProducerPauseRequest, _, _>(
-                fbs::rtc::ProducerPauseRequest::builder(),
-                inner.id,
-            );
+            .request_updating(RequestBody::ProducerPause, inner.id, {
+                let inner = Arc::clone(&inner);
+
+                move |_| inner.paused.swap(true, Ordering::SeqCst)
+            });
 
         async move {
-            Channel::wait_for_response::<fbs::rtc::ProducerPauseRequest>(pending_request).await?;
-
-            let was_paused = inner.paused.swap(true, Ordering::SeqCst);
+            let was_paused = request.await?;
 
             if !was_paused {
                 inner.handlers.pause.call_simple();
@@ -433,17 +405,16 @@ impl Producer {
         debug!("resume()");
 
         let inner = Arc::clone(self.inner());
-        let pending_request = inner
+        let request = inner
             .channel
-            .send_request::<fbs::rtc::ProducerResumeRequest, _, _>(
-                fbs::rtc::ProducerResumeRequest::builder(),
-                inner.id,
-            );
+            .request_updating(RequestBody::ProducerResume, inner.id, {
+                let inner = Arc::clone(&inner);
+
+                move |_| inner.paused.swap(false, Ordering::SeqCst)
+            });
 
         async move {
-            Channel::wait_for_response::<fbs::rtc::ProducerResumeRequest>(pending_request).await?;
-
-            let was_paused = inner.paused.swap(false, Ordering::SeqCst);
+            let was_paused = request.await?;
 
             if was_paused {
                 inner.handlers.resume.call_simple();
@@ -463,12 +434,7 @@ impl Producer {
         self.inner()
             .channel
             .request(
-                fbs::rtc::ProducerEnableTraceEventRequest::builder().events(
-                    types
-                        .into_iter()
-                        .map(fbs_conversions::producer_trace_event_type_to_fbs)
-                        .collect::<Vec<_>>(),
-                ),
+                RequestBody::ProducerEnableTraceEvent(EnableTraceEventRequest { events: types }),
                 self.id(),
             )
             .await?;
@@ -568,7 +534,7 @@ impl DirectProducer {
     /// Sends a RTP packet from the Rust process.
     pub fn send(&self, rtp_packet: Vec<u8>) -> Result<(), NotificationError> {
         self.inner.channel.notify(
-            fbs::rtc::ProducerSendNotification::builder().data(rtp_packet.as_slice()),
+            OwnerNotification::ProducerSend { data: rtp_packet },
             self.inner.id,
         )
     }

@@ -1,11 +1,13 @@
 use super::{SendOutcome, TransportEvent};
 use crate::error::{ms_new_error, Result};
 use crate::logger::ms_warn_tag;
+use crate::rtc::ecn::Ecn;
 use crate::rtc::keys::{RouterKey, TransportKey};
 use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::Packet;
 use crate::shared::Shared;
 use crate::threads::{LinkId, LinkMessage, Message};
+use std::mem;
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::LinkTransport";
@@ -19,6 +21,7 @@ pub(crate) struct LinkTransport {
     id: LinkId,
     /// The one of the other end.
     thread: usize,
+    events: Vec<TransportEvent>,
     shared: Rc<Shared>,
 }
 
@@ -39,6 +42,7 @@ impl LinkTransport {
         Ok(Self {
             id,
             thread,
+            events: Vec::new(),
             shared: Rc::clone(shared),
         })
     }
@@ -61,19 +65,27 @@ impl LinkTransport {
         SendOutcome::Sent(len)
     }
 
-    pub(super) fn handle_packet(data: Vec<u8>, events: &mut Vec<TransportEvent>) {
+    pub(super) fn take_events(&mut self) -> Vec<TransportEvent> {
+        mem::take(&mut self.events)
+    }
+
+    pub(super) fn handle_packet(&mut self, data: Vec<u8>) {
         const FUNC: &str = "HandlePacket";
 
-        events.push(TransportEvent::PacketReceived(data.len()));
+        self.events.push(TransportEvent::PacketReceived(data.len()));
 
         if rtcp::is_rtcp(&data) {
             match rtcp::CompoundPacket::parse(&data) {
-                Some(packet) => events.push(TransportEvent::Rtcp(packet)),
+                Some(packet) => self.events.push(TransportEvent::Rtcp(packet)),
                 None => ms_warn_tag!(Rtcp, FUNC, "received data is not a valid RTCP packet"),
             }
         } else {
             match Packet::parse(data) {
-                Some(packet) => events.push(TransportEvent::Rtp(packet)),
+                Some(packet) => self.events.push(TransportEvent::Rtp {
+                    packet,
+                    // The marks were already handled by the thread that received it from the network.
+                    ecn: Ecn::NotEct,
+                }),
                 None => ms_warn_tag!(Rtp, FUNC, "received data is not a valid RTP packet"),
             }
         }

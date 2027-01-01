@@ -3,12 +3,15 @@
 use super::srtp_endpoint::{encrypt_rtcp, encrypt_rtp, receive_rtcp, receive_rtp};
 use super::{SendOutcome, TransportEvent};
 use crate::error::{ms_new_error, ms_new_type_error, Result};
-use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestResponseBody};
-use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_error, ms_warn_tag};
 use crate::net::{PacketSource, SocketId};
+use crate::protocol::{
+    ResponseData, RouterCreateWebRtcTransportRequest, WebRtcTransportConnectRequest,
+    WebRtcTransportListen, WorkerNotification,
+};
 use crate::rtc::consts::{INCOMING_RTCP_PACKET_MAX_SIZE, INCOMING_RTP_PACKET_MAX_SIZE};
 use crate::rtc::dtls::{is_dtls, DtlsEvent, DtlsRole, DtlsState, DtlsTransport, SrtpKeys};
+use crate::rtc::ecn::Ecn;
 use crate::rtc::ice::{IceServer, IceServerEvent, IceState, StunPacket};
 use crate::rtc::keys::{RouterKey, TransportKey};
 use crate::rtc::port_manager::Protocol;
@@ -19,6 +22,10 @@ use crate::rtc::stats::Stats;
 use crate::rtc::transport_tuple::TransportTuple;
 use crate::rtc::web_rtc_listener::{CandidateOptions, WebRtcListener};
 use crate::shared::{Shared, SocketOwner};
+use crate::types::{
+    DtlsParameters, IceCandidate, IceParameters, IceRole, TransportBaseDump, TransportStats,
+    WebRtcTransportDump,
+};
 use crate::utils::crypto::random_string;
 use std::rc::Rc;
 
@@ -37,7 +44,7 @@ pub(crate) struct WebRtcTransport {
     shared: Rc<Shared>,
     /// It is shared with others if it belongs to a WebRtcServer.
     listener: Rc<WebRtcListener>,
-    candidates: Vec<fbs::ice::IceCandidate>,
+    candidates: Vec<IceCandidate>,
     ice: IceServer,
     dtls: DtlsTransport,
     /// The one that must be used, or 'auto' while the remote one is not known.
@@ -45,34 +52,33 @@ pub(crate) struct WebRtcTransport {
     connect_called: bool,
     srtp: Option<SrtpSessions>,
     /// Those that happened while sending.
-    pending_events: Vec<TransportEvent>,
+    events: Vec<TransportEvent>,
     closed: bool,
 }
 
 impl WebRtcTransport {
     pub(crate) fn new(
         shared: &Rc<Shared>,
-        id: &str,
         key: (RouterKey, TransportKey),
-        options: fbs::WebRtcTransportOptionsRef<'_>,
+        options: &RouterCreateWebRtcTransportRequest,
         now_us: i64,
     ) -> Result<Self> {
         const FUNC: &str = "WebRtcTransport";
 
-        let (listener, candidate_options) = match options.listen()? {
-            fbs::WebRtcTransportListenRef::WebRtcTransportListenIndividual(listen) => (
+        let (listener, candidate_options) = match &options.listen {
+            WebRtcTransportListen::Individual { listen_infos } => (
                 Rc::new(WebRtcListener::new(
                     shared,
-                    listen.listen_infos()?,
+                    listen_infos,
                     SocketOwner::Transport(key.0, key.1),
                 )?),
                 CandidateOptions::default(),
             ),
-            fbs::WebRtcTransportListenRef::WebRtcTransportListenServer(listen) => {
+            WebRtcTransportListen::Server { web_rtc_server_id } => {
                 let listener = shared
                     .web_rtc_listeners
                     .borrow()
-                    .get(listen.web_rtc_server_id()?)
+                    .get(web_rtc_server_id)
                     .cloned()
                     .ok_or_else(|| {
                         ms_new_error!(
@@ -84,10 +90,10 @@ impl WebRtcTransport {
                 (
                     listener,
                     CandidateOptions {
-                        enable_udp: options.enable_udp()?,
-                        enable_tcp: options.enable_tcp()?,
-                        prefer_udp: options.prefer_udp()?,
-                        prefer_tcp: options.prefer_tcp()?,
+                        enable_udp: options.enable_udp,
+                        enable_tcp: options.enable_tcp,
+                        prefer_udp: options.prefer_udp,
+                        prefer_tcp: options.prefer_tcp,
                     },
                 )
             }
@@ -99,7 +105,7 @@ impl WebRtcTransport {
         }
 
         let mut this = Self {
-            id: id.to_owned(),
+            id: options.transport_id.clone(),
             key,
             shared: Rc::clone(shared),
             listener,
@@ -107,17 +113,17 @@ impl WebRtcTransport {
             ice: IceServer::new(
                 random_string(ICE_CREDENTIAL_LEN),
                 random_string(ICE_CREDENTIAL_LEN),
-                options.ice_consent_timeout()?,
+                options.ice_consent_timeout,
             ),
             dtls: DtlsTransport::new(Rc::clone(&shared.dtls_context), now_us),
             dtls_role: DtlsRole::Auto,
             connect_called: false,
             srtp: None,
-            pending_events: Vec::new(),
+            events: Vec::new(),
             closed: false,
         };
 
-        this.listener.add_transport(key, id);
+        this.listener.add_transport(key, &options.transport_id);
         this.process(now_us);
 
         Ok(this)
@@ -145,35 +151,32 @@ impl WebRtcTransport {
             .map_or(0, |tuple| tuple.packet_overhead() + self.rtp_trailer_len())
     }
 
-    pub(crate) fn dump(&self, base: Box<fbs::TransportBaseDump>) -> ChannelRequestResponseBody {
-        ChannelRequestResponseBody::WebRtcTransportDump(Box::new(fbs::WebRtcTransportDump {
+    pub(crate) fn dump(&self, base: TransportBaseDump) -> ResponseData {
+        ResponseData::WebRtcTransportDump(Box::new(WebRtcTransportDump {
             base,
-            ice_role: fbs::ice::types::IceRole::Controlled,
-            ice_parameters: Box::new(self.ice_parameters()),
+            ice_role: IceRole::Controlled,
+            ice_parameters: self.ice_parameters(),
             ice_candidates: self.candidates.clone(),
             ice_state: self.ice.state(),
-            ice_selected_tuple: self
-                .ice
-                .selected_tuple()
-                .map(|tuple| Box::new(tuple.to_fbs())),
-            dtls_parameters: Box::new(fbs::dtls::types::DtlsParameters {
+            ice_selected_tuple: self.ice.selected_tuple().map(TransportTuple::dump),
+            dtls_parameters: DtlsParameters {
+                role: Some(self.dtls_role),
                 fingerprints: self.shared.dtls_context.fingerprints().to_vec(),
-                role: self.dtls_role,
-            }),
+            },
             dtls_state: self.dtls.state(),
         }))
     }
 
-    fn ice_parameters(&self) -> fbs::ice::types::IceParameters {
-        fbs::ice::types::IceParameters {
+    fn ice_parameters(&self) -> IceParameters {
+        IceParameters {
             username_fragment: self.ice.username_fragment().to_owned(),
             password: self.ice.password().to_owned(),
             ice_lite: true,
         }
     }
 
-    pub(crate) fn fill_stats(&self, stats: &mut fbs::TransportStats) {
-        stats.ice_role = Some(fbs::ice::types::IceRole::Controlled);
+    pub(crate) fn fill_stats(&self, stats: &mut TransportStats) {
+        stats.ice_role = Some(IceRole::Controlled);
         stats.ice_local_username_fragment = Some(self.ice.username_fragment().to_owned());
         stats.ice_state = Some(self.ice.state());
         stats.selected_tuple_id = self.ice.selected_tuple().and_then(|selected| {
@@ -185,14 +188,8 @@ impl WebRtcTransport {
         });
         stats.selected_tuple_changes = Some(self.ice.selected_tuple_changes());
         stats.dtls_state = Some(self.dtls.state());
-        stats.dtls_role = Some(
-            self.dtls
-                .local_role()
-                .unwrap_or(DtlsRole::Auto)
-                .stats_name()
-                .to_owned(),
-        );
-        stats.tls_version = self.dtls.negotiated_version().map(str::to_owned);
+        stats.dtls_role = Some(self.dtls.local_role().unwrap_or(DtlsRole::Auto).into());
+        stats.tls_version = self.dtls.negotiated_version();
         stats.dtls_cipher = self.dtls.negotiated_cipher().map(str::to_owned);
         stats.tls_group = self.dtls.negotiated_group().map(str::to_owned);
         stats.local_certificate_id = Some(self.dtls.local_certificate().stats_id.clone());
@@ -203,7 +200,7 @@ impl WebRtcTransport {
         stats.srtp_cipher = self
             .srtp
             .as_ref()
-            .map(|srtp| srtp.send.crypto_suite().protection_profile().to_owned());
+            .map(|srtp| srtp.send.crypto_suite().into());
     }
 
     /// Stats objects other than the one of the Transport.
@@ -213,13 +210,7 @@ impl WebRtcTransport {
             .ice
             .tuples()
             .iter()
-            .map(|stored| {
-                Stats::TransportTupleStats(Box::new(stored.to_fbs_stats(
-                    timestamp,
-                    transport_stats_id,
-                    None,
-                )))
-            })
+            .map(|stored| Stats::Tuple(stored.stats(timestamp, transport_stats_id, None)))
             .collect();
         // NOTE: A remote certificate equal to the local one is the same stats object.
         let remote = self
@@ -231,33 +222,30 @@ impl WebRtcTransport {
             [Some(local), remote]
                 .into_iter()
                 .flatten()
-                .map(|certificate| {
-                    Stats::DtlsCertificateStats(Box::new(certificate.to_fbs_stats(timestamp)))
-                }),
+                .map(|certificate| Stats::Certificate(certificate.stats(timestamp))),
         );
         stats
     }
 
     pub(crate) fn connect(
         &mut self,
-        body: fbs::WebRtcTransportConnectRequestRef<'_>,
+        body: WebRtcTransportConnectRequest,
         now_us: i64,
-    ) -> Result<ChannelRequestResponseBody> {
+    ) -> Result<ResponseData> {
         const FUNC: &str = "HandleRequest";
 
         if self.connect_called {
             return Err(ms_new_error!(FUNC, "connect() already called"));
         }
 
-        let parameters = body.dtls_parameters()?;
+        let parameters = body.dtls_parameters;
         // NOTE: Just take the first fingerprint.
-        let fingerprint = parameters
-            .fingerprints()?
-            .get(0)
-            .ok_or_else(|| ms_new_type_error!(FUNC, "empty dtlsParameters.fingerprints array"))??
-            .try_into()?;
+        let fingerprint =
+            parameters.fingerprints.into_iter().next().ok_or_else(|| {
+                ms_new_type_error!(FUNC, "empty dtlsParameters.fingerprints array")
+            })?;
 
-        self.dtls_role = match parameters.role()? {
+        self.dtls_role = match parameters.role.unwrap_or(DtlsRole::Auto) {
             DtlsRole::Client => DtlsRole::Server,
             // If the remote one is 'auto' we become client since we are ICE controlled.
             DtlsRole::Server | DtlsRole::Auto => DtlsRole::Client,
@@ -270,14 +258,12 @@ impl WebRtcTransport {
 
         self.process(now_us);
 
-        Ok(ChannelRequestResponseBody::WebRtcTransportConnectResponse(
-            Box::new(fbs::WebRtcTransportConnectResponse {
-                dtls_local_role: self.dtls_role,
-            }),
-        ))
+        Ok(ResponseData::WebRtcTransportConnect {
+            dtls_local_role: self.dtls_role,
+        })
     }
 
-    pub(crate) fn restart_ice(&mut self, now_us: i64) -> ChannelRequestResponseBody {
+    pub(crate) fn restart_ice(&mut self, now_us: i64) -> ResponseData {
         self.ice.restart_ice(
             random_string(ICE_CREDENTIAL_LEN),
             random_string(ICE_CREDENTIAL_LEN),
@@ -285,11 +271,7 @@ impl WebRtcTransport {
         );
         self.process(now_us);
 
-        ChannelRequestResponseBody::WebRtcTransportRestartIceResponse(Box::new(
-            fbs::WebRtcTransportRestartIceResponse {
-                ice_parameters: Box::new(self.ice_parameters()),
-            },
-        ))
+        ResponseData::WebRtcTransportRestartIce(self.ice_parameters())
     }
 
     pub(crate) fn next_timeout(&self) -> Option<i64> {
@@ -308,10 +290,16 @@ impl WebRtcTransport {
 
     /// What happened since the last call.
     pub(crate) fn take_events(&mut self) -> Vec<TransportEvent> {
-        std::mem::take(&mut self.pending_events)
+        std::mem::take(&mut self.events)
     }
 
-    pub(crate) fn handle_packet(&mut self, source: &PacketSource, data: &[u8], now_us: i64) {
+    pub(crate) fn handle_packet(
+        &mut self,
+        source: &PacketSource,
+        ecn: Ecn,
+        data: &[u8],
+        now_us: i64,
+    ) {
         let tuple = self.listener.tuple(source);
 
         // NOTE: STUN packets do not count in the statistics.
@@ -324,7 +312,7 @@ impl WebRtcTransport {
             self.handle_rtcp(&tuple, data);
         } else if Packet::is_rtp(data) {
             self.data_received(data);
-            self.handle_rtp(&tuple, data);
+            self.handle_rtp(&tuple, ecn, data);
         } else if is_dtls(data) {
             self.data_received(data);
             self.handle_dtls(&tuple, data, now_us);
@@ -348,8 +336,7 @@ impl WebRtcTransport {
     }
 
     fn data_received(&mut self, data: &[u8]) {
-        self.pending_events
-            .push(TransportEvent::PacketReceived(data.len()));
+        self.events.push(TransportEvent::PacketReceived(data.len()));
     }
 
     fn handle_dtls(&mut self, tuple: &TransportTuple, data: &[u8], now_us: i64) {
@@ -379,7 +366,7 @@ impl WebRtcTransport {
         }
     }
 
-    fn handle_rtp(&mut self, tuple: &TransportTuple, data: &[u8]) {
+    fn handle_rtp(&mut self, tuple: &TransportTuple, ecn: Ecn, data: &[u8]) {
         const FUNC: &str = "OnRtpDataReceived";
 
         if data.len() > INCOMING_RTP_PACKET_MAX_SIZE {
@@ -414,10 +401,10 @@ impl WebRtcTransport {
             return;
         }
 
-        if let Some(packet) = receive_rtp(Some(&mut srtp.recv), data, &mut self.pending_events) {
+        if let Some(packet) = receive_rtp(Some(&mut srtp.recv), data, &mut self.events) {
             // Trick for clients performing aggressive ICE regardless we are ICE-Lite.
             self.ice.may_force_selected_tuple(tuple);
-            self.pending_events.push(TransportEvent::Rtp(packet));
+            self.events.push(TransportEvent::Rtp { packet, ecn });
         }
     }
 
@@ -459,7 +446,7 @@ impl WebRtcTransport {
         if let Some(packet) = receive_rtcp(Some(&mut srtp.recv), data) {
             // Trick for clients performing aggressive ICE regardless we are ICE-Lite.
             self.ice.may_force_selected_tuple(tuple);
-            self.pending_events.push(TransportEvent::Rtcp(packet));
+            self.events.push(TransportEvent::Rtcp(packet));
         }
     }
 
@@ -503,7 +490,12 @@ impl WebRtcTransport {
         match event {
             // NOTE: STUN packets do not count in the statistics.
             IceServerEvent::SendStunPacket { packet, tuple } => {
-                net.send(tuple.socket_id(), tuple.remote_address(), &packet);
+                net.send(
+                    tuple.socket_id(),
+                    tuple.remote_address(),
+                    Ecn::NotEct,
+                    &packet,
+                );
             }
             IceServerEvent::LocalUsernameFragmentAdded(fragment) => {
                 self.listener.add_username_fragment(fragment, self.key);
@@ -526,16 +518,11 @@ impl WebRtcTransport {
                 }
             }
             IceServerEvent::SelectedTuple(tuple) => {
-                self.notify(
-                    ChannelNotificationBody::WebRtcTransportIceSelectedTupleChange(Box::new(
-                        fbs::WebRtcTransportIceSelectedTupleChangeNotification {
-                            tuple: Box::new(tuple.to_fbs()),
-                        },
-                    )),
-                );
+                self.notify(WorkerNotification::WebRtcTransportIceSelectedTupleChange {
+                    tuple: tuple.dump(),
+                });
                 // The new path may differ in IP version or in protocol.
-                self.pending_events
-                    .push(TransportEvent::PacketOverheadChanged);
+                self.events.push(TransportEvent::PathChanged);
             }
             IceServerEvent::Connected => {
                 self.notify_ice_state(IceState::Connected);
@@ -549,7 +536,7 @@ impl WebRtcTransport {
                 self.notify_ice_state(IceState::Disconnected);
 
                 if self.dtls.state() == DtlsState::Connected {
-                    self.pending_events.push(TransportEvent::Disconnected);
+                    self.events.push(TransportEvent::Disconnected);
                 }
             }
         }
@@ -560,7 +547,7 @@ impl WebRtcTransport {
 
         // It may be connected since before ICE was disconnected.
         if self.dtls.state() == DtlsState::Connected {
-            self.pending_events.push(TransportEvent::Connected);
+            self.events.push(TransportEvent::Connected);
         }
     }
 
@@ -586,7 +573,7 @@ impl WebRtcTransport {
                         .map(|certificate| certificate.pem.clone());
 
                     self.notify_dtls_state(DtlsState::Connected, certificate);
-                    self.pending_events.push(TransportEvent::Connected);
+                    self.events.push(TransportEvent::Connected);
                 }
             }
             DtlsEvent::Failed => {
@@ -596,34 +583,36 @@ impl WebRtcTransport {
             DtlsEvent::Closed => {
                 ms_warn_tag!(Dtls, FUNC, "DTLS remotely closed");
                 self.notify_dtls_state(DtlsState::Closed, None);
-                self.pending_events.push(TransportEvent::Disconnected);
+                self.events.push(TransportEvent::Disconnected);
             }
             DtlsEvent::SendData(data) => match self.ice.selected_tuple() {
                 Some(tuple) => {
-                    self.shared
-                        .net
-                        .send(tuple.socket_id(), tuple.remote_address(), &data);
-                    self.pending_events
-                        .push(TransportEvent::PacketSent(data.len()));
+                    self.shared.net.send(
+                        tuple.socket_id(),
+                        tuple.remote_address(),
+                        Ecn::NotEct,
+                        &data,
+                    );
+                    self.events.push(TransportEvent::PacketSent(data.len()));
                 }
                 None => ms_warn_tag!(Dtls, FUNC, "no selected tuple set, cannot send DTLS packet"),
             },
             DtlsEvent::ApplicationData(data) => {
-                self.pending_events.push(TransportEvent::Sctp(data));
+                self.events.push(TransportEvent::Sctp(data));
             }
         }
     }
 
-    pub(crate) fn send_rtp(&mut self, mut data: Vec<u8>) -> SendOutcome {
+    pub(crate) fn send_rtp(&mut self, ecn: Ecn, data: &mut Vec<u8>) -> SendOutcome {
         let Some((srtp, tuple)) = self.sending_path() else {
             return SendOutcome::NotConnected;
         };
 
-        if !encrypt_rtp(srtp, &mut data) {
+        if !encrypt_rtp(srtp, data) {
             return SendOutcome::EncryptionFailed;
         }
 
-        super::send(&self.shared, &tuple, &data)
+        super::send(&self.shared, &tuple, ecn, data)
     }
 
     pub(crate) fn send_rtcp(&mut self, mut data: Vec<u8>) -> SendOutcome {
@@ -635,7 +624,7 @@ impl WebRtcTransport {
             return SendOutcome::EncryptionFailed;
         }
 
-        super::send(&self.shared, &tuple, &data)
+        super::send(&self.shared, &tuple, Ecn::NotEct, &data)
     }
 
     fn sending_path(&mut self) -> Option<(&mut SrtpSession, TransportTuple)> {
@@ -657,6 +646,12 @@ impl WebRtcTransport {
 
         self.dtls.send_application_data(data);
         self.process(now_us);
+    }
+
+    pub(crate) fn recv_rtp_stream_ignored(&mut self, ssrc: u32) {
+        if let Some(srtp) = &mut self.srtp {
+            srtp.recv.remove_rtp_stream(ssrc);
+        }
     }
 
     pub(crate) fn recv_stream_closed(&mut self, ssrc: u32) {
@@ -687,21 +682,17 @@ impl WebRtcTransport {
     }
 
     fn notify_ice_state(&self, ice_state: IceState) {
-        self.notify(ChannelNotificationBody::WebRtcTransportIceStateChange(
-            Box::new(fbs::WebRtcTransportIceStateChangeNotification { ice_state }),
-        ));
+        self.notify(WorkerNotification::WebRtcTransportIceStateChange { ice_state });
     }
 
     fn notify_dtls_state(&self, dtls_state: DtlsState, remote_cert: Option<String>) {
-        self.notify(ChannelNotificationBody::WebRtcTransportDtlsStateChange(
-            Box::new(fbs::WebRtcTransportDtlsStateChangeNotification {
-                dtls_state,
-                remote_cert,
-            }),
-        ));
+        self.notify(WorkerNotification::WebRtcTransportDtlsStateChange {
+            dtls_state,
+            remote_cert,
+        });
     }
 
-    fn notify(&self, body: ChannelNotificationBody) {
+    fn notify(&self, body: WorkerNotification) {
         if !self.closed {
             self.shared.channel.notify(self.id.clone(), body);
         }

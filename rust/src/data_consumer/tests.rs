@@ -1,7 +1,10 @@
 use crate::prelude::*;
 use futures_lite::future;
+use mediasoup_worker::protocol::WorkerNotification;
+use parking_lot::Mutex;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 
 struct Context {
     _worker: Worker,
@@ -119,12 +122,12 @@ fn data_consumer_close_succeeds() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_data_producer_id_data_consumer_ids
-                .get(&ctx.sctp_data_producer.id()),
-            Some(&Default::default())
-        );
+        assert!(router_dump
+            .map_data_producer_id_data_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.sctp_data_producer.id().to_string(),
+                values: vec![]
+            }));
         assert!(router_dump.map_data_consumer_id_data_producer_id.is_empty());
 
         let webrtc_transport2_dump = ctx
@@ -133,9 +136,12 @@ fn data_consumer_close_succeeds() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(webrtc_transport2_dump.id, ctx.webrtc_transport2.id());
-        assert_eq!(webrtc_transport2_dump.data_producer_ids, vec![]);
-        assert_eq!(webrtc_transport2_dump.data_consumer_ids, vec![]);
+        assert_eq!(
+            webrtc_transport2_dump.base.id,
+            ctx.webrtc_transport2.id().to_string()
+        );
+        assert!(webrtc_transport2_dump.base.data_producer_ids.is_empty());
+        assert!(webrtc_transport2_dump.base.data_consumer_ids.is_empty());
     });
 }
 
@@ -195,6 +201,45 @@ fn data_producer_close_event() {
 }
 
 #[test]
+fn remote_close_event() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let data_consumer = consume_data(&ctx).await;
+        let events = Arc::new(Mutex::new(Vec::new()));
+
+        let _remote_close_handler = data_consumer.on_remote_close({
+            let events = Arc::clone(&events);
+            let data_consumer = data_consumer.downgrade();
+
+            move || {
+                assert!(data_consumer.upgrade().unwrap().closed());
+                events.lock().push("remote_close");
+            }
+        });
+        let _close_handler = data_consumer.on_close({
+            let events = Arc::clone(&events);
+
+            move || events.lock().push("close")
+        });
+
+        // Simulate a notification coming through the channel.
+        for _ in 0..2 {
+            data_consumer.inner().channel.emit_for_testing(
+                data_consumer.id().into(),
+                &WorkerNotification::DataConsumerRemoteClose,
+            );
+        }
+
+        data_consumer.close();
+
+        assert_eq!(*events.lock(), ["remote_close", "close"]);
+        assert!(data_consumer.closed());
+    });
+}
+
+#[test]
 fn transport_close_event() {
     init();
 
@@ -228,12 +273,12 @@ fn transport_close_event() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_data_producer_id_data_consumer_ids
-                .get(&ctx.sctp_data_producer.id()),
-            Some(&Default::default())
-        );
+        assert!(router_dump
+            .map_data_producer_id_data_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.sctp_data_producer.id().to_string(),
+                values: vec![]
+            }));
         assert!(router_dump.map_data_consumer_id_data_producer_id.is_empty());
     });
 }

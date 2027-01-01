@@ -2,6 +2,6 @@
 resolver = "2"
 members = [
     "rust",
-    "rust/types",
+    "worker-node",
     "worker-rs"
 ]

@@ -166,6 +166,10 @@ impl PayloadDescriptor {
         let (current, target) = (context.current_layers(), context.target_layers());
         let mut layers = current;
 
+        if !is_old {
+            context.forget_old_layer_changes(picture_id);
+        }
+
         if !is_old && filter_spatial_layers {
             let can_change = if target.spatial > current.spatial || context.is_ksvc() {
                 self.is_key_frame

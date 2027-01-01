@@ -11,10 +11,10 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::protocol::*;
+use mediasoup_worker::types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,7 @@ use std::sync::{Arc, Weak};
 
 /// Represents dominant speaker.
 pub type ActiveSpeakerObserverDominantSpeaker =
-    mediasoup_types::ActiveSpeakerObserverDominantSpeaker<Producer>;
+    mediasoup_worker::types::ActiveSpeakerObserverDominantSpeaker<Producer>;
 
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
@@ -79,17 +79,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::RouterCloseRtpObserverRequest, _, _>(
-                        fbs::rtc::RouterCloseRtpObserverRequest::builder()
-                            .rtp_observer_id(self.id.to_string()),
-                        self.router.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    RequestBody::RouterCloseRtpObserver(RtpObserverIdRequest {
+                        rtp_observer_id: self.id.to_string(),
+                    }),
+                    self.router.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::rtc::RouterCloseRtpObserverRequest>(
+                        match Channel::wait_for_response(
                             pending_request,
                         )
                         .await
@@ -154,12 +153,15 @@ impl RtpObserver for ActiveSpeakerObserver {
     async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        self.inner
+        let was_paused = self
+            .inner
             .channel
-            .request(fbs::rtc::RtpObserverPauseRequest::builder(), self.id())
-            .await?;
+            .request_updating(RequestBody::RtpObserverPause, self.id(), {
+                let inner = Arc::clone(&self.inner);
 
-        let was_paused = self.inner.paused.swap(true, Ordering::SeqCst);
+                move |_| inner.paused.swap(true, Ordering::SeqCst)
+            })
+            .await?;
 
         if !was_paused {
             self.inner.handlers.pause.call_simple();
@@ -171,12 +173,15 @@ impl RtpObserver for ActiveSpeakerObserver {
     async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        self.inner
+        let was_paused = self
+            .inner
             .channel
-            .request(fbs::rtc::RtpObserverResumeRequest::builder(), self.id())
-            .await?;
+            .request_updating(RequestBody::RtpObserverResume, self.id(), {
+                let inner = Arc::clone(&self.inner);
 
-        let was_paused = self.inner.paused.swap(false, Ordering::SeqCst);
+                move |_| inner.paused.swap(false, Ordering::SeqCst)
+            })
+            .await?;
 
         if was_paused {
             self.inner.handlers.resume.call_simple();
@@ -200,8 +205,9 @@ impl RtpObserver for ActiveSpeakerObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverAddProducerRequest::builder()
-                    .producer_id(producer_id.to_string()),
+                RequestBody::RtpObserverAddProducer(ProducerIdRequest {
+                    producer_id: producer_id.to_string(),
+                }),
                 self.id(),
             )
             .await?;
@@ -223,8 +229,9 @@ impl RtpObserver for ActiveSpeakerObserver {
         self.inner
             .channel
             .request(
-                fbs::rtc::RtpObserverRemoveProducerRequest::builder()
-                    .producer_id(producer_id.to_string()),
+                RequestBody::RtpObserverRemoveProducer(ProducerIdRequest {
+                    producer_id: producer_id.to_string(),
+                }),
                 self.id(),
             )
             .await?;
@@ -288,11 +295,11 @@ impl ActiveSpeakerObserver {
 
             channel.subscribe_to_notifications(id.into(), move |notification| {
                 let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification.body()? {
-                        fbs::channel::ChannelNotificationBodyRef::ActiveSpeakerObserverDominantSpeaker(
-                            body,
-                        ) => {
-                            let producer_id: ProducerId = body.producer_id()?.parse()?;
+                    match notification {
+                        WorkerNotification::ActiveSpeakerObserverDominantSpeaker {
+                            producer_id,
+                        } => {
+                            let producer_id: ProducerId = producer_id.parse()?;
 
                             match router.get_producer(&producer_id) {
                                 Some(producer) => {
@@ -352,7 +359,7 @@ impl ActiveSpeakerObserver {
         Self { inner }
     }
 
-    /// Callback is called at most every interval (see [`mediasoup_types::ActiveSpeakerObserverOptions`]).
+    /// Callback is called at most every interval (see [`mediasoup_worker::types::ActiveSpeakerObserverOptions`]).
     pub fn on_dominant_speaker<
         F: Fn(&ActiveSpeakerObserverDominantSpeaker) + Send + Sync + 'static,
     >(

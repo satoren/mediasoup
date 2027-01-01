@@ -1,6 +1,5 @@
 //! RTP packet, as defined in RFC 3550, with the header extensions of RFC 8285.
 
-use crate::fbs::rtc::rtp as fbs;
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::{
     INCOMING_RTP_PACKET_MAX_SIZE, MID_RTP_EXTENSION_MAX_LENGTH, RTX_OVERHEAD,
@@ -10,7 +9,8 @@ use crate::rtc::rtp::codecs::{
 };
 #[cfg(test)]
 use crate::rtc::rtp::codecs::{EncodingContext, Processed};
-use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUriType};
+use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUri};
+use crate::types::{ProducerVideoOrientation, Rotation, RtpPacketDump};
 #[cfg(test)]
 use crate::utils::bytes::set_u64;
 use crate::utils::bytes::{
@@ -60,17 +60,9 @@ impl ExtensionsForm {
 /// Extension to be written into a packet.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Extension<'a> {
-    pub(crate) uri: RtpHeaderExtensionUriType,
+    pub(crate) uri: RtpHeaderExtensionUri,
     pub(crate) id: u8,
     pub(crate) value: &'a [u8],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct VideoOrientation {
-    pub(crate) camera: bool,
-    pub(crate) flip: bool,
-    /// Counter clockwise degrees.
-    pub(crate) rotation: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,9 +215,29 @@ impl Packet {
         &self.data
     }
 
-    /// Gives the data away, for instance to encrypt it in place.
-    pub(crate) fn into_data(self) -> Vec<u8> {
-        self.data
+    /// Its data, to encrypt it in place. The packet must not be used once it is modified, other than by
+    /// [`Self::copy_from()`].
+    pub(crate) fn buffer_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.data
+    }
+
+    /// Same as replacing it with a clone, but it reuses its memory.
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        let Self {
+            data,
+            extensions,
+            extension_mapping,
+            capture_at_us,
+            media_ssrc,
+            payload_descriptors,
+        } = self;
+
+        data.clone_from(&other.data);
+        extensions.clone_from(&other.extensions);
+        *extension_mapping = other.extension_mapping;
+        *capture_at_us = other.capture_at_us;
+        *media_ssrc = other.media_ssrc;
+        payload_descriptors.clone_from(&other.payload_descriptors);
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -395,12 +407,12 @@ impl Packet {
         self.extension_range(id).map(|range| &self.data[range])
     }
 
-    pub(crate) fn extension_by_uri(&self, uri: RtpHeaderExtensionUriType) -> Option<&[u8]> {
+    pub(crate) fn extension_by_uri(&self, uri: RtpHeaderExtensionUri) -> Option<&[u8]> {
         // NOTE: There is never an extension with id 0.
         self.extension(self.extension_mapping.id(uri))
     }
 
-    fn extension_by_uri_mut(&mut self, uri: RtpHeaderExtensionUriType) -> Option<&mut [u8]> {
+    fn extension_by_uri_mut(&mut self, uri: RtpHeaderExtensionUri) -> Option<&mut [u8]> {
         self.extension_range(self.extension_mapping.id(uri))
             .map(|range| &mut self.data[range])
     }
@@ -408,6 +420,38 @@ impl Packet {
     /// Tells which kind of extension corresponds to each id.
     pub(crate) fn set_extension_mapping(&mut self, mapping: ExtensionMapping) {
         self.extension_mapping = mapping;
+    }
+
+    /// Gives the extensions the ids of the given mapping. Those without id in it, or whose id does not
+    /// fit in the form of the packet, become padding.
+    pub(crate) fn replace_extension_ids(&mut self, mapping: &ExtensionMapping) {
+        let Some(form) = self.extensions_form() else {
+            return;
+        };
+
+        for (id, range) in &mut self.extensions {
+            let new_id = self
+                .extension_mapping
+                .uri(*id)
+                .map(|uri| mapping.id(uri))
+                .filter(|id| form == ExtensionsForm::TwoByte || *id <= ONE_BYTE_EXTENSION_MAX_ID)
+                .unwrap_or(0);
+            let header = range.start - form.header_len();
+
+            if new_id == 0 {
+                self.data[header..range.end].fill(0);
+            } else {
+                self.data[header] = match form {
+                    ExtensionsForm::OneByte => (new_id << 4) | (self.data[header] & 0x0F),
+                    ExtensionsForm::TwoByte => new_id,
+                };
+            }
+
+            *id = new_id;
+        }
+
+        self.extensions.retain(|(id, _)| *id != 0);
+        self.extension_mapping = *mapping;
     }
 
     #[cfg(test)]
@@ -515,7 +559,7 @@ impl Packet {
     /// Replaces the value of an extension. It can only be longer than the current one if it is
     /// followed by padding.
     #[must_use]
-    fn replace_extension(&mut self, uri: RtpHeaderExtensionUriType, value: &[u8]) -> bool {
+    fn replace_extension(&mut self, uri: RtpHeaderExtensionUri, value: &[u8]) -> bool {
         let id = self.extension_mapping.id(uri);
         let (Some(form), Some(range)) = (self.extensions_form(), self.extension_range(id)) else {
             return false;
@@ -556,62 +600,62 @@ impl Packet {
         true
     }
 
-    fn read_string(&self, uri: RtpHeaderExtensionUriType) -> Option<&str> {
+    fn read_string(&self, uri: RtpHeaderExtensionUri) -> Option<&str> {
         self.extension_by_uri(uri)
             .filter(|value| !value.is_empty())
             .and_then(|value| std::str::from_utf8(value).ok())
     }
 
     pub(crate) fn mid(&self) -> Option<&str> {
-        self.read_string(RtpHeaderExtensionUriType::Mid)
+        self.read_string(RtpHeaderExtensionUri::Mid)
     }
 
     /// The extension must have been written with room for any MID, see
     /// [`MID_RTP_EXTENSION_MAX_LENGTH`].
     pub(crate) fn update_mid(&mut self, mid: &str) -> bool {
         mid.len() <= MID_RTP_EXTENSION_MAX_LENGTH
-            && self.replace_extension(RtpHeaderExtensionUriType::Mid, mid.as_bytes())
+            && self.replace_extension(RtpHeaderExtensionUri::Mid, mid.as_bytes())
     }
 
     /// RID of the stream, which in a RTX packet is in the RRID extension.
     pub(crate) fn rid(&self) -> Option<&str> {
-        self.read_string(RtpHeaderExtensionUriType::RtpStreamId)
+        self.read_string(RtpHeaderExtensionUri::RtpStreamId)
             .or_else(|| self.rrid())
     }
 
     pub(crate) fn rrid(&self) -> Option<&str> {
-        self.read_string(RtpHeaderExtensionUriType::RepairedRtpStreamId)
+        self.read_string(RtpHeaderExtensionUri::RepairRtpStreamId)
     }
 
     /// Raw value, see [`crate::utils::time::us_to_abs_send_time()`].
     pub(crate) fn abs_send_time(&self) -> Option<u32> {
-        self.extension_by_uri(RtpHeaderExtensionUriType::AbsSendTime)
+        self.extension_by_uri(RtpHeaderExtensionUri::AbsSendTime)
             .filter(|value| value.len() == 3)
             .map(|value| get_u24(value, 0))
     }
 
     pub(crate) fn update_abs_send_time(&mut self, abs_send_time: u32) -> bool {
-        self.extension_by_uri_mut(RtpHeaderExtensionUriType::AbsSendTime)
+        self.extension_by_uri_mut(RtpHeaderExtensionUri::AbsSendTime)
             .filter(|value| value.len() == 3)
             .map(|value| set_u24(value, 0, abs_send_time))
             .is_some()
     }
 
     pub(crate) fn transport_wide_cc01(&self) -> Option<u16> {
-        self.extension_by_uri(RtpHeaderExtensionUriType::TransportWideCc01)
+        self.extension_by_uri(RtpHeaderExtensionUri::TransportWideCcDraft01)
             .filter(|value| value.len() == 2)
             .map(|value| get_u16(value, 0))
     }
 
     pub(crate) fn update_transport_wide_cc01(&mut self, wide_seq: u16) -> bool {
-        self.extension_by_uri_mut(RtpHeaderExtensionUriType::TransportWideCc01)
+        self.extension_by_uri_mut(RtpHeaderExtensionUri::TransportWideCcDraft01)
             .filter(|value| value.len() == 2)
             .map(|value| set_u16(value, 0, wide_seq))
             .is_some()
     }
 
     pub(crate) fn ssrc_audio_level(&self) -> Option<AudioLevel> {
-        match self.extension_by_uri(RtpHeaderExtensionUriType::SsrcAudioLevel) {
+        match self.extension_by_uri(RtpHeaderExtensionUri::SsrcAudioLevel) {
             Some([value]) => Some(AudioLevel {
                 volume: value & 0x7F,
                 voice: value & 0x80 != 0,
@@ -621,12 +665,11 @@ impl Packet {
     }
 
     pub(crate) fn dependency_descriptor(&self) -> Option<&[u8]> {
-        self.extension_by_uri(RtpHeaderExtensionUriType::DependencyDescriptor)
+        self.extension_by_uri(RtpHeaderExtensionUri::DependencyDescriptor)
     }
 
     pub(crate) fn update_dependency_descriptor(&mut self, value: &[u8]) -> bool {
-        let updated =
-            self.replace_extension(RtpHeaderExtensionUriType::DependencyDescriptor, value);
+        let updated = self.replace_extension(RtpHeaderExtensionUri::DependencyDescriptor, value);
 
         if !updated {
             ms_warn_tag!(
@@ -640,19 +683,24 @@ impl Packet {
         updated
     }
 
-    pub(crate) fn video_orientation(&self) -> Option<VideoOrientation> {
-        match self.extension_by_uri(RtpHeaderExtensionUriType::VideoOrientation) {
-            Some([value]) => Some(VideoOrientation {
+    pub(crate) fn video_orientation(&self) -> Option<ProducerVideoOrientation> {
+        match self.extension_by_uri(RtpHeaderExtensionUri::VideoOrientation) {
+            Some([value]) => Some(ProducerVideoOrientation {
                 camera: value & 0b1000 != 0,
                 flip: value & 0b0100 != 0,
-                rotation: u16::from(value & 0b0011) * 90,
+                rotation: match value & 0b0011 {
+                    0 => Rotation::None,
+                    1 => Rotation::Clockwise,
+                    2 => Rotation::Rotate180,
+                    _ => Rotation::CounterClockwise,
+                },
             }),
             _ => None,
         }
     }
 
     pub(crate) fn abs_capture_time(&self) -> Option<AbsCaptureTime> {
-        let value = self.extension_by_uri(RtpHeaderExtensionUriType::AbsCaptureTime)?;
+        let value = self.extension_by_uri(RtpHeaderExtensionUri::AbsCaptureTime)?;
 
         if !matches!(value.len(), 8 | 16) {
             return None;
@@ -671,7 +719,7 @@ impl Packet {
     /// The estimated capture clock offset is not modified.
     #[cfg(test)]
     pub(crate) fn update_abs_capture_time(&mut self, timestamp: u64) -> bool {
-        self.extension_by_uri_mut(RtpHeaderExtensionUriType::AbsCaptureTime)
+        self.extension_by_uri_mut(RtpHeaderExtensionUri::AbsCaptureTime)
             .filter(|value| matches!(value.len(), 8 | 16))
             .map(|value| set_u64(value, 0, timestamp))
             .is_some()
@@ -680,7 +728,7 @@ impl Packet {
     /// Minimum and maximum delay in units of 10 milliseconds.
     #[cfg(test)]
     pub(crate) fn playout_delay(&self) -> Option<(u16, u16)> {
-        self.extension_by_uri(RtpHeaderExtensionUriType::PlayoutDelay)
+        self.extension_by_uri(RtpHeaderExtensionUri::PlayoutDelay)
             .filter(|value| value.len() == 3)
             .map(|value| get_u24(value, 0))
             .map(|value| ((value >> 12) as u16, (value & 0xFFF) as u16))
@@ -688,7 +736,7 @@ impl Packet {
 
     #[cfg(test)]
     pub(crate) fn mediasoup_packet_id(&self) -> Option<u32> {
-        self.extension_by_uri(RtpHeaderExtensionUriType::MediasoupPacketId)
+        self.extension_by_uri(RtpHeaderExtensionUri::MediasoupPacketId)
             .filter(|value| value.len() == 4)
             .map(|value| get_u32(value, 0))
     }
@@ -938,11 +986,11 @@ impl Packet {
         self.payload_descriptors.dependency_descriptor_max_length()
     }
 
-    pub(crate) fn dump(&self) -> fbs::PacketDump {
+    pub(crate) fn dump(&self) -> RtpPacketDump {
         // Only known if the payload was parsed.
         let has_layers = self.payload_descriptors.get(true).is_some();
 
-        fbs::PacketDump {
+        RtpPacketDump {
             payload_type: self.payload_type(),
             sequence_number: self.sequence_number(),
             timestamp: self.timestamp(),
@@ -965,7 +1013,7 @@ impl Packet {
 mod tests {
     use super::*;
     use crate::rtc::rtp::codecs::EncodingContextParams;
-    use RtpHeaderExtensionUriType::*;
+    use RtpHeaderExtensionUri::*;
 
     fn read_packet(name: &str) -> Packet {
         let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -973,7 +1021,7 @@ mod tests {
         Packet::parse(std::fs::read(path).unwrap()).unwrap()
     }
 
-    fn extension(uri: RtpHeaderExtensionUriType, id: u8, value: &[u8]) -> Extension<'_> {
+    fn extension(uri: RtpHeaderExtensionUri, id: u8, value: &[u8]) -> Extension<'_> {
         Extension { uri, id, value }
     }
 
@@ -1186,7 +1234,7 @@ mod tests {
 
         assert!(packet.set_extensions(&[
             extension(Mid, 1, b"mid1\0\0\0\0"),
-            extension(TransportWideCc01, 5, &[0x12, 0x34]),
+            extension(TransportWideCcDraft01, 5, &[0x12, 0x34]),
             extension(AbsCaptureTime, 6, &[1; 16]),
             extension(PlayoutDelay, 7, &[0x00, 0xA0, 0x14]),
             extension(MediasoupPacketId, 8, &[0, 0, 0, 9]),
@@ -1197,7 +1245,10 @@ mod tests {
         assert_eq!(packet.transport_wide_cc01(), Some(0x1234));
         assert_eq!(packet.playout_delay(), Some((10, 20)));
         assert_eq!(packet.mediasoup_packet_id(), Some(9));
-        assert_eq!(packet.video_orientation().unwrap().rotation, 270);
+        assert_eq!(
+            packet.video_orientation().unwrap().rotation,
+            Rotation::CounterClockwise
+        );
         assert!(packet.update_transport_wide_cc01(0xFFFF));
         assert!(packet.update_abs_capture_time(7));
         assert_eq!(packet.transport_wide_cc01(), Some(0xFFFF));
@@ -1205,7 +1256,7 @@ mod tests {
 
         // An extension with id 15 needs the Two-Byte form.
         assert!(packet.set_extensions(&[
-            extension(RepairedRtpStreamId, 15, b"r0"),
+            extension(RepairRtpStreamId, 15, b"r0"),
             extension(DependencyDescriptor, 3, &[1; 20]),
         ]));
         assert_eq!(packet.extensions_form(), Some(ExtensionsForm::TwoByte));
@@ -1329,7 +1380,7 @@ mod tests {
         assert!(packet.set_extensions(&[
             extension(Mid, 1, b"12345678"),
             extension(DependencyDescriptor, 2, &[9; 5]),
-            extension(TransportWideCc01, 3, &[1, 2]),
+            extension(TransportWideCcDraft01, 3, &[1, 2]),
         ]));
 
         let len = packet.len();

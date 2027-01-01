@@ -4,12 +4,10 @@ use super::data::{consume_data, produce_data, sctp_options, send_message};
 use super::web_rtc::{individual, options, Client};
 use super::*;
 use crate::rtc::data_message::MessageFilter;
-use crate::rtc::ice::IceState;
 use crate::rtc::sctp::{
     Association, AssociationEvent, Message, SctpOptions, SendMessageOptions, SendMessageStatus,
 };
 use crate::utils::crypto::crc32c;
-use rtc::sctp::types::SctpState;
 
 enum Path {
     Plain(UdpSocket),
@@ -83,8 +81,18 @@ impl Peer {
     }
 
     fn send_message(&mut self, tester: &Tester, stream_id: u16, payload: Vec<u8>) {
+        self.send_message_with_ppid(tester, stream_id, 51, payload);
+    }
+
+    fn send_message_with_ppid(
+        &mut self,
+        tester: &Tester,
+        stream_id: u16,
+        ppid: u32,
+        payload: Vec<u8>,
+    ) {
         let status = self.association.send_message(
-            Message::new(stream_id, 51, payload),
+            Message::new(stream_id, ppid, payload),
             &SendMessageOptions::default(),
             tester.worker.shared.clock.now_us(),
         );
@@ -119,9 +127,7 @@ impl Peer {
 }
 
 fn sctp_state(sctp_state: SctpState) -> Notification {
-    Notification::TransportSctpStateChange(Box::new(rtc::TransportSctpStateChangeNotification {
-        sctp_state,
-    }))
+    Notification::TransportSctpStateChange { sctp_state }
 }
 
 impl Tester {
@@ -141,7 +147,7 @@ impl Tester {
         self.take_notifications("dcdirect")
             .into_iter()
             .map(|body| match body {
-                Notification::DataConsumerMessage(message) => message.data,
+                Notification::DataConsumerMessage { data, .. } => data,
                 body => panic!("unexpected notification: {body:?}"),
             })
             .collect()
@@ -156,52 +162,32 @@ impl Tester {
         self.consume_data("t", consume_data("dct", "dpdirect", Some(1)));
     }
 
-    fn connect_plain_peer(&mut self, options: Box<rtc::TransportOptions>, is_pipe: bool) -> Peer {
+    fn connect_plain_peer(&mut self, options: TransportOptions, is_pipe: bool) -> Peer {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let port = Some(socket.local_addr().unwrap().port());
+        let port = socket.local_addr().unwrap().port();
         let ip = "127.0.0.1".to_owned();
-        let listen_info = Box::new(listen_info(Protocol::Udp));
-        let transport_id = "t".to_owned();
         let (create, connect) = if is_pipe {
             (
-                Request::RouterCreatePipeTransport(Box::new(
-                    rtc::RouterCreatePipeTransportRequest {
-                        transport_id,
-                        options: Box::new(rtc::PipeTransportOptions {
-                            base: options,
-                            listen_info,
-                            ..Default::default()
-                        }),
-                    },
-                )),
-                Request::PipeTransportConnect(Box::new(rtc::PipeTransportConnectRequest {
+                Request::RouterCreatePipeTransport(Box::new(pipe_request("t", options))),
+                Request::PipeTransportConnect(PipeTransportConnectRequest {
                     ip,
                     port,
-                    ..Default::default()
-                })),
+                    srtp_parameters: None,
+                }),
             )
         } else {
             (
-                Request::RouterCreatePlainTransport(Box::new(
-                    rtc::RouterCreatePlainTransportRequest {
-                        transport_id,
-                        options: Box::new(rtc::PlainTransportOptions {
-                            base: options,
-                            listen_info,
-                            ..Default::default()
-                        }),
-                    },
-                )),
-                Request::PlainTransportConnect(Box::new(rtc::PlainTransportConnectRequest {
+                Request::RouterCreatePlainTransport(Box::new(plain_request("t", options))),
+                Request::PlainTransportConnect(PlainTransportConnectRequest {
                     ip: Some(ip),
-                    port,
+                    port: Some(port),
                     ..Default::default()
-                })),
+                }),
             )
         };
         let local_port = match self.ok("router", create) {
-            Some(Response::PlainTransportDump(dump)) => dump.tuple.local_port,
-            Some(Response::PipeTransportDump(dump)) => dump.tuple.local_port,
+            ResponseData::PlainTransportDump(dump) => dump.tuple.local_port(),
+            ResponseData::PipeTransportDump(dump) => dump.tuple.local_port(),
             other => panic!("not a dump: {other:?}"),
         };
 
@@ -213,7 +199,7 @@ impl Tester {
     }
 }
 
-fn data_channel_options() -> Box<rtc::TransportOptions> {
+fn data_channel_options() -> TransportOptions {
     let mut options = sctp_options();
 
     options.is_data_channel = true;
@@ -224,15 +210,12 @@ fn data_channel_options() -> Box<rtc::TransportOptions> {
 fn data_channels_over_web_rtc() {
     let mut tester = Tester::new();
     let dump = tester
-        .try_web_rtc(
-            "t",
-            rtc::WebRtcTransportOptions {
-                base: data_channel_options(),
-                ..options(individual(vec![listen_info(Protocol::Tcp)]))
-            },
-        )
+        .try_web_rtc(RouterCreateWebRtcTransportRequest {
+            base: data_channel_options(),
+            ..options("t", individual(vec![listen_info(TransportProtocol::Tcp)]))
+        })
         .unwrap();
-    let mut client = Client::new(&dump, Protocol::Tcp);
+    let mut client = Client::new(&dump, TransportProtocol::Tcp);
 
     tester.create_data_entities();
     // It must wait for DTLS.
@@ -269,9 +252,9 @@ fn data_channels_over_web_rtc() {
         unreachable!()
     };
 
-    client.change_socket(&dump, Protocol::Tcp);
+    client.change_socket(&dump, TransportProtocol::Tcp);
     tester.run_until(|tester| {
-        (tester.web_rtc_dump("t").ice_state == IceState::Disconnected).then_some(())
+        (tester.web_rtc_dump("t").ice_state == types::IceState::Disconnected).then_some(())
     });
     assert_eq!(tester.consumer_send("dct", 10), Ok(0));
     assert!(tester.has_logged("not connected, cannot send SCTP data"));
@@ -284,18 +267,14 @@ fn data_channels_over_web_rtc() {
     );
 
     // What is known about them.
-    let Some(Response::DataProducerDump(dump)) =
-        tester.ok("dpt", Request::DataProducerDump(Box::default()))
-    else {
+    let ResponseData::DataProducerDump(dump) = tester.ok("dpt", Request::DataProducerDump) else {
         panic!("not a dump");
     };
 
     assert_eq!((dump.id.as_str(), dump.paused), ("dpt", false));
     assert_eq!(dump.sctp_stream_parameters.unwrap().stream_id, 1);
 
-    let Some(Response::DataConsumerDump(dump)) =
-        tester.ok("dct", Request::DataConsumerDump(Box::default()))
-    else {
+    let ResponseData::DataConsumerDump(dump) = tester.ok("dct", Request::DataConsumerDump) else {
         panic!("not a dump");
     };
 
@@ -307,7 +286,7 @@ fn data_channels_over_web_rtc() {
 
     for id in ["dpt", "dct"] {
         assert_error(
-            tester.request(id, Request::RouterDump(Box::default())),
+            tester.request(id, Request::RouterDump),
             ErrorKind::Generic,
             "unknown method 'router.dump'",
         );
@@ -320,29 +299,74 @@ fn data_channels_over_web_rtc() {
     tester.consume_data("t", consume_data("dcother", "dpdirect", Some(3)));
     tester.ok(
         "t",
-        Request::TransportCloseDataConsumer(Box::new(rtc::TransportCloseDataConsumerRequest {
+        Request::TransportCloseDataConsumer(DataConsumerIdRequest {
             data_consumer_id: "dcother".to_owned(),
-        })),
+        }),
     );
     tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(3).then_some(()));
 
     peer.association.reset_streams(&[1], now_us);
     tester.run_with_peer(&mut peer, |tester, _| {
-        tester
-            .has_sent(|body| matches!(body, Notification::DataConsumerDataProducerClose(_)))
-            .or_else(|| {
-                let dump = tester.transport_base_dump("t");
-
-                dump.data_consumer_ids.is_empty().then_some(())
-            })
+        tester.has_sent(|body| matches!(body, Notification::DataConsumerRemoteClose))
     });
+    assert!(tester.transport_base_dump("t").data_consumer_ids.is_empty());
     tester.ok(
         "t",
-        Request::TransportCloseDataProducer(Box::new(rtc::TransportCloseDataProducerRequest {
+        Request::TransportCloseDataProducer(DataProducerIdRequest {
             data_producer_id: "dpt".to_owned(),
-        })),
+        }),
     );
     tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(1).then_some(()));
+}
+
+#[test]
+fn data_channels_opened_in_band() {
+    const DCEP_PPID: u32 = 50;
+    /// Reliable and ordered, without label nor protocol.
+    const OPEN: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    let mut tester = Tester::new();
+    let mut peer = tester.connect_plain_peer(data_channel_options(), /*is_pipe*/ false);
+
+    tester.create_data_entities();
+    tester.run_with_peer(&mut peer, |_, peer| peer.is_connected().then_some(()));
+    peer.events.clear();
+
+    // There is no DataProducer for the last one.
+    for stream_id in [1, 5] {
+        peer.send_message_with_ppid(&tester, stream_id, DCEP_PPID, OPEN.to_vec());
+    }
+
+    // What is not known is not answered.
+    peer.send_message_with_ppid(&tester, 1, DCEP_PPID, vec![9]);
+    peer.send_message(&tester, 1, b"hello".to_vec());
+
+    // The DataConsumers just get the last message.
+    assert_eq!(
+        tester.run_with_peer(&mut peer, |tester, _| {
+            Some(tester.direct_messages()).filter(|messages| !messages.is_empty())
+        }),
+        [b"hello"]
+    );
+
+    let mut answers = Vec::new();
+
+    tester.run_with_peer(&mut peer, |_, peer| {
+        answers.extend(peer.events.drain(..).filter_map(|event| match event {
+            AssociationEvent::MessageReceived(message) => {
+                Some((message.stream_id, message.ppid, message.payload))
+            }
+            _ => None,
+        }));
+        (answers.len() >= 2).then_some(())
+    });
+    assert_eq!(answers, [(1, DCEP_PPID, vec![2]), (5, DCEP_PPID, vec![2])]);
+
+    // Nobody else would reset it, so the remote side could not use the stream again.
+    let now_us = tester.worker.shared.clock.now_us();
+
+    peer.association.reset_streams(&[5], now_us);
+    tester.run_with_peer(&mut peer, |_, peer| peer.is_reset(5).then_some(()));
 }
 
 #[test]
@@ -382,7 +406,7 @@ fn restart_and_closure_by_the_remote_side() {
     );
     assert_eq!(
         tester.transport_stats("t").sctp_state,
-        Some(SctpState::Closed)
+        Some(crate::types::SctpState::Closed)
     );
 }
 
@@ -435,7 +459,7 @@ fn failure_before_being_connected() {
 #[test]
 fn sctp_that_is_not_expected() {
     let mut tester = Tester::new();
-    let mut peer = tester.connect_plain_peer(Box::default(), /*is_pipe*/ false);
+    let mut peer = tester.connect_plain_peer(TransportOptions::default(), /*is_pipe*/ false);
 
     peer.association.connect(0);
     tester.logs.clear();
@@ -465,15 +489,15 @@ fn sctp_that_is_not_expected() {
     // Subchannels that its DataConsumer does not carry are not told to the other side.
     tester.ok(
         "dct",
-        Request::DataConsumerSetSubchannels(Box::new(rtc::DataConsumerSetSubchannelsRequest {
+        Request::DataConsumerSetSubchannels(DataConsumerSetSubchannelsRequest {
             subchannels: vec![4, 5],
-        })),
+        }),
     );
     peer.take_messages();
     tester.send_data(
         "dpdirect",
-        rtc::DataProducerSendNotification {
-            subchannels: Some(vec![5, 6]),
+        DataProducerSendNotification {
+            subchannels: vec![5, 6],
             ..send_message(b"hi")
         },
     );
@@ -503,17 +527,12 @@ fn buffered_amount() {
 
     let mut tester = Tester::new();
     let mut peer = tester.connect_plain_peer(options, /*is_pipe*/ false);
-    let get = |tester: &mut Tester, id| match tester
-        .ok(id, Request::DataConsumerGetBufferedAmount(Box::default()))
+    let get = |tester: &mut Tester, id| match tester.ok(id, Request::DataConsumerGetBufferedAmount)
     {
-        Some(Response::DataConsumerGetBufferedAmountResponse(response)) => response.buffered_amount,
+        ResponseData::DataConsumerBufferedAmount(amount) => amount,
         other => panic!("wrong response: {other:?}"),
     };
-    let low = |buffered_amount| {
-        Notification::DataConsumerBufferedAmountLow(Box::new(
-            rtc::DataConsumerBufferedAmountLowNotification { buffered_amount },
-        ))
-    };
+    let low = |buffered_amount| Notification::DataConsumerBufferedAmountLow { buffered_amount };
 
     tester.create_data_entities();
     tester.consume_data("t", consume_data("dcother", "dpdirect", Some(2)));
@@ -553,8 +572,8 @@ fn buffered_amount() {
 
     assert_eq!(id, "dct");
     assert!(
-        matches!(body, Notification::DataConsumerBufferedAmountLow(body)
-            if body.buffered_amount <= 3000),
+        matches!(body, Notification::DataConsumerBufferedAmountLow { buffered_amount }
+            if *buffered_amount <= 3000),
         "{body:?}"
     );
     assert!(tester.consumer_send("dcother", 1000).is_ok());
@@ -567,12 +586,12 @@ fn messages_expire() {
     let with_life_time = |id: &str, stream_id, life_time_ms| {
         let mut request = consume_data(id, "dpdirect", Some(stream_id));
 
-        request.sctp_stream_parameters = Some(Box::new(rtc::sctp::types::SctpStreamParameters {
+        request.sctp_stream_parameters = Some(SctpStreamParameters {
             stream_id,
             ordered: Some(false),
             max_packet_life_time: Some(life_time_ms),
             ..Default::default()
-        }));
+        });
         request
     };
 

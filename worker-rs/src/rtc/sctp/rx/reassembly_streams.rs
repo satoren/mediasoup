@@ -202,6 +202,26 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_unordered_fragments_of_different_streams() {
+        let mut test = Test::new(false);
+        let first = fragments(1, 0, true, &[1, 2]);
+        let mut second = fragments(2, 0, true, &[3, 4]);
+
+        // The end of the second message follows the beginning of the first one.
+        for (tsn, data) in &mut second {
+            *tsn = 2;
+            data.stream_id = 2;
+        }
+
+        assert_eq!(test.add(&first[0]), 1);
+        assert_eq!(test.add(&second[1]), 1);
+        assert!(test.messages.is_empty());
+        assert_eq!(test.forward(1, &[]), 1);
+        assert_eq!(test.forward(2, &[]), 1);
+        assert_eq!(test.forward(3, &[]), 0);
+    }
+
+    #[test]
     fn unordered_messages_in_any_order() {
         // Two messages of 3 fragments.
         let all = [
@@ -224,6 +244,36 @@ mod tests {
                 assert_eq!(payloads, [[1, 2, 3], [4, 5, 6]]);
             }
         }
+    }
+
+    #[test]
+    fn many_fragments_without_beginning() {
+        const COUNT: usize = 50_000;
+
+        // They cannot be assembled, and it must not take longer and longer to find it out. It would
+        // take minutes if they were walked every time.
+        let all = fragments(1, 0, true, &vec![1; COUNT + 1]);
+
+        for is_reversed in [false, true] {
+            let mut test = Test::new(/*use_message_interleaving*/ false);
+            let mut add = |fragment| assert_eq!(test.add(fragment), 1);
+
+            if is_reversed {
+                all[1..COUNT].iter().rev().for_each(&mut add);
+            } else {
+                all[1..COUNT].iter().for_each(&mut add);
+            }
+            assert_eq!(test.forward(COUNT as i64 - 9, &[]), COUNT - 10);
+            assert!(test.messages.is_empty());
+        }
+
+        // The last ones are received before those in the middle.
+        let mut test = Test::new(/*use_message_interleaving*/ false);
+
+        for fragment in all[..10].iter().chain(&all[20..]).chain(&all[10..20]) {
+            test.add(fragment);
+        }
+        assert_eq!(test.take_payloads(), [vec![1; COUNT + 1]]);
     }
 
     #[test]

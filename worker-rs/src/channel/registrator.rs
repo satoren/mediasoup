@@ -1,10 +1,11 @@
 use crate::error::{ms_new_error, Error, Result};
-use crate::fbs::channel::{ChannelMessageRegistratorDump, ChannelNotificationBody};
+use crate::protocol::WorkerNotification;
 use crate::rtc::keys::{
     ConsumerKey, DataConsumerKey, DataProducerKey, ProducerKey, RouterKey, RtpObserverKey,
     TransportKey, WebRtcServerKey,
 };
 use crate::shared::Shared;
+use crate::types::WorkerDumpChannelMessageHandlers;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -55,10 +56,10 @@ pub(crate) struct ChannelMessageRegistrator {
 }
 
 impl ChannelMessageRegistrator {
-    pub(crate) fn dump(&self) -> ChannelMessageRegistratorDump {
+    pub(crate) fn dump(&self) -> WorkerDumpChannelMessageHandlers {
         let handlers = self.handlers.borrow();
 
-        ChannelMessageRegistratorDump {
+        WorkerDumpChannelMessageHandlers {
             channel_request_handlers: handlers.keys().cloned().collect(),
             channel_notification_handlers: handlers
                 .iter()
@@ -136,7 +137,7 @@ impl Registration {
         }
     }
 
-    pub(crate) fn notify(&self, body: ChannelNotificationBody) {
+    pub(crate) fn notify(&self, body: WorkerNotification) {
         if self.scope != Scope::Internal {
             self.shared.channel.notify(self.id.clone(), body);
         }
@@ -166,10 +167,7 @@ impl Drop for Registration {
 }
 
 fn already_exists(id: &str) -> Error {
-    ms_new_error!(
-        "RegisterHandler",
-        "Channel request handler with ID {id} already exists"
-    )
+    ms_new_error!("RegisterHandler", "an entity with ID {id} already exists")
 }
 
 #[cfg(test)]

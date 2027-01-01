@@ -4,8 +4,6 @@ use super::data::{consume_data, produce_data};
 use super::web_rtc::individual;
 use super::*;
 use crate::error::ErrorKind::{Generic, NotFound, Type};
-use rtc::rtp::types::RtpParametersType;
-use rtc::transport_types::SocketFlags;
 
 #[test]
 fn unknown_handlers() {
@@ -16,59 +14,56 @@ fn unknown_handlers() {
     // NOTE: The method is known even if nobody handles the request.
     for (request, method) in [
         (
-            RouterCreateWebRtcTransport(Box::new(rtc::RouterCreateWebRtcTransportRequest {
-                transport_id: String::new(),
-                options: Box::new(super::web_rtc::options(individual(vec![]))),
-            })),
+            RouterCreateWebRtcTransport(Box::new(super::web_rtc::options("", individual(vec![])))),
             "router.createWebRtcTransport",
         ),
         (
-            RouterCreateActiveSpeakerObserver(Box::default()),
+            RouterCreateActiveSpeakerObserver(Default::default()),
             "router.createActiveSpeakerObserver",
         ),
         (
-            RouterCreateAudioLevelObserver(Box::default()),
+            RouterCreateAudioLevelObserver(Default::default()),
             "router.createAudioLevelObserver",
         ),
         (
-            RouterCloseRtpObserver(Box::default()),
+            RouterCloseRtpObserver(Default::default()),
             "router.closeRtpObserver",
         ),
         (
-            TransportSetMaxIncomingBitrate(Box::default()),
+            TransportSetMaxIncomingBitrate(Default::default()),
             "transport.setMaxIncomingBitrate",
         ),
         (
-            TransportSetMaxOutgoingBitrate(Box::default()),
+            TransportSetMaxOutgoingBitrate(Default::default()),
             "transport.setMaxOutgoingBitrate",
         ),
         (
-            TransportSetMinOutgoingBitrate(Box::default()),
+            TransportSetMinOutgoingBitrate(Default::default()),
             "transport.setMinOutgoingBitrate",
         ),
         (
-            TransportEnableTraceEvent(Box::default()),
+            TransportEnableTraceEvent(EnableTraceEventRequest { events: vec![] }),
             "transport.enableTraceEvent",
         ),
         (
-            TransportCloseConsumer(Box::default()),
+            TransportCloseConsumer(Default::default()),
             "transport.closeConsumer",
         ),
-        (ProducerDump(Box::default()), "producer.dump"),
-        (ProducerGetStats(Box::default()), "producer.getStats"),
-        (ConsumerDump(Box::default()), "consumer.dump"),
-        (ConsumerGetStats(Box::default()), "consumer.getStats"),
-        (DataProducerDump(Box::default()), "dataProducer.dump"),
-        (DataConsumerDump(Box::default()), "dataConsumer.dump"),
-        (WebRtcServerDump(Box::default()), "webRtcServer.dump"),
-        (RtpObserverPause(Box::default()), "rtpObserver.pause"),
-        (RtpObserverResume(Box::default()), "rtpObserver.resume"),
+        (ProducerDump, "producer.dump"),
+        (ProducerGetStats, "producer.getStats"),
+        (ConsumerDump, "consumer.dump"),
+        (ConsumerGetStats, "consumer.getStats"),
+        (DataProducerDump, "dataProducer.dump"),
+        (DataConsumerDump, "dataConsumer.dump"),
+        (WebRtcServerDump, "webRtcServer.dump"),
+        (RtpObserverPause, "rtpObserver.pause"),
+        (RtpObserverResume, "rtpObserver.resume"),
         (
-            RtpObserverAddProducer(Box::default()),
+            RtpObserverAddProducer(Default::default()),
             "rtpObserver.addProducer",
         ),
         (
-            RtpObserverRemoveProducer(Box::default()),
+            RtpObserverRemoveProducer(Default::default()),
             "rtpObserver.removeProducer",
         ),
     ] {
@@ -86,37 +81,21 @@ fn requests_for_other_entities() {
 
     tester.ok(
         "",
-        Request::WorkerCreateWebRtcServer(Box::new(fbs::WorkerCreateWebRtcServerRequest {
+        Request::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
             web_rtc_server_id: "server".to_owned(),
-            listen_infos: vec![listen_info(Protocol::Udp)],
-        })),
+            listen_infos: vec![listen_info(TransportProtocol::Udp)],
+        }),
     );
     tester.create_direct("direct");
     tester.produce("direct", "goog-remb");
-    tester.consume("direct", "pdirect", RtpParametersType::Simple, "goog-remb");
+    tester.consume("direct", "pdirect", ConsumerType::Simple, "goog-remb");
 
     for (id, request, method) in [
-        (
-            "router",
-            Request::WebRtcServerDump(Box::default()),
-            "webRtcServer.dump",
-        ),
-        ("server", Request::RouterDump(Box::default()), "router.dump"),
-        (
-            "direct",
-            Request::ProducerDump(Box::default()),
-            "producer.dump",
-        ),
-        (
-            "pdirect",
-            Request::ConsumerDump(Box::default()),
-            "consumer.dump",
-        ),
-        (
-            "cdirect",
-            Request::ProducerDump(Box::default()),
-            "producer.dump",
-        ),
+        ("router", Request::WebRtcServerDump, "webRtcServer.dump"),
+        ("server", Request::RouterDump, "router.dump"),
+        ("direct", Request::ProducerDump, "producer.dump"),
+        ("pdirect", Request::ConsumerDump, "consumer.dump"),
+        ("cdirect", Request::ProducerDump, "producer.dump"),
     ] {
         assert_error(
             tester.request(id, request),
@@ -126,7 +105,10 @@ fn requests_for_other_entities() {
     }
 
     let (kind, _) = tester
-        .request("direct", Request::PlainTransportConnect(Box::default()))
+        .request(
+            "direct",
+            Request::PlainTransportConnect(PlainTransportConnectRequest::default()),
+        )
         .unwrap_err();
 
     assert_eq!(kind, Generic);
@@ -136,10 +118,10 @@ fn requests_for_other_entities() {
 fn update_settings() {
     let mut tester = Tester::new();
     let update = |level: Option<&str>, tags: Option<&[&str]>| {
-        Request::WorkerUpdateSettings(Box::new(fbs::WorkerUpdateSettingsRequest {
+        Request::WorkerUpdateSettings(WorkerUpdateSettingsRequest {
             log_level: level.map(str::to_owned),
             log_tags: tags.map(|tags| tags.iter().map(|tag| (*tag).to_owned()).collect()),
-        }))
+        })
     };
     let mut has_logged_settings = |request| {
         tester.logs.clear();
@@ -160,7 +142,7 @@ fn update_settings() {
     ] {
         assert_eq!(
             has_logged_settings(update(level, tags)),
-            (Ok(None), expected),
+            (Ok(ResponseData::Empty), expected),
             "{level:?} {tags:?}"
         );
     }
@@ -174,39 +156,33 @@ fn update_settings() {
 fn router_dump() {
     let mut tester = Tester::new();
     let create_speaker_observer = || {
-        Request::RouterCreateActiveSpeakerObserver(Box::new(
-            rtc::RouterCreateActiveSpeakerObserverRequest {
-                rtp_observer_id: "speaker".to_owned(),
-                options: Box::new(rtc::ActiveSpeakerObserverOptions { interval: 300 }),
-            },
-        ))
+        Request::RouterCreateActiveSpeakerObserver(RouterCreateActiveSpeakerObserverRequest {
+            rtp_observer_id: "speaker".to_owned(),
+            interval: 300,
+        })
     };
     let create_level_observer = |threshold| {
-        Request::RouterCreateAudioLevelObserver(Box::new(
-            rtc::RouterCreateAudioLevelObserverRequest {
-                rtp_observer_id: "level".to_owned(),
-                options: Box::new(rtc::AudioLevelObserverOptions {
-                    max_entries: 1,
-                    threshold,
-                    interval: 1000,
-                }),
-            },
-        ))
+        Request::RouterCreateAudioLevelObserver(RouterCreateAudioLevelObserverRequest {
+            rtp_observer_id: "level".to_owned(),
+            max_entries: 1,
+            threshold,
+            interval: 1000,
+        })
     };
     let close_observer = |id: &str| {
-        Request::RouterCloseRtpObserver(Box::new(rtc::RouterCloseRtpObserverRequest {
+        Request::RouterCloseRtpObserver(RtpObserverIdRequest {
             rtp_observer_id: id.to_owned(),
-        }))
+        })
     };
 
     tester.create_direct("direct");
     tester.produce("direct", "goog-remb");
-    tester.consume("direct", "pdirect", RtpParametersType::Simple, "goog-remb");
+    tester.consume("direct", "pdirect", ConsumerType::Simple, "goog-remb");
     tester.ok("router", create_speaker_observer());
     assert_error(
         tester.request("router", create_speaker_observer()),
         Generic,
-        "an RtpObserver with same id already exists [method:router.createActiveSpeakerObserver]",
+        "an entity with ID speaker already exists",
     );
     assert_error(
         tester.request("router", create_level_observer(1)),
@@ -217,23 +193,24 @@ fn router_dump() {
 
     assert_eq!(
         tester.router_dump(),
-        rtc::RouterDump {
+        types::RouterDump {
             id: "router".to_owned(),
             transport_ids: vec!["direct".to_owned()],
             rtp_observer_ids: vec!["speaker".to_owned(), "level".to_owned()],
-            map_producer_id_consumer_ids: vec![rtc::RouterProducerIdConsumerIdsEntry {
-                producer_id: "pdirect".to_owned(),
-                consumer_ids: vec!["cdirect".to_owned()],
+            map_producer_id_consumer_ids: vec![types::DumpEntries {
+                key: "pdirect".to_owned(),
+                values: vec!["cdirect".to_owned()],
             }],
-            map_consumer_id_producer_id: vec![rtc::RouterConsumerIdProducerIdEntry {
-                consumer_id: "cdirect".to_owned(),
-                producer_id: "pdirect".to_owned(),
+            map_consumer_id_producer_id: vec![types::DumpEntry {
+                key: "cdirect".to_owned(),
+                value: "pdirect".to_owned(),
             }],
-            map_producer_id_observer_ids: vec![rtc::RouterProducerIdObserverIdsEntry {
-                producer_id: "pdirect".to_owned(),
-                observer_ids: vec![],
+            map_producer_id_observer_ids: vec![types::DumpEntries {
+                key: "pdirect".to_owned(),
+                values: vec![],
             }],
-            ..Default::default()
+            map_data_producer_id_data_consumer_ids: vec![],
+            map_data_consumer_id_data_producer_id: vec![],
         }
     );
 
@@ -250,29 +227,27 @@ fn router_dump() {
 
     tester.create_direct("other");
     tester.produce_data("direct", produce_data("dp", None));
-    tester.consume("other", "pdirect", RtpParametersType::Simple, "goog-remb");
+    tester.consume("other", "pdirect", ConsumerType::Simple, "goog-remb");
     tester.consume_data("other", consume_data("dc", "dp", None));
     assert_eq!(
-        tester.router_dump().map_producer_id_consumer_ids[0].consumer_ids,
+        tester.router_dump().map_producer_id_consumer_ids[0].values,
         ["cdirect", "cother"]
     );
     assert_eq!(
         tester.router_dump().map_data_consumer_id_data_producer_id,
-        [rtc::RouterDataConsumerIdDataProducerIdEntry {
-            data_consumer_id: "dc".to_owned(),
-            data_producer_id: "dp".to_owned(),
+        [types::DumpEntry {
+            key: "dc".to_owned(),
+            value: "dp".to_owned(),
         }]
     );
     tester.close_transport("other");
     assert_eq!(
         tester.router_dump(),
-        rtc::RouterDump {
-            map_data_producer_id_data_consumer_ids: vec![
-                rtc::RouterDataProducerIdDataConsumerIdsEntry {
-                    data_producer_id: "dp".to_owned(),
-                    data_consumer_ids: vec![],
-                }
-            ],
+        types::RouterDump {
+            map_data_producer_id_data_consumer_ids: vec![types::DumpEntries {
+                key: "dp".to_owned(),
+                values: vec![],
+            }],
             ..dump
         }
     );
@@ -281,25 +256,25 @@ fn router_dump() {
     tester.close_transport("direct");
     assert_eq!(
         tester.router_dump(),
-        rtc::RouterDump {
+        types::RouterDump {
             id: "router".to_owned(),
+            transport_ids: vec![],
             rtp_observer_ids: vec!["level".to_owned()],
-            ..Default::default()
+            map_producer_id_consumer_ids: vec![],
+            map_consumer_id_producer_id: vec![],
+            map_producer_id_observer_ids: vec![],
+            map_data_producer_id_data_consumer_ids: vec![],
+            map_data_consumer_id_data_producer_id: vec![],
         }
     );
-    assert!(tester
-        .request("pdirect", Request::ProducerDump(Box::default()))
-        .is_err());
+    assert!(tester.request("pdirect", Request::ProducerDump).is_err());
 }
 
 pub(super) fn create_plain(listen_info: ListenInfo) -> Request {
-    Request::RouterCreatePlainTransport(Box::new(rtc::RouterCreatePlainTransportRequest {
-        transport_id: "t".to_owned(),
-        options: Box::new(rtc::PlainTransportOptions {
-            listen_info: Box::new(listen_info),
-            comedia: true,
-            ..Default::default()
-        }),
+    Request::RouterCreatePlainTransport(Box::new(RouterCreatePlainTransportRequest {
+        listen_info,
+        comedia: true,
+        ..plain_request("t", TransportOptions::default())
     }))
 }
 
@@ -314,7 +289,7 @@ fn listen_options() {
         socket.local_addr().unwrap().port()
     };
     let port = |tester: &mut Tester, info| match tester.ok("router", create_plain(info)) {
-        Some(Response::PlainTransportDump(dump)) => dump.tuple.local_port,
+        ResponseData::PlainTransportDump(dump) => dump.tuple.local_port(),
         other => panic!("not a dump: {other:?}"),
     };
 
@@ -325,11 +300,11 @@ fn listen_options() {
         ListenInfo {
             send_buffer_size: 20_000,
             recv_buffer_size: 30_000,
-            flags: Box::new(SocketFlags {
+            flags: SocketFlags {
                 ipv6_only: true,
                 udp_reuse_port: true,
-            }),
-            ..listen_info(Protocol::Udp)
+            },
+            ..listen_info(TransportProtocol::Udp)
         },
     );
 
@@ -350,21 +325,21 @@ fn listen_options() {
         (
             ListenInfo {
                 send_buffer_size: u32::MAX,
-                ..listen_info(Protocol::Udp)
+                ..listen_info(TransportProtocol::Udp)
             },
             Type,
         ),
         (
             ListenInfo {
                 recv_buffer_size: u32::MAX,
-                ..listen_info(Protocol::Udp)
+                ..listen_info(TransportProtocol::Udp)
             },
             Type,
         ),
         (
             ListenInfo {
                 port: used_port,
-                ..listen_info(Protocol::Udp)
+                ..listen_info(TransportProtocol::Udp)
             },
             Generic,
         ),
@@ -381,7 +356,7 @@ fn listen_options() {
                 &mut tester,
                 ListenInfo {
                     port: free_port,
-                    ..listen_info(Protocol::Udp)
+                    ..listen_info(TransportProtocol::Udp)
                 }
             ),
             free_port
@@ -399,21 +374,21 @@ fn ipv6() {
     let mut tester = Tester::new();
     let info = ListenInfo {
         ip: "0:0:0:0:0:0:0:1".to_owned(),
-        flags: Box::new(SocketFlags {
+        flags: SocketFlags {
             ipv6_only: true,
             udp_reuse_port: false,
-        }),
-        ..listen_info(Protocol::Udp)
+        },
+        ..listen_info(TransportProtocol::Udp)
     };
-    let Some(Response::PlainTransportDump(dump)) = tester.ok("router", create_plain(info)) else {
+    let ResponseData::PlainTransportDump(dump) = tester.ok("router", create_plain(info)) else {
         panic!("not a dump");
     };
 
-    assert_eq!(dump.tuple.local_address, "::1");
+    assert_eq!(dump.tuple.local_address(), "::1");
     // Empty Receiver Report.
     peer.send_to(
         &[0x80, 201, 0, 1, 0, 0, 0, 5],
-        ("::1", dump.tuple.local_port),
+        ("::1", dump.tuple.local_port()),
     )
     .unwrap();
 
@@ -421,75 +396,98 @@ fn ipv6() {
         this.take_notifications("t")
             .into_iter()
             .find_map(|body| match body {
-                Notification::PlainTransportTuple(body) => Some(body.tuple),
+                Notification::PlainTransportTuple { tuple } => Some(tuple),
                 _ => None,
             })
     });
 
-    assert_eq!(tuple.remote_ip.as_deref(), Some("::1"));
-    assert_eq!(tuple.remote_port, Some(peer.local_addr().unwrap().port()));
+    assert_eq!(tuple.remote_ip(), Some("::1".parse().unwrap()));
+    assert_eq!(tuple.remote_port(), Some(peer.local_addr().unwrap().port()));
 }
 
-/// Messages of the channel with any wrong byte must be handled in some way, but never stop the
-/// Worker nor be left without a reply.
-#[test]
-fn malformed_messages() {
-    let mut tester = Tester::new();
+/// Gives messages without end until the Worker receives a packet through the network.
+struct EndlessInput {
+    messages: Vec<OwnerMessage>,
+    received: Rc<RefCell<bool>>,
+    start: Instant,
+}
 
-    tester.create_direct("direct");
-
-    let serialize = |data| {
-        planus::Builder::new()
-            .finish(ChannelSocketMessage { data }, None)
-            .to_vec()
-    };
-    let request = |handler_id: &str, body| {
-        serialize(ChannelSocketMessageBody::ChannelRequest(Box::new(
-            OwnedRequest {
-                id: 1,
-                handler_id: handler_id.to_owned(),
-                body,
-            },
-        )))
-    };
-    let messages = [
-        request("", Request::WorkerCreateRouter(Box::default())),
-        request("direct", Request::TransportProduce(Box::default())),
-        request("direct", Request::TransportConsume(Box::default())),
-        request("direct", Request::TransportProduceData(Box::default())),
-        request("router", create_plain(listen_info(Protocol::Udp))),
-        serialize(ChannelSocketMessageBody::ChannelNotification(Box::new(
-            ChannelNotification {
-                handler_id: "direct".to_owned(),
-                body: Notification::TransportSendRtcp(Box::default()),
-            },
-        ))),
-    ];
-    let mut num_invalid = 0;
-
-    for message in messages {
-        for index in 0..message.len() {
-            let byte = message[index];
-
-            for wrong_byte in [0, byte ^ 1, byte ^ 0x80, !byte] {
-                let mut wrong = message.clone();
-
-                wrong[index] = wrong_byte;
-                tester.last_reply = None;
-                tester.logs.clear();
-                tester.sent.clear();
-                tester.worker.handle_message(&wrong);
-                tester.read_channel();
-
-                num_invalid += usize::from(matches!(&tester.last_reply, Some(Err((Generic, text)))
-                    if text.starts_with("invalid message received through the channel")));
-                assert!(!tester.worker.closed);
-            }
+impl WorkerInput for EndlessInput {
+    fn next(&mut self, _waker: &Waker) -> Option<OwnerMessage> {
+        if let Some(message) = self.messages.pop() {
+            return Some(message);
         }
-    }
 
-    assert!(num_invalid > 0);
-    tester.last_reply = None;
-    // It still works.
-    assert_eq!(tester.router_dump().id, "router");
+        let (handler_id, body) = if *self.received.borrow() || self.start.elapsed() > TIMEOUT {
+            (
+                "",
+                OwnerMessageBody::Notification(OwnerNotification::WorkerClose),
+            )
+        } else {
+            (
+                "t",
+                OwnerMessageBody::Request {
+                    id: 1,
+                    body: Request::TransportGetStats,
+                },
+            )
+        };
+
+        Some(OwnerMessage {
+            handler_id: handler_id.to_owned(),
+            body,
+        })
+    }
+}
+
+#[test]
+fn sockets_are_read_even_if_there_are_always_messages() {
+    let received = Rc::new(RefCell::new(false));
+    let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let channel = Rc::new(ChannelSocket::new({
+        let received = Rc::clone(&received);
+
+        move |message| {
+            match message {
+            WorkerMessage::Response { result, .. } => match result.unwrap() {
+                ResponseData::PlainTransportDump(dump) => {
+                    let port = dump.tuple.local_port();
+
+                    peer.send_to(&[0x80; 20], ("127.0.0.1", port)).unwrap();
+                }
+                ResponseData::Stats(stats)
+                    if stats.iter().any(|stats| {
+                        matches!(stats, Stats::Transport(stats) if stats.bytes_received > 0)
+                    }) =>
+                {
+                    *received.borrow_mut() = true;
+                }
+                _ => {}
+            },
+            WorkerMessage::Notification { .. } | WorkerMessage::Log(_) => {}
+        }
+        }
+    }));
+    let request = |handler_id: &str, body| OwnerMessage {
+        handler_id: handler_id.to_owned(),
+        body: OwnerMessageBody::Request { id: 1, body },
+    };
+    let input = EndlessInput {
+        // The last one is the first one to be sent.
+        messages: vec![
+            request("router", create_plain(listen_info(TransportProtocol::Udp))),
+            request(
+                "",
+                Request::WorkerCreateRouter(RouterIdRequest {
+                    router_id: "router".to_owned(),
+                }),
+            ),
+        ],
+        received: Rc::clone(&received),
+        start: Instant::now(),
+    };
+
+    run(&channel, input).unwrap();
+
+    assert!(*received.borrow());
 }

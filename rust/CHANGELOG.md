@@ -4,9 +4,44 @@
 
 - Use the Rust worker (`mediasoup-worker` crate) rather than the C++ one (`mediasoup-sys` crate) ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
   - **Breaking change:** The certificate in `WorkerDtlsFiles` must be an ECDSA one (P-256 or P-384). RSA ones are not supported.
-  - **Breaking change:** Windows is not supported.
   - Remove the C++ worker and the `mediasoup-sys` crate.
+  - **Breaking change:** Remove the `mediasoup-types` crate. Its types are those in `mediasoup::types`, as before.
+- **Breaking change:** The `dump()` methods return ids as strings, vectors rather than maps, and the fields that all the transports have in `base`. `rtp_parameters` is a `RtpParametersDump` in those of Producers and Consumers.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
+- Add support for `video/H265` (RFC 7798). Its temporal layers can be selected if the sender uses the Dependency Descriptor RTP extension.
+- Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS and Windows). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
+  - `RtcpFeedback`: Add `AckCcfb`.
+  - `TransportStats`: Add `ccfb_messages_sent` and `ccfb_messages_received`.
+- `WebRtcTransportOptions` and `PlainTransportOptions`: Add `enable_l4s` (default `false`): Send RTP packets marked as ECT(1) and react to the congestion marks of the routers that support L4S (RFC 9330). Video is paced in that case. It requires congestion control feedback (RFC 8888), and it has no effect in macOS nor Windows.
+- Add support for DTLS 1.3 in `WebRtcTransport`. DTLS 1.2 is still used with endpoints that do not support it. The negotiated version is in the `tls_version` stat.
+- Use the post-quantum key exchange X25519MLKEM768 in DTLS 1.3 with endpoints that support it. If the Worker is the DTLS client, the handshake may take another round trip. The negotiated group is in the `tls_group` stat.
+- Fix problems with endpoints that do not use mediasoup-client, whose payload types, header extension ids, MIDs and SCTP stream ids are not the ones of the Router. Nothing changes for mediasoup-client.
+  - `transport.consume()`: Consumers use the payload types and the header extension ids in `rtp_capabilities`. Before, those payload types were ignored, and header extensions with other ids were dropped although the worker still sent them.
+  - MIDs assigned to Consumers do not collide with the ones of the Producers of the same Transport, and SCTP stream ids assigned to DataConsumers do not collide with the ones of the DataProducers of the same Transport.
+  - Acknowledge data channels opened in-band (`negotiated: false`), and do not forward the messages of their establishment to DataConsumers.
+  - Accept RTX packets if the Producer has a single encoding and its `rtx.ssrc` is not given. Before, they were silently discarded.
+- Do not use FlatBuffers to communicate with the worker, and remove the `planus` dependency.
+- Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
+- Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), limit the bitrate of video retransmissions to what everything else leaves of the available one, with a minimum of 10%. Before, a full link could be kept full for a long time by retransmissions, which were lost and requested again.
+- Worker: If the available bitrate is not enough for all the Consumers with the same priority, keep sending the ones that are already being sent. Before, they took turns several times per second, so none of them was properly seen.
+- Worker: Handle packets and timers between the messages of the application. Before, sending a lot of data at once through direct transports delayed the media until all of it was handled.
+- `DataConsumer`: Add `on_remote_close()`, whose callback is called when the remote endpoint closes the data channel, which also closes the DataConsumer. Before, it was closed in the worker without telling the application.
+- **Breaking change:** `ExitError` just has `Settings` and `Failure`, both with a `reason`, and `Unexpected` (which is also the one of a panic). Workers do not terminate with a status code.
+- **Breaking change:** `RtcpFeedback` is not `Copy`, since it keeps the feedback that mediasoup does not know. Before, it was announced to the endpoints as `unknown`.
+- `transport.consume()`: If the payload type of a codec in `rtp_capabilities` is not valid, just that codec uses the one of the Router. Before, all of them did.
+- `ortc`: Take empty `packetization-mode` and `profile-id` codec parameters as missing ones.
+- Ignore unknown fields when deserializing `RtcpFeedback`.
+- Match a H264 `profile-level-id` that was parsed as a number. Before, it was taken as if it was missing.
+- If the future that creates something is dropped before it completes, close what the worker created. Before, it was leaked.
+- Fix `paused()`, `priority()`, `subchannels()`, etc. being different from what the worker has after requests from many threads, or after cancelling a request.
+- Fix a deadlock if the last references to a `Worker` and its `WorkerManager` are dropped in the thread of the worker, for instance in a callback.
+- `Router::pipe_producer_to_router()`: Fix the pipe `Producer` remaining paused (or not) if the original one is paused or resumed in the meanwhile.
+- Reduce the memory taken by each transport in up to 64 KB, used to track its SCTP stream ids.
+- Worker: Fix the SCTP association being closed if messages sent through hundreds of DataConsumers of a transport are discarded at once because of their `max_retransmits` or `max_packet_life_time`.
+- Worker: Fix data channels not being closed in the remote side if more than 578 of them are closed at once.
+- Worker: Limit the CPU that an endpoint can take from the rest of the transports with fragments of SCTP messages that are never completed and with transport-wide congestion control feedback about packets that were never sent.
+- Worker: Limit the memory taken by an endpoint that sends SRTCP packets with lots of different SSRCs.
+- Worker: Fix packets that arrive late (reordered or retransmitted) being dropped, or sent when they should not, in Consumers of streams with several layers if the layers did not change for some minutes.
 - `WorkerSettings`: Add `num_threads` (default 1) to distribute the transports of a router among several threads, each one with its own port in WebRTC servers.
 
 ### 1.0.0

@@ -1,29 +1,36 @@
 use crate::channel::Registration;
 use crate::error::{ms_new_type_error, Result};
-use crate::fbs::channel::ChannelNotificationBody;
-use crate::fbs::rtc as fbs;
-use crate::fbs::rtc::consumer_types::{TraceDirection, TraceEventType};
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::protocol::{TransportConsumeRequest, TransportConsumeResponse, WorkerNotification};
+use crate::rtc::bwe::retransmission_limiter::RetransmissionLimiter;
 use crate::rtc::consts::MID_RTP_EXTENSION_MAX_LENGTH;
 use crate::rtc::consumer_types::VideoLayers;
 use crate::rtc::keys::{ProducerKey, TransportKey};
-use crate::rtc::producer::{is_rtcp_due, stream_params, supports_bwe, type_name, Producer};
+use crate::rtc::producer::{bwe_support, is_rtcp_due, stream_params, type_name, Producer};
 use crate::rtc::producer_stream_manager::{
     BitrateOption, BitrateOptions, ConsumerState, ProcessResult, ProducerStreamManager,
     ProducerStreamManagerEvent, ProducerStreamManagerParams, ProducerStreams, SentState,
 };
 use crate::rtc::rtcp;
 use crate::rtc::rtp::codecs::{CodecKind, EncodingContext, EncodingContextParams};
+use crate::rtc::rtp::consumer_mapping::ConsumerMapping;
 use crate::rtc::rtp::packet::Packet;
+use crate::rtc::rtp::packet_pool::PacketPool;
 use crate::rtc::rtp::parameters::{
-    ExtensionMapping, MediaKind, RtpEncodingParameters, RtpHeaderExtensionUriType, RtpParameters,
+    ExtensionMapping, MediaKind, RtpEncodingParameters, RtpHeaderExtensionUri, RtpParameters,
     RtpParametersType,
 };
 use crate::rtc::rtp::red;
 use crate::rtc::rtp::rtp_stream_send::{Loss, ReceiverReportResult, RtpStreamSend};
 use crate::rtc::seq_manager::SeqManager;
 use crate::rtc::stats::Stats;
+use crate::rtc::transport::BweSupport;
 use crate::shared::Shared;
+use crate::types::{
+    ConsumerDump, ConsumerFirTraceInfo, ConsumerKeyFrameTraceInfo, ConsumerLayers,
+    ConsumerPliTraceInfo, ConsumerRtpTraceInfo, ConsumerScore, ConsumerTraceEventData,
+    ConsumerTraceEventDirection, ConsumerTraceEventType,
+};
 use crate::utils::crypto::random_index;
 use std::collections::{HashMap, VecDeque};
 use std::mem;
@@ -37,7 +44,7 @@ const TARGET_LAYER_RETRANSMISSION_BUFFER_SIZE: usize = 30;
 #[derive(Debug)]
 pub(crate) enum ConsumerEvent {
     SendRtpPacket {
-        packet: Packet,
+        packet: Box<Packet>,
         /// Index of the stream to be told if it could not be sent.
         stream_index: usize,
         is_retransmission: bool,
@@ -94,7 +101,9 @@ pub(crate) struct Consumer {
     rtp_parameters: RtpParameters,
     consumable_encodings: Vec<RtpEncodingParameters>,
     extension_mapping: ExtensionMapping,
-    /// Payload types of the media codecs and of audio RED.
+    /// `None` if the packets sent have the payload types and header extension ids of the Router.
+    mapping: Option<Rc<ConsumerMapping>>,
+    /// Payload types that the media codecs and audio RED have in the Router.
     supported_payload_types: Vec<u8>,
     /// Just one unless it is a pipe.
     streams: Vec<SendStream>,
@@ -106,8 +115,17 @@ pub(crate) struct Consumer {
     priority: u8,
     last_sent_packet_has_marker: bool,
     last_rtcp_sent_at_us: i64,
-    trace_events: Vec<TraceEventType>,
+    trace_events: Vec<ConsumerTraceEventType>,
     events: VecDeque<ConsumerEvent>,
+}
+
+/// Payload types of the media codecs and of audio RED.
+fn sent_payload_types(parameters: &RtpParameters) -> impl Iterator<Item = u8> + '_ {
+    parameters
+        .codecs
+        .iter()
+        .filter(|codec| codec.mime_type.is_media_codec() || codec.mime_type.is_audio_red())
+        .map(|codec| codec.payload_type)
 }
 
 impl Consumer {
@@ -119,13 +137,13 @@ impl Consumer {
         transport_stats_id: String,
         producer_key: ProducerKey,
         producer: &Producer,
-        data: fbs::TransportConsumeRequestRef<'_>,
+        data: TransportConsumeRequest,
     ) -> Result<Self> {
         const FUNC: &str = "Consumer";
 
-        let kind = data.kind()?;
-        let pipe = data.type_()? == RtpParametersType::Pipe;
-        let rtp_parameters = RtpParameters::from_fbs(data.rtp_parameters()?)?;
+        let kind = data.kind;
+        let pipe = data.r#type == RtpParametersType::Pipe;
+        let rtp_parameters = RtpParameters::new(data.rtp_parameters)?;
 
         if rtp_parameters.mid.len() > MID_RTP_EXTENSION_MAX_LENGTH {
             return Err(ms_new_type_error!(
@@ -160,11 +178,9 @@ impl Consumer {
 
         let encoding = &rtp_parameters.encodings[0];
         let consumable_encodings = data
-            .consumable_rtp_encodings()?
-            .iter()
-            .map(|consumable| {
-                RtpEncodingParameters::from_fbs_ref(consumable?, encoding.codec_payload_type)
-            })
+            .consumable_rtp_encodings
+            .into_iter()
+            .map(|consumable| RtpEncodingParameters::new(consumable, encoding.codec_payload_type))
             .collect::<Result<Vec<_>>>()?;
         let mapped_ssrcs = consumable_encodings
             .iter()
@@ -203,14 +219,23 @@ impl Consumer {
             &rtp_parameters,
             mapped_ssrcs,
             &extension_mapping,
-            &data,
+            data.preferred_layers,
+            data.ignore_dtx,
         )?;
-        let supported_payload_types = rtp_parameters
-            .codecs
+        let payload_types = data
+            .codecs_mapping
             .iter()
-            .filter(|codec| codec.mime_type.is_media_codec() || codec.mime_type.is_audio_red())
-            .map(|codec| codec.payload_type)
+            .map(|codec| (codec.payload_type, codec.mapped_payload_type))
+            .collect::<Vec<_>>();
+        let supported_payload_types = sent_payload_types(&rtp_parameters)
+            .map(|sent| {
+                payload_types
+                    .iter()
+                    .find(|(_, mapped)| *mapped == sent)
+                    .map_or(sent, |(payload_type, _)| *payload_type)
+            })
             .collect();
+        let mapping = ConsumerMapping::new(&rtp_parameters, &payload_types).map(Rc::new);
         let mut consumer = Self {
             transport,
             producer: producer_key,
@@ -218,15 +243,16 @@ impl Consumer {
             registration,
             shared: Rc::clone(shared),
             transport_stats_id,
-            producer_id: data.producer_id()?.to_owned(),
+            producer_id: data.producer_id,
             type_,
             rtp_parameters,
             consumable_encodings,
             extension_mapping,
+            mapping,
             supported_payload_types,
             streams: Vec::new(),
             manager,
-            paused: data.paused()?,
+            paused: data.paused,
             producer_paused: producer.paused,
             transport_connected: false,
             bwe_managed: false,
@@ -273,7 +299,7 @@ impl Consumer {
             params.temporal_layers = encoding.scalability_mode.temporal_layers;
 
             let mid = Some(self.rtp_parameters.mid.as_str()).filter(|mid| !mid.is_empty());
-            let mut stream = RtpStreamSend::new(params, mid);
+            let mut stream = RtpStreamSend::new(params, mid, self.mapping.clone());
 
             if self.paused || self.producer_paused {
                 stream.pause();
@@ -325,22 +351,13 @@ impl Consumer {
             .filter_map(|encoding| encoding.rtx_ssrc)
     }
 
-    pub(crate) fn supports_transport_cc(&self) -> bool {
-        supports_bwe(
-            &self.rtp_parameters,
-            &self.extension_mapping,
-            RtpHeaderExtensionUriType::TransportWideCc01,
-            "transport-cc",
-        )
+    pub(crate) fn bwe_support(&self) -> BweSupport {
+        bwe_support(&self.rtp_parameters, &self.extension_mapping)
     }
 
-    pub(crate) fn supports_remb(&self) -> bool {
-        supports_bwe(
-            &self.rtp_parameters,
-            &self.extension_mapping,
-            RtpHeaderExtensionUriType::AbsSendTime,
-            "goog-remb",
-        )
+    /// Ids of the header extensions, if they are not the ones of the Router.
+    pub(crate) fn replaced_extension_mapping(&self) -> Option<ExtensionMapping> {
+        self.mapping.as_ref()?.extensions()
     }
 
     /// Calls the manager and handles what it asks for.
@@ -386,24 +403,24 @@ impl Consumer {
         }
     }
 
-    pub(crate) fn dump(&self) -> fbs::ConsumerDump {
+    pub(crate) fn dump(&self) -> ConsumerDump {
         let preferred = self.manager.preferred_layers();
         let target = self.manager.target_layers();
         let current = self.manager.current_layers();
-        let to_fbs = |layer: Option<u8>| layer.map_or(-1, i16::from);
+        let dump_layer = |layer: Option<u8>| layer.map_or(-1, i16::from);
 
-        fbs::ConsumerDump {
+        ConsumerDump {
             id: self.id().to_owned(),
-            type_: self.type_,
+            r#type: self.type_,
             producer_id: self.producer_id.clone(),
             kind: self.kind,
-            rtp_parameters: Box::new(self.rtp_parameters.to_fbs()),
+            rtp_parameters: self.rtp_parameters.dump(),
             consumable_rtp_encodings: self
                 .consumable_encodings
                 .iter()
-                .map(RtpEncodingParameters::to_fbs)
+                .map(RtpEncodingParameters::dump)
                 .collect(),
-            supported_codec_payload_types: self.supported_payload_types.clone(),
+            supported_codec_payload_types: sent_payload_types(&self.rtp_parameters).collect(),
             trace_event_types: self.trace_events.clone(),
             paused: self.paused,
             producer_paused: self.producer_paused,
@@ -413,21 +430,21 @@ impl Consumer {
                 .iter()
                 .map(|stream| stream.stream.dump())
                 .collect(),
-            preferred_spatial_layer: to_fbs(preferred.spatial),
-            target_spatial_layer: to_fbs(target.spatial),
-            current_spatial_layer: to_fbs(current.spatial),
-            preferred_temporal_layer: to_fbs(preferred.temporal),
-            target_temporal_layer: to_fbs(target.temporal),
-            current_temporal_layer: to_fbs(current.temporal),
+            preferred_spatial_layer: dump_layer(preferred.spatial),
+            target_spatial_layer: dump_layer(target.spatial),
+            current_spatial_layer: dump_layer(current.spatial),
+            preferred_temporal_layer: dump_layer(preferred.temporal),
+            target_temporal_layer: dump_layer(target.temporal),
+            current_temporal_layer: dump_layer(current.temporal),
         }
     }
 
-    pub(crate) fn consume_response(&self, producer: &Producer) -> fbs::TransportConsumeResponse {
-        fbs::TransportConsumeResponse {
+    pub(crate) fn consume_response(&self, producer: &Producer) -> TransportConsumeResponse {
+        TransportConsumeResponse {
             paused: self.paused,
             producer_paused: self.producer_paused,
-            score: Box::new(self.score(producer)),
-            preferred_layers: layers_to_fbs(self.manager.preferred_layers()).map(Box::new),
+            score: self.score(producer),
+            preferred_layers: self.manager.preferred_layers().dump(),
         }
     }
 
@@ -446,7 +463,7 @@ impl Consumer {
                         codec.stats(timestamp, &self.transport_stats_id, self.registration.id());
                     let id = codec_stats.id.clone();
 
-                    stats.push(Stats::CodecStats(Box::new(codec_stats)));
+                    stats.push(Stats::Codec(codec_stats));
 
                     id
                 });
@@ -464,7 +481,7 @@ impl Consumer {
         stats
     }
 
-    fn score(&self, producer: &Producer) -> fbs::ConsumerScore {
+    fn score(&self, producer: &Producer) -> ConsumerScore {
         // NOTE: Hardcoded values in pipes.
         let (score, producer_score) = if self.is_pipe() {
             (10, 10)
@@ -477,14 +494,14 @@ impl Consumer {
             )
         };
 
-        fbs::ConsumerScore {
+        ConsumerScore {
             score,
             producer_score,
             producer_scores: producer.scores().to_vec(),
         }
     }
 
-    pub(crate) fn set_trace_events(&mut self, events: Vec<TraceEventType>) {
+    pub(crate) fn set_trace_events(&mut self, events: Vec<ConsumerTraceEventType>) {
         self.trace_events = events;
     }
 
@@ -521,9 +538,9 @@ impl Consumer {
     pub(crate) fn set_preferred_layers(
         &mut self,
         producer: &Producer,
-        layers: fbs::ConsumerLayersRef<'_>,
+        layers: ConsumerLayers,
         now_us: i64,
-    ) -> Result<Option<fbs::ConsumerLayers>> {
+    ) -> Result<Option<ConsumerLayers>> {
         if matches!(
             self.type_,
             RtpParametersType::Simple | RtpParametersType::Pipe
@@ -532,7 +549,7 @@ impl Consumer {
         }
 
         let mode = &self.rtp_parameters.encodings[0].scalability_mode;
-        let layers = preferred_layers(Some(layers), mode.spatial_layers, mode.temporal_layers)?;
+        let layers = preferred_layers(Some(layers), mode.spatial_layers, mode.temporal_layers);
         let changed = layers != self.manager.preferred_layers();
 
         self.manager.set_preferred_layers(layers);
@@ -543,7 +560,7 @@ impl Consumer {
             });
         }
 
-        Ok(layers_to_fbs(layers))
+        Ok(layers.dump())
     }
 
     pub(crate) fn set_priority(&mut self, priority: u8) -> Result<()> {
@@ -607,17 +624,13 @@ impl Consumer {
                 self.handle_paused(producer, now_us);
             }
 
-            self.notify(ChannelNotificationBody::ConsumerProducerPause(Box::new(
-                fbs::ConsumerProducerPauseNotification {},
-            )));
+            self.notify(WorkerNotification::ConsumerProducerPause);
         } else {
             if self.is_active() {
                 self.with_manager(producer, now_us, |manager, state| manager.resumed(state));
             }
 
-            self.notify(ChannelNotificationBody::ConsumerProducerResume(Box::new(
-                fbs::ConsumerProducerResumeNotification {},
-            )));
+            self.notify(WorkerNotification::ConsumerProducerResume);
         }
     }
 
@@ -664,9 +677,7 @@ impl Consumer {
 
     /// It must be closed after calling this.
     pub(crate) fn producer_closed(&self) {
-        self.notify(ChannelNotificationBody::ConsumerProducerClose(Box::new(
-            fbs::ConsumerProducerCloseNotification {},
-        )));
+        self.notify(WorkerNotification::ConsumerProducerClose);
     }
 
     pub(crate) fn set_bwe_managed(&mut self) {
@@ -745,9 +756,16 @@ impl Consumer {
             .min()
     }
 
-    pub(crate) fn handle_timeout(&mut self, now_us: i64) {
+    /// `limiter` is the one of the Transport, if any.
+    pub(crate) fn handle_timeout(
+        &mut self,
+        mut limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) {
         for index in 0..self.streams.len() {
-            let packets = self.streams[index].stream.handle_timeout(now_us);
+            let packets = self.streams[index]
+                .stream
+                .handle_timeout(limiter.as_deref_mut(), now_us);
 
             self.retransmit_packets(index, packets);
         }
@@ -782,6 +800,7 @@ impl Consumer {
         &mut self,
         producer: &Producer,
         original: &Rc<Packet>,
+        pool: &mut PacketPool,
         now_us: i64,
     ) {
         const FUNC: &str = "SendRtpPacket";
@@ -820,12 +839,17 @@ impl Consumer {
             return;
         }
 
+        // Do not copy it in vain, which happens to most of the packets of simulcast.
+        if self.manager.ignores_stream(original.ssrc()) {
+            return;
+        }
+
         let sent = SentState {
             last_packet_has_marker: self.last_sent_packet_has_marker,
             clock_rate: self.streams[index].stream.clock_rate(),
             max_packet_ts: self.streams[index].stream.max_packet_ts(),
         };
-        let mut packet = Packet::clone(original);
+        let mut packet = pool.copy(original);
         let result = self.with_manager(producer, now_us, |manager, state| {
             manager.process_rtp_packet(state, &mut packet, original.payload_descriptors(), sent)
         });
@@ -846,11 +870,18 @@ impl Consumer {
                     self.notify_layers_change();
                 }
 
+                pool.recycle(packet);
+
                 return;
             }
-            ProcessResult::SilentDrop => return,
+            ProcessResult::SilentDrop => {
+                pool.recycle(packet);
+
+                return;
+            }
             ProcessResult::Buffer => {
                 send_stream.store_pending_packet(original);
+                pool.recycle(packet);
 
                 return;
             }
@@ -874,6 +905,8 @@ impl Consumer {
 
         // It was already dropped, so it is a duplicate or a retransmission of a dropped one.
         let Some(seq) = send_stream.seq_manager.input(original_seq) else {
+            pool.recycle(packet);
+
             return;
         };
 
@@ -881,6 +914,10 @@ impl Consumer {
         packet.set_sequence_number(seq);
         packet.set_timestamp(original.timestamp().wrapping_sub(forward.ts_offset));
         packet.set_marker(forward.marker);
+
+        if let Some(mapping) = &self.mapping {
+            mapping.apply(&mut packet);
+        }
 
         if !self.rtp_parameters.mid.is_empty() {
             packet.update_mid(&self.rtp_parameters.mid);
@@ -915,6 +952,7 @@ impl Consumer {
                 original.ssrc(),
                 original.timestamp()
             );
+            pool.recycle(packet);
 
             // They cannot be sent without the first one.
             if forward.send_buffered_packets {
@@ -938,7 +976,7 @@ impl Consumer {
         if forward.send_buffered_packets {
             for pending in self.streams[index].pending_packets.clone() {
                 if SeqManager::<16>::is_higher(pending.sequence_number(), original_seq) {
-                    self.send_rtp_packet(producer, &pending, now_us);
+                    self.send_rtp_packet(producer, &pending, pool, now_us);
                 }
 
                 // Sending it made the others useless.
@@ -954,7 +992,7 @@ impl Consumer {
     fn retransmit_packets(&mut self, stream_index: usize, packets: Vec<Packet>) {
         for packet in packets {
             self.events.push_back(ConsumerEvent::SendRtpPacket {
-                packet,
+                packet: Box::new(packet),
                 stream_index,
                 is_retransmission: true,
             });
@@ -994,15 +1032,28 @@ impl Consumer {
             .position(|stream| stream.stream.ssrc() == ssrc)
     }
 
-    pub(crate) fn receive_nack(&mut self, nack: &rtcp::Nack, now_us: i64) {
+    /// See [`Self::handle_timeout()`] about `limiter`.
+    pub(crate) fn receive_nack(
+        &mut self,
+        nack: &rtcp::Nack,
+        limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) {
         if !self.is_active() {
             return;
         }
 
-        self.trace(TraceEventType::Nack, None);
+        self.trace(ConsumerTraceEventType::Nack, |timestamp| {
+            ConsumerTraceEventData::Nack {
+                timestamp,
+                direction: ConsumerTraceEventDirection::In,
+            }
+        });
 
         if let Some(index) = self.stream_index(nack.media_ssrc) {
-            let packets = self.streams[index].stream.receive_nack(nack, now_us);
+            let packets = self.streams[index]
+                .stream
+                .receive_nack(nack, limiter, now_us);
 
             self.retransmit_packets(index, packets);
         }
@@ -1022,19 +1073,21 @@ impl Consumer {
         }
 
         if is_pli {
-            self.trace(
-                TraceEventType::Pli,
-                Some(fbs::ConsumerTraceInfo::ConsumerPliTraceInfo(Box::new(
-                    fbs::ConsumerPliTraceInfo { ssrc },
-                ))),
-            );
+            self.trace(ConsumerTraceEventType::Pli, |timestamp| {
+                ConsumerTraceEventData::Pli {
+                    timestamp,
+                    direction: ConsumerTraceEventDirection::In,
+                    info: ConsumerPliTraceInfo { ssrc },
+                }
+            });
         } else {
-            self.trace(
-                TraceEventType::Fir,
-                Some(fbs::ConsumerTraceInfo::ConsumerFirTraceInfo(Box::new(
-                    fbs::ConsumerFirTraceInfo { ssrc },
-                ))),
-            );
+            self.trace(ConsumerTraceEventType::Fir, |timestamp| {
+                ConsumerTraceEventData::Fir {
+                    timestamp,
+                    direction: ConsumerTraceEventDirection::In,
+                    info: ConsumerFirTraceInfo { ssrc },
+                }
+            });
         }
 
         if let Some(index) = self.stream_index(ssrc) {
@@ -1121,20 +1174,14 @@ impl Consumer {
     fn notify_score(&self, producer: &Producer) {
         // NOTE: It never changes in pipes.
         if !self.is_pipe() {
-            self.notify(ChannelNotificationBody::ConsumerScore(Box::new(
-                fbs::ConsumerScoreNotification {
-                    score: Box::new(self.score(producer)),
-                },
-            )));
+            self.notify(WorkerNotification::ConsumerScore(self.score(producer)));
         }
     }
 
     fn notify_layers_change(&self) {
-        self.notify(ChannelNotificationBody::ConsumerLayersChange(Box::new(
-            fbs::ConsumerLayersChangeNotification {
-                layers: layers_to_fbs(self.manager.current_layers()).map(Box::new),
-            },
-        )));
+        self.notify(WorkerNotification::ConsumerLayersChange {
+            layers: self.manager.current_layers().dump(),
+        });
     }
 
     /// It must be called with the packet as it is sent, once its Transport has written its own header
@@ -1145,51 +1192,49 @@ impl Consumer {
             .iter()
             .any(|stream| stream.stream.rtx_ssrc() == Some(packet.ssrc()));
 
-        if self.trace_events.contains(&TraceEventType::Keyframe) && packet.is_key_frame() {
-            self.trace(
-                TraceEventType::Keyframe,
-                Some(fbs::ConsumerTraceInfo::ConsumerKeyFrameTraceInfo(Box::new(
-                    fbs::ConsumerKeyFrameTraceInfo {
-                        rtp_packet: Box::new(packet.dump()),
+        if self
+            .trace_events
+            .contains(&ConsumerTraceEventType::KeyFrame)
+            && packet.is_key_frame()
+        {
+            self.trace(ConsumerTraceEventType::KeyFrame, |timestamp| {
+                ConsumerTraceEventData::KeyFrame {
+                    timestamp,
+                    direction: ConsumerTraceEventDirection::Out,
+                    info: ConsumerKeyFrameTraceInfo {
+                        rtp_packet: packet.dump(),
                         is_rtx,
                     },
-                ))),
-            );
-        } else if self.trace_events.contains(&TraceEventType::Rtp) {
-            self.trace(
-                TraceEventType::Rtp,
-                Some(fbs::ConsumerTraceInfo::ConsumerRtpTraceInfo(Box::new(
-                    fbs::ConsumerRtpTraceInfo {
-                        rtp_packet: Box::new(packet.dump()),
+                }
+            });
+        } else if self.trace_events.contains(&ConsumerTraceEventType::Rtp) {
+            self.trace(ConsumerTraceEventType::Rtp, |timestamp| {
+                ConsumerTraceEventData::Rtp {
+                    timestamp,
+                    direction: ConsumerTraceEventDirection::Out,
+                    info: ConsumerRtpTraceInfo {
+                        rtp_packet: packet.dump(),
                         is_rtx,
                     },
-                ))),
-            );
+                }
+            });
         }
     }
 
-    /// It does nothing if that type is not enabled.
-    fn trace(&self, type_: TraceEventType, info: Option<fbs::ConsumerTraceInfo>) {
-        if !self.trace_events.contains(&type_) {
-            return;
-        }
+    /// It does nothing if that type is not enabled. `data` receives the timestamp.
+    fn trace(
+        &self,
+        r#type: ConsumerTraceEventType,
+        data: impl FnOnce(u64) -> ConsumerTraceEventData,
+    ) {
+        if self.trace_events.contains(&r#type) {
+            let timestamp = self.shared.clock.epoch_ms().unsigned_abs();
 
-        self.notify(ChannelNotificationBody::ConsumerTrace(Box::new(
-            fbs::ConsumerTraceNotification {
-                type_,
-                timestamp: self.shared.clock.epoch_ms().unsigned_abs(),
-                direction: match type_ {
-                    TraceEventType::Keyframe | TraceEventType::Rtp => TraceDirection::DirectionOut,
-                    TraceEventType::Fir | TraceEventType::Nack | TraceEventType::Pli => {
-                        TraceDirection::DirectionIn
-                    }
-                },
-                info,
-            },
-        )));
+            self.notify(WorkerNotification::ConsumerTrace(Box::new(data(timestamp))));
+        }
     }
 
-    fn notify(&self, body: ChannelNotificationBody) {
+    fn notify(&self, body: WorkerNotification) {
         self.registration.notify(body);
     }
 }
@@ -1239,7 +1284,8 @@ fn create_manager(
     rtp_parameters: &RtpParameters,
     mapped_ssrcs: Vec<u32>,
     extension_mapping: &ExtensionMapping,
-    data: &fbs::TransportConsumeRequestRef<'_>,
+    layers: Option<ConsumerLayers>,
+    ignore_dtx: bool,
 ) -> Result<ProducerStreamManager> {
     const FUNC: &str = "Consumer";
 
@@ -1267,17 +1313,13 @@ fn create_manager(
         kind,
         key_frame_supported: mime_type.can_be_key_frame(),
         preferred_layers: if has_layers {
-            preferred_layers(
-                data.preferred_layers()?,
-                mode.spatial_layers,
-                mode.temporal_layers,
-            )?
+            preferred_layers(layers, mode.spatial_layers, mode.temporal_layers)
         } else {
             VideoLayers::NONE
         },
     };
     let prefer_dependency_descriptor =
-        extension_mapping.id(RtpHeaderExtensionUriType::DependencyDescriptor) != 0;
+        extension_mapping.id(RtpHeaderExtensionUri::DependencyDescriptor) != 0;
     let layers_context = || {
         codec
             .filter(|_| mime_type.is_valid_type(type_))
@@ -1316,12 +1358,9 @@ fn create_manager(
                         },
                     );
 
-                    data.ignore_dtx().map(|ignore_dtx| {
-                        context.set_ignore_dtx(ignore_dtx);
-                        context
-                    })
-                })
-                .transpose()?;
+                    context.set_ignore_dtx(ignore_dtx);
+                    context
+                });
 
             ProducerStreamManager::new_simple(params, context)
         }
@@ -1335,30 +1374,23 @@ fn create_manager(
 
 /// Given layers limited to the existing ones, being the highest ones the default.
 fn preferred_layers(
-    layers: Option<fbs::ConsumerLayersRef<'_>>,
+    layers: Option<ConsumerLayers>,
     spatial_layers: u8,
     temporal_layers: u8,
-) -> Result<VideoLayers> {
+) -> VideoLayers {
     let (max_spatial, max_temporal) = (
         spatial_layers.saturating_sub(1),
         temporal_layers.saturating_sub(1),
     );
 
-    Ok(match layers {
+    match layers {
         Some(layers) => VideoLayers::new(
-            layers.spatial_layer()?.min(max_spatial),
+            layers.spatial_layer.min(max_spatial),
             layers
-                .temporal_layer()?
+                .temporal_layer
                 .unwrap_or(max_temporal)
                 .min(max_temporal),
         ),
         None => VideoLayers::new(max_spatial, max_temporal),
-    })
-}
-
-fn layers_to_fbs(layers: VideoLayers) -> Option<fbs::ConsumerLayers> {
-    layers.spatial.map(|spatial_layer| fbs::ConsumerLayers {
-        spatial_layer,
-        temporal_layer: Some(layers.temporal.unwrap_or(0)),
-    })
+    }
 }

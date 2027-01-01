@@ -28,7 +28,7 @@ pub(crate) struct Shared {
     /// The one of all threads, since each port can only be used by one of them.
     pub(crate) port_manager: Arc<Mutex<PortManager>>,
     pub(crate) net: Net<SocketOwner>,
-    pub(crate) threads: ThreadLinks,
+    pub(crate) threads: Rc<ThreadLinks>,
     pub(crate) clock: Clock,
     pub(crate) dtls_context: Rc<DtlsContext>,
     /// Those of the WebRtcServers, by id.
@@ -42,7 +42,7 @@ impl Shared {
         channel: Rc<ChannelSocket>,
         registry: Registry,
         dtls_context: DtlsContext,
-        threads: ThreadLinks,
+        threads: Rc<ThreadLinks>,
     ) -> Self {
         Self {
             channel,
@@ -63,25 +63,18 @@ impl Shared {
     /// Messages sent through its channel are lost.
     #[cfg(any(test, fuzzing))]
     pub(crate) fn new_for_tests() -> Self {
-        Self::with_pipe_for_tests(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/null")
-                .expect("cannot open /dev/null"),
-        )
+        Self::with_channel_for_tests(ChannelSocket::new(|_| {}))
     }
 
-    /// Messages sent through its channel are written into the given pipe.
     #[cfg(any(test, fuzzing))]
-    pub(crate) fn with_pipe_for_tests(pipe: std::fs::File) -> Self {
-        let channel = ChannelSocket::from_pipe(pipe);
+    pub(crate) fn with_channel_for_tests(channel: ChannelSocket) -> Self {
         let poll = mio::Poll::new().expect("cannot create event loop");
 
         Self::new(
             Rc::new(channel),
             poll.registry().try_clone().expect("cannot clone registry"),
             DtlsContext::generate().expect("cannot generate certificate"),
-            ThreadLinks::default(),
+            Rc::default(),
         )
     }
 }

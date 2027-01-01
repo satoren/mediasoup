@@ -1,20 +1,12 @@
-use super::methods::method_name;
 use super::ChannelSocket;
-use crate::error::{Error, ErrorKind, Result};
-use crate::fbs::channel as fbs;
-use std::cell::{Cell, RefCell};
+use crate::protocol::{Error, ResponseData, WorkerMessage};
+use std::cell::Cell;
 
-/// What a request was replied with.
-pub(crate) type Reply = Result<Option<fbs::ChannelRequestResponseBody>>;
-
-/// Request received through the channel, which must be replied exactly once.
+/// Request received through the channel, which must be replied exactly once. Its body goes apart.
 pub(crate) struct ChannelRequest<'a> {
     channel: &'a ChannelSocket,
-    /// Where the reply is left instead of being sent, if any.
-    captured: Option<&'a RefCell<Option<Reply>>>,
     id: u32,
-    pub(crate) body: fbs::ChannelRequestBodyRef<'a>,
-    /// Name of the request, for logs.
+    /// Name of the request, for error messages.
     pub(crate) method: &'static str,
     pub(crate) handler_id: &'a str,
     replied: Cell<bool>,
@@ -23,69 +15,36 @@ pub(crate) struct ChannelRequest<'a> {
 impl<'a> ChannelRequest<'a> {
     pub(crate) fn new(
         channel: &'a ChannelSocket,
-        request: fbs::ChannelRequestRef<'a>,
-    ) -> planus::Result<Self> {
-        let body = request.body()?;
-
-        Ok(Self {
+        id: u32,
+        method: &'static str,
+        handler_id: &'a str,
+    ) -> Self {
+        Self {
             channel,
-            captured: None,
-            id: request.id()?,
-            method: method_name(&body),
-            body,
-            handler_id: request.handler_id()?,
+            id,
+            method,
+            handler_id,
             replied: Cell::new(false),
-        })
-    }
-
-    /// The reply is left there instead of being sent.
-    pub(crate) fn capture_reply(&mut self, captured: &'a RefCell<Option<Reply>>) {
-        self.captured = Some(captured);
+        }
     }
 
     pub(crate) fn accept(&self) {
-        self.reply(Ok(None));
+        self.accept_with(ResponseData::Empty);
     }
 
-    pub(crate) fn accept_with(&self, body: fbs::ChannelRequestResponseBody) {
-        self.reply(Ok(Some(body)));
+    pub(crate) fn accept_with(&self, data: ResponseData) {
+        self.reply(Ok(data));
     }
 
-    pub(crate) fn reject(&self, error: &Error) {
-        self.reply(Err(error.clone()));
+    pub(crate) fn reject(&self, error: Error) {
+        self.reply(Err(error));
     }
 
-    pub(crate) fn reply(&self, reply: Reply) {
+    fn reply(&self, result: Result<ResponseData, Error>) {
         assert!(!self.replied.replace(true), "request already replied");
-
-        if let Some(captured) = self.captured {
-            *captured.borrow_mut() = Some(reply);
-
-            return;
-        }
-
-        let (body, error) = match reply {
-            Ok(body) => (body, None),
-            Err(error) => (
-                None,
-                Some(Box::new(fbs::ChannelRequestError {
-                    type_: match error.kind() {
-                        ErrorKind::Generic => fbs::ChannelRequestErrorType::GenericError,
-                        ErrorKind::Type => fbs::ChannelRequestErrorType::TypeError,
-                        ErrorKind::NotFound => fbs::ChannelRequestErrorType::NotFoundError,
-                    },
-                    reason: error.to_string(),
-                })),
-            ),
-        };
-
-        self.channel
-            .send(fbs::ChannelSocketMessageBody::ChannelRequestResponse(
-                Box::new(fbs::ChannelRequestResponse {
-                    id: self.id,
-                    body,
-                    error,
-                }),
-            ));
+        self.channel.send(WorkerMessage::Response {
+            id: self.id,
+            result,
+        });
     }
 }

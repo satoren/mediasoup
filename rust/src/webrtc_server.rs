@@ -10,16 +10,17 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::Channel;
-use crate::fbs_conversions;
+use crate::channel::{expect_response, Channel};
 use crate::transport::Transport;
 use crate::webrtc_transport::WebRtcTransport;
 use crate::worker::Worker;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{AppData, RequestError, TransportId, WebRtcServerDump, WebRtcServerId};
-use mediasoup_worker::fbs;
+use mediasoup_worker::protocol::*;
+use mediasoup_worker::types::{
+    AppData, RequestError, TransportId, WebRtcServerDump, WebRtcServerId,
+};
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,21 +63,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::WorkerCloseWebRtcServerRequest, _, _>(
-                        fbs::WorkerCloseWebRtcServerRequest::builder()
-                            .web_rtc_server_id(self.id.to_string()),
-                        "",
-                    );
+                let pending_request = self.channel.send_request(
+                    RequestBody::WorkerCloseWebRtcServer(WebRtcServerIdRequest {
+                        web_rtc_server_id: self.id.to_string(),
+                    }),
+                    "",
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<fbs::WorkerCloseWebRtcServerRequest>(
-                            pending_request,
-                        )
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!(
                                     "WebRTC server closing failed on drop: Channel already closed"
@@ -184,11 +180,10 @@ impl WebRtcServer {
         let response = self
             .inner
             .channel
-            .request(fbs::rtc::WebRtcServerDumpRequest::builder(), self.id())
+            .request(RequestBody::WebRtcServerDump, self.id())
             .await?;
 
-        fbs_conversions::webrtc_server_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*expect_response!(response, ResponseData::WebRtcServerDump(dump) => dump))
     }
 
     /// Callback is called when the worker this WebRTC server belongs to is closed for whatever

@@ -8,30 +8,34 @@
 //! * [`PipeTransport`](crate::pipe_transport::PipeTransport)
 //! * [`DirectTransport`](crate::direct_transport::DirectTransport)
 
-use crate::channel::{Channel, ChannelRequestResponse};
+use crate::channel::{expect_response, Channel, SubscriptionHandler};
 use crate::consumer::Consumer;
 use crate::data_consumer::DataConsumer;
 use crate::data_producer::DataProducer;
 use crate::producer::Producer;
+use crate::protocol_conversions;
 use crate::router::Router;
 use crate::utils::generate_cname;
-use crate::{fbs_conversions, ortc};
+use crate::webrtc_server::WebRtcServer;
 use async_executor::Executor;
 use async_trait::async_trait;
-use event_listener_primitives::HandlerId;
-use log::warn;
-use mediasoup_types::{
+use event_listener_primitives::{Bag, BagOnce, HandlerId};
+use log::{debug, error, warn};
+use mediasoup_worker::ortc;
+use mediasoup_worker::protocol::*;
+use mediasoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerId, ConsumerOptions, ConsumerType,
     DataConsumerId, DataConsumerOptions, DataConsumerType, DataProducerId, DataProducerOptions,
     DataProducerType, MediaKind, ProduceDataError, ProduceError, ProducerId, ProducerOptions,
-    RequestError, RtpEncodingParameters, SctpStreamParameters, Stats, TransportId,
-    TransportTraceEventData, TransportTraceEventType, TransportType,
+    RequestError, RtpEncodingParameters, SctpNegotiatedCapabilities, SctpParameters, SctpState,
+    SctpStreamParameters, Stats, TransportId, TransportTraceEventData, TransportTraceEventType,
+    TransportType,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
-use std::error::Error;
-use std::fmt::Debug;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::any::Any;
+use std::collections::HashSet;
+use std::fmt::{self, Debug};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// A transport connects an endpoint with a mediasoup router and enables transmission of media in
@@ -163,32 +167,447 @@ pub trait TransportGeneric: Transport + Clone + 'static {
     async fn dump(&self) -> Result<Self::Dump, RequestError>;
 }
 
+/// Maximum number of streams in a SCTP association.
+const MAX_SCTP_STREAMS: u32 = 65535;
+
+/// SCTP stream id in use by a data consumer, which is released when dropped.
+pub(crate) struct SctpStreamId {
+    id: u16,
+    used: Arc<Mutex<HashSet<u16>>>,
+}
+
+impl Drop for SctpStreamId {
+    fn drop(&mut self) {
+        self.used.lock().remove(&self.id);
+    }
+}
+
+/// Callbacks that all transports have.
+#[derive(Default)]
+#[allow(clippy::type_complexity)]
+pub(crate) struct Handlers {
+    new_producer: Bag<Arc<dyn Fn(&Producer) + Send + Sync>, Producer>,
+    new_consumer: Bag<Arc<dyn Fn(&Consumer) + Send + Sync>, Consumer>,
+    new_data_producer: Bag<Arc<dyn Fn(&DataProducer) + Send + Sync>, DataProducer>,
+    new_data_consumer: Bag<Arc<dyn Fn(&DataConsumer) + Send + Sync>, DataConsumer>,
+    pub(crate) sctp_state_change: Bag<Arc<dyn Fn(SctpState) + Send + Sync>>,
+    trace: Bag<Arc<dyn Fn(&TransportTraceEventData) + Send + Sync>, TransportTraceEventData>,
+    router_close: BagOnce<Box<dyn FnOnce() + Send>>,
+    /// Closes the Producers, Consumers, DataProducers and DataConsumers of the transport, before
+    /// the user is notified.
+    children_close: BagOnce<Box<dyn FnOnce() + Send>>,
+    close: BagOnce<Box<dyn FnOnce() + Send>>,
+}
+
+/// SCTP data of a transport, as received when it was created and updated by later notifications.
+pub(crate) struct SctpData {
+    pub(crate) parameters: Option<SctpParameters>,
+    pub(crate) state: Mutex<Option<SctpState>>,
+    /// Only known once the SCTP association is connected.
+    pub(crate) negotiated_capabilities: Mutex<Option<SctpNegotiatedCapabilities>>,
+}
+
+impl SctpData {
+    pub(crate) fn new(parameters: Option<SctpParameters>, state: Option<SctpState>) -> Self {
+        Self {
+            parameters,
+            state: Mutex::new(state),
+            negotiated_capabilities: Mutex::new(None),
+        }
+    }
+}
+
+/// What is specific of each type of transport.
+pub(crate) trait TransportState: Send + Sync + 'static {
+    const TYPE: TransportType;
+
+    /// Handles a notification that not all transports have. Returns false if it is unknown.
+    fn handle_notification(&self, notification: &WorkerNotification) -> bool;
+
+    /// Called when the transport is closed, before closing its children.
+    fn handle_closed(&self) {}
+}
+
+/// What the notifications of the worker update.
+pub(crate) struct Shared<S> {
+    pub(crate) handlers: Handlers,
+    pub(crate) sctp: SctpData,
+    pub(crate) state: S,
+}
+
+impl<S: TransportState> Shared<S> {
+    fn handle_notification(&self, notification: &WorkerNotification) {
+        match notification {
+            WorkerNotification::TransportSctpStateChange { sctp_state } => {
+                self.sctp.state.lock().replace(*sctp_state);
+
+                self.handlers.sctp_state_change.call(|callback| {
+                    callback(*sctp_state);
+                });
+            }
+            WorkerNotification::TransportSctpNegotiatedCapabilities {
+                negotiated_capabilities,
+            } => {
+                self.sctp
+                    .negotiated_capabilities
+                    .lock()
+                    .replace(*negotiated_capabilities);
+            }
+            WorkerNotification::TransportTrace(trace) => {
+                self.handlers.trace.call_simple(trace);
+            }
+            notification => {
+                if !self.state.handle_notification(notification) {
+                    error!("ignoring unknown notification");
+                }
+            }
+        }
+    }
+}
+
+/// Options to create the [`Inner`] of a transport.
+pub(crate) struct InnerOptions<S> {
+    pub(crate) id: TransportId,
+    pub(crate) executor: Arc<Executor<'static>>,
+    pub(crate) channel: Channel,
+    pub(crate) enable_bwe: bool,
+    pub(crate) app_data: AppData,
+    pub(crate) webrtc_server: Option<WebRtcServer>,
+    pub(crate) router: Router,
+    pub(crate) sctp: SctpData,
+    pub(crate) state: S,
+}
+
+pub(crate) struct Inner<S: TransportState> {
+    pub(crate) id: TransportId,
+    next_mid_for_consumers: AtomicUsize,
+    pub(crate) used_sctp_stream_ids: Arc<Mutex<HashSet<u16>>>,
+    next_sctp_stream_id: Mutex<u16>,
+    cname_for_producers: Mutex<Option<String>>,
+    executor: Arc<Executor<'static>>,
+    pub(crate) channel: Channel,
+    pub(crate) shared: Arc<Shared<S>>,
+    enable_bwe: bool,
+    app_data: AppData,
+    /// Make sure WebRTC server is not dropped until this transport is not dropped. Just used by
+    /// WebRTC transports.
+    pub(crate) webrtc_server: Option<WebRtcServer>,
+    /// Make sure router is not dropped until this transport is not dropped
+    router: Router,
+    closed: AtomicBool,
+    /// Drop subscription to transport-specific notifications when transport itself is dropped
+    _subscription_handler: Mutex<Option<SubscriptionHandler>>,
+    /// Subscriptions to the closure of the parents of this transport.
+    parent_close_handlers: Mutex<Vec<HandlerId>>,
+}
+
+impl<S: TransportState> Drop for Inner<S> {
+    fn drop(&mut self) {
+        debug!("drop()");
+
+        self.close(true);
+    }
+}
+
+impl<S: TransportState> Inner<S> {
+    pub(crate) fn new(options: InnerOptions<S>) -> Arc<Self> {
+        debug!("new()");
+
+        let InnerOptions {
+            id,
+            executor,
+            channel,
+            enable_bwe,
+            app_data,
+            webrtc_server,
+            router,
+            sctp,
+            state,
+        } = options;
+        let shared = Arc::new(Shared {
+            handlers: Handlers::default(),
+            sctp,
+            state,
+        });
+        let subscription_handler = channel.subscribe_to_notifications(id.into(), {
+            let shared = Arc::clone(&shared);
+
+            move |notification| shared.handle_notification(notification)
+        });
+        let inner = Arc::new(Self {
+            id,
+            next_mid_for_consumers: AtomicUsize::default(),
+            used_sctp_stream_ids: Arc::default(),
+            next_sctp_stream_id: Mutex::new(0),
+            cname_for_producers: Mutex::new(None),
+            executor,
+            channel,
+            shared,
+            enable_bwe,
+            app_data,
+            webrtc_server,
+            router,
+            closed: AtomicBool::new(false),
+            _subscription_handler: Mutex::new(subscription_handler),
+            parent_close_handlers: Mutex::default(),
+        });
+
+        // NOTE: The callback is called in place if the router is already closed.
+        let on_router_close_handler = inner.router.on_children_close({
+            let inner_weak = Arc::downgrade(&inner);
+
+            move || {
+                if let Some(inner) = inner_weak.upgrade() {
+                    inner.close_with_event(false, || {
+                        inner.shared.handlers.router_close.call_simple();
+                    });
+                }
+            }
+        });
+
+        inner.keep_parent_close_handler(on_router_close_handler);
+
+        inner
+    }
+
+    /// Keeps the subscription to the closure of a parent until this transport is dropped.
+    pub(crate) fn keep_parent_close_handler(&self, handler_id: HandlerId) {
+        self.parent_close_handlers.lock().push(handler_id);
+    }
+
+    pub(crate) fn close(&self, close_request: bool) {
+        self.close_with_event(close_request, || {});
+    }
+
+    /// Same as `close()`, but calls `emit_event` once it is closed, after closing its children
+    /// and before the `close` handlers, so that the event that closes it sees it and its
+    /// children closed and comes first.
+    pub(crate) fn close_with_event(&self, close_request: bool, emit_event: impl FnOnce()) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            debug!("close()");
+
+            let Shared {
+                handlers,
+                sctp,
+                state,
+            } = &*self.shared;
+
+            state.handle_closed();
+
+            if let Some(sctp_state) = sctp.state.lock().as_mut() {
+                *sctp_state = SctpState::Closed;
+            }
+
+            handlers.children_close.call_simple();
+
+            emit_event();
+
+            handlers.close.call_simple();
+
+            if close_request {
+                let pending_request = self.channel.send_request(
+                    RequestBody::RouterCloseTransport(TransportIdRequest {
+                        transport_id: self.id.to_string(),
+                    }),
+                    self.router.id(),
+                );
+
+                self.executor
+                    .spawn(async move {
+                        match Channel::wait_for_response(pending_request).await {
+                            Err(RequestError::ChannelClosed) => {
+                                debug!("transport closing failed on drop: Channel already closed");
+                            }
+                            Err(error) => {
+                                error!("transport closing failed on drop: {}", error);
+                            }
+                            Ok(_) => {}
+                        }
+                    })
+                    .detach();
+            }
+        }
+    }
+
+    /// To implement `Debug` in the transport with the given name.
+    pub(crate) fn fmt(&self, name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(name)
+            .field("id", &self.id)
+            .field("next_mid_for_consumers", &self.next_mid_for_consumers)
+            .field("cname_for_producers", &self.cname_for_producers)
+            .field("router", &self.router)
+            .field("closed", &self.closed)
+            .finish()
+    }
+}
+
 #[async_trait]
-pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
-    fn router(&self) -> &Router;
+impl<T: TransportImpl> Transport for T {
+    fn id(&self) -> TransportId {
+        self.inner().id
+    }
 
-    fn channel(&self) -> &Channel;
+    fn app_data(&self) -> &AppData {
+        &self.inner().app_data
+    }
 
-    fn executor(&self) -> &Arc<Executor<'static>>;
+    fn closed(&self) -> bool {
+        self.inner().closed.load(Ordering::SeqCst)
+    }
 
-    fn next_mid_for_consumers(&self) -> &AtomicUsize;
+    async fn get_stats(&self) -> Result<Vec<Stats>, RequestError> {
+        debug!("get_stats()");
 
-    fn cname_for_producers(&self) -> &Mutex<Option<String>>;
+        self.get_stats_impl().await
+    }
 
-    /// Returns the negotiated max outbound SCTP streams (only known once the SCTP
-    /// association is connected).
-    /// Used by allocate_sctp_stream_id() to guard against exceeding negotiated limit.
-    fn sctp_negotiated_max_outbound_streams(&self) -> Option<u16>;
+    async fn produce(&self, producer_options: ProducerOptions) -> Result<Producer, ProduceError> {
+        debug!("produce()");
 
-    fn used_sctp_stream_ids(&self) -> &Mutex<Vec<bool>>;
+        let producer = self.produce_impl(producer_options).await?;
 
-    fn next_sctp_stream_id(&self) -> &Mutex<u16>;
+        self.handlers().new_producer.call_simple(&producer);
 
-    fn allocate_sctp_stream_id(&self) -> Option<u16> {
-        let mut used = self.used_sctp_stream_ids().lock();
-        let mut next_guard = self.next_sctp_stream_id().lock();
+        Ok(producer)
+    }
 
-        if let Some(max) = self.sctp_negotiated_max_outbound_streams() {
+    async fn produce_data(
+        &self,
+        data_producer_options: DataProducerOptions,
+    ) -> Result<DataProducer, ProduceDataError> {
+        debug!("produce_data()");
+
+        let data_producer = self.produce_data_impl(data_producer_options).await?;
+
+        self.handlers()
+            .new_data_producer
+            .call_simple(&data_producer);
+
+        Ok(data_producer)
+    }
+
+    async fn consume_data(
+        &self,
+        data_consumer_options: DataConsumerOptions,
+    ) -> Result<DataConsumer, ConsumeDataError> {
+        debug!("consume_data()");
+
+        let data_consumer = self.consume_data_impl(data_consumer_options).await?;
+
+        self.handlers()
+            .new_data_consumer
+            .call_simple(&data_consumer);
+
+        Ok(data_consumer)
+    }
+
+    async fn enable_trace_event(
+        &self,
+        types: Vec<TransportTraceEventType>,
+    ) -> Result<(), RequestError> {
+        debug!("enable_trace_event()");
+
+        self.enable_trace_event_impl(types).await
+    }
+
+    fn on_new_producer(
+        &self,
+        callback: Arc<dyn Fn(&Producer) + Send + Sync + 'static>,
+    ) -> HandlerId {
+        self.handlers().new_producer.add(callback)
+    }
+
+    fn on_new_consumer(
+        &self,
+        callback: Arc<dyn Fn(&Consumer) + Send + Sync + 'static>,
+    ) -> HandlerId {
+        self.handlers().new_consumer.add(callback)
+    }
+
+    fn on_new_data_producer(
+        &self,
+        callback: Arc<dyn Fn(&DataProducer) + Send + Sync + 'static>,
+    ) -> HandlerId {
+        self.handlers().new_data_producer.add(callback)
+    }
+
+    fn on_new_data_consumer(
+        &self,
+        callback: Arc<dyn Fn(&DataConsumer) + Send + Sync + 'static>,
+    ) -> HandlerId {
+        self.handlers().new_data_consumer.add(callback)
+    }
+
+    fn on_trace(
+        &self,
+        callback: Arc<dyn Fn(&TransportTraceEventData) + Send + Sync + 'static>,
+    ) -> HandlerId {
+        self.handlers().trace.add(callback)
+    }
+
+    fn on_router_close(&self, callback: Box<dyn FnOnce() + Send + 'static>) -> HandlerId {
+        self.handlers().router_close.add(callback)
+    }
+
+    fn on_close(&self, callback: Box<dyn FnOnce() + Send + 'static>) -> HandlerId {
+        let handler_id = self.handlers().close.add(callback);
+        if self.inner().closed.load(Ordering::Relaxed) {
+            self.handlers().close.call_simple();
+        }
+        handler_id
+    }
+}
+
+impl<T: TransportImpl> TransportChildren for T {
+    fn on_children_close(&self, callback: Box<dyn FnOnce() + Send + 'static>) -> HandlerId {
+        let handler_id = self.handlers().children_close.add(callback);
+        if self.inner().closed.load(Ordering::Relaxed) {
+            self.handlers().children_close.call_simple();
+        }
+        handler_id
+    }
+}
+
+/// Implemented by each transport, whose [`Transport`] implementation is the same one.
+#[async_trait]
+pub(crate) trait TransportImpl: Debug + Clone + Send + Sync + 'static {
+    type State: TransportState;
+
+    fn inner(&self) -> &Arc<Inner<Self::State>>;
+
+    fn handlers(&self) -> &Handlers {
+        &self.inner().shared.handlers
+    }
+
+    fn router(&self) -> &Router {
+        &self.inner().router
+    }
+
+    fn channel(&self) -> &Channel {
+        &self.inner().channel
+    }
+
+    fn executor(&self) -> &Arc<Executor<'static>> {
+        &self.inner().executor
+    }
+
+    fn allocate_sctp_stream_id(&self) -> Option<SctpStreamId> {
+        // The remote side may use the same connection for its data producers, and a WebRTC data channel
+        // takes the stream in both directions.
+        let producer_stream_ids = self
+            .router()
+            .transport_data_producers(self.id())
+            .into_iter()
+            .filter_map(|data_producer| Some(data_producer.sctp_stream_parameters()?.stream_id))
+            .collect::<Vec<_>>();
+        let mut used = self.inner().used_sctp_stream_ids.lock();
+        let mut next_guard = self.inner().next_sctp_stream_id.lock();
+
+        let negotiated_capabilities = *self.inner().shared.sctp.negotiated_capabilities.lock();
+
+        // Do not exceed the negotiated limit.
+        if let Some(max) = negotiated_capabilities.map(|caps| caps.negotiated_max_outbound_streams)
+        {
             if *next_guard >= max {
                 warn!(
                     "SCTP next stream id exceeds negotiated max outbound streams, resetting to 0"
@@ -197,55 +616,44 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             }
         }
 
-        let len = used.len();
-        let start = *next_guard as usize;
+        for offset in 0..MAX_SCTP_STREAMS {
+            let candidate = (u32::from(*next_guard) + offset) % MAX_SCTP_STREAMS;
+            let candidate = candidate as u16;
 
-        for i in 0..len {
-            let candidate = (start + i) % len;
-            if let Some(is_used) = used.get_mut(candidate) {
-                if !*is_used {
-                    *is_used = true;
+            if !used.contains(&candidate) && !producer_stream_ids.contains(&candidate) {
+                used.insert(candidate);
 
-                    let candidate = candidate as u16;
-                    *next_guard = candidate.wrapping_add(1);
+                *next_guard = candidate + 1;
 
-                    return Some(candidate);
-                }
+                return Some(SctpStreamId {
+                    id: candidate,
+                    used: Arc::clone(&self.inner().used_sctp_stream_ids),
+                });
             }
         }
 
         None
     }
 
-    fn deallocate_sctp_stream_id(&self, sctp_stream_id: u16) {
-        let used_sctp_stream_ids = self.used_sctp_stream_ids();
-        if let Some(used) = used_sctp_stream_ids.lock().get_mut(sctp_stream_id as usize) {
-            *used = false;
-        }
-    }
-
-    async fn dump_impl(
-        &self,
-    ) -> Result<ChannelRequestResponse<fbs::rtc::TransportDumpRequest>, RequestError> {
+    async fn dump_impl(&self) -> Result<ResponseData, RequestError> {
         self.channel()
-            .request(fbs::rtc::TransportDumpRequest::builder(), self.id())
+            .request(RequestBody::TransportDump, self.id())
             .await
     }
 
     async fn get_stats_impl(&self) -> Result<Vec<Stats>, RequestError> {
         let response = self
             .channel()
-            .request(fbs::rtc::TransportGetStatsRequest::builder(), self.id())
+            .request(RequestBody::TransportGetStats, self.id())
             .await?;
 
-        fbs_conversions::stats_from_fbs(response.body()?).map_err(RequestError::ResponseConversion)
+        Ok(expect_response!(response, ResponseData::Stats(stats) => stats))
     }
 
     async fn set_max_incoming_bitrate_impl(&self, bitrate: u64) -> Result<(), RequestError> {
         self.channel()
             .request(
-                fbs::rtc::TransportSetMaxIncomingBitrateRequest::builder()
-                    .max_incoming_bitrate(bitrate),
+                RequestBody::TransportSetMaxIncomingBitrate(BitrateRequest { bitrate }),
                 self.id(),
             )
             .await?;
@@ -256,8 +664,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     async fn set_max_outgoing_bitrate_impl(&self, bitrate: u64) -> Result<(), RequestError> {
         self.channel()
             .request(
-                fbs::rtc::TransportSetMaxOutgoingBitrateRequest::builder()
-                    .max_outgoing_bitrate(bitrate),
+                RequestBody::TransportSetMaxOutgoingBitrate(BitrateRequest { bitrate }),
                 self.id(),
             )
             .await?;
@@ -271,12 +678,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     ) -> Result<(), RequestError> {
         self.channel()
             .request(
-                fbs::rtc::TransportEnableTraceEventRequest::builder().events(
-                    types
-                        .into_iter()
-                        .map(fbs_conversions::transport_trace_event_type_to_fbs)
-                        .collect::<Vec<_>>(),
-                ),
+                RequestBody::TransportEnableTraceEvent(EnableTraceEventRequest { events: types }),
                 self.id(),
             )
             .await?;
@@ -287,8 +689,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     async fn set_min_outgoing_bitrate_impl(&self, bitrate: u64) -> Result<(), RequestError> {
         self.channel()
             .request(
-                fbs::rtc::TransportSetMinOutgoingBitrateRequest::builder()
-                    .min_outgoing_bitrate(bitrate),
+                RequestBody::TransportSetMinOutgoingBitrate(BitrateRequest { bitrate }),
                 self.id(),
             )
             .await?;
@@ -299,8 +700,6 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     async fn produce_impl(
         &self,
         producer_options: ProducerOptions,
-        transport_type: TransportType,
-        enable_bwe: bool,
     ) -> Result<Producer, ProduceError> {
         if let Some(id) = &producer_options.id {
             if self.router().has_producer(id) {
@@ -330,13 +729,13 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
 
         // A transport that doesn't run bandwidth estimation must not negotiate it, so whatever was
         // given for it is dropped rather than honoured.
-        if !enable_bwe {
+        if !self.inner().enable_bwe {
             ortc::disable_bwe_in_rtp_parameters(&mut rtp_parameters);
         }
 
         // Don't do this in PipeTransports since there we must keep CNAME value in each Producer.
-        if transport_type != TransportType::Pipe {
-            let mut cname_for_producers = self.cname_for_producers().lock();
+        if Self::State::TYPE != TransportType::Pipe {
+            let mut cname_for_producers = self.inner().cname_for_producers.lock();
             if let Some(cname_for_producers) = cname_for_producers.as_ref() {
                 rtp_parameters.rtcp.cname = Some(cname_for_producers.clone());
             } else if let Some(cname) = rtp_parameters.rtcp.cname.as_ref() {
@@ -382,25 +781,21 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
         let response = self
             .channel()
             .request(
-                fbs::rtc::TransportProduceRequest::builder()
-                    .producer_id(producer_id.to_string())
-                    .kind(fbs_conversions::media_kind_to_fbs(kind))
-                    .rtp_parameters(fbs_conversions::rtp_parameters_to_fbs(&rtp_parameters))
-                    .rtp_mapping(fbs_conversions::producer_rtp_mapping_to_fbs(&rtp_mapping))
-                    .paused(paused)
-                    .key_frame_request_delay(key_frame_request_delay)
-                    .enable_mediasoup_packet_id_header_extension(
-                        enable_mediasoup_packet_id_header_extension,
-                    ),
+                RequestBody::TransportProduce(Box::new(TransportProduceRequest {
+                    producer_id: producer_id.to_string(),
+                    kind,
+                    rtp_parameters: protocol_conversions::rtp_parameters(&rtp_parameters),
+                    rtp_mapping,
+                    paused,
+                    key_frame_request_delay,
+                    enable_mediasoup_packet_id_header_extension,
+                })),
                 self.id(),
             )
             .await
             .map_err(ProduceError::Request)?;
-        let body = response.body().map_err(ProduceError::Request)?;
-        let r#type = (|| -> Result<_, Box<dyn Error + Send + Sync>> {
-            fbs_conversions::producer_type_from_fbs(body.type_()?)
-        })()
-        .map_err(|error| ProduceError::Request(RequestError::ResponseConversion(error)))?;
+        let r#type =
+            expect_response!(response, ResponseData::TransportProduce { r#type } => r#type);
 
         let producer_fut = Producer::new(
             producer_id,
@@ -413,7 +808,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             self.channel().clone(),
             app_data,
             Arc::new(self.clone()),
-            transport_type == TransportType::Direct,
+            Self::State::TYPE == TransportType::Direct,
         );
 
         Ok(producer_fut.await)
@@ -422,9 +817,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
     async fn consume_impl(
         &self,
         consumer_options: ConsumerOptions,
-        transport_type: TransportType,
         rtx: bool,
-        enable_bwe: bool,
     ) -> Result<Consumer, ConsumeError> {
         let ConsumerOptions {
             producer_id,
@@ -450,7 +843,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
 
         let enable_rtx = enable_rtx.unwrap_or(producer.kind() == MediaKind::Video);
 
-        let rtp_parameters = if transport_type == TransportType::Pipe {
+        let rtp_parameters = if Self::State::TYPE == TransportType::Pipe {
             ortc::get_pipe_consumer_rtp_parameters(producer.consumable_rtp_parameters(), rtx)
         } else {
             let mid = mid.filter(|mid| !mid.is_empty());
@@ -461,7 +854,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
                 pipe,
                 enable_mid,
                 enable_rtx,
-                enable_bwe,
+                self.inner().enable_bwe,
             )
             .map_err(ConsumeError::BadConsumerRtpParameters)?;
 
@@ -471,20 +864,42 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
                     return None;
                 }
 
-                // We use up to 8 bytes for MID (string).
-                let next_mid_for_consumers = self
-                    .next_mid_for_consumers()
-                    .fetch_add(1, Ordering::Relaxed);
-                let mid = next_mid_for_consumers % 100_000_000;
-                Some(format!("{mid}"))
+                // The remote side may use the same connection for its producers.
+                let used_mids = self
+                    .router()
+                    .transport_producers(self.id())
+                    .into_iter()
+                    .filter_map(|producer| producer.rtp_parameters().mid.clone())
+                    .collect::<Vec<_>>();
+
+                loop {
+                    // We use up to 8 bytes for MID (string).
+                    let next_mid_for_consumers = self
+                        .inner()
+                        .next_mid_for_consumers
+                        .fetch_add(1, Ordering::Relaxed);
+                    let mid = format!("{}", next_mid_for_consumers % 100_000_000);
+
+                    if !used_mids.contains(&mid) {
+                        return Some(mid);
+                    }
+                }
             });
 
             rtp_parameters
         };
 
+        let codecs_mapping = if Self::State::TYPE == TransportType::Pipe {
+            Vec::new()
+        } else {
+            ortc::get_consumer_rtp_codecs_mapping(
+                producer.consumable_rtp_parameters(),
+                &rtp_capabilities,
+            )
+        };
         let consumer_id = ConsumerId::new();
 
-        let r#type = if transport_type == TransportType::Pipe || pipe {
+        let r#type = if Self::State::TYPE == TransportType::Pipe || pipe {
             ConsumerType::Pipe
         } else {
             producer.r#type().into()
@@ -495,41 +910,33 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
         let response = self
             .channel()
             .request(
-                fbs::rtc::TransportConsumeRequest::builder()
-                    .consumer_id(consumer_id.to_string())
-                    .producer_id(producer.id().to_string())
-                    .kind(fbs_conversions::media_kind_to_fbs(producer.kind()))
-                    .rtp_parameters(fbs_conversions::rtp_parameters_to_fbs(&rtp_parameters))
-                    .type_(if r#type == ConsumerType::Pipe {
-                        fbs::rtc::rtp::types::RtpParametersType::Pipe
-                    } else {
-                        fbs_conversions::producer_type_to_fbs(producer.r#type())
-                    })
-                    .consumable_rtp_encodings(fbs_conversions::rtp_encoding_parameters_to_fbs(
-                        &producer.consumable_rtp_parameters().encodings,
-                    ))
-                    .paused(paused)
-                    .preferred_layers(preferred_layers.map(fbs_conversions::consumer_layers_to_fbs))
-                    .ignore_dtx(ignore_dtx),
+                RequestBody::TransportConsume(Box::new(TransportConsumeRequest {
+                    consumer_id: consumer_id.to_string(),
+                    producer_id: producer.id().to_string(),
+                    kind: producer.kind(),
+                    rtp_parameters: protocol_conversions::rtp_parameters(&rtp_parameters),
+                    r#type,
+                    consumable_rtp_encodings: producer
+                        .consumable_rtp_parameters()
+                        .encodings
+                        .clone(),
+                    paused,
+                    preferred_layers,
+                    ignore_dtx,
+                    codecs_mapping,
+                })),
                 self.id(),
             )
             .await
             .map_err(ConsumeError::Request)?;
-        let body = response.body().map_err(ConsumeError::Request)?;
-        let (paused, producer_paused, score, preferred_layers) =
-            (|| -> Result<_, Box<dyn Error + Send + Sync>> {
-                Ok((
-                    body.paused()?,
-                    body.producer_paused()?,
-                    fbs_conversions::consumer_score_from_fbs(body.score()?)?,
-                    body.preferred_layers()?
-                        .map(fbs_conversions::consumer_layers_from_fbs)
-                        .transpose()?,
-                ))
-            })()
-            .map_err(|error| ConsumeError::Request(RequestError::ResponseConversion(error)))?;
+        let TransportConsumeResponse {
+            paused,
+            producer_paused,
+            score,
+            preferred_layers,
+        } = expect_response!(response, ResponseData::TransportConsume(response) => response);
 
-        Ok(Consumer::new(
+        let consumer = Consumer::new(
             consumer_id,
             producer,
             r#type,
@@ -542,20 +949,28 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             preferred_layers,
             app_data,
             Arc::new(self.clone()),
-        ))
+        );
+
+        self.handlers().new_consumer.call_simple(&consumer);
+
+        Ok(consumer)
     }
 
     async fn produce_data_impl(
         &self,
-        r#type: DataProducerType,
         data_producer_options: DataProducerOptions,
-        transport_type: TransportType,
     ) -> Result<DataProducer, ProduceDataError> {
         if let Some(id) = &data_producer_options.id {
             if self.router().has_data_producer(id) {
                 return Err(ProduceDataError::AlreadyExists(*id));
             }
         }
+
+        let r#type = if Self::State::TYPE == TransportType::Direct {
+            DataProducerType::Direct
+        } else {
+            DataProducerType::Sctp
+        };
 
         match r#type {
             DataProducerType::Sctp => {
@@ -589,25 +1004,20 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
         let response = self
             .channel()
             .request(
-                fbs::rtc::TransportProduceDataRequest::builder()
-                    .data_producer_id(data_producer_id.to_string())
-                    .type_(fbs_conversions::data_producer_type_to_fbs(r#type))
-                    .sctp_stream_parameters(
-                        sctp_stream_parameters
-                            .as_ref()
-                            .map(fbs_conversions::sctp_stream_parameters_to_fbs),
-                    )
-                    .label(label.as_str())
-                    .protocol(protocol.as_str())
-                    .paused(paused),
+                RequestBody::TransportProduceData(Box::new(TransportProduceDataRequest {
+                    data_producer_id: data_producer_id.to_string(),
+                    r#type,
+                    sctp_stream_parameters: sctp_stream_parameters
+                        .map(protocol_conversions::sctp_stream_parameters),
+                    label,
+                    protocol,
+                    paused,
+                })),
                 self.id(),
             )
             .await
             .map_err(ProduceDataError::Request)?;
-        let dump = fbs_conversions::data_producer_dump_from_fbs(
-            response.body().map_err(ProduceDataError::Request)?,
-        )
-        .map_err(|error| ProduceDataError::Request(RequestError::ResponseConversion(error)))?;
+        let dump = expect_response!(response, ResponseData::DataProducerDump(dump) => dump);
 
         Ok(DataProducer::new(
             data_producer_id,
@@ -620,15 +1030,13 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             self.channel().clone(),
             app_data,
             Arc::new(self.clone()),
-            transport_type == TransportType::Direct,
+            Self::State::TYPE == TransportType::Direct,
         ))
     }
 
     async fn consume_data_impl(
         &self,
-        r#type: DataConsumerType,
         data_consumer_options: DataConsumerOptions,
-        transport_type: TransportType,
     ) -> Result<DataConsumer, ConsumeDataError> {
         let DataConsumerOptions {
             data_producer_id,
@@ -648,11 +1056,21 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             }
         };
 
-        let sctp_stream_parameters = match r#type {
-            DataConsumerType::Sctp => {
-                let stream_id = self
-                    .allocate_sctp_stream_id()
-                    .ok_or(ConsumeDataError::NoSctpStreamId)?;
+        let r#type = if Self::State::TYPE == TransportType::Direct {
+            DataConsumerType::Direct
+        } else {
+            DataConsumerType::Sctp
+        };
+        let sctp_stream_id = match r#type {
+            DataConsumerType::Sctp => Some(Arc::new(
+                self.allocate_sctp_stream_id()
+                    .ok_or(ConsumeDataError::NoSctpStreamId)?,
+            )),
+            DataConsumerType::Direct => None,
+        };
+        let sctp_stream_parameters = match &sctp_stream_id {
+            Some(sctp_stream_id) => {
+                let stream_id = sctp_stream_id.id;
                 let mut sctp_stream_parameters = data_producer.sctp_stream_parameters().map_or(
                     SctpStreamParameters {
                         stream_id,
@@ -684,7 +1102,7 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
 
                 Some(sctp_stream_parameters)
             }
-            DataConsumerType::Direct => {
+            None => {
                 if ordered.is_some() || max_packet_life_time.is_some() || max_retransmits.is_some()
                 {
                     warn!("ordered, max_packet_life_time and max_retransmits are ignored when consuming data on a DirectTransport");
@@ -699,35 +1117,28 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
 
         let response = self
             .channel()
-            .request(
-                fbs::rtc::TransportConsumeDataRequest::builder()
-                    .data_consumer_id(data_consumer_id.to_string())
-                    .data_producer_id(data_producer.id().to_string())
-                    .type_(fbs_conversions::data_consumer_type_to_fbs(r#type))
-                    .sctp_stream_parameters(
-                        sctp_stream_parameters
-                            .as_ref()
-                            .map(fbs_conversions::sctp_stream_parameters_to_fbs),
-                    )
-                    .label(data_producer.label().as_str())
-                    .protocol(data_producer.protocol().as_str())
-                    .paused(paused)
-                    .subchannels(subchannels.as_deref()),
+            .request_holding(
+                RequestBody::TransportConsumeData(Box::new(TransportConsumeDataRequest {
+                    data_consumer_id: data_consumer_id.to_string(),
+                    data_producer_id: data_producer.id().to_string(),
+                    r#type,
+                    sctp_stream_parameters: sctp_stream_parameters
+                        .map(protocol_conversions::sctp_stream_parameters),
+                    label: data_producer.label().clone(),
+                    protocol: data_producer.protocol().clone(),
+                    paused,
+                    subchannels: subchannels.unwrap_or_default(),
+                })),
                 self.id(),
+                // If this is cancelled, the SCTP stream id cannot be used again until the worker
+                // closes the data consumer.
+                sctp_stream_id
+                    .clone()
+                    .map(|sctp_stream_id| Box::new(sctp_stream_id) as Box<dyn Any + Send>),
             )
             .await
-            .map_err(|error| {
-                // No DataConsumer will use the allocated SCTP stream id, so release it.
-                if let Some(sctp_stream_parameters) = &sctp_stream_parameters {
-                    self.deallocate_sctp_stream_id(sctp_stream_parameters.stream_id);
-                }
-
-                ConsumeDataError::Request(error)
-            })?;
-        let dump = fbs_conversions::data_consumer_dump_from_fbs(
-            response.body().map_err(ConsumeDataError::Request)?,
-        )
-        .map_err(|error| ConsumeDataError::Request(RequestError::ResponseConversion(error)))?;
+            .map_err(ConsumeDataError::Request)?;
+        let dump = expect_response!(response, ResponseData::DataConsumerDump(dump) => dump);
 
         let data_consumer = DataConsumer::new(
             data_consumer_id,
@@ -743,16 +1154,12 @@ pub(crate) trait TransportImpl: TransportGeneric + TransportChildren {
             dump.subchannels,
             app_data,
             Arc::new(self.clone()),
-            transport_type == TransportType::Direct,
+            Self::State::TYPE == TransportType::Direct,
         );
 
-        if let Some(sctp_stream_parameters) = data_consumer.sctp_stream_parameters() {
-            let stream_id = sctp_stream_parameters.stream_id;
-            let transport = self.clone();
+        if let Some(sctp_stream_id) = sctp_stream_id {
             data_consumer
-                .on_close(move || {
-                    transport.deallocate_sctp_stream_id(stream_id);
-                })
+                .on_close(move || drop(sctp_stream_id))
                 .detach();
         }
 

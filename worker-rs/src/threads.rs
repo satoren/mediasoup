@@ -6,9 +6,11 @@
 //! What a Producer receives goes to the Consumers handled by other threads through a link, whose ends
 //! are Transports, see [`crate::rtc::transport::LinkTransport`].
 
+use crate::channel::ChannelSocket;
 use crate::error::Error;
-use crate::fbs::channel::ChannelRequestResponseBody;
-use crate::fbs::rtc as fbs;
+use crate::protocol::{
+    OwnerMessage, ResponseData, TransportProduceDataRequest, TransportProduceRequest, WorkerMessage,
+};
 use crate::rtc::data_message::{DataMessage, MessageFilter};
 use crate::rtc::keys::{RouterKey, TransportKey};
 use crate::rtc::port_manager::PortManager;
@@ -17,6 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::mem;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -96,27 +99,27 @@ pub(crate) struct RemoteProducer {
 #[derive(Debug)]
 pub(crate) enum ProducerCopy {
     Media {
-        request: Box<fbs::TransportProduceRequest>,
+        request: Box<TransportProduceRequest>,
         scores: Vec<u8>,
     },
-    Data(Box<fbs::TransportProduceDataRequest>),
+    Data(Box<TransportProduceDataRequest>),
 }
 
 #[derive(Debug)]
 pub(crate) enum Message {
     Link(LinkId, LinkMessage),
-    /// Received through the channel for something handled by this thread.
-    Channel(Vec<u8>),
+    /// Sent by the owner of the Worker to something handled by this thread.
+    Owner(OwnerMessage),
     /// Request that all threads must handle, one after another. The last one replies to it.
     Broadcast {
-        message: Vec<u8>,
+        message: OwnerMessage,
         /// Merged one of the previous threads.
-        response: Option<ChannelRequestResponseBody>,
+        response: ResponseData,
     },
     /// The same request failed in a later thread. Each one undoes it and tells it to the previous one,
     /// so the first one replies once nothing is left.
     Undo {
-        message: Vec<u8>,
+        message: OwnerMessage,
         error: Error,
     },
     /// Asks for a link through which the given Producer comes.
@@ -135,8 +138,8 @@ pub(crate) enum Message {
     /// Goes through all threads and comes back to the main one, once everything that the main one sent
     /// before has been handled.
     Barrier,
-    /// To be written as is into the channel. Just for the main thread.
-    Output(Vec<u8>),
+    /// For the owner of the Worker. Just for the main thread.
+    Output(WorkerMessage),
     /// The Worker is being closed.
     Close,
     /// A thread terminated unexpectedly. Just for the main thread.
@@ -311,6 +314,10 @@ impl Threads {
 
     pub(crate) fn count(&self) -> usize {
         self.inboxes.len()
+    }
+
+    pub(crate) fn waker(&self, thread: usize) -> &Arc<Waker> {
+        &self.inboxes[thread].waker
     }
 
     /// Unlike [`ThreadLinks::send()`], it does not wait for anything.
@@ -591,6 +598,13 @@ impl ThreadLinks {
         if self.member.is_some() {
             self.closed_entities.borrow_mut().insert(id.to_owned());
         }
+    }
+
+    /// Channel of a thread other than the main one, which is who can talk with the owner of the Worker.
+    pub(crate) fn channel(self: &Rc<Self>) -> ChannelSocket {
+        let this = Rc::clone(self);
+
+        ChannelSocket::new(move |message| this.send(MAIN_THREAD, Message::Output(message)))
     }
 
     /// It is not sent until [`Self::flush()`] is called.

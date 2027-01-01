@@ -1,19 +1,21 @@
 //! Benchmark of rooms whose participants join while there is media, with the whole Worker running by
 //! itself. It tells how well Transports are distributed among threads.
 
-use super::media::{feedback, key_frame, rtp_parameters, CONSUMER_SSRC, MAPPED_SSRC, PAYLOAD_TYPE};
-
+use super::media::{
+    consume_request, feedback, key_frame, produce_request, rtp_parameters, CONSUMER_SSRC,
+};
+use super::threads::start_worker;
 use super::web_rtc::{options, server, Client};
 use super::*;
-use rtc::rtp::types::{
-    MediaKind, RtpEncodingParameters, RtpHeaderExtensionUriType as Uri, RtpParametersType,
+use nix::sys::socket::{
+    recvmsg, setsockopt, sockopt::ReceiveTimestampns, ControlMessageOwned, MsgFlags,
 };
+use nix::sys::time::TimeSpec;
 use std::collections::BTreeMap;
 use std::fs;
-use std::mem::MaybeUninit;
+use std::io::IoSliceMut;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
@@ -34,13 +36,10 @@ fn epoch() -> Duration {
 
 struct Camera {
     socket: UdpSocket,
-    srtp: SrtpPeer,
+    srtp: SrtpSession,
     seq: u16,
     next_frame_at: Instant,
 }
-
-// SAFETY: It is given to a single thread, and nothing of it is shared.
-unsafe impl Send for Camera {}
 
 impl Camera {
     fn send_frame(&mut self) {
@@ -54,7 +53,7 @@ impl Camera {
             packet.set_timestamp(timestamp);
             packet.set_marker(index == PACKETS_PER_FRAME);
             self.socket
-                .send(&self.srtp.protect_rtp(packet.data()))
+                .send(&protect_rtp(&mut self.srtp, packet.data()))
                 .unwrap();
         }
 
@@ -96,24 +95,11 @@ struct Sink {
 
 impl Sink {
     fn new(socket: UdpSocket) -> Self {
-        let enabled: libc::c_int = 1;
-
         socket2::SockRef::from(&socket)
             .set_recv_buffer_size(4 * 1024 * 1024)
             .unwrap();
 
-        // SAFETY: The option takes an `int`.
-        let result = unsafe {
-            libc::setsockopt(
-                socket.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_TIMESTAMPNS,
-                (&raw const enabled).cast(),
-                size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-
-        assert_eq!(result, 0);
+        setsockopt(&socket, ReceiveTimestampns, &true).unwrap();
 
         Self {
             socket,
@@ -122,28 +108,26 @@ impl Sink {
     }
 
     fn drain(&mut self, start: Duration, seconds: &mut BTreeMap<u64, Second>) {
-        let mut buffer = [MaybeUninit::new(0_u8); 2048];
-        // `cmsghdr` followed by a `timespec`, aligned as they need.
-        let mut control = [MaybeUninit::new(0_u8); 32];
+        let mut buffer = [0; 2048];
+        let mut control = nix::cmsg_space!(TimeSpec);
 
         loop {
-            let received = socket2::SockRef::from(&self.socket).recvmsg(
-                &mut socket2::MsgHdrMut::new()
-                    .with_buffers(&mut [socket2::MaybeUninitSlice::new(&mut buffer)])
-                    .with_control(&mut control),
-                0,
+            let mut buffers = [IoSliceMut::new(&mut buffer)];
+            let received = recvmsg::<()>(
+                self.socket.as_raw_fd(),
+                &mut buffers,
+                Some(&mut control),
+                MsgFlags::empty(),
             );
-            let Ok(len) = received else {
+            let Ok(message) = received else {
                 break;
             };
-
-            // SAFETY: They were initialized above.
-            let (header, control) = unsafe {
-                (
-                    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(|i| buffer[i].assume_init()),
-                    control.map(|byte| byte.assume_init()),
-                )
-            };
+            let len = message.bytes;
+            let received_at = message.cmsgs().unwrap().find_map(|message| match message {
+                ControlMessageOwned::ScmTimestampns(time) => Some(Duration::from(time)),
+                _ => None,
+            });
+            let header = &buffer[..12];
             let ssrc = u32::from_be_bytes(header[8..12].try_into().unwrap());
 
             // Neither RTCP, STUN nor the packets that probe the bandwidth.
@@ -151,8 +135,7 @@ impl Sink {
                 continue;
             }
 
-            let field = |at: usize| u64::from_ne_bytes(control[at..at + 8].try_into().unwrap());
-            let received_at = Duration::new(field(16), field(24) as u32);
+            let received_at = received_at.unwrap();
             let seq = u16::from_be_bytes(header[2..4].try_into().unwrap());
             let timestamp = u32::from_be_bytes(header[4..8].try_into().unwrap());
             let latency = rtp_now(received_at).wrapping_sub(timestamp) as i32;
@@ -284,7 +267,7 @@ struct Bench {
 }
 
 impl Bench {
-    fn request(&mut self, worker: usize, handler_id: &str, request: Request) -> Option<Response> {
+    fn request(&mut self, worker: usize, handler_id: &str, request: Request) -> ResponseData {
         let start = Instant::now();
         let response = self.testers[worker].ok(handler_id, request);
 
@@ -294,27 +277,22 @@ impl Bench {
     }
 
     fn connect(&mut self, worker: usize, router: &str, id: &str) -> Client {
-        let mut options = options(server("server"));
-
-        // NOTE: Clients just send a Binding Request when they connect.
-        options.ice_consent_timeout = 0;
-
+        let options = RouterCreateWebRtcTransportRequest {
+            // NOTE: Clients just send a Binding Request when they connect.
+            ice_consent_timeout: 0,
+            ..options(id, server("server"))
+        };
         let response = self.request(
             worker,
             router,
-            Request::RouterCreateWebRtcTransport(Box::new(
-                rtc::RouterCreateWebRtcTransportRequest {
-                    transport_id: id.to_owned(),
-                    options: Box::new(options),
-                },
-            )),
+            Request::RouterCreateWebRtcTransport(Box::new(options)),
         );
-        let Some(Response::WebRtcTransportDump(dump)) = response else {
+        let ResponseData::WebRtcTransportDump(dump) = response else {
             panic!("not a dump");
         };
         let port = dump.ice_candidates[0].port;
         let thread = self.ports.iter().position(|it| *it == port).unwrap();
-        let mut client = Client::new(&dump, Protocol::Udp);
+        let mut client = Client::new(&dump, TransportProtocol::Udp);
 
         self.transports[thread] += 1;
         self.locations.insert(id.to_owned(), (worker, thread));
@@ -324,10 +302,17 @@ impl Bench {
 
     fn consume(&mut self, transport: &str, producer: &str, index: usize) {
         let ssrc = CONSUMER_SSRC + index as u32 * 2;
-        let mut rtp_parameters = rtp_parameters(ssrc, "goog-remb");
+        let mut request = TransportConsumeRequest {
+            rtp_parameters: rtp_parameters(ssrc, "goog-remb"),
+            ..consume_request(&format!("{transport}<{producer}"), producer, "goog-remb")
+        };
 
         // NOTE: Otherwise those of RTX would be the ones of other Consumers.
-        rtp_parameters.encodings[0].rtx.as_mut().unwrap().ssrc = 1_000_000 + ssrc;
+        request.rtp_parameters.encodings[0]
+            .rtx
+            .as_mut()
+            .unwrap()
+            .ssrc = 1_000_000 + ssrc;
 
         let (worker, thread) = self.locations[transport];
 
@@ -335,17 +320,7 @@ impl Bench {
         self.request(
             worker,
             transport,
-            Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
-                consumer_id: format!("{transport}<{producer}"),
-                producer_id: producer.to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters,
-                consumable_rtp_encodings: vec![RtpEncodingParameters {
-                    ssrc: Some(MAPPED_SSRC),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })),
+            Request::TransportConsume(Box::new(request)),
         );
     }
 
@@ -398,7 +373,7 @@ impl Bench {
         self.cameras
             .send(Camera {
                 socket: client.udp_socket(),
-                srtp: client.srtp.unwrap(),
+                srtp: client.srtp.unwrap().send,
                 seq: 0,
                 next_frame_at: Instant::now(),
             })
@@ -425,11 +400,11 @@ impl Bench {
                     self.request(
                         worker,
                         &pipe_id(router, other),
-                        Request::PipeTransportConnect(Box::new(rtc::PipeTransportConnectRequest {
+                        Request::PipeTransportConnect(PipeTransportConnectRequest {
                             ip: "127.0.0.1".to_owned(),
-                            port: Some(port),
+                            port,
                             srtp_parameters: None,
-                        })),
+                        }),
                     );
                 }
             }
@@ -449,21 +424,16 @@ impl Bench {
         let response = self.request(
             worker,
             router,
-            Request::RouterCreatePipeTransport(Box::new(rtc::RouterCreatePipeTransportRequest {
-                transport_id: pipe_id(router, other),
-                options: Box::new(rtc::PipeTransportOptions {
-                    base: Box::default(),
-                    listen_info: Box::new(listen()),
-                    enable_rtx: false,
-                    enable_srtp: false,
-                }),
+            Request::RouterCreatePipeTransport(Box::new(RouterCreatePipeTransportRequest {
+                listen_info: listen(),
+                ..pipe_request(&pipe_id(router, other), TransportOptions::default())
             })),
         );
-        let Some(Response::PipeTransportDump(dump)) = response else {
+        let ResponseData::PipeTransportDump(dump) = response else {
             panic!("not a dump");
         };
 
-        dump.tuple.local_port
+        dump.tuple.local_port()
     }
 
     /// Creates a Producer with the same id in other Worker.
@@ -476,51 +446,33 @@ impl Bench {
 
         rtp_parameters.codecs.truncate(1);
         rtp_parameters.codecs[0].rtcp_feedback =
-            Some(vec![feedback("nack", "pli"), feedback("ccm", "fir")]);
+            vec![feedback("nack", "pli"), feedback("ccm", "fir")];
         rtp_parameters.encodings[0].rtx = None;
-        rtp_parameters
-            .header_extensions
-            .retain(|it| !matches!(it.uri, Uri::Mid | Uri::AbsSendTime | Uri::TransportWideCc01));
+        rtp_parameters.header_extensions.clear();
 
-        let codec = rtc::ProducerRtpCodecMapping {
-            payload_type: PAYLOAD_TYPE,
-            mapped_payload_type: PAYLOAD_TYPE,
-        };
-        let encoding = rtc::ProducerRtpEncodingMapping {
-            ssrc: Some(ssrc),
-            mapped_ssrc: MAPPED_SSRC,
-            ..Default::default()
+        let request = TransportConsumeRequest {
+            r#type: ConsumerType::Pipe,
+            rtp_parameters: rtp_parameters.clone(),
+            ..consume_request(&format!("{router}|{other}<{producer}"), producer, "")
         };
 
         self.request(
             worker,
             &pipe_id(router, other),
-            Request::TransportConsume(Box::new(rtc::TransportConsumeRequest {
-                consumer_id: format!("{router}|{other}<{producer}"),
-                producer_id: producer.to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters: rtp_parameters.clone(),
-                type_: RtpParametersType::Pipe,
-                consumable_rtp_encodings: vec![RtpEncodingParameters {
-                    ssrc: Some(MAPPED_SSRC),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })),
+            Request::TransportConsume(Box::new(request)),
         );
+
+        let mut request = TransportProduceRequest {
+            rtp_parameters,
+            ..produce_request(producer, "")
+        };
+
+        request.rtp_mapping.codecs.truncate(1);
+        request.rtp_mapping.encodings[0].ssrc = Some(ssrc);
         self.request(
             other,
             &pipe_id(router, worker),
-            Request::TransportProduce(Box::new(rtc::TransportProduceRequest {
-                producer_id: producer.to_owned(),
-                kind: MediaKind::Video,
-                rtp_parameters,
-                rtp_mapping: Box::new(rtc::ProducerRtpMapping {
-                    codecs: vec![codec],
-                    encodings: vec![encoding],
-                }),
-                ..Default::default()
-            })),
+            Request::TransportProduce(Box::new(request)),
         );
     }
 }
@@ -536,7 +488,7 @@ fn listen() -> ListenInfo {
 
     ListenInfo {
         recv_buffer_size,
-        ..listen_info(Protocol::Udp)
+        ..listen_info(TransportProtocol::Udp)
     }
 }
 
@@ -619,43 +571,6 @@ impl Scenario {
     }
 }
 
-/// Runs a Worker by itself. `index` is the one of its first thread.
-pub(super) fn start_worker(
-    index: usize,
-    num_threads: usize,
-    limits: Option<Limits>,
-) -> (Tester, thread::JoinHandle<()>) {
-    let mut tester = Tester::with_options(1, false);
-    let (ours, theirs) = StdUnixStream::pair().unwrap();
-
-    ours.set_nonblocking(true).unwrap();
-    theirs.set_nonblocking(true).unwrap();
-
-    let worker = thread::Builder::new()
-        .name(format!("mediasoup-{index}"))
-        .spawn(move || {
-            let args = [String::new()];
-            let file = |stream| File::from(OwnedFd::from(stream));
-            let consumer = ConsumerSocket::from_pipe(file(theirs.try_clone().unwrap()));
-            let channel = Rc::new(ChannelSocket::from_pipe(file(theirs)));
-            let placement = limits.map_or_else(
-                || Placement::RoundRobin(AtomicUsize::new(0)),
-                Placement::Load,
-            );
-
-            logger::set_channel(Some(Rc::clone(&channel)));
-            settings::set_configuration(&args).unwrap();
-            run_threads(&args, &channel, consumer, false, num_threads, placement).unwrap();
-        })
-        .unwrap();
-
-    tester.channel = ours;
-    tester.is_remote = true;
-    tester.create_server(vec![listen()]);
-
-    (tester, worker)
-}
-
 fn run(
     scenario: Scenario,
     participants: usize,
@@ -667,7 +582,12 @@ fn run(
     assert!(num_workers == 1 || num_threads == 1);
 
     let (mut testers, workers): (Vec<_>, Vec<_>) = (0..num_workers)
-        .map(|index| start_worker(index, num_threads, limits))
+        .map(|index| {
+            let (mut tester, worker) = start_worker(index, num_threads, limits);
+
+            tester.create_server(vec![listen()]);
+            (tester, worker)
+        })
         .unzip();
     let ports: Vec<_> = testers
         .iter_mut()
@@ -781,7 +701,7 @@ fn run(
     });
 
     for (tester, worker) in bench.testers.iter_mut().zip(workers) {
-        tester.notify("", Notification::WorkerClose(Box::default()));
+        tester.notify("", OwnerNotification::WorkerClose);
         worker.join().unwrap();
     }
 }

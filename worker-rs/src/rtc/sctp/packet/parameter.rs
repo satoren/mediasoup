@@ -3,7 +3,7 @@
 use super::tlv::{self, Tlv};
 use crate::logger::ms_warn_tag;
 use crate::rtc::sctp::types::ZeroChecksumMethod;
-use crate::utils::bytes::{get_u16, get_u32, pad_to_4_bytes};
+use crate::utils::bytes::{get_u16, get_u32};
 
 const MS_CLASS: &str = "RTC::SCTP::Parameter";
 
@@ -124,9 +124,10 @@ impl ReconfigurationResult {
 }
 
 impl OutgoingSsnResetRequest {
-    /// Length of the parameter with the given number of streams, including padding.
-    pub(crate) const fn len_for(num_streams: usize) -> usize {
-        pad_to_4_bytes(16 + num_streams * 2)
+    /// Number of streams that fit in a parameter of the given length, which must be multiple of 4
+    /// since it includes the padding.
+    pub(crate) const fn max_streams_for(len: usize) -> usize {
+        len.saturating_sub(16) / 2
     }
 }
 
@@ -516,8 +517,8 @@ mod tests {
     }
 
     #[test]
-    fn outgoing_ssn_reset_request_len() {
-        for num_streams in 0..5 {
+    fn outgoing_ssn_reset_request_max_streams() {
+        let len_for = |num_streams| {
             let parameter = Parameter::OutgoingSsnResetRequest(OutgoingSsnResetRequest {
                 request_seq: 1,
                 response_seq: 1,
@@ -525,10 +526,15 @@ mod tests {
                 stream_ids: vec![0; num_streams],
             });
 
-            assert_eq!(
-                parameter.to_bytes().len(),
-                OutgoingSsnResetRequest::len_for(num_streams)
-            );
+            parameter.to_bytes().len()
+        };
+
+        assert_eq!(OutgoingSsnResetRequest::max_streams_for(12), 0);
+        for len in (16..32).step_by(4) {
+            let max_streams = OutgoingSsnResetRequest::max_streams_for(len);
+
+            assert!(len_for(max_streams) <= len);
+            assert!(len_for(max_streams + 1) > len);
         }
     }
 }

@@ -1,6 +1,5 @@
 import * as net from 'node:net';
 import { pickPort } from 'pick-port';
-import * as flatbuffers from 'flatbuffers';
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { TransportTuple } from '../TransportTypes';
@@ -8,15 +7,6 @@ import type { WebRtcTransportImpl } from '../WebRtcTransport';
 import { WorkerClosedError, NotFoundError } from '../errors';
 import type { WorkerEvents, WebRtcTransportEvents } from '../types';
 import * as utils from '../utils';
-import { transportProtocolToFbs } from '../fbsConversions';
-import { ChannelNotification as FbsChannelNotification } from '../fbs/channel/channel-notification';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from '../fbs/channel/channel-notification-body';
-import { DtlsState as FbsDtlsState } from '../fbs/rtc/dtls/types/dtls-state';
-import { IceState as FbsIceState } from '../fbs/rtc/ice/types/ice-state';
-import { TransportTupleT as FbsTransportTupleT } from '../fbs/rtc/transport-tuple';
-import { WebRtcTransportDtlsStateChangeNotificationT as FbsWebRtcTransportDtlsStateChangeNotificationT } from '../fbs/rtc/web-rtc-transport-dtls-state-change-notification';
-import { WebRtcTransportIceSelectedTupleChangeNotificationT as FbsWebRtcTransportIceSelectedTupleChangeNotificationT } from '../fbs/rtc/web-rtc-transport-ice-selected-tuple-change-notification';
-import { WebRtcTransportIceStateChangeNotificationT as FbsWebRtcTransportIceStateChangeNotificationT } from '../fbs/rtc/web-rtc-transport-ice-state-change-notification';
 
 type TestContext = {
 	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
@@ -117,6 +107,7 @@ test('router.createWebRtcTransport() succeeds', async () => {
 		],
 		enableTcp: true,
 		preferUdp: true,
+		enableL4s: true,
 		enableSctp: true,
 		maxSendMessageSize: 1000001,
 		maxReceiveMessageSize: 1000002,
@@ -411,6 +402,8 @@ test('webRtcTransport.getStats() succeeds', async () => {
 			sendRetransmittedRtpBitrate: 0,
 			probationRtpBytesSent: 0,
 			sendProbationRtpBitrate: 0,
+			ccfbMessagesSent: 0,
+			ccfbMessagesReceived: 0,
 			iceRole: 'controlled',
 			iceLocalUsernameFragment: webRtcTransport.iceParameters.usernameFragment,
 			iceState: 'new',
@@ -683,6 +676,7 @@ test('webRtcTransport with enableBwe false removes BWE stuff from RTP parameters
 						{ type: 'nack', parameter: 'pli' },
 						{ type: 'goog-remb' },
 						{ type: 'transport-cc' },
+						{ type: 'ack', parameter: 'ccfb' },
 					],
 				},
 			],
@@ -738,6 +732,7 @@ test('webRtcTransport with enableBwe false removes BWE stuff from RTP parameters
 		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain(
 			'transport-cc'
 		);
+		expect(codec.rtcpFeedback!.map(fb => fb.type)).not.toContain('ack');
 	}
 
 	router.close();
@@ -821,10 +816,8 @@ test('transport.enableTraceEvent() with wrong arguments rejects with TypeError',
 	).rejects.toThrow(TypeError);
 }, 2000);
 
-// Regression test. A message body serialization that threw in the middle used
-// to leave the Channel buffer builder in a nested state, making every
-// subsequent request and notification in the Worker fail forever.
-test('Channel recovers if a message serialization fails in the middle', async () => {
+// A request that the worker cannot parse must not affect the next ones.
+test('Channel recovers if the worker receives an invalid request', async () => {
 	const webRtcTransport = await ctx.router!.createWebRtcTransport({
 		listenInfos: [
 			{ protocol: 'udp', ip: '127.0.0.1', portRange: { min: 2000, max: 3000 } },
@@ -834,19 +827,51 @@ test('Channel recovers if a message serialization fails in the middle', async ()
 	// API not exposed in the interface.
 	const channel = (webRtcTransport as WebRtcTransportImpl).channelForTesting;
 
-	// Simulate a message body serialization that throws in the middle by starting
-	// an object and never ending it.
-	channel.bufferBuilder.startObject(1);
+	// Unknown method.
+	await expect(
+		// @ts-expect-error --- Testing purposes.
+		channel.request('transport.foo', webRtcTransport.id)
+	).rejects.toThrow(TypeError);
 
-	// A request without body must still succeed.
+	// Invalid data.
+	await expect(
+		channel.request('transport.setMaxIncomingBitrate', webRtcTransport.id, {
+			// @ts-expect-error --- Testing purposes.
+			bitrate: 'foo',
+		})
+	).rejects.toThrow(TypeError);
+
 	await expect(webRtcTransport.dump()).resolves.toBeDefined();
 
-	channel.bufferBuilder.startObject(1);
+	webRtcTransport.close();
+}, 2000);
 
-	// A request with body must still succeed.
-	await expect(
-		webRtcTransport.setMaxIncomingBitrate(100000)
-	).resolves.toBeUndefined();
+// JavaScript apps can give values that the types do not allow.
+test('values that JSON or the worker do not allow are converted', async () => {
+	const webRtcTransport = await ctx.router!.createWebRtcTransport({
+		listenInfos: [
+			// @ts-expect-error --- Testing purposes.
+			{ ip: '127.0.0.1', portRange: { min: 2000, max: 3000 } },
+		],
+		enableSctp: true,
+	});
+
+	expect(webRtcTransport.iceCandidates[0]!.protocol).toBe('udp');
+
+	const dataProducer = await webRtcTransport.produceData({
+		sctpStreamParameters: { streamId: 1 },
+		label: 'foo\ud800',
+	});
+
+	expect(dataProducer.label).toBe('foo\ufffd');
+
+	const dataConsumer = await webRtcTransport.consumeData({
+		dataProducerId: dataProducer.id,
+		// @ts-expect-error --- Testing purposes.
+		ordered: 1,
+	});
+
+	expect(dataConsumer.sctpStreamParameters?.ordered).toBe(true);
 
 	webRtcTransport.close();
 }, 2000);
@@ -866,30 +891,14 @@ test('WebRtcTransport events succeed', async () => {
 
 	// Simulate a 'iceselectedtuplechange' notification coming through the
 	// channel.
-	const builder = new flatbuffers.Builder();
-	const iceStateChangeNotification =
-		new FbsWebRtcTransportIceStateChangeNotificationT(FbsIceState.COMPLETED);
-
-	let notificationOffset = FbsChannelNotification.createChannelNotification(
-		builder,
-		builder.createString(webRtcTransport.id),
-		FbsChannelNotificationBody.WebRtcTransportIceStateChange,
-		iceStateChangeNotification.pack(builder)
-	);
-
-	builder.finish(notificationOffset);
-
-	let notification = FbsChannelNotification.getRootAsChannelNotification(
-		new flatbuffers.ByteBuffer(builder.asUint8Array())
-	);
-
-	channel.emit(webRtcTransport.id, notification);
+	channel.emit(webRtcTransport.id, {
+		event: 'webRtcTransport.iceStateChange',
+		data: { iceState: 'completed' },
+	});
 
 	expect(onIceStateChange).toHaveBeenCalledTimes(1);
 	expect(onIceStateChange).toHaveBeenCalledWith('completed');
 	expect(webRtcTransport.iceState).toBe('completed');
-
-	builder.clear();
 
 	const onIceSelectedTuple = jest.fn();
 	const iceSelectedTuple: TransportTuple = {
@@ -903,60 +912,24 @@ test('WebRtcTransport events succeed', async () => {
 	webRtcTransport.on('iceselectedtuplechange', onIceSelectedTuple);
 
 	// Simulate a 'icestatechange' notification coming through the channel.
-	const iceSelectedTupleChangeNotification =
-		new FbsWebRtcTransportIceSelectedTupleChangeNotificationT(
-			new FbsTransportTupleT(
-				iceSelectedTuple.localAddress,
-				iceSelectedTuple.localPort,
-				iceSelectedTuple.remoteIp,
-				iceSelectedTuple.remotePort,
-				transportProtocolToFbs(iceSelectedTuple.protocol)
-			)
-		);
-
-	notificationOffset = FbsChannelNotification.createChannelNotification(
-		builder,
-		builder.createString(webRtcTransport.id),
-		FbsChannelNotificationBody.WebRtcTransportIceSelectedTupleChange,
-		iceSelectedTupleChangeNotification.pack(builder)
-	);
-
-	builder.finish(notificationOffset);
-
-	notification = FbsChannelNotification.getRootAsChannelNotification(
-		new flatbuffers.ByteBuffer(builder.asUint8Array())
-	);
-
-	channel.emit(webRtcTransport.id, notification);
+	channel.emit(webRtcTransport.id, {
+		event: 'webRtcTransport.iceSelectedTupleChange',
+		data: { tuple: iceSelectedTuple },
+	});
 
 	expect(onIceSelectedTuple).toHaveBeenCalledTimes(1);
 	expect(onIceSelectedTuple).toHaveBeenCalledWith(iceSelectedTuple);
 	expect(webRtcTransport.iceSelectedTuple).toEqual(iceSelectedTuple);
-
-	builder.clear();
 
 	const onDtlsStateChange = jest.fn();
 
 	webRtcTransport.on('dtlsstatechange', onDtlsStateChange);
 
 	// Simulate a 'dtlsstatechange' notification coming through the channel.
-	const dtlsStateChangeNotification =
-		new FbsWebRtcTransportDtlsStateChangeNotificationT(FbsDtlsState.CONNECTING);
-
-	notificationOffset = FbsChannelNotification.createChannelNotification(
-		builder,
-		builder.createString(webRtcTransport.id),
-		FbsChannelNotificationBody.WebRtcTransportDtlsStateChange,
-		dtlsStateChangeNotification.pack(builder)
-	);
-
-	builder.finish(notificationOffset);
-
-	notification = FbsChannelNotification.getRootAsChannelNotification(
-		new flatbuffers.ByteBuffer(builder.asUint8Array())
-	);
-
-	channel.emit(webRtcTransport.id, notification);
+	channel.emit(webRtcTransport.id, {
+		event: 'webRtcTransport.dtlsStateChange',
+		data: { dtlsState: 'connecting' },
+	});
 
 	expect(onDtlsStateChange).toHaveBeenCalledTimes(1);
 	expect(onDtlsStateChange).toHaveBeenCalledWith('connecting');

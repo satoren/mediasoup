@@ -4,28 +4,28 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{BufferMessagesGuard, Channel, SubscriptionTarget};
-use crate::fbs_conversions;
-use crate::ortc;
+use crate::channel::{expect_response, BufferMessagesGuard, Channel, SubscriptionTarget};
+use crate::protocol_conversions;
 use crate::router::{Router, WeakRouter};
 use crate::webrtc_server::{WeakWebRtcServer, WebRtcServer};
 use crate::worker_manager::WorkerManager;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
-use futures_lite::FutureExt;
+use futures_lite::{future, FutureExt};
 use hash_hasher::HashedMap;
 use log::{debug, warn};
-use mediasoup_types::{
+use mediasoup_worker::ortc;
+use mediasoup_worker::protocol::*;
+use mediasoup_worker::types::{
     AppData, CreateRouterError, CreateWebRtcServerError, ExitError, RequestError, RouterId,
     RouterOptions, WebRtcServerId, WebRtcServerOptions, WorkerDump, WorkerId, WorkerSettings,
     WorkerUpdateableSettings,
 };
-use mediasoup_worker::fbs;
+use mediasoup_worker::Settings;
 use parking_lot::Mutex;
-use std::ffi::CString;
-use std::os::raw::{c_char, c_int};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
+use std::thread::ThreadId;
 use std::{fmt, io};
 
 #[derive(Default)]
@@ -44,6 +44,7 @@ struct Handlers {
 
 struct WorkerRunResult {
     channel: Channel,
+    thread_id: ThreadId,
     buffer_worker_messages_guard: BufferMessagesGuard,
 }
 
@@ -51,71 +52,45 @@ fn run_worker_with_channels<OE>(
     executor: &Executor<'static>,
     id: WorkerId,
     thread_initializer: Option<Arc<dyn Fn() + Send + Sync>>,
-    args: Vec<String>,
+    settings: Settings,
     worker_closed: Arc<AtomicBool>,
     on_exit: OE,
 ) -> WorkerRunResult
 where
     OE: FnOnce(Result<(), ExitError>) + Send + 'static,
 {
-    let (channel, prepared_channel_read, prepared_channel_write) =
-        Channel::new(executor, id, Arc::clone(&worker_closed));
+    let (channel, input, on_message) = Channel::new(executor, id, Arc::clone(&worker_closed));
     let buffer_worker_messages_guard =
         channel.buffer_messages_for(SubscriptionTarget::String(std::process::id().to_string()));
 
-    std::thread::Builder::new()
+    let thread_id = std::thread::Builder::new()
         .name(format!("mediasoup-worker-{id}"))
         .spawn(move || {
             if let Some(thread_initializer) = thread_initializer {
                 thread_initializer();
             }
-            let argc = args.len() as c_int;
-            let args_cstring = args
-                .into_iter()
-                .map(|s| -> CString { CString::new(s).unwrap() })
-                .collect::<Vec<_>>();
-            let argv = args_cstring
-                .iter()
-                .map(|arg| arg.as_ptr().cast::<c_char>())
-                .collect::<Vec<_>>();
-            let version = CString::new(env!("CARGO_PKG_VERSION")).unwrap();
 
-            let status_code = unsafe {
-                let (channel_read_fn, channel_read_ctx, _channel_write_callback) =
-                    prepared_channel_read.deconstruct();
-                let (channel_write_fn, channel_write_ctx, _channel_read_callback) =
-                    prepared_channel_write.deconstruct();
-
-                mediasoup_worker::mediasoup_worker_run(
-                    argc,
-                    argv.as_ptr(),
-                    version.as_ptr(),
-                    /*consumerChannelFd*/ 0,
-                    /*producerChannelFd*/ 0,
-                    channel_read_fn,
-                    channel_read_ctx,
-                    channel_write_fn,
-                    channel_write_ctx,
-                )
-            };
-
-            on_exit(match status_code {
-                0 => Ok(()),
-                1 => Err(ExitError::Generic),
-                42 => Err(ExitError::Settings),
-                status_code => Err(ExitError::Unknown { status_code }),
-            });
+            on_exit(mediasoup_worker::run(
+                settings,
+                env!("CARGO_PKG_VERSION"),
+                input,
+                on_message,
+            ));
         })
-        .expect("Failed to spawn mediasoup-worker thread");
+        .expect("Failed to spawn mediasoup-worker thread")
+        .thread()
+        .id();
 
     WorkerRunResult {
         channel,
+        thread_id,
         buffer_worker_messages_guard,
     }
 }
 
 struct Inner {
     id: WorkerId,
+    thread_id: ThreadId,
     channel: Channel,
     executor: Arc<Executor<'static>>,
     handlers: Handlers,
@@ -154,50 +129,28 @@ impl Inner {
     ) -> io::Result<Arc<Self>> {
         debug!("new()");
 
-        let mut spawn_args: Vec<String> = vec!["".to_string()];
-
-        spawn_args.push(format!("--logLevel={}", log_level.as_str()));
-        for log_tag in log_tags {
-            spawn_args.push(format!("--logTag={}", log_tag.as_str()));
-        }
-
-        if let Some(dtls_files) = dtls_files {
-            spawn_args.push(format!(
-                "--dtlsCertificateFile={}",
-                dtls_files
-                    .certificate
-                    .to_str()
-                    .expect("Paths are only expected to be utf8")
-            ));
-            spawn_args.push(format!(
-                "--dtlsPrivateKeyFile={}",
-                dtls_files
-                    .private_key
-                    .to_str()
-                    .expect("Paths are only expected to be utf8")
-            ));
-        }
-
-        spawn_args.push(format!("--numThreads={num_threads}"));
-
+        let settings = Settings {
+            log_level,
+            log_tags,
+            dtls_files,
+            num_threads: num_threads.get(),
+            ..Default::default()
+        };
         let id = WorkerId::new();
-        debug!(
-            "spawning worker with arguments [id:{}]: {}",
-            id,
-            spawn_args.join(" ")
-        );
+        debug!("spawning worker [id:{id}]: {settings:?}");
 
         let closed = Arc::new(AtomicBool::new(false));
 
         let (mut status_sender, status_receiver) = async_oneshot::oneshot();
         let WorkerRunResult {
             channel,
+            thread_id,
             buffer_worker_messages_guard,
         } = run_worker_with_channels(
             &executor,
             id,
             thread_initializer,
-            spawn_args,
+            settings,
             Arc::clone(&closed),
             move |result| {
                 let _ = status_sender.send(result);
@@ -209,6 +162,7 @@ impl Inner {
 
         let inner = Self {
             id,
+            thread_id,
             channel,
             executor,
             handlers,
@@ -228,7 +182,7 @@ impl Inner {
                 .executor
                 .spawn(async move {
                     let status = status_receiver.await.unwrap_or(Err(ExitError::Unexpected));
-                    let _ = early_status_sender.send(status);
+                    let _ = early_status_sender.send(status.clone());
 
                     if let Some(inner) = inner_weak.upgrade() {
                         warn!("worker exited [id:{}]: {:?}", id, status);
@@ -237,7 +191,7 @@ impl Inner {
                             inner.handlers.routers_close.call_simple();
                             inner.handlers.webrtc_servers_close.call_simple();
                             inner.handlers.dead.call(|callback| {
-                                callback(status);
+                                callback(status.clone());
                             });
                             inner.handlers.close.call_simple();
                         }
@@ -273,8 +227,8 @@ impl Inner {
         let _handler = self.channel.subscribe_to_notifications(
             SubscriptionTarget::String(std::process::id().to_string()),
             move |notification| {
-                let result = match notification.body() {
-                    Ok(fbs::channel::ChannelNotificationBodyRef::WorkerRunning(_)) => {
+                let result = match notification {
+                    WorkerNotification::WorkerRunning => {
                         debug!("worker thread running [id:{}]", id);
                         Ok(())
                     }
@@ -294,18 +248,19 @@ impl Inner {
         // Allow worker messages to go through
         drop(buffer_worker_messages_guard);
 
-        receiver
-            .await
-            .map_err(|_closed| io::Error::other("Worker dropped before it is ready"))?
+        match receiver.await {
+            Ok(result) => result,
+            // The Channel was closed because the worker exited. The caller also waits for the reason,
+            // which is about to arrive.
+            Err(_closed) => future::pending().await,
+        }
     }
 
     fn close(&self) {
         let already_closed = self.closed.swap(true, Ordering::SeqCst);
 
         if !already_closed {
-            let _ = self
-                .channel
-                .notify(fbs::WorkerCloseNotification::builder(), "");
+            let _ = self.channel.notify(OwnerNotification::WorkerClose, "");
 
             self.handlers.routers_close.call_simple();
             self.handlers.webrtc_servers_close.call_simple();
@@ -349,6 +304,11 @@ impl Worker {
         self.inner.id
     }
 
+    /// Id of the thread in which the worker runs.
+    pub(crate) fn thread_id(&self) -> ThreadId {
+        self.inner.thread_id
+    }
+
     /// Custom application data.
     #[must_use]
     pub fn app_data(&self) -> &AppData {
@@ -369,11 +329,10 @@ impl Worker {
         let response = self
             .inner
             .channel
-            .request(fbs::WorkerDumpRequest::builder(), "")
+            .request(RequestBody::WorkerDump, "")
             .await?;
 
-        fbs_conversions::worker_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*expect_response!(response, ResponseData::WorkerDump(dump) => dump))
     }
 
     /// Updates the worker settings in runtime. Just a subset of the worker settings can be updated.
@@ -386,14 +345,17 @@ impl Worker {
         self.inner
             .channel
             .request(
-                fbs::WorkerUpdateSettingsRequest::builder()
-                    .log_level(data.log_level.map(|log_level| log_level.as_str()))
-                    .log_tags(data.log_tags.as_ref().map(|log_tags| {
+                RequestBody::WorkerUpdateSettings(WorkerUpdateSettingsRequest {
+                    log_level: data
+                        .log_level
+                        .map(|log_level| log_level.as_str().to_owned()),
+                    log_tags: data.log_tags.map(|log_tags| {
                         log_tags
                             .iter()
-                            .map(|log_tag| log_tag.as_str())
-                            .collect::<Vec<_>>()
-                    })),
+                            .map(|log_tag| log_tag.as_str().to_owned())
+                            .collect()
+                    }),
+                }),
                 "",
             )
             .await?;
@@ -426,7 +388,9 @@ impl Worker {
         self.inner
             .channel
             .request(
-                fbs::WorkerCreateRouterRequest::builder().router_id(router_id.to_string()),
+                RequestBody::WorkerCreateRouter(RouterIdRequest {
+                    router_id: router_id.to_string(),
+                }),
                 "",
             )
             .await
@@ -488,12 +452,13 @@ impl Worker {
         self.inner
             .channel
             .request(
-                fbs::WorkerCreateWebRtcServerRequest::builder()
-                    .web_rtc_server_id(webrtc_server_id.to_string())
-                    .listen_infos(fbs_conversions::vector_to_fbs(
-                        listen_infos.iter(),
-                        fbs_conversions::transport_listen_info_to_fbs,
-                    )),
+                RequestBody::WorkerCreateWebRtcServer(WorkerCreateWebRtcServerRequest {
+                    web_rtc_server_id: webrtc_server_id.to_string(),
+                    listen_infos: listen_infos
+                        .iter()
+                        .map(protocol_conversions::listen_info)
+                        .collect(),
+                }),
                 "",
             )
             .await

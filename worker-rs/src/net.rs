@@ -1,10 +1,16 @@
 //! UDP sockets and TCP servers and connections of the event loop.
 //!
 //! Packets sent and received over TCP are framed as in RFC 4571.
+//!
+//! NOTE: In Windows mio only tells again that a socket is ready once an operation on it has failed
+//! with `WouldBlock`. So whoever stops before must try again by itself.
 
 use crate::logger::ms_warn_tag;
 use crate::rtc::consts::TCP_FRAMING_SIZE;
+use crate::rtc::ecn::Ecn;
 use crate::rtc::port_manager::Protocol;
+use crate::sys::datagrams::Receiver;
+use crate::sys::udp_ecn;
 use crate::timers::Timers;
 use mio::event::{Event, Source};
 use mio::net::{TcpListener, TcpStream, UdpSocket};
@@ -12,7 +18,7 @@ use mio::{Interest, Registry, Token};
 use socket2::Socket;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, ErrorKind, IoSlice, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::SocketAddr;
 use std::rc::Rc;
 
@@ -21,14 +27,15 @@ const MS_CLASS: &str = "Net";
 /// Tokens lower than it belong to others.
 const FIRST_TOKEN: usize = 16;
 
-/// Datagrams or reads handled before giving a chance to other sockets.
+/// Connections or reads of a connection handled before giving a chance to other sockets.
 const MAX_READS_AT_ONCE: usize = 32;
-/// Enough for any datagram.
 const READ_BUFFER_LEN: usize = 65536;
 /// Data waiting to be sent is dropped beyond it.
 const MAX_QUEUED_LEN: usize = 4 * 1024 * 1024;
 /// Time given to a closed TCP connection to send what it has pending.
 const TCP_SHUTDOWN_TIMEOUT_US: i64 = 3_000_000;
+/// Time to wait before accepting TCP connections again after a failure.
+const TCP_ACCEPT_RETRY_US: i64 = 100_000;
 
 /// Identifies an UDP socket, a TCP server or a TCP connection. They are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -39,6 +46,8 @@ pub(crate) enum NetEvent<'a, O> {
     Packet {
         owner: O,
         source: PacketSource,
+        /// Always [`Ecn::NotEct`] over TCP, in which the operating system takes care of it.
+        ecn: Ecn,
         data: &'a [u8],
     },
     /// It is not reported if it was closed by means of [`Net::close()`].
@@ -58,9 +67,17 @@ pub(crate) struct PacketSource {
     pub(crate) remote_address: SocketAddr,
 }
 
+/// Datagram waiting to be sent.
+struct Datagram {
+    remote_address: SocketAddr,
+    ecn: Ecn,
+    data: Vec<u8>,
+}
+
 struct Udp {
-    socket: UdpSocket,
-    queue: RefCell<VecDeque<(SocketAddr, Vec<u8>)>>,
+    socket: RefCell<UdpSocket>,
+    /// Those that the operating system did not take because the socket is blocked.
+    queue: RefCell<VecDeque<Datagram>>,
     queued_len: Cell<usize>,
 }
 
@@ -90,6 +107,22 @@ struct Entry<O> {
     owner: O,
     local_address: SocketAddr,
     kind: Kind,
+    /// The operating system does not take more data, and will tell once it does.
+    blocked: Cell<bool>,
+    /// It is in [`Net::readable`].
+    is_readable: Cell<bool>,
+}
+
+impl<O> Entry<O> {
+    fn new(owner: O, local_address: SocketAddr, kind: Kind) -> Self {
+        Self {
+            owner,
+            local_address,
+            kind,
+            blocked: Cell::new(false),
+            is_readable: Cell::new(false),
+        }
+    }
 }
 
 /// `O` identifies the owner of each socket, which receives its events.
@@ -98,11 +131,15 @@ pub(crate) struct Net<O> {
     entries: RefCell<HashMap<SocketId, Rc<Entry<O>>>>,
     next_id: Cell<usize>,
     /// Sockets with something else to read, about which the operating system will not tell again.
+    /// Each one is just once, since otherwise a socket that receives packets faster than they are
+    /// handled would be read more and more times before giving a chance to others.
     readable: RefCell<VecDeque<SocketId>>,
     /// When to close each TCP connection unless [`Net::validate_tcp_connection()`] is called
-    /// before, or unless what is pending is sent before if it is closing.
+    /// before, or unless what is pending is sent before if it is closing. For TCP servers it is when
+    /// to accept connections again.
     deadlines: RefCell<Timers<SocketId>>,
     read_buffer: RefCell<Vec<u8>>,
+    receiver: RefCell<Receiver>,
 }
 
 impl<O: Copy> Net<O> {
@@ -114,26 +151,38 @@ impl<O: Copy> Net<O> {
             readable: RefCell::default(),
             deadlines: RefCell::default(),
             read_buffer: RefCell::new(vec![0; READ_BUFFER_LEN]),
+            receiver: RefCell::new(Receiver::new()),
         }
     }
 
     /// Takes a non-blocking UDP socket already bound.
     pub(crate) fn add_udp_socket(&self, socket: Socket, owner: O) -> io::Result<SocketId> {
+        if let Err(error) = udp_ecn::enable_receiving(&socket) {
+            ms_warn_tag!(
+                Info,
+                "AddUdpSocket",
+                "cannot get the ECN marks of the received packets: {error}"
+            );
+        }
+
         let mut socket = UdpSocket::from_std(socket.into());
         let id = self.next_id();
 
-        self.register(&mut socket, id)?;
+        // NOTE: Writable events are only asked for when blocked, since otherwise there is one, which
+        // wakes up the event loop, every time that something is sent.
+        self.registry
+            .register(&mut socket, Token(id.0), Interest::READABLE)?;
         self.insert(
             id,
-            Entry {
+            Entry::new(
                 owner,
-                local_address: socket.local_addr()?,
-                kind: Kind::Udp(Udp {
-                    socket,
+                socket.local_addr()?,
+                Kind::Udp(Udp {
+                    socket: RefCell::new(socket),
                     queue: RefCell::default(),
                     queued_len: Cell::new(0),
                 }),
-            },
+            ),
         );
 
         Ok(id)
@@ -154,14 +203,14 @@ impl<O: Copy> Net<O> {
             .register(&mut listener, Token(id.0), Interest::READABLE)?;
         self.insert(
             id,
-            Entry {
+            Entry::new(
                 owner,
-                local_address: listener.local_addr()?,
-                kind: Kind::TcpServer(TcpServer {
+                listener.local_addr()?,
+                Kind::TcpServer(TcpServer {
                     listener,
                     validation_timeout_us,
                 }),
-            },
+            ),
         );
 
         Ok(id)
@@ -172,14 +221,17 @@ impl<O: Copy> Net<O> {
         self.entry(id).map(|entry| entry.local_address)
     }
 
-    /// Closes a socket, along with its connections if it is a TCP server.
+    /// Closes a socket, along with its connections if it is a TCP server. What was given to be sent
+    /// before is sent.
     pub(crate) fn close(&self, id: SocketId, now_us: i64) {
         let Some(entry) = self.remove(id) else {
             return;
         };
 
         match &entry.kind {
-            Kind::Udp(_) => {}
+            Kind::Udp(udp) => {
+                udp.flush();
+            }
             Kind::TcpServer(_) => {
                 let connections: Vec<_> = self
                     .entries
@@ -197,7 +249,8 @@ impl<O: Copy> Net<O> {
                 }
             }
             Kind::TcpConnection(connection) => {
-                if !connection.closing.replace(true) && !connection.pending.borrow().is_empty() {
+                if !connection.closing.replace(true) && !connection.flush() {
+                    entry.blocked.set(true);
                     self.deadlines
                         .borrow_mut()
                         .schedule(id, Some(now_us + TCP_SHUTDOWN_TIMEOUT_US));
@@ -218,7 +271,15 @@ impl<O: Copy> Net<O> {
     }
 
     /// Sends a packet through an UDP socket or TCP connection. Returns `false` if it was dropped.
-    pub(crate) fn send(&self, id: SocketId, remote_address: SocketAddr, data: &[u8]) -> bool {
+    ///
+    /// The ECN mark only applies to UDP.
+    pub(crate) fn send(
+        &self,
+        id: SocketId,
+        remote_address: SocketAddr,
+        ecn: Ecn,
+        data: &[u8],
+    ) -> bool {
         let Some(entry) = self.entry(id) else {
             return false;
         };
@@ -227,12 +288,27 @@ impl<O: Copy> Net<O> {
             return false;
         }
 
-        match &entry.kind {
-            Kind::Udp(udp) => udp.send(remote_address, data),
-            // NOTE: If it fails, the failure is also reported when reading.
-            Kind::TcpConnection(connection) => connection.send(data),
+        let queued = match &entry.kind {
+            Kind::Udp(udp) => {
+                // Keep the order.
+                if !entry.blocked.get() && udp.queue.borrow().is_empty() {
+                    if let Some(sent) = udp.send_now(remote_address, ecn, data) {
+                        return sent;
+                    }
+                }
+
+                udp.enqueue(remote_address, ecn, data)
+            }
+            // NOTE: If it cannot be written, that is reported when reading.
+            Kind::TcpConnection(connection) => connection.enqueue(data),
             Kind::TcpServer(_) => false,
+        };
+
+        if queued && !entry.blocked.get() {
+            self.flush_entry(id, &entry);
         }
+
+        queued
     }
 
     pub(crate) fn has_pending_reads(&self) -> bool {
@@ -243,10 +319,16 @@ impl<O: Copy> Net<O> {
         self.deadlines.borrow_mut().next_deadline()
     }
 
-    /// Closes the connections not validated in time.
+    /// Closes the connections not validated in time, and makes the TCP servers that failed to accept
+    /// connections try it again along with the pending reads.
     pub(crate) fn handle_timeout(&self, now_us: i64, mut callback: impl FnMut(NetEvent<'_, O>)) {
         while let Some(id) = self.pop_expired(now_us) {
-            self.fail_connection(id, &mut callback);
+            match self.entry(id) {
+                Some(entry) if matches!(entry.kind, Kind::TcpServer(_)) => {
+                    self.read_later(id, &entry);
+                }
+                _ => self.fail_connection(id, &mut callback),
+            }
         }
     }
 
@@ -261,12 +343,18 @@ impl<O: Copy> Net<O> {
         callback: impl FnMut(NetEvent<'_, O>),
     ) {
         let id = SocketId(event.token().0);
+        let Some(entry) = self.entry(id) else {
+            return;
+        };
 
-        if event.is_writable() {
-            self.flush(id);
+        if event.is_writable() && entry.blocked.get() {
+            self.flush_entry(id, &entry);
         }
 
-        if event.is_readable() || event.is_error() || event.is_read_closed() {
+        // Otherwise it is read along with the pending reads.
+        if (event.is_readable() || event.is_error() || event.is_read_closed())
+            && !entry.is_readable.get()
+        {
             self.read(id, now_us, callback);
         }
     }
@@ -280,21 +368,46 @@ impl<O: Copy> Net<O> {
         let readable = self.readable.take();
 
         for id in readable {
+            if let Some(entry) = self.entry(id) {
+                entry.is_readable.set(false);
+            }
+
             self.read(id, now_us, &mut callback);
         }
     }
 
-    fn flush(&self, id: SocketId) {
-        let Some(entry) = self.entry(id) else {
-            return;
-        };
-
+    fn flush_entry(&self, id: SocketId, entry: &Entry<O>) {
         match &entry.kind {
-            Kind::Udp(udp) => udp.flush(),
-            Kind::TcpConnection(connection) => {
-                connection.flush();
+            Kind::Udp(udp) => {
+                let blocked = !udp.flush();
 
-                if connection.closing.get() && connection.pending.borrow().is_empty() {
+                if blocked != entry.blocked.get() {
+                    let interest = if blocked {
+                        Interest::READABLE | Interest::WRITABLE
+                    } else {
+                        Interest::READABLE
+                    };
+
+                    // NOTE: There is an event if it became writable in the meantime.
+                    match self.registry.reregister(
+                        &mut *udp.socket.borrow_mut(),
+                        Token(id.0),
+                        interest,
+                    ) {
+                        Ok(()) => entry.blocked.set(blocked),
+                        // It is tried again when sending something else.
+                        Err(error) => {
+                            ms_warn_tag!(Info, "FlushEntry", "error in UDP socket: {error}");
+                        }
+                    }
+                }
+            }
+            Kind::TcpConnection(connection) => {
+                let blocked = !connection.flush();
+
+                entry.blocked.set(blocked);
+
+                if connection.closing.get() && !blocked {
                     self.remove(id);
                 }
             }
@@ -314,6 +427,12 @@ impl<O: Copy> Net<O> {
         };
 
         if !drained {
+            self.read_later(id, &entry);
+        }
+    }
+
+    fn read_later(&self, id: SocketId, entry: &Entry<O>) {
+        if !entry.is_readable.replace(true) {
             self.readable.borrow_mut().push_back(id);
         }
     }
@@ -327,26 +446,26 @@ impl<O: Copy> Net<O> {
         callback: &mut impl FnMut(NetEvent<'_, O>),
     ) -> bool {
         // NOTE: Nobody else uses it since the callback cannot read, same with TCP.
-        let buffer = &mut *self.read_buffer.borrow_mut();
+        let mut receiver = self.receiver.borrow_mut();
+        let drained = receiver.receive(&udp.socket.borrow(), entry.local_address.is_ipv4());
 
-        for _ in 0..MAX_READS_AT_ONCE {
-            match udp.socket.recv_from(buffer) {
-                Ok((0, _)) => {}
-                Ok((len, remote_address)) => callback(NetEvent::Packet {
-                    owner: entry.owner,
-                    source: PacketSource {
-                        protocol: Protocol::Udp,
-                        socket_id: id,
-                        listener_id: id,
-                        local_address: entry.local_address,
-                        remote_address,
-                    },
-                    data: &buffer[..len],
-                }),
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return true,
-                // For instance, an ICMP error due to a previous datagram.
-                Err(_) => {}
+        for (remote_address, ecn, data) in receiver.datagrams() {
+            if data.is_empty() {
+                continue;
             }
+
+            callback(NetEvent::Packet {
+                owner: entry.owner,
+                source: PacketSource {
+                    protocol: Protocol::Udp,
+                    socket_id: id,
+                    listener_id: id,
+                    local_address: entry.local_address,
+                    remote_address,
+                },
+                ecn,
+                data,
+            });
 
             // It may have been closed by the callback.
             if self.entry(id).is_none() {
@@ -354,7 +473,7 @@ impl<O: Copy> Net<O> {
             }
         }
 
-        false
+        drained
     }
 
     fn accept(&self, id: SocketId, entry: &Entry<O>, server: &TcpServer, now_us: i64) -> bool {
@@ -369,10 +488,17 @@ impl<O: Copy> Net<O> {
                     ms_warn_tag!(Info, FUNC, "error accepting a TCP connection: {error}");
 
                     // The peer may be already gone, which does not affect others. Otherwise, it is
-                    // likely that there are too many open files, so do not insist.
-                    if error.kind() == ErrorKind::ConnectionAborted {
+                    // likely that there are too many open files, so do not insist for a while.
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+                    ) {
                         continue;
                     }
+
+                    self.deadlines
+                        .borrow_mut()
+                        .schedule(id, Some(now_us + TCP_ACCEPT_RETRY_US));
 
                     return true;
                 }
@@ -397,10 +523,10 @@ impl<O: Copy> Net<O> {
 
             self.insert(
                 connection_id,
-                Entry {
-                    owner: entry.owner,
-                    local_address: entry.local_address,
-                    kind: Kind::TcpConnection(TcpConnection {
+                Entry::new(
+                    entry.owner,
+                    entry.local_address,
+                    Kind::TcpConnection(TcpConnection {
                         stream,
                         listener_id: id,
                         remote_address,
@@ -408,7 +534,7 @@ impl<O: Copy> Net<O> {
                         pending: RefCell::default(),
                         closing: Cell::new(false),
                     }),
-                },
+                ),
             );
         }
 
@@ -465,6 +591,7 @@ impl<O: Copy> Net<O> {
                             local_address: entry.local_address,
                             remote_address: connection.remote_address,
                         },
+                        ecn: Ecn::NotEct,
                         data,
                     });
 
@@ -489,6 +616,8 @@ impl<O: Copy> Net<O> {
 
         if let Kind::TcpConnection(connection) = &entry.kind {
             if !connection.closing.get() {
+                // The peer may still read what was given to be sent before.
+                connection.flush();
                 callback(NetEvent::TcpConnectionClosed {
                     owner: entry.owner,
                     socket_id: id,
@@ -522,46 +651,57 @@ impl<O: Copy> Net<O> {
 }
 
 impl Udp {
-    fn send(&self, remote_address: SocketAddr, data: &[u8]) -> bool {
-        let mut queue = self.queue.borrow_mut();
-
-        // Keep the order.
-        if queue.is_empty() {
-            match self.socket.send_to(data, remote_address) {
-                Ok(len) => return len == data.len(),
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                // For instance, because of an IPv6 destination in an IPv4 socket.
-                Err(_) => return false,
-            }
+    /// Returns whether the packet was sent, or `None` if the socket is blocked.
+    fn send_now(&self, remote_address: SocketAddr, ecn: Ecn, data: &[u8]) -> Option<bool> {
+        match udp_ecn::send_to(&self.socket.borrow(), data, remote_address, ecn) {
+            Ok(_) => Some(true),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => None,
+            // For instance, because of an IPv6 destination in an IPv4 socket.
+            Err(_) => Some(false),
         }
+    }
 
-        if self.queued_len.get() + data.len() > MAX_QUEUED_LEN {
+    fn enqueue(&self, remote_address: SocketAddr, ecn: Ecn, data: &[u8]) -> bool {
+        let queued_len = self.queued_len.get() + data.len();
+
+        if queued_len > MAX_QUEUED_LEN {
             return false;
         }
 
-        self.queued_len.set(self.queued_len.get() + data.len());
-        queue.push_back((remote_address, data.to_vec()));
+        self.queued_len.set(queued_len);
+        self.queue.borrow_mut().push_back(Datagram {
+            remote_address,
+            ecn,
+            data: data.to_vec(),
+        });
 
         true
     }
 
-    fn flush(&self) {
+    /// Returns whether there is nothing else to send, same as the one below.
+    fn flush(&self) -> bool {
         let mut queue = self.queue.borrow_mut();
 
-        while let Some((remote_address, data)) = queue.front() {
-            match self.socket.send_to(data, *remote_address) {
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return,
-                _ => {}
+        while let Some(datagram) = queue.front() {
+            // Those that cannot be sent are dropped.
+            if self
+                .send_now(datagram.remote_address, datagram.ecn, &datagram.data)
+                .is_none()
+            {
+                return false;
             }
 
-            self.queued_len.set(self.queued_len.get() - data.len());
+            self.queued_len
+                .set(self.queued_len.get() - datagram.data.len());
             queue.pop_front();
         }
+
+        true
     }
 }
 
 impl TcpConnection {
-    fn send(&self, data: &[u8]) -> bool {
+    fn enqueue(&self, data: &[u8]) -> bool {
         let Ok(len) = u16::try_from(data.len()) else {
             return false;
         };
@@ -572,30 +712,13 @@ impl TcpConnection {
             return false;
         }
 
-        let frame_len = len.to_be_bytes();
-        let mut written = 0;
-
-        if pending.is_empty() {
-            written = match (&self.stream)
-                .write_vectored(&[IoSlice::new(&frame_len), IoSlice::new(data)])
-            {
-                Ok(written) => written,
-                Err(error)
-                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
-                {
-                    0
-                }
-                Err(_) => return false,
-            };
-        }
-
-        pending.extend_from_slice(&frame_len[written.min(TCP_FRAMING_SIZE)..]);
-        pending.extend_from_slice(&data[written.saturating_sub(TCP_FRAMING_SIZE)..]);
+        pending.extend_from_slice(&len.to_be_bytes());
+        pending.extend_from_slice(data);
 
         true
     }
 
-    fn flush(&self) {
+    fn flush(&self) -> bool {
         let mut pending = self.pending.borrow_mut();
         let mut written = 0;
 
@@ -605,13 +728,13 @@ impl TcpConnection {
                 Ok(len) => written += len,
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                Err(_) => {
-                    written = pending.len();
-                }
+                // NOTE: It is also reported when reading.
+                Err(_) => written = pending.len(),
             }
         }
 
         pending.drain(..written);
+        pending.is_empty()
     }
 }
 
@@ -627,6 +750,7 @@ mod tests {
         poll: Poll,
         net: Net<u8>,
         packets: Vec<(u8, PacketSource, Vec<u8>)>,
+        ecns: Vec<Ecn>,
         closed: Vec<SocketId>,
     }
 
@@ -639,6 +763,7 @@ mod tests {
                 poll,
                 net,
                 packets: Vec::new(),
+                ecns: Vec::new(),
                 closed: Vec::new(),
             }
         }
@@ -656,13 +781,17 @@ mod tests {
                     .poll(&mut events, Some(Duration::from_millis(timeout)))
                     .unwrap();
 
-                let (packets, closed) = (&mut self.packets, &mut self.closed);
+                let (packets, ecns, closed) = (&mut self.packets, &mut self.ecns, &mut self.closed);
                 let mut callback = |event: NetEvent<'_, u8>| match event {
                     NetEvent::Packet {
                         owner,
                         source,
+                        ecn,
                         data,
-                    } => packets.push((owner, source, data.to_vec())),
+                    } => {
+                        packets.push((owner, source, data.to_vec()));
+                        ecns.push(ecn);
+                    }
                     NetEvent::TcpConnectionClosed { socket_id, .. } => closed.push(socket_id),
                 };
 
@@ -716,20 +845,80 @@ mod tests {
 
         assert!(event_loop
             .net
-            .send(id, peer.local_addr().unwrap(), b"hello"));
+            .send(id, peer.local_addr().unwrap(), Ecn::NotEct, b"hello"));
 
         let mut buffer = [0; 10];
         let (len, from) = peer.recv_from(&mut buffer).unwrap();
 
         assert_eq!((&buffer[..len], from), (&b"hello"[..], address));
-        assert!(!event_loop.net.send(id, "[::1]:9".parse().unwrap(), b"a"));
+        assert!(!event_loop
+            .net
+            .send(id, "[::1]:9".parse().unwrap(), Ecn::NotEct, b"a"));
 
         event_loop.net.close(id, 0);
         assert!(!event_loop
             .net
-            .send(id, peer.local_addr().unwrap(), b"hello"));
+            .send(id, peer.local_addr().unwrap(), Ecn::NotEct, b"hello"));
         // The port is free again.
         std::net::UdpSocket::bind(address).unwrap();
+    }
+
+    /// Even if there are events about a socket when it is already going to be read again.
+    #[test]
+    fn pending_reads_do_not_accumulate() {
+        const COUNT: usize = MAX_READS_AT_ONCE * 4;
+
+        let mut event_loop = Loop::new();
+        let id = event_loop
+            .net
+            .add_udp_socket(bind(Protocol::Udp), 7)
+            .unwrap();
+        let address = event_loop.net.local_address(id).unwrap();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut events = Events::with_capacity(16);
+        let mut received = Vec::new();
+        let mut numbers = 0..=u8::MAX;
+        let mut send = || {
+            let number = numbers.next().unwrap();
+
+            peer.send_to(&[number], address).unwrap();
+        };
+        let start = Instant::now();
+
+        for _ in 0..COUNT {
+            send();
+        }
+
+        while received.len() < COUNT {
+            assert!(start.elapsed() < Duration::from_secs(10), "timeout");
+
+            let timeout = if event_loop.net.has_pending_reads() {
+                // So there is another event, at least in some platforms.
+                send();
+
+                Duration::ZERO
+            } else {
+                Duration::from_millis(5)
+            };
+
+            event_loop.poll.poll(&mut events, Some(timeout)).unwrap();
+
+            let mut callback = |event: NetEvent<'_, u8>| match event {
+                NetEvent::Packet { data, .. } => received.push(data[0]),
+                NetEvent::TcpConnectionClosed { .. } => unreachable!(),
+            };
+
+            event_loop.net.handle_pending_reads(0, &mut callback);
+
+            for event in &events {
+                event_loop.net.handle_event(event, 0, &mut callback);
+            }
+
+            assert!(event_loop.net.readable.borrow().len() <= 1);
+        }
+
+        // The order is kept.
+        assert!(received.is_sorted());
     }
 
     #[test]
@@ -765,9 +954,12 @@ mod tests {
         assert_eq!(source.local_address, address);
         assert_eq!(source.remote_address, peer.local_addr().unwrap());
 
-        assert!(event_loop
-            .net
-            .send(source.socket_id, source.remote_address, b"hello"));
+        assert!(event_loop.net.send(
+            source.socket_id,
+            source.remote_address,
+            Ecn::NotEct,
+            b"hello"
+        ));
 
         let mut buffer = [0; 7];
 
@@ -797,9 +989,12 @@ mod tests {
         let source = event_loop.packets[0].1;
         let sent = (0..COUNT)
             .filter(|_| {
-                event_loop
-                    .net
-                    .send(source.socket_id, source.remote_address, &[1; 60000])
+                event_loop.net.send(
+                    source.socket_id,
+                    source.remote_address,
+                    Ecn::NotEct,
+                    &[1; 60000],
+                )
             })
             .count();
 
@@ -879,9 +1074,12 @@ mod tests {
         let mut event_loop = Loop::new();
         let (mut peer, source) = connect(&mut event_loop);
         let send = |event_loop: &Loop, number| {
-            event_loop
-                .net
-                .send(source.socket_id, source.remote_address, &numbered(number))
+            event_loop.net.send(
+                source.socket_id,
+                source.remote_address,
+                Ecn::NotEct,
+                &numbered(number),
+            )
         };
         // Until the queue is full.
         let mut expected: Vec<_> = (0..)
@@ -939,9 +1137,12 @@ mod tests {
             let mut event_loop = Loop::new();
             let (peer, source) = connect(&mut event_loop);
             let send = |event_loop: &Loop| {
-                event_loop
-                    .net
-                    .send(source.socket_id, source.remote_address, &[1; 60000])
+                event_loop.net.send(
+                    source.socket_id,
+                    source.remote_address,
+                    Ecn::NotEct,
+                    &[1; 60000],
+                )
             };
 
             // Something remains to be sent.
@@ -969,15 +1170,50 @@ mod tests {
         }
     }
 
+    // NOTE: Accepting cannot be made to fail without affecting other tests, so what is done then is
+    // checked by hand.
+    #[test]
+    fn tcp_servers_accept_again_after_a_failure() {
+        let mut event_loop = Loop::new();
+        let net = &event_loop.net;
+        let server_id = net.add_tcp_server(bind(Protocol::Tcp), 7, 0).unwrap();
+        let _peer = std::net::TcpStream::connect(net.local_address(server_id).unwrap()).unwrap();
+        let ignore = |event: NetEvent<'_, u8>| panic!("unexpected event: {event:?}");
+
+        net.deadlines.borrow_mut().schedule(server_id, Some(1000));
+        net.handle_timeout(999, ignore);
+        assert!(!net.has_pending_reads());
+        net.handle_timeout(1000, ignore);
+        assert!(net.has_pending_reads());
+        assert_eq!(net.next_timeout(), None);
+
+        // The operating system says nothing about it.
+        let start = Instant::now();
+
+        while net.entries.borrow().len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(10), "timeout");
+            net.readable.borrow_mut().push_back(server_id);
+            net.handle_pending_reads(1000, ignore);
+        }
+
+        // It does nothing once closed.
+        net.deadlines.borrow_mut().schedule(server_id, Some(2000));
+        net.close(server_id, 1000);
+        assert_eq!(net.next_timeout(), None);
+        event_loop.run_until(|this| !this.net.has_pending_reads());
+    }
+
     #[test]
     fn closing_tcp_connections_do_not_wait_forever() {
         let mut event_loop = Loop::new();
         let (_peer, source) = connect(&mut event_loop);
 
-        while event_loop
-            .net
-            .send(source.socket_id, source.remote_address, &[1; 60000])
-        {}
+        while event_loop.net.send(
+            source.socket_id,
+            source.remote_address,
+            Ecn::NotEct,
+            &[1; 60000],
+        ) {}
 
         event_loop.net.close(source.socket_id, 5);
         // It cannot be saved anymore.
@@ -1075,36 +1311,94 @@ mod tests {
             unreachable!()
         };
 
-        udp.queue.borrow_mut().push_back((address, b"0".to_vec()));
-        udp.queued_len.set(1);
-
-        // The order is kept.
-        assert!(event_loop.net.send(id, address, b"1"));
+        entry.blocked.set(true);
+        assert!(event_loop.net.send(id, address, Ecn::NotEct, b"0"));
         // It cannot be sent, which does not affect the others.
-        assert!(event_loop
-            .net
-            .send(id, "[::1]:9".parse().unwrap(), b"unreachable"));
-        assert!(event_loop.net.send(id, address, b"2"));
-        assert_eq!(udp.queued_len.get(), 14);
+        assert!(event_loop.net.send(id, address, Ecn::NotEct, &[1; 65536]));
+        assert!(event_loop.net.send(id, address, Ecn::NotEct, b"2"));
+        assert_eq!(udp.queued_len.get(), 65538);
 
         // It has a limit.
         udp.queued_len.set(MAX_QUEUED_LEN - 1);
-        assert!(event_loop.net.send(id, address, b"3"));
-        assert!(!event_loop.net.send(id, address, b"4"));
-        udp.queued_len.set(15);
+        assert!(event_loop.net.send(id, address, Ecn::NotEct, b"3"));
+        assert!(!event_loop.net.send(id, address, Ecn::NotEct, b"4"));
+        udp.queued_len.set(65539);
 
-        event_loop.net.flush(id);
+        // Nothing is sent until the socket is writable.
+        assert_eq!(udp.queue.borrow().len(), 4);
+
+        event_loop
+            .net
+            .registry
+            .reregister(
+                &mut *udp.socket.borrow_mut(),
+                Token(id.0),
+                Interest::READABLE | Interest::WRITABLE,
+            )
+            .unwrap();
+        event_loop.run_until(|_| !entry.blocked.get());
         assert_eq!((udp.queued_len.get(), udp.queue.borrow().len()), (0, 0));
-        assert!(event_loop.net.send(id, address, b"5"));
 
-        for expected in [b"0", b"1", b"2", b"3", b"5"] {
+        // What was given to be sent before closing it is sent.
+        assert!(event_loop.net.send(id, address, Ecn::NotEct, b"5"));
+        event_loop.net.close(id, 0);
+
+        for expected in [b"0", b"2", b"3", b"5"] {
             let mut buffer = [0; 10];
 
             assert_eq!(peer.recv(&mut buffer).unwrap(), 1);
             assert_eq!(&buffer[..1], expected);
         }
+    }
 
-        event_loop.run_until(|_| true);
+    #[test]
+    fn unreachable_addresses() {
+        let event_loop = Loop::new();
+        let net = &event_loop.net;
+        let id = net.add_udp_socket(bind(Protocol::Udp), 7).unwrap();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = peer.local_addr().unwrap();
+        // It does not fit in a datagram.
+        let too_big = [1; 65536];
+        let mut buffer = [0; 10];
+
+        // Broadcasting is not allowed.
+        for _ in 0..2 {
+            assert!(!net.send(id, "255.255.255.255:9".parse().unwrap(), Ecn::NotEct, b"a"));
+        }
+
+        assert!(!net.send(id, address, Ecn::NotEct, &too_big));
+        assert!(net.send(id, address, Ecn::NotEct, b"1"));
+        assert!(!net.send(id, address, Ecn::NotEct, &too_big));
+        assert!(net.send(id, address, Ecn::NotEct, b"2"));
+
+        for expected in [b"1", b"2"] {
+            assert_eq!(peer.recv(&mut buffer).unwrap(), 1);
+            assert_eq!(&buffer[..1], expected);
+        }
+    }
+
+    #[test]
+    fn sending_does_not_wake_up_the_event_loop() {
+        let mut event_loop = Loop::new();
+        let id = event_loop
+            .net
+            .add_udp_socket(bind(Protocol::Udp), 7)
+            .unwrap();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut events = Events::with_capacity(16);
+
+        for _ in 0..3 {
+            assert!(event_loop
+                .net
+                .send(id, peer.local_addr().unwrap(), Ecn::NotEct, b"a"));
+            assert_eq!(peer.recv(&mut [0; 10]).unwrap(), 1);
+            event_loop
+                .poll
+                .poll(&mut events, Some(Duration::from_millis(20)))
+                .unwrap();
+            assert!(events.is_empty());
+        }
     }
 
     #[test]
@@ -1113,10 +1407,107 @@ mod tests {
         let (_peer, source) = connect(&mut event_loop);
         let net = &event_loop.net;
 
-        assert!(!net.send(source.socket_id, source.remote_address, b""));
+        assert!(!net.send(source.socket_id, source.remote_address, Ecn::NotEct, b""));
         // Its length does not fit in the framing.
-        assert!(!net.send(source.socket_id, source.remote_address, &[1; 65536]));
-        assert!(!net.send(source.listener_id, source.remote_address, b"a"));
-        assert!(net.send(source.socket_id, source.remote_address, b"a"));
+        assert!(!net.send(
+            source.socket_id,
+            source.remote_address,
+            Ecn::NotEct,
+            &[1; 65536]
+        ));
+        assert!(!net.send(source.listener_id, source.remote_address, Ecn::NotEct, b"a"));
+        assert!(net.send(source.socket_id, source.remote_address, Ecn::NotEct, b"a"));
+    }
+
+    /// Marks go through, but where they are not supported.
+    #[test]
+    fn ecn() {
+        let mut addresses = vec![("127.0.0.1", "127.0.0.1")];
+
+        // The last one is an IPv4 path between IPv6 sockets.
+        // NOTE: There may be no IPv6 at all.
+        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+            addresses.extend([("::1", "::1"), ("::", "::ffff:127.0.0.1")]);
+        }
+
+        for (local_ip, remote_ip) in addresses {
+            let mut event_loop = Loop::new();
+            let [sender, receiver] = [(); 2].map(|()| {
+                let socket = PortManager::bind(
+                    Protocol::Udp,
+                    local_ip.parse::<IpAddr>().unwrap().into(),
+                    0,
+                    SocketFlags::default(),
+                )
+                .unwrap();
+
+                event_loop.net.add_udp_socket(socket, 0).unwrap()
+            });
+            let address = SocketAddr::new(
+                remote_ip.parse().unwrap(),
+                event_loop.net.local_address(receiver).unwrap().port(),
+            );
+            let sent = [Ecn::Ect1, Ecn::NotEct, Ecn::Ce, Ecn::Ect0];
+
+            for ecn in sent {
+                assert!(event_loop.net.send(sender, address, ecn, b"a"));
+            }
+
+            event_loop.run_until(|this| this.packets.len() == sent.len());
+            assert_eq!(
+                event_loop.ecns,
+                sent.map(|ecn| if udp_ecn::IS_SUPPORTED {
+                    ecn
+                } else {
+                    Ecn::NotEct
+                }),
+                "{remote_ip}"
+            );
+            assert!(event_loop
+                .packets
+                .iter()
+                .all(
+                    |(_, source, data)| source.remote_address.ip() == address.ip() && data == b"a"
+                ));
+        }
+    }
+
+    #[test]
+    fn queued_datagrams_keep_their_mark() {
+        if !udp_ecn::IS_SUPPORTED {
+            return;
+        }
+
+        let mut event_loop = Loop::new();
+        let [sender, receiver] = [(); 2].map(|()| {
+            event_loop
+                .net
+                .add_udp_socket(bind(Protocol::Udp), 0)
+                .unwrap()
+        });
+        let address = event_loop.net.local_address(receiver).unwrap();
+        let ecns = [
+            Ecn::NotEct,
+            Ecn::Ect1,
+            Ecn::Ect1,
+            Ecn::NotEct,
+            Ecn::NotEct,
+            Ecn::Ect1,
+        ];
+
+        let entry = event_loop.net.entry(sender).unwrap();
+        let Kind::Udp(udp) = &entry.kind else {
+            panic!();
+        };
+
+        // As if the socket were blocked.
+        for ecn in ecns {
+            assert!(udp.enqueue(address, ecn, b"a"));
+        }
+
+        event_loop.net.flush_entry(sender, &entry);
+        assert!(udp.queue.borrow().is_empty());
+        event_loop.run_until(|this| this.packets.len() == ecns.len());
+        assert_eq!(event_loop.ecns, ecns);
     }
 }

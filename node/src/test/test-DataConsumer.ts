@@ -1,4 +1,5 @@
 import * as mediasoup from '../';
+import type { DataConsumerImpl } from '../DataConsumer';
 import { enhancedOnce } from '../enhancedEvents';
 import { NotFoundError } from '../errors';
 import type { WorkerEvents, DataConsumerEvents } from '../types';
@@ -128,6 +129,23 @@ test('transport.consumeData() with maxRetransmits replaces DataProducer maxPacke
 	expect(dataConsumer.sctpStreamParameters!.ordered).toBe(false);
 	expect(dataConsumer.sctpStreamParameters!.maxPacketLifeTime).toBeUndefined();
 	expect(dataConsumer.sctpStreamParameters!.maxRetransmits).toBe(2);
+}, 2000);
+
+test('transport.consumeData() does not use the SCTP stream id of a DataProducer of the same Transport', async () => {
+	const { sctpStreamParameters } = await ctx.webRtcTransport2!.consumeData({
+		dataProducerId: ctx.sctpDataProducer!.id,
+	});
+	const streamId = sctpStreamParameters!.streamId;
+
+	await ctx.webRtcTransport2!.produceData({
+		sctpStreamParameters: { streamId: streamId + 1 },
+	});
+
+	const dataConsumer = await ctx.webRtcTransport2!.consumeData({
+		dataProducerId: ctx.sctpDataProducer!.id,
+	});
+
+	expect(dataConsumer.sctpStreamParameters!.streamId).toBe(streamId + 2);
 }, 2000);
 
 test('dataConsumer.dump() succeeds', async () => {
@@ -608,6 +626,31 @@ test('DataConsumer emits "dataproducerclose" if DataProducer is closed', async (
 	expect(dataConsumer.closed).toBe(true);
 
 	await expect(dataConsumer.dump()).rejects.toThrow(NotFoundError);
+}, 2000);
+
+test('DataConsumer emits "remoteclose" if the remote endpoint closes the data channel', async () => {
+	const dataConsumer = await ctx.webRtcTransport2!.consumeData({
+		dataProducerId: ctx.sctpDataProducer!.id,
+	});
+	// API not exposed in the interface.
+	const channel = (dataConsumer as DataConsumerImpl).channelForTesting;
+	const events: string[] = [];
+
+	dataConsumer.on('remoteclose', () => {
+		expect(dataConsumer.closed).toBe(true);
+		events.push('remoteclose');
+	});
+	dataConsumer.observer.on('close', () => events.push('close'));
+
+	// Simulate a 'remoteclose' notification coming through the channel.
+	const notification = { event: 'dataConsumer.remoteClose' };
+
+	channel.emit(dataConsumer.id, notification);
+	channel.emit(dataConsumer.id, notification);
+	dataConsumer.close();
+
+	expect(events).toEqual(['remoteclose', 'close']);
+	expect(dataConsumer.closed).toBe(true);
 }, 2000);
 
 test('DataConsumer emits "transportclose" if Transport is closed', async () => {

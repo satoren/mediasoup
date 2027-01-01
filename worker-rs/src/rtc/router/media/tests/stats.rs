@@ -1,15 +1,14 @@
 //! Dumps and statistics.
 
 use super::*;
-use crate::fbs::rtc::rtp::types::{
-    KeyValueParametersEntry, KeyValueParametersInteger, KeyValueParametersValue, RtcpParameters,
-};
+use crate::types;
 
 impl Tester {
-    fn response(&mut self, id: &str, body: Body) -> ChannelRequestResponseBody {
-        self.take();
-        self.request(id, body).unwrap();
-        self.take().responses.pop().unwrap()
+    fn consumer_dump(&mut self) -> types::ConsumerDump {
+        match self.response("consumer", Body::ConsumerDump) {
+            ResponseData::ConsumerDump(dump) => *dump,
+            response => panic!("not a dump: {response:?}"),
+        }
     }
 }
 
@@ -17,32 +16,103 @@ impl Tester {
 fn full_parameters(payload_type: u8, encodings: Vec<RtpEncodingParameters>) -> RtpParameters {
     let mut codecs = codecs("video/VP9", payload_type, payload_type + 1);
 
-    codecs[0].parameters = Some(vec![KeyValueParametersEntry {
-        key: "profile-id".to_owned(),
-        value: KeyValueParametersValue::KeyValueParametersInteger(Box::new(
-            KeyValueParametersInteger { value: 2 },
-        )),
-    }]);
-    codecs[1].rtcp_feedback = Some(Vec::new());
+    codecs[0].parameters = KeyValueParameters(vec![integer_parameter("profile-id", 2)]);
+    codecs[1].rtcp_feedback = Vec::new();
 
     let mut header_extensions = header_extensions([(Uri::Mid, 1), (Uri::AbsSendTime, 4)]);
 
-    header_extensions[0].encrypt = true;
-
-    for extension in &mut header_extensions {
-        extension.parameters = Some(Vec::new());
-    }
+    header_extensions[0].encrypt = Some(true);
 
     RtpParameters {
         mid: Some("m".to_owned()),
         codecs,
         header_extensions,
         encodings,
-        rtcp: Box::new(RtcpParameters {
+        rtcp: RtcpParameters {
             cname: Some("name".to_owned()),
-            reduced_size: false,
-        }),
+            reduced_size: Some(false),
+        },
         msid: Some("a b".to_owned()),
+    }
+}
+
+/// How [`full_parameters()`] are dumped.
+fn dumped_parameters(
+    payload_type: u8,
+    encodings: Vec<types::RtpEncodingParameters>,
+) -> types::RtpParametersDump {
+    let codec = |mime_type, payload_type, (key, value): (&'static str, u8)| {
+        let mut parameters = types::RtpCodecParametersParameters::default();
+
+        parameters.insert(key, value);
+
+        types::RtpCodecParametersDump {
+            mime_type: types::MimeType::Video(mime_type),
+            payload_type,
+            clock_rate: 90_000,
+            channels: None,
+            parameters,
+            rtcp_feedback: vec![],
+        }
+    };
+    let feedback = |r#type: &str, parameter: Option<&str>| types::RtcpFeedbackDump {
+        r#type: r#type.to_owned(),
+        parameter: parameter.map(str::to_owned),
+    };
+    let mut media = codec(types::MimeTypeVideo::Vp9, payload_type, ("profile-id", 2));
+
+    media.rtcp_feedback = vec![
+        feedback("nack", None),
+        feedback("nack", Some("pli")),
+        feedback("ccm", Some("fir")),
+    ];
+
+    types::RtpParametersDump {
+        mid: Some("m".to_owned()),
+        codecs: vec![
+            media,
+            codec(
+                types::MimeTypeVideo::Rtx,
+                payload_type + 1,
+                ("apt", payload_type),
+            ),
+        ],
+        header_extensions: vec![
+            dumped_extension(types::RtpHeaderExtensionUri::Mid, 1, true),
+            dumped_extension(types::RtpHeaderExtensionUri::AbsSendTime, 4, false),
+        ],
+        encodings,
+        rtcp: types::RtcpParameters {
+            cname: Some("name".to_owned()),
+            reduced_size: Some(false),
+        },
+        msid: Some("a b".to_owned()),
+    }
+}
+
+fn dumped_extension(
+    uri: types::RtpHeaderExtensionUri,
+    id: u8,
+    encrypt: bool,
+) -> types::RtpHeaderExtensionParametersDump {
+    types::RtpHeaderExtensionParametersDump {
+        uri,
+        id,
+        encrypt,
+        parameters: types::RtpCodecParametersParameters::default(),
+    }
+}
+
+/// Encoding that also has RTX.
+fn dumped_encoding(ssrc: u32, scalability_mode: &str) -> types::RtpEncodingParameters {
+    types::RtpEncodingParameters {
+        ssrc: Some(ssrc),
+        rid: None,
+        codec_payload_type: Some(MAPPED_PAYLOAD_TYPE),
+        rtx: Some(types::RtpEncodingParametersRtx { ssrc: ssrc + 1 }),
+        dtx: Some(false),
+        scalability_mode: Some(scalability_mode.to_owned()),
+        max_bitrate: None,
     }
 }
 
@@ -55,7 +125,7 @@ fn dumps() {
             rid: Some(rid.to_owned()),
             codec_payload_type: Some(PAYLOAD_TYPE),
             rtx: None,
-            dtx: true,
+            dtx: Some(true),
             scalability_mode: Some("L1T3".to_owned()),
             max_bitrate: Some(1_000_000),
         })
@@ -63,17 +133,15 @@ fn dumps() {
     let mut tester = Tester::new();
     let mut request = produce_request("video/VP9", encodings.clone());
 
-    *request.rtp_parameters = full_parameters(PAYLOAD_TYPE, encodings);
+    request.rtp_parameters = full_parameters(PAYLOAD_TYPE, encodings);
     request
         .rtp_parameters
         .header_extensions
-        .push(RtpHeaderExtensionParameters {
-            parameters: Some(Vec::new()),
-            ..header_extensions([(Uri::RtpStreamId, received_id(Uri::RtpStreamId))]).remove(0)
-        });
+        .extend(header_extensions([(
+            Uri::RtpStreamId,
+            received_id(Uri::RtpStreamId),
+        )]));
     request.paused = true;
-
-    let expected = request.clone();
 
     tester.produce(request);
     // The stream is created even while paused.
@@ -84,14 +152,13 @@ fn dumps() {
     tester
         .request(
             "producer",
-            Body::ProducerEnableTraceEvent(Box::new(fbs::ProducerEnableTraceEventRequest {
-                events: vec![producer_types::TraceEventType::Sr; 2],
-            })),
+            Body::ProducerEnableTraceEvent(EnableTraceEventRequest {
+                events: vec![ProducerTraceEventType::SR; 2],
+            }),
         )
         .unwrap();
 
-    let ChannelRequestResponseBody::ProducerDump(mut dump) =
-        tester.response("producer", Body::ProducerDump(Box::default()))
+    let ResponseData::ProducerDump(mut dump) = tester.response("producer", Body::ProducerDump)
     else {
         panic!("not a dump");
     };
@@ -99,20 +166,69 @@ fn dumps() {
     dump.rtp_mapping
         .codecs
         .sort_by_key(|codec| codec.payload_type);
+
+    let mut rtp_parameters = dumped_parameters(
+        PAYLOAD_TYPE,
+        ["r0", "r1"]
+            .into_iter()
+            .map(|rid| types::RtpEncodingParameters {
+                ssrc: None,
+                rid: Some(rid.to_owned()),
+                codec_payload_type: Some(PAYLOAD_TYPE),
+                rtx: None,
+                dtx: Some(true),
+                scalability_mode: Some("L1T3".to_owned()),
+                max_bitrate: Some(1_000_000),
+            })
+            .collect(),
+    );
+
+    rtp_parameters.header_extensions.push(dumped_extension(
+        types::RtpHeaderExtensionUri::RtpStreamId,
+        received_id(Uri::RtpStreamId),
+        false,
+    ));
     assert_eq!(dump.id, "producer");
-    assert_eq!(dump.type_, RtpParametersType::Simulcast);
-    assert_eq!(dump.rtp_parameters, expected.rtp_parameters);
-    assert_eq!(dump.rtp_mapping, expected.rtp_mapping);
+    assert_eq!(dump.r#type, types::ProducerType::Simulcast);
+    assert_eq!(dump.rtp_parameters, rtp_parameters);
+    assert_eq!(
+        dump.rtp_mapping,
+        types::RtpCodecsEncodingsMapping {
+            codecs: [
+                (PAYLOAD_TYPE, MAPPED_PAYLOAD_TYPE),
+                (RTX_PAYLOAD_TYPE, MAPPED_RTX_PAYLOAD_TYPE),
+            ]
+            .into_iter()
+            .map(
+                |(payload_type, mapped_payload_type)| types::RtpCodecsEncodingsMappingCodec {
+                    payload_type,
+                    mapped_payload_type,
+                }
+            )
+            .collect(),
+            encodings: ["r0", "r1"]
+                .into_iter()
+                .zip(mapped_ssrcs(2))
+                .map(
+                    |(rid, mapped_ssrc)| types::RtpCodecsEncodingsMappingEncoding {
+                        ssrc: None,
+                        rid: Some(rid.to_owned()),
+                        mapped_ssrc,
+                    }
+                )
+                .collect(),
+        }
+    );
     assert!(dump.paused);
-    assert_eq!(dump.trace_event_types, [producer_types::TraceEventType::Sr]);
+    assert_eq!(dump.trace_event_types, [types::ProducerTraceEventType::SR]);
     assert_eq!(dump.rtp_streams.len(), 1);
     assert_eq!(
-        *dump.rtp_streams[0].params,
-        fbs::rtp::RtpStreamParams {
+        dump.rtp_streams[0].params,
+        types::RtpStreamParams {
             encoding_idx: 1,
             ssrc: 5,
             payload_type: PAYLOAD_TYPE,
-            mime_type: "video/VP9".to_owned(),
+            mime_type: types::MimeType::Video(types::MimeTypeVideo::Vp9),
             clock_rate: 90_000,
             rid: Some("r1".to_owned()),
             cname: "name".to_owned(),
@@ -130,7 +246,7 @@ fn dumps() {
 
     let mut request = consume_request("video/VP9", 2);
 
-    *request.rtp_parameters = full_parameters(
+    request.rtp_parameters = full_parameters(
         MAPPED_PAYLOAD_TYPE,
         vec![RtpEncodingParameters {
             codec_payload_type: Some(MAPPED_PAYLOAD_TYPE),
@@ -146,23 +262,25 @@ fn dumps() {
 
     request.paused = true;
 
-    let expected = request.clone();
-
     tester.consume(request);
 
-    let ChannelRequestResponseBody::ConsumerDump(dump) =
-        tester.response("consumer", Body::ConsumerDump(Box::default()))
-    else {
-        panic!("not a dump");
-    };
+    let dump = tester.consumer_dump();
 
     assert_eq!(dump.id, "consumer");
     assert_eq!(dump.producer_id, "producer");
-    assert_eq!(dump.type_, RtpParametersType::Simulcast);
-    assert_eq!(dump.rtp_parameters, expected.rtp_parameters);
+    assert_eq!(dump.r#type, types::ConsumerType::Simulcast);
+    assert_eq!(
+        dump.rtp_parameters,
+        dumped_parameters(
+            MAPPED_PAYLOAD_TYPE,
+            vec![dumped_encoding(CONSUMER_SSRC, "L2T3")]
+        )
+    );
     assert_eq!(
         dump.consumable_rtp_encodings,
-        expected.consumable_rtp_encodings
+        mapped_ssrcs(2)
+            .map(|ssrc| dumped_encoding(ssrc, "L1T3"))
+            .collect::<Vec<_>>()
     );
     assert_eq!(dump.supported_codec_payload_types, [MAPPED_PAYLOAD_TYPE]);
     assert!(dump.paused && dump.producer_paused);
@@ -196,17 +314,13 @@ fn consumers_without_layers_are_dumped() {
         let mut tester = Tester::new();
         let mut request = consume_request("video/VP8", 1);
 
-        request.type_ = type_;
+        request.r#type = type_;
         tester.produce(produce_request("video/VP8", encodings(1)));
         tester.consume(request);
 
-        let ChannelRequestResponseBody::ConsumerDump(dump) =
-            tester.response("consumer", Body::ConsumerDump(Box::default()))
-        else {
-            panic!("not a dump");
-        };
+        let dump = tester.consumer_dump();
 
-        assert_eq!(dump.type_, type_);
+        assert_eq!(dump.r#type, type_);
         assert_eq!(
             [
                 dump.preferred_spatial_layer,
@@ -261,7 +375,7 @@ fn stats() {
     );
 
     let stats = tester.stats("producer");
-    let [Stats::InboundRtpStats(inbound), Stats::RemoteOutboundRtpStats(remote_outbound), Stats::CodecStats(codec)] =
+    let [Stats::InboundRtp(inbound), Stats::RemoteOutboundRtp(remote_outbound), Stats::Codec(codec)] =
         &stats[..]
     else {
         panic!("{stats:?}");
@@ -285,12 +399,12 @@ fn stats() {
     assert_eq!(inbound.recv_bitrate_by_layer, None);
     assert_eq!(remote_outbound.local_id, inbound.id);
     assert_eq!(codec.id, "codec-100-producer");
-    assert_eq!(codec.mime_type, "video/VP8");
+    assert_eq!(codec.mime_type.as_str(), "video/VP8");
     assert_eq!((codec.payload_type, codec.clock_rate), (100, 90_000));
     assert_eq!(codec.sdp_fmtp_line, None);
 
     let stats = tester.stats("consumer");
-    let [Stats::OutboundRtpStats(outbound), Stats::CodecStats(codec)] = &stats[..] else {
+    let [Stats::OutboundRtp(outbound), Stats::Codec(codec)] = &stats[..] else {
         panic!("{stats:?}");
     };
 
@@ -312,15 +426,13 @@ fn stats() {
     let mut request = consume_request("video/VP8", 1);
 
     request.consumer_id = "pipe".to_owned();
-    request.type_ = RtpParametersType::Pipe;
+    request.r#type = RtpParametersType::Pipe;
     request.rtp_parameters.encodings = vec![encoding(8000)];
     tester.consume(request);
-    tester
-        .request("consumer", Body::ConsumerPause(Box::default()))
-        .unwrap();
+    tester.request("consumer", Body::ConsumerPause).unwrap();
 
     match &tester.stats("consumer")[0] {
-        Stats::OutboundRtpStats(stats) => assert!(!stats.active),
+        Stats::OutboundRtp(stats) => assert!(!stats.active),
         stats => panic!("{stats:?}"),
     }
 }
@@ -334,7 +446,7 @@ fn codecs_are_told_once() {
 
     let mut request = consume_request("video/VP8", 2);
 
-    request.type_ = RtpParametersType::Pipe;
+    request.r#type = RtpParametersType::Pipe;
     request.rtp_parameters.encodings = vec![encoding(7000), encoding(7010)];
     tester.consume(request);
     tester.receive(&packet(SSRC, 1, &vp8(true)));
@@ -347,7 +459,7 @@ fn codecs_are_told_once() {
         assert_eq!(
             stats
                 .iter()
-                .filter(|stats| matches!(stats, Stats::CodecStats(_)))
+                .filter(|stats| matches!(stats, Stats::Codec(_)))
                 .count(),
             1
         );
@@ -359,7 +471,7 @@ fn packets_that_the_socket_does_not_take() {
     let mut tester = Tester::new();
 
     // Broadcasting is not allowed.
-    tester.create_plain_transport(("255.255.255.255", 9), fbs::TransportOptions::default());
+    tester.create_plain_transport(("255.255.255.255", 9), TransportOptions::default());
     tester.produce(produce_request("video/VP8", encodings(1)));
     tester
         .request(
@@ -370,7 +482,7 @@ fn packets_that_the_socket_does_not_take() {
     tester.receive(&packet(SSRC, 1, &vp8(true)));
 
     match &tester.stats("consumer")[0] {
-        Stats::OutboundRtpStats(stats) => {
+        Stats::OutboundRtp(stats) => {
             assert_eq!(stats.packets_sent, 1);
             assert_eq!(stats.packets_discarded_on_send, 1);
             assert_eq!(stats.bytes_discarded_on_send, 4);
@@ -403,23 +515,20 @@ fn bitrate_by_layer() {
         }
 
         let stats = tester.stats("producer");
-        let Stats::InboundRtpStats(stats) = &stats[0] else {
+        let Stats::InboundRtp(stats) = &stats[0] else {
             panic!("{stats:?}");
         };
         let bitrates = stats.recv_bitrate_by_layer.as_ref().unwrap();
-        let [lower, higher] = &bitrates[..] else {
-            panic!("{bitrates:?}");
-        };
 
-        assert_eq!((&lower.layer[..], &higher.layer[..]), ("0.0", "1.0"));
-        assert!(lower.bitrate > 0);
-        assert!(stats.recv_bitrate.abs_diff(lower.bitrate * 4) <= 8);
+        assert!(bitrates.keys().eq(["0.0", "1.0"]), "{bitrates:?}");
 
-        let expected = lower.bitrate * if includes_lower { 4 } else { 3 };
+        let (lower, higher) = (bitrates["0.0"], bitrates["1.0"]);
 
-        assert!(
-            higher.bitrate.abs_diff(expected) <= 8,
-            "{mode} {bitrates:?}"
-        );
+        assert!(lower > 0);
+        assert!(stats.recv_bitrate.abs_diff(lower * 4) <= 8);
+
+        let expected = lower * if includes_lower { 4 } else { 3 };
+
+        assert!(higher.abs_diff(expected) <= 8, "{mode} {bitrates:?}");
     }
 }

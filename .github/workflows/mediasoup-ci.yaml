@@ -8,6 +8,7 @@ on:
       - 'node/**'
       - 'rust/**'
       - 'worker/**'
+      - 'worker-node/**'
       - 'worker-rs/**'
       - 'e2e/**'
       - '!**/*.md'
@@ -49,6 +50,7 @@ jobs:
             run-lint: true
           - os: ubuntu-24.04-arm
           - os: macos-15
+          - os: windows-2025
 
     runs-on: ${{ matrix.os }}
 
@@ -78,11 +80,21 @@ jobs:
         name: cargo fmt --all -- --check
         run: cargo fmt --all -- --check
 
-      - name: cargo clippy -p mediasoup-worker -p mediasoup -p mediasoup-types --all-targets -- -D warnings
-        run: cargo clippy -p mediasoup-worker -p mediasoup -p mediasoup-types --all-targets -- -D warnings
+      - name: cargo clippy -p mediasoup-worker -p mediasoup-worker-node -p mediasoup --all-targets -- -D warnings
+        run: cargo clippy -p mediasoup-worker -p mediasoup-worker-node -p mediasoup --all-targets -- -D warnings
 
-      - name: cargo test -p mediasoup-worker -p mediasoup -p mediasoup-types
-        run: cargo test -p mediasoup-worker -p mediasoup -p mediasoup-types
+      - name: cargo test -p mediasoup-worker -p mediasoup
+        run: cargo test -p mediasoup-worker -p mediasoup
+
+      # Fuzz targets are in another workspace, so nothing above builds them.
+      # NOTE: cargo-fuzz sets that flag, which some code of the worker needs. Just
+      # running them requires a nightly toolchain.
+      - if: ${{ matrix.run-lint }}
+        name: cargo check --locked --bins (worker-rs/fuzz)
+        run: cargo check --locked --bins
+        working-directory: worker-rs/fuzz
+        env:
+          RUSTFLAGS: '--cfg fuzzing'
 
       # It also builds the worker.
       - name: npm ci --foreground-scripts

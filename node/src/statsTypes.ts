@@ -165,6 +165,14 @@ export type TransportStats = BaseStats & {
 	 */
 	availableIncomingBitrate?: number;
 	/**
+	 * RTCP congestion control feedback packets (RFC 8888) sent.
+	 */
+	ccfbMessagesSent: number;
+	/**
+	 * RTCP congestion control feedback packets (RFC 8888) received.
+	 */
+	ccfbMessagesReceived: number;
+	/**
 	 * Last round trip time measured with RTCP, in seconds. Not present until
 	 * the first measurement.
 	 *
@@ -258,8 +266,6 @@ export type TransportStats = BaseStats & {
 	 * - Not in the W3C stats.
 	 */
 	sctpState?: SctpState;
-	// TODO: Add `ccfbMessagesSent` and `ccfbMessagesReceived` when RFC 8888 is
-	// implemented.
 };
 
 /**

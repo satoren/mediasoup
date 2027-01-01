@@ -9,30 +9,20 @@ mod streams;
 mod timers;
 
 use super::*;
-use crate::channel::HandlerId;
-use crate::fbs::channel::{
-    ChannelNotificationBody, ChannelRequest as FbsRequest, ChannelRequestBody as Body,
-    ChannelRequestRef, ChannelSocketMessage, ChannelSocketMessageBody, ChannelSocketMessageRef,
-};
-use crate::fbs::rtc::rtp::types::{
-    MediaKind, RtcpFeedback, RtcpParameters, RtpCodecParameters, RtpEncodingParameters,
-    RtpHeaderExtensionParameters, RtpParameters, RtpParametersType, RtpRtxParameters,
-};
-use crate::fbs::rtc::{consumer_types, producer_types, ConsumerTraceInfo, ProducerTraceInfo};
+use crate::channel::{ChannelSocket, HandlerId};
+use crate::protocol::{RequestBody as Body, RtcpFeedback, RtpCodecParameters, RtpParameters, *};
 use crate::rtc::keys::RouterKey;
 use crate::rtc::producer::mapped_extension_id;
 use crate::rtc::rtp::packet::Extension;
 use crate::rtc::rtp::parameters::tests::{codec, integer_parameter, rtx_codec};
 use crate::rtc::rtp::red::tests::red;
-use crate::rtc::stats::Stats;
+use crate::settings::{LogLevel, LogTag};
 use crate::shared::Shared;
+use crate::types::*;
 use crate::{logger, settings};
-use planus::ReadAsRoot;
-use std::fs::File;
-use std::io::{ErrorKind, Read};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
-use RtpHeaderExtensionUriType as Uri;
+use std::cell::RefCell;
+use ConsumerType as RtpParametersType;
+use RtpHeaderExtensionUri as Uri;
 
 const PAYLOAD_TYPE: u8 = 100;
 const RTX_PAYLOAD_TYPE: u8 = 101;
@@ -40,26 +30,31 @@ const MAPPED_PAYLOAD_TYPE: u8 = 110;
 const MAPPED_RTX_PAYLOAD_TYPE: u8 = 111;
 const RED_PAYLOAD_TYPE: u8 = 63;
 const MAPPED_RED_PAYLOAD_TYPE: u8 = 112;
+/// Those of a Consumer whose remote side does not use the ones of the Router. The first one is another
+/// one in the Router.
+const OWN_PAYLOAD_TYPE: u8 = MAPPED_RTX_PAYLOAD_TYPE;
+const OWN_RTX_PAYLOAD_TYPE: u8 = 97;
+const OWN_RED_PAYLOAD_TYPE: u8 = 35;
 const SSRC: u32 = 1000;
 const RTX_SSRC: u32 = 1001;
 const MAPPED_SSRC: u32 = 5000;
 const CONSUMER_SSRC: u32 = 7000;
 const CONSUMER_RTX_SSRC: u32 = 7001;
 const NOTHING: [&str; 0] = [];
-const LOG_TAGS: [&str; 13] = [
-    "info",
-    "ice",
-    "dtls",
-    "rtp",
-    "srtp",
-    "rtcp",
-    "rtx",
-    "bwe",
-    "score",
-    "simulcast",
-    "svc",
-    "codec",
-    "sctp",
+const LOG_TAGS: [LogTag; 13] = [
+    LogTag::Info,
+    LogTag::Ice,
+    LogTag::Dtls,
+    LogTag::Rtp,
+    LogTag::Srtp,
+    LogTag::Rtcp,
+    LogTag::Rtx,
+    LogTag::Bwe,
+    LogTag::Score,
+    LogTag::Simulcast,
+    LogTag::Svc,
+    LogTag::Codec,
+    LogTag::Sctp,
 ];
 
 /// Whatever the Router told.
@@ -67,7 +62,8 @@ const LOG_TAGS: [&str; 13] = [
 struct Output {
     /// Those sent by Consumers.
     packets: Vec<Packet>,
-    responses: Vec<ChannelRequestResponseBody>,
+    /// Except the empty ones.
+    responses: Vec<ResponseData>,
     /// Descriptions of the notifications, along with the sent RTCP packets.
     events: Vec<String>,
     /// Transport wide sequence numbers of the packets traced by Consumers.
@@ -82,7 +78,8 @@ struct Output {
 struct Tester {
     router: Router,
     shared: Rc<Shared>,
-    pipe: UnixStream,
+    /// Messages sent through the channel.
+    messages: Rc<RefCell<Vec<WorkerMessage>>>,
     now_us: i64,
 }
 
@@ -90,35 +87,38 @@ impl Drop for Tester {
     fn drop(&mut self) {
         // NOTE: The thread may run other tests.
         logger::set_channel(None);
-        settings::set_configuration(&[]).unwrap();
+        settings::apply(settings::Settings::default()).unwrap();
     }
 }
 
 impl Tester {
     /// It has a Transport for Producers ('send') and other for Consumers ('recv').
     fn new() -> Self {
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let messages = Rc::new(RefCell::new(Vec::new()));
+        let channel = ChannelSocket::new({
+            let messages = Rc::clone(&messages);
 
-        ours.set_nonblocking(true).unwrap();
-        theirs.set_nonblocking(true).unwrap();
+            move |message| messages.borrow_mut().push(message)
+        });
+        let shared = Rc::new(Shared::with_channel_for_tests(channel));
 
-        let shared = Rc::new(Shared::with_pipe_for_tests(File::from(OwnedFd::from(ours))));
-        let options = ["", "--logLevel=debug"].into_iter().map(str::to_owned);
-        let tags = LOG_TAGS.map(|tag| format!("--logTag={tag}"));
-
-        settings::set_configuration(&options.chain(tags).collect::<Vec<_>>()).unwrap();
+        settings::apply(settings::Settings {
+            log_level: LogLevel::Debug,
+            log_tags: LOG_TAGS.to_vec(),
+            ..Default::default()
+        })
+        .unwrap();
         logger::set_channel(Some(Rc::clone(&shared.channel)));
 
         let mut tester = Self {
             router: Router::new(&shared, RouterKey::default(), "router").unwrap(),
             now_us: shared.clock.now_us(),
             shared,
-            pipe: theirs,
+            messages,
         };
 
         for id in ["send", "recv"] {
-            let base = fbs::TransportOptions {
-                direct: true,
+            let base = TransportOptions {
                 enable_bwe: false,
                 ..Default::default()
             };
@@ -127,11 +127,9 @@ impl Tester {
                 .request(
                     "router",
                     Body::RouterCreateDirectTransport(Box::new(
-                        fbs::RouterCreateDirectTransportRequest {
+                        RouterCreateDirectTransportRequest {
                             transport_id: id.to_owned(),
-                            options: Box::new(fbs::DirectTransportOptions {
-                                base: Box::new(base),
-                            }),
+                            base,
                         },
                     )),
                 )
@@ -167,40 +165,28 @@ impl Tester {
     }
 
     fn request(&mut self, handler_id: &str, body: Body) -> Result<()> {
-        let mut builder = planus::Builder::new();
-        let message = builder
-            .finish(
-                FbsRequest {
-                    id: 1,
-                    handler_id: handler_id.to_owned(),
-                    body,
-                },
-                None,
-            )
-            .to_vec();
         let channel = Rc::clone(&self.shared.channel);
-        let request =
-            ChannelRequest::new(&channel, ChannelRequestRef::read_as_root(&message)?).unwrap();
+        let request = ChannelRequest::new(&channel, 1, body.method(), handler_id);
         let now_us = self.now_us;
         let router = &mut self.router;
         let result = match self.shared.registrator.handler(handler_id) {
             Some(HandlerId::RouterEntity(_, entity)) => match entity {
                 RouterEntity::Transport(key) => {
-                    router.handle_transport_request(key, &request, now_us)
+                    router.handle_transport_request(key, &request, body, now_us)
                 }
                 RouterEntity::Producer(key) => {
-                    router.handle_producer_request(key, &request, now_us)
+                    router.handle_producer_request(key, &request, body, now_us)
                 }
                 RouterEntity::Consumer(key) => {
-                    router.handle_consumer_request(key, &request, now_us)
+                    router.handle_consumer_request(key, &request, body, now_us)
                 }
                 RouterEntity::RtpObserver(key) => {
-                    router.handle_rtp_observer_request(key, &request, now_us)
+                    router.handle_rtp_observer_request(key, &request, &body, now_us)
                 }
                 entity => panic!("unexpected entity: {entity:?}"),
             },
             _ => {
-                let result = router.handle_request(&request);
+                let result = router.handle_request(&request, body);
 
                 // NOTE: It uses the real time.
                 self.now_us = now_us.max(self.shared.clock.now_us());
@@ -214,26 +200,42 @@ impl Tester {
         result
     }
 
+    /// Response to a request that must succeed. What was sent before it is kept.
+    fn response(&mut self, handler_id: &str, body: Body) -> ResponseData {
+        self.request(handler_id, body).unwrap();
+
+        let mut messages = self.messages.borrow_mut();
+        let index = messages
+            .iter()
+            .rposition(|message| matches!(message, WorkerMessage::Response { .. }))
+            .unwrap();
+
+        match messages.remove(index) {
+            WorkerMessage::Response { result, .. } => result.unwrap(),
+            message => unreachable!("not a response: {message:?}"),
+        }
+    }
+
     /// Error of a request that must fail.
     fn request_error(&mut self, handler_id: &str, body: Body) -> String {
         self.request(handler_id, body).unwrap_err().to_string()
     }
 
-    fn produce(&mut self, request: fbs::TransportProduceRequest) {
+    fn produce(&mut self, request: TransportProduceRequest) {
         self.request("send", Body::TransportProduce(Box::new(request)))
             .unwrap();
     }
 
-    fn consume(&mut self, request: fbs::TransportConsumeRequest) {
+    fn consume(&mut self, request: TransportConsumeRequest) {
         self.request("recv", Body::TransportConsume(Box::new(request)))
             .unwrap();
     }
 
     fn set_producer_paused(&mut self, paused: bool) {
         let body = if paused {
-            Body::ProducerPause(Box::default())
+            Body::ProducerPause
         } else {
-            Body::ProducerResume(Box::default())
+            Body::ProducerResume
         };
 
         self.request("producer", body).unwrap();
@@ -241,58 +243,34 @@ impl Tester {
 
     fn set_consumer_paused(&mut self, paused: bool) {
         let body = if paused {
-            Body::ConsumerPause(Box::default())
+            Body::ConsumerPause
         } else {
-            Body::ConsumerResume(Box::default())
+            Body::ConsumerResume
         };
 
         self.request("consumer", body).unwrap();
     }
 
     fn request_key_frame(&mut self) {
-        self.request("consumer", Body::ConsumerRequestKeyFrame(Box::default()))
+        self.request("consumer", Body::ConsumerRequestKeyFrame)
             .unwrap();
     }
 
     /// Reads what was sent through the channel since the last call.
     fn take(&mut self) -> Output {
-        let mut data = Vec::new();
-
-        loop {
-            let len = data.len();
-
-            self.shared.channel.flush();
-
-            if let Err(error) = self.pipe.read_to_end(&mut data) {
-                assert_eq!(error.kind(), ErrorKind::WouldBlock);
-            }
-
-            if data.len() == len {
-                break;
-            }
-        }
-
         let mut output = Output::default();
-        let mut rest = &data[..];
 
-        while let Some((prefix, tail)) = rest.split_first_chunk::<4>() {
-            let (message, tail) = tail.split_at(u32::from_le_bytes(*prefix) as usize);
-            let message: ChannelSocketMessage = ChannelSocketMessageRef::read_as_root(message)
-                .and_then(TryInto::try_into)
-                .unwrap();
-
-            match message.data {
-                ChannelSocketMessageBody::ChannelNotification(notification) => {
-                    output.add_notification(&notification.handler_id, notification.body);
+        for message in self.messages.take() {
+            match message {
+                WorkerMessage::Notification { handler_id, body } => {
+                    output.add_notification(&handler_id, body);
                 }
-                ChannelSocketMessageBody::ChannelRequestResponse(response) => {
-                    output.responses.extend(response.body);
-                }
-                ChannelSocketMessageBody::ChannelSocketLog(log) => output.logs.push(log.data),
-                ChannelSocketMessageBody::ChannelRequest(_) => panic!("unexpected request"),
+                WorkerMessage::Response { result, .. } => match result.unwrap() {
+                    ResponseData::Empty => {}
+                    response => output.responses.push(response),
+                },
+                WorkerMessage::Log(log) => output.logs.push(log),
             }
-
-            rest = tail;
         }
 
         output
@@ -355,46 +333,32 @@ impl Tester {
 
     fn stats(&mut self, id: &str) -> Vec<Stats> {
         let body = match self.entity(id).unwrap() {
-            RouterEntity::Transport(_) => Body::TransportGetStats(Box::default()),
-            RouterEntity::Producer(_) => Body::ProducerGetStats(Box::default()),
-            _ => Body::ConsumerGetStats(Box::default()),
+            RouterEntity::Transport(_) => Body::TransportGetStats,
+            RouterEntity::Producer(_) => Body::ProducerGetStats,
+            _ => Body::ConsumerGetStats,
         };
 
-        self.request(id, body).unwrap();
-
-        match self.take().responses.pop() {
-            Some(ChannelRequestResponseBody::StatsCollectorGetStatsResponse(response)) => {
-                response.stats.into_iter().map(|stats| stats.data).collect()
-            }
+        match self.response(id, body) {
+            ResponseData::Stats(stats) => stats,
             response => panic!("not stats: {response:?}"),
         }
     }
 
     /// Creates the Transport 'plain', connected to the given address. Unlike the other ones it estimates
     /// the bitrate, but the channel does not tell what it sends.
-    fn create_plain_transport(&mut self, address: (&str, u16), base: fbs::TransportOptions) {
+    fn create_plain_transport(&mut self, address: (&str, u16), base: TransportOptions) {
         self.request(
             "router",
-            Body::RouterCreatePlainTransport(Box::new(fbs::RouterCreatePlainTransportRequest {
-                transport_id: "plain".to_owned(),
-                options: Box::new(fbs::PlainTransportOptions {
-                    base: Box::new(base),
-                    listen_info: Box::new(fbs::transport_types::ListenInfo {
-                        ip: "127.0.0.1".to_owned(),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
-            })),
+            Body::RouterCreatePlainTransport(Box::new(plain_transport_request(base))),
         )
         .unwrap();
         self.request(
             "plain",
-            Body::PlainTransportConnect(Box::new(fbs::PlainTransportConnectRequest {
+            Body::PlainTransportConnect(PlainTransportConnectRequest {
                 ip: Some(address.0.to_owned()),
                 port: Some(address.1),
                 ..Default::default()
-            })),
+            }),
         )
         .unwrap();
     }
@@ -427,7 +391,7 @@ impl Tester {
         let packet = Packet::parse(packet.data().to_vec()).unwrap();
 
         self.router
-            .receive_rtp_packet(self.transport("send"), packet, self.now_us);
+            .receive_rtp_packet(self.transport("send"), packet, Ecn::NotEct, self.now_us);
         self.router.settle(self.now_us);
     }
 
@@ -444,18 +408,46 @@ impl Tester {
     }
 }
 
+fn listen_info(protocol: TransportProtocol) -> ListenInfo {
+    ListenInfo {
+        protocol,
+        ip: "127.0.0.1".to_owned(),
+        announced_address: None,
+        expose_internal_ip: false,
+        port: 0,
+        port_range: PortRange::default(),
+        flags: SocketFlags::default(),
+        send_buffer_size: 0,
+        recv_buffer_size: 0,
+        tcp_validation_timeout_ms: ListenInfo::default_tcp_validation_timeout_ms(),
+    }
+}
+
+/// PlainTransport whose id is 'plain'.
+fn plain_transport_request(base: TransportOptions) -> RouterCreatePlainTransportRequest {
+    RouterCreatePlainTransportRequest {
+        transport_id: "plain".to_owned(),
+        base,
+        listen_info: listen_info(TransportProtocol::Udp),
+        rtcp_listen_info: None,
+        comedia: false,
+        enable_srtp: false,
+        srtp_crypto_suite: None,
+    }
+}
+
 impl Output {
-    fn add_notification(&mut self, id: &str, body: ChannelNotificationBody) {
-        use ChannelNotificationBody::*;
+    fn add_notification(&mut self, id: &str, body: WorkerNotification) {
+        use WorkerNotification::*;
 
         let event = match body {
-            ConsumerRtp(body) => {
-                self.packets.push(Packet::parse(body.data).unwrap());
+            ConsumerRtp { data } => {
+                self.packets.push(Packet::parse(data).unwrap());
 
                 return;
             }
-            DirectTransportRtcp(body) => {
-                let compound = rtcp::CompoundPacket::parse(&body.data).unwrap();
+            DirectTransportRtcp { data } => {
+                let compound = rtcp::CompoundPacket::parse(&data).unwrap();
 
                 self.events.extend(
                     compound
@@ -467,11 +459,11 @@ impl Output {
 
                 return;
             }
-            ConsumerScore(body) => format!(
+            ConsumerScore(score) => format!(
                 "score {}/{} {:?}",
-                body.score.score, body.score.producer_score, body.score.producer_scores
+                score.score, score.producer_score, score.producer_scores
             ),
-            ConsumerLayersChange(body) => match body.layers {
+            ConsumerLayersChange { layers } => match layers {
                 Some(layers) => format!(
                     "layers {}:{}",
                     layers.spatial_layer,
@@ -479,34 +471,43 @@ impl Output {
                 ),
                 None => "layers none".to_owned(),
             },
-            ConsumerProducerPause(_) => "producer pause".to_owned(),
-            ConsumerProducerResume(_) => "producer resume".to_owned(),
-            ConsumerProducerClose(_) => "producer close".to_owned(),
-            ConsumerTrace(body) => {
-                use ConsumerTraceInfo::*;
+            ConsumerProducerPause => "producer pause".to_owned(),
+            ConsumerProducerResume => "producer resume".to_owned(),
+            ConsumerProducerClose => "producer close".to_owned(),
+            ConsumerTrace(trace) => {
+                use ConsumerTraceEventData::*;
 
-                let info = match body.info {
-                    None => String::new(),
-                    Some(ConsumerPliTraceInfo(info)) => info.ssrc.to_string(),
-                    Some(ConsumerFirTraceInfo(info)) => info.ssrc.to_string(),
-                    Some(ConsumerRtpTraceInfo(info)) => {
-                        self.traced_wide_seqs
-                            .extend(info.rtp_packet.wide_sequence_number);
-                        self.traced_seqs
-                            .push((info.rtp_packet.ssrc, info.rtp_packet.sequence_number));
+                match *trace {
+                    Rtp {
+                        direction, info, ..
+                    } => {
+                        let packet = info.rtp_packet;
 
-                        format!("{} rtx:{}", info.rtp_packet.ssrc, info.is_rtx)
+                        self.traced_wide_seqs.extend(packet.wide_sequence_number);
+                        self.traced_seqs.push((packet.ssrc, packet.sequence_number));
+
+                        format!(
+                            "trace Rtp {direction:?} {} rtx:{}",
+                            packet.ssrc, info.is_rtx
+                        )
                     }
-                    Some(ConsumerKeyFrameTraceInfo(info)) => {
-                        format!("{} rtx:{}", info.rtp_packet.ssrc, info.is_rtx)
-                    }
-                };
-
-                format!("trace {:?} {:?} {info}", body.type_, body.direction)
+                    KeyFrame {
+                        direction, info, ..
+                    } => format!(
+                        "trace KeyFrame {direction:?} {} rtx:{}",
+                        info.rtp_packet.ssrc, info.is_rtx
+                    ),
+                    Nack { direction, .. } => format!("trace Nack {direction:?}"),
+                    Pli {
+                        direction, info, ..
+                    } => format!("trace Pli {direction:?} {}", info.ssrc),
+                    Fir {
+                        direction, info, ..
+                    } => format!("trace Fir {direction:?} {}", info.ssrc),
+                }
             }
-            ProducerScore(body) => {
-                let scores: Vec<_> = body
-                    .scores
+            ProducerScore { scores } => {
+                let scores: Vec<_> = scores
                     .iter()
                     .map(|score| {
                         let rid = score.rid.as_deref().unwrap_or_default();
@@ -517,41 +518,50 @@ impl Output {
 
                 format!("score {}", scores.join(" "))
             }
-            ProducerVideoOrientationChange(body) => format!(
+            ProducerVideoOrientationChange(orientation) => format!(
                 "orientation {} {} {}",
-                body.camera, body.flip, body.rotation
+                orientation.camera, orientation.flip, orientation.rotation as u16
             ),
-            ProducerTrace(body) => {
-                use ProducerTraceInfo::*;
+            ProducerTrace(trace) => {
+                use ProducerTraceEventData::*;
 
-                let info = match body.info {
-                    None => String::new(),
-                    Some(ProducerPliTraceInfo(info)) => info.ssrc.to_string(),
-                    Some(ProducerFirTraceInfo(info)) => info.ssrc.to_string(),
-                    Some(ProducerSrTraceInfo(info)) => {
-                        format!("{} {}", info.ssrc, info.packet_count)
-                    }
-                    Some(ProducerRtpTraceInfo(info)) => {
-                        format!("{} rtx:{}", info.rtp_packet.ssrc, info.is_rtx)
-                    }
-                    Some(ProducerKeyFrameTraceInfo(info)) => {
-                        format!("{} rtx:{}", info.rtp_packet.ssrc, info.is_rtx)
-                    }
-                };
-
-                format!("trace {:?} {:?} {info}", body.type_, body.direction)
+                match *trace {
+                    Rtp {
+                        direction, info, ..
+                    } => format!(
+                        "trace Rtp {direction:?} {} rtx:{}",
+                        info.rtp_packet.ssrc, info.is_rtx
+                    ),
+                    KeyFrame {
+                        direction, info, ..
+                    } => format!(
+                        "trace KeyFrame {direction:?} {} rtx:{}",
+                        info.rtp_packet.ssrc, info.is_rtx
+                    ),
+                    Nack { direction, .. } => format!("trace Nack {direction:?}"),
+                    Pli {
+                        direction, info, ..
+                    } => format!("trace Pli {direction:?} {}", info.ssrc),
+                    Fir {
+                        direction, info, ..
+                    } => format!("trace Fir {direction:?} {}", info.ssrc),
+                    Sr {
+                        direction, info, ..
+                    } => format!("trace Sr {direction:?} {} {}", info.ssrc, info.packet_count),
+                }
             }
-            AudioLevelObserverSilence(_) => "silence".to_owned(),
-            AudioLevelObserverVolumes(body) => {
-                let volumes: Vec<_> = body
-                    .volumes
+            AudioLevelObserverSilence => "silence".to_owned(),
+            AudioLevelObserverVolumes { volumes } => {
+                let volumes: Vec<_> = volumes
                     .iter()
                     .map(|volume| format!("{}:{}", volume.producer_id, volume.volume))
                     .collect();
 
                 format!("volumes {}", volumes.join(" "))
             }
-            ActiveSpeakerObserverDominantSpeaker(body) => format!("dominant {}", body.producer_id),
+            ActiveSpeakerObserverDominantSpeaker { producer_id } => {
+                format!("dominant {producer_id}")
+            }
             body => panic!("unexpected notification: {body:?}"),
         };
 
@@ -594,7 +604,7 @@ const EXTENSIONS: [(Uri, u8); 9] = [
     (Uri::Mid, mapped_extension_id::MID),
     (Uri::AbsSendTime, mapped_extension_id::ABS_SEND_TIME),
     (
-        Uri::TransportWideCc01,
+        Uri::TransportWideCcDraft01,
         mapped_extension_id::TRANSPORT_WIDE_CC_01,
     ),
     (Uri::SsrcAudioLevel, mapped_extension_id::SSRC_AUDIO_LEVEL),
@@ -627,22 +637,23 @@ fn header_extensions(
         .map(|(uri, id)| RtpHeaderExtensionParameters {
             uri,
             id,
-            ..Default::default()
+            encrypt: None,
+            parameters: Default::default(),
         })
         .collect()
 }
 
 fn codecs(mime_type: &str, payload_type: u8, rtx_payload_type: u8) -> Vec<RtpCodecParameters> {
     let feedback = |type_: &str, parameter: &str| RtcpFeedback {
-        type_: type_.to_owned(),
+        r#type: type_.to_owned(),
         parameter: Some(parameter.to_owned()).filter(|it| !it.is_empty()),
     };
     let media = RtpCodecParameters {
-        rtcp_feedback: Some(vec![
+        rtcp_feedback: vec![
             feedback("nack", ""),
             feedback("nack", "pli"),
             feedback("ccm", "fir"),
-        ]),
+        ],
         ..codec(mime_type, payload_type)
     };
 
@@ -652,7 +663,7 @@ fn codecs(mime_type: &str, payload_type: u8, rtx_payload_type: u8) -> Vec<RtpCod
 fn encoding(ssrc: u32) -> RtpEncodingParameters {
     RtpEncodingParameters {
         ssrc: Some(ssrc),
-        rtx: Some(Box::new(RtpRtxParameters { ssrc: ssrc + 1 })),
+        rtx: Some(RtpEncodingParametersRtx { ssrc: ssrc + 1 }),
         ..Default::default()
     }
 }
@@ -675,31 +686,31 @@ fn media_kind(mime_type: &str) -> MediaKind {
     }
 }
 
-fn rtcp_parameters() -> Box<RtcpParameters> {
-    Box::new(RtcpParameters {
+fn rtcp_parameters() -> RtcpParameters {
+    RtcpParameters {
         cname: Some("cname".to_owned()),
-        reduced_size: true,
-    })
+        reduced_size: Some(true),
+    }
 }
 
 /// Producer whose id is 'producer'.
 fn produce_request(
     mime_type: &str,
     encodings: Vec<RtpEncodingParameters>,
-) -> fbs::TransportProduceRequest {
+) -> TransportProduceRequest {
     let mapped_payload_types = [
         (PAYLOAD_TYPE, MAPPED_PAYLOAD_TYPE),
         (RTX_PAYLOAD_TYPE, MAPPED_RTX_PAYLOAD_TYPE),
     ];
 
-    fbs::TransportProduceRequest {
+    TransportProduceRequest {
         producer_id: "producer".to_owned(),
         kind: media_kind(mime_type),
-        rtp_mapping: Box::new(fbs::ProducerRtpMapping {
+        rtp_mapping: RtpCodecsEncodingsMapping {
             codecs: mapped_payload_types
                 .into_iter()
                 .map(
-                    |(payload_type, mapped_payload_type)| fbs::ProducerRtpCodecMapping {
+                    |(payload_type, mapped_payload_type)| RtpCodecsEncodingsMappingCodec {
                         payload_type,
                         mapped_payload_type,
                     },
@@ -708,14 +719,16 @@ fn produce_request(
             encodings: encodings
                 .iter()
                 .zip(mapped_ssrcs(encodings.len()))
-                .map(|(encoding, mapped_ssrc)| fbs::ProducerRtpEncodingMapping {
-                    rid: encoding.rid.clone(),
-                    ssrc: encoding.ssrc,
-                    mapped_ssrc,
-                })
+                .map(
+                    |(encoding, mapped_ssrc)| RtpCodecsEncodingsMappingEncoding {
+                        rid: encoding.rid.clone(),
+                        ssrc: encoding.ssrc,
+                        mapped_ssrc,
+                    },
+                )
                 .collect(),
-        }),
-        rtp_parameters: Box::new(RtpParameters {
+        },
+        rtp_parameters: RtpParameters {
             mid: Some("mid".to_owned()),
             codecs: codecs(mime_type, PAYLOAD_TYPE, RTX_PAYLOAD_TYPE),
             header_extensions: header_extensions(
@@ -728,20 +741,22 @@ fn produce_request(
             encodings,
             rtcp: rtcp_parameters(),
             ..Default::default()
-        }),
-        ..Default::default()
+        },
+        paused: false,
+        key_frame_request_delay: 0,
+        enable_mediasoup_packet_id_header_extension: false,
     }
 }
 
 /// Consumer of 'producer', which has the given number of encodings, whose id is 'consumer'.
-fn consume_request(mime_type: &str, num_encodings: usize) -> fbs::TransportConsumeRequest {
+fn consume_request(mime_type: &str, num_encodings: usize) -> TransportConsumeRequest {
     let scalability_mode = Some(format!("L{num_encodings}T3"));
 
-    fbs::TransportConsumeRequest {
+    TransportConsumeRequest {
         consumer_id: "consumer".to_owned(),
         producer_id: "producer".to_owned(),
         kind: media_kind(mime_type),
-        rtp_parameters: Box::new(RtpParameters {
+        rtp_parameters: RtpParameters {
             mid: Some("7".to_owned()),
             codecs: codecs(mime_type, MAPPED_PAYLOAD_TYPE, MAPPED_RTX_PAYLOAD_TYPE),
             header_extensions: header_extensions(EXTENSIONS),
@@ -751,10 +766,13 @@ fn consume_request(mime_type: &str, num_encodings: usize) -> fbs::TransportConsu
             }],
             rtcp: rtcp_parameters(),
             ..Default::default()
-        }),
-        type_: RtpParametersType::Simple,
+        },
+        r#type: RtpParametersType::Simple,
         consumable_rtp_encodings: mapped_ssrcs(num_encodings).map(encoding).collect(),
-        ..Default::default()
+        paused: false,
+        preferred_layers: None,
+        ignore_dtx: false,
+        codecs_mapping: Vec::new(),
     }
 }
 
@@ -824,7 +842,7 @@ fn sender_report(ssrc: u32, ntp_ms: i64, rtp_timestamp: u32) -> rtcp::SenderRepo
 
 #[test]
 fn wrong_producers_are_rejected() {
-    type Modify = fn(&mut fbs::TransportProduceRequest);
+    type Modify = fn(&mut TransportProduceRequest);
 
     let cases: [(&str, usize, Modify, &str); 12] = [
         (
@@ -926,13 +944,13 @@ fn wrong_producers_are_rejected() {
     tester.produce(request.clone());
     assert_eq!(
         tester.request_error("send", Body::TransportProduce(Box::new(request))),
-        "a Producer with same producerId already exists [method:transport.produce]"
+        "an entity with ID producer already exists"
     );
 }
 
 #[test]
 fn wrong_consumers_are_rejected() {
-    type Modify = fn(&mut fbs::TransportConsumeRequest);
+    type Modify = fn(&mut TransportConsumeRequest);
 
     let cases: [(Modify, &str); 12] = [
         (
@@ -950,7 +968,7 @@ fn wrong_consumers_are_rejected() {
         (
             |request| {
                 request.rtp_parameters.encodings[0].rtx =
-                    Some(Box::new(RtpRtxParameters { ssrc: 0 }));
+                    Some(RtpEncodingParametersRtx { ssrc: 0 });
             },
             "invalid encoding in rtpParameters (missing rtx.ssrc)",
         ),
@@ -977,7 +995,7 @@ fn wrong_consumers_are_rejected() {
             "SSRC in consumableRtpEncodings is not a mapped SSRC of the Producer [ssrc:1]",
         ),
         (
-            |request| request.type_ = RtpParametersType::Pipe,
+            |request| request.r#type = RtpParametersType::Pipe,
             "number of rtpParameters.encodings and consumableRtpEncodings do not match",
         ),
         (
@@ -1011,7 +1029,7 @@ fn wrong_consumers_are_rejected() {
     tester.consume(request.clone());
     assert_eq!(
         tester.request_error("recv", Body::TransportConsume(Box::new(request))),
-        "a Consumer with same consumerId already exists [method:transport.consume]"
+        "an entity with ID consumer already exists"
     );
 }
 
@@ -1095,6 +1113,28 @@ fn single_encoding_without_ssrc_nor_rid() {
 }
 
 #[test]
+fn rtx_ssrc_may_not_be_given() {
+    let received = |seq, is_key_frame| {
+        with_extensions(packet(SSRC, seq, &vp8(is_key_frame)), &[(Uri::Mid, b"mid")])
+    };
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request(
+        "video/VP8",
+        vec![RtpEncodingParameters {
+            rtx: None,
+            ..encoding(SSRC)
+        }],
+    ));
+    tester.consume(consume_request("video/VP8", 1));
+    tester.take();
+    tester.receive(&received(10, true));
+    tester.receive(&received(12, false));
+    tester.receive(&rtx(&received(11, false), 1));
+    assert_eq!(tester.take().packets.len(), 3);
+}
+
+#[test]
 fn key_frames_are_requested_when_needed() {
     let mut tester = Tester::new();
 
@@ -1160,7 +1200,7 @@ fn video_packets_are_mangled() {
         &[
             (Uri::Mid, b"mid"),
             (Uri::AbsSendTime, &[1, 2, 3]),
-            (Uri::TransportWideCc01, &[4, 5]),
+            (Uri::TransportWideCcDraft01, &[4, 5]),
             (Uri::SsrcAudioLevel, &[6]),
             (Uri::VideoOrientation, &[0b1101]),
             (Uri::AbsCaptureTime, &[1, 2, 3, 4, 5, 6, 7, 8]),
@@ -1182,7 +1222,7 @@ fn video_packets_are_mangled() {
             Uri::Mid => Some(b"7"),
             // Written by the Transport if needed.
             Uri::AbsSendTime => Some(&[0; 3]),
-            Uri::TransportWideCc01 => Some(&[0; 2]),
+            Uri::TransportWideCcDraft01 => Some(&[0; 2]),
             Uri::VideoOrientation => Some(&[0b1101]),
             // The offset between clocks is not known yet.
             Uri::AbsCaptureTime => Some(&[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0]),
@@ -1217,6 +1257,130 @@ fn video_packets_are_mangled() {
             &extensions[..num],
         ));
         assert_eq!(tester.events(), Vec::from_iter(expected));
+    }
+}
+
+/// Payload types and header extension ids that are not the ones of the Router.
+fn with_own_ids(mut request: TransportConsumeRequest) -> TransportConsumeRequest {
+    let mime_type = request.rtp_parameters.codecs[0].mime_type.clone();
+
+    request.codecs_mapping = [
+        (MAPPED_PAYLOAD_TYPE, OWN_PAYLOAD_TYPE),
+        (MAPPED_RTX_PAYLOAD_TYPE, OWN_RTX_PAYLOAD_TYPE),
+        (MAPPED_RED_PAYLOAD_TYPE, OWN_RED_PAYLOAD_TYPE),
+    ]
+    .into_iter()
+    .map(
+        |(payload_type, mapped_payload_type)| RtpCodecsEncodingsMappingCodec {
+            payload_type,
+            mapped_payload_type,
+        },
+    )
+    .collect();
+    request.rtp_parameters.codecs = codecs(&mime_type, OWN_PAYLOAD_TYPE, OWN_RTX_PAYLOAD_TYPE);
+    request.rtp_parameters.header_extensions = header_extensions([
+        (Uri::Mid, mapped_extension_id::ABS_SEND_TIME),
+        (Uri::TransportWideCcDraft01, mapped_extension_id::MID),
+        (Uri::VideoOrientation, 14),
+    ]);
+    request
+}
+
+#[test]
+fn packets_have_the_ids_of_the_remote_side() {
+    let mut tester = Tester::new();
+
+    tester.produce(produce_request("video/VP8", vec![encoding(SSRC)]));
+    tester.consume(with_own_ids(consume_request("video/VP8", 1)));
+    tester.take();
+
+    for (seq, is_key_frame) in [(1, true), (2, false)] {
+        tester.receive(&with_extensions(
+            packet(SSRC, seq, &vp8(is_key_frame)),
+            &[
+                (Uri::Mid, b"mid"),
+                (Uri::TransportWideCcDraft01, &[4, 5]),
+                (Uri::VideoOrientation, &[0b1101]),
+                // The remote side did not negotiate it.
+                (Uri::PlayoutDelay, &[7, 8, 9]),
+            ],
+        ));
+    }
+
+    let sent = tester.take().packets;
+
+    assert_eq!(sent.len(), 2);
+
+    for packet in &sent {
+        assert_eq!(packet.payload_type(), OWN_PAYLOAD_TYPE);
+
+        for id in 1..=14 {
+            let expected: Option<&[u8]> = match id {
+                mapped_extension_id::ABS_SEND_TIME => Some(b"7"),
+                mapped_extension_id::MID => Some(&[0; 2]),
+                14 => Some(&[0b1101]),
+                _ => None,
+            };
+
+            assert_eq!(packet.extension(id), expected, "{id}");
+        }
+    }
+
+    // So do the retransmitted ones.
+    tester.receive_rtcp(
+        "recv",
+        rtcp::Nack {
+            sender_ssrc: 0,
+            media_ssrc: CONSUMER_SSRC,
+            items: vec![rtcp::NackItem {
+                packet_id: sent[0].sequence_number(),
+                lost_packet_bitmask: 1,
+            }],
+        },
+    );
+
+    let retransmitted = tester.take().packets;
+
+    assert_eq!(retransmitted.len(), 2);
+
+    for (mut packet, original) in retransmitted.into_iter().zip(&sent) {
+        assert_eq!(packet.payload_type(), OWN_RTX_PAYLOAD_TYPE);
+        assert!(packet.rtx_decode(OWN_PAYLOAD_TYPE, CONSUMER_SSRC));
+        assert_eq!(packet.data(), original.data());
+    }
+}
+
+#[test]
+fn red_packets_have_the_payload_types_of_the_remote_side() {
+    for supports_red in [true, false] {
+        let mut tester = Tester::new();
+        let mut request = with_own_ids(consume_request("audio/opus", 1));
+
+        if supports_red {
+            request
+                .rtp_parameters
+                .codecs
+                .insert(0, codec("audio/red", OWN_RED_PAYLOAD_TYPE));
+        }
+
+        tester.produce(red_produce_request());
+        tester.consume(request);
+        tester.take();
+        tester.receive(&red_packet(
+            1,
+            &[(PAYLOAD_TYPE, &[1; 300]), (PAYLOAD_TYPE, &[2; 4])],
+        ));
+
+        let expected = if supports_red {
+            (
+                OWN_RED_PAYLOAD_TYPE,
+                red(&[(OWN_PAYLOAD_TYPE, &[1; 300]), (OWN_PAYLOAD_TYPE, &[2; 4])]),
+            )
+        } else {
+            (OWN_PAYLOAD_TYPE, vec![2; 4])
+        };
+
+        assert_eq!(sent_payloads(&mut tester), [expected]);
     }
 }
 
@@ -1323,7 +1487,7 @@ fn unsupported_payload_types_are_not_sent() {
 }
 
 /// Producer of Opus and RED, being the latter the preferred one.
-fn red_produce_request() -> fbs::TransportProduceRequest {
+fn red_produce_request() -> TransportProduceRequest {
     let mut request = produce_request("audio/opus", encodings(1));
 
     request
@@ -1333,7 +1497,7 @@ fn red_produce_request() -> fbs::TransportProduceRequest {
     request
         .rtp_mapping
         .codecs
-        .push(fbs::ProducerRtpCodecMapping {
+        .push(RtpCodecsEncodingsMappingCodec {
             payload_type: RED_PAYLOAD_TYPE,
             mapped_payload_type: MAPPED_RED_PAYLOAD_TYPE,
         });
@@ -1442,7 +1606,7 @@ fn dtx_in_red_is_ignored_if_requested() {
         let mut tester = Tester::new();
 
         tester.produce(red_produce_request());
-        tester.consume(fbs::TransportConsumeRequest {
+        tester.consume(TransportConsumeRequest {
             ignore_dtx,
             ..consume_request("audio/opus", 1)
         });
@@ -1579,10 +1743,10 @@ fn sync_survives_a_key_frame_dropped_because_of_its_layers() {
     let mut tester = Tester::new();
     let mut request = consume_request("video/VP9", 1);
 
-    request.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+    request.preferred_layers = Some(ConsumerLayers {
         spatial_layer: 0,
         temporal_layer: Some(0),
-    }));
+    });
     tester.produce(produce_request("video/VP9", encodings(1)));
 
     // The Consumer needs that the layer is being received.
@@ -1646,12 +1810,9 @@ fn lost_packets_are_retransmitted() {
     tester
         .request(
             "consumer",
-            Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
-                events: vec![
-                    consumer_types::TraceEventType::Nack,
-                    consumer_types::TraceEventType::Rtp,
-                ],
-            })),
+            Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                events: vec![ConsumerTraceEventType::Nack, ConsumerTraceEventType::Rtp],
+            }),
         )
         .unwrap();
     tester.receive_rtcp(
@@ -1671,9 +1832,9 @@ fn lost_packets_are_retransmitted() {
     assert_eq!(
         output.events,
         [
-            "consumer trace Nack DirectionIn",
-            "consumer trace Rtp DirectionOut 7001 rtx:true",
-            "consumer trace Rtp DirectionOut 7001 rtx:true",
+            "consumer trace Nack In",
+            "consumer trace Rtp Out 7001 rtx:true",
+            "consumer trace Rtp Out 7001 rtx:true",
         ]
     );
     assert_eq!(output.packets.len(), 2);
@@ -1688,37 +1849,34 @@ fn lost_packets_are_retransmitted() {
 
 #[test]
 fn traces() {
-    use consumer_types::TraceEventType as ConsumerType;
-    use producer_types::TraceEventType as ProducerType;
-
     let mut tester = Tester::with_consumer("video/VP8");
 
     tester.receive(&packet(SSRC, 1, &vp8(true)));
     tester
         .request(
             "producer",
-            Body::ProducerEnableTraceEvent(Box::new(fbs::ProducerEnableTraceEventRequest {
+            Body::ProducerEnableTraceEvent(EnableTraceEventRequest {
                 events: vec![
-                    ProducerType::Keyframe,
-                    ProducerType::Rtp,
-                    ProducerType::Pli,
-                    ProducerType::Sr,
-                    ProducerType::Nack,
+                    ProducerTraceEventType::KeyFrame,
+                    ProducerTraceEventType::Rtp,
+                    ProducerTraceEventType::Pli,
+                    ProducerTraceEventType::SR,
+                    ProducerTraceEventType::Nack,
                 ],
-            })),
+            }),
         )
         .unwrap();
     tester
         .request(
             "consumer",
-            Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
+            Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
                 events: vec![
-                    ConsumerType::Keyframe,
-                    ConsumerType::Rtp,
-                    ConsumerType::Pli,
-                    ConsumerType::Fir,
+                    ConsumerTraceEventType::KeyFrame,
+                    ConsumerTraceEventType::Rtp,
+                    ConsumerTraceEventType::Pli,
+                    ConsumerTraceEventType::Fir,
                 ],
-            })),
+            }),
         )
         .unwrap();
     tester.take();
@@ -1727,10 +1885,10 @@ fn traces() {
     assert_eq!(
         tester.events(),
         [
-            "producer trace Keyframe DirectionIn 1000 rtx:false",
-            "consumer trace Keyframe DirectionOut 7000 rtx:false",
-            "producer trace Rtp DirectionIn 1000 rtx:false",
-            "consumer trace Rtp DirectionOut 7000 rtx:false",
+            "producer trace KeyFrame In 1000 rtx:false",
+            "consumer trace KeyFrame Out 7000 rtx:false",
+            "producer trace Rtp In 1000 rtx:false",
+            "consumer trace Rtp Out 7000 rtx:false",
         ]
     );
     tester.receive_rtcp(
@@ -1743,8 +1901,8 @@ fn traces() {
     assert_eq!(
         tester.events(),
         [
-            "consumer trace Pli DirectionIn 7000",
-            "producer trace Pli DirectionOut 1000",
+            "consumer trace Pli In 7000",
+            "producer trace Pli Out 1000",
             "send rtcp PLI 1000",
         ]
     );
@@ -1759,7 +1917,7 @@ fn traces() {
             }],
         },
     );
-    assert_eq!(tester.events(), ["consumer trace Fir DirectionIn 7000"]);
+    assert_eq!(tester.events(), ["consumer trace Fir In 7000"]);
     tester.receive_rtcp(
         "send",
         rtcp::SenderReport {
@@ -1771,7 +1929,7 @@ fn traces() {
             report_blocks: Vec::new(),
         },
     );
-    assert_eq!(tester.events(), ["producer trace Sr DirectionIn 1000 3"]);
+    assert_eq!(tester.events(), ["producer trace Sr In 1000 3"]);
 }
 
 /// The header extensions written by the Transport are also traced.
@@ -1781,12 +1939,11 @@ fn traced_packets_are_the_sent_ones() {
     let mut request = consume_request("video/VP8", 1);
 
     // There is no bandwidth estimation in DirectTransports.
-    tester.create_plain_transport(("127.0.0.1", 9), fbs::TransportOptions::default());
+    tester.create_plain_transport(("127.0.0.1", 9), TransportOptions::default());
     request.rtp_parameters.codecs[0]
         .rtcp_feedback
-        .get_or_insert_default()
         .push(RtcpFeedback {
-            type_: "transport-cc".to_owned(),
+            r#type: "transport-cc".to_owned(),
             parameter: None,
         });
     tester.produce(produce_request("video/VP8", encodings(1)));
@@ -1796,9 +1953,9 @@ fn traced_packets_are_the_sent_ones() {
     tester
         .request(
             "consumer",
-            Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
-                events: vec![consumer_types::TraceEventType::Rtp],
-            })),
+            Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                events: vec![ConsumerTraceEventType::Rtp],
+            }),
         )
         .unwrap();
 
@@ -1818,14 +1975,10 @@ fn simulcast_layers() {
         tester
             .request(
                 "consumer",
-                Body::ConsumerSetPreferredLayers(Box::new(
-                    fbs::ConsumerSetPreferredLayersRequest {
-                        preferred_layers: Box::new(fbs::ConsumerLayers {
-                            spatial_layer,
-                            temporal_layer,
-                        }),
-                    },
-                )),
+                Body::ConsumerSetPreferredLayers(ConsumerLayers {
+                    spatial_layer,
+                    temporal_layer,
+                }),
             )
             .unwrap();
     };
@@ -1835,10 +1988,10 @@ fn simulcast_layers() {
 
     let mut request = consume_request("video/VP8", 2);
 
-    request.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+    request.preferred_layers = Some(ConsumerLayers {
         spatial_layer: 0,
         temporal_layer: Some(7),
-    }));
+    });
     tester.take();
     tester.consume(request);
 
@@ -1846,22 +1999,20 @@ fn simulcast_layers() {
 
     assert_eq!(
         response,
-        Some(ChannelRequestResponseBody::TransportConsumeResponse(
-            Box::new(fbs::TransportConsumeResponse {
-                paused: false,
-                producer_paused: false,
-                score: Box::new(fbs::ConsumerScore {
-                    score: 10,
-                    producer_score: 0,
-                    producer_scores: vec![0, 0],
-                }),
-                // Limited to the existing ones.
-                preferred_layers: Some(Box::new(fbs::ConsumerLayers {
-                    spatial_layer: 0,
-                    temporal_layer: Some(2),
-                })),
-            })
-        ))
+        Some(ResponseData::TransportConsume(TransportConsumeResponse {
+            paused: false,
+            producer_paused: false,
+            score: ConsumerScore {
+                score: 10,
+                producer_score: 0,
+                producer_scores: vec![0, 0],
+            },
+            // Limited to the existing ones.
+            preferred_layers: Some(ConsumerLayers {
+                spatial_layer: 0,
+                temporal_layer: Some(2),
+            }),
+        }))
     );
 
     for (index, ssrc) in [SSRC, SSRC + 10].into_iter().enumerate() {
@@ -1893,16 +2044,12 @@ fn simulcast_layers() {
 
         assert_eq!(
             response,
-            Some(
-                ChannelRequestResponseBody::ConsumerSetPreferredLayersResponse(Box::new(
-                    fbs::ConsumerSetPreferredLayersResponse {
-                        preferred_layers: Some(Box::new(fbs::ConsumerLayers {
-                            spatial_layer: expected.0,
-                            temporal_layer: Some(expected.1),
-                        })),
-                    }
-                ))
-            )
+            Some(ResponseData::ConsumerPreferredLayers(Some(
+                ConsumerLayers {
+                    spatial_layer: expected.0,
+                    temporal_layer: Some(expected.1),
+                }
+            )))
         );
     }
 
@@ -1923,18 +2070,18 @@ fn remote_losses_are_reported_per_stream() {
 
         // Otherwise the losses of Consumers are not taken into account.
         produce.rtp_parameters.codecs[0].parameters =
-            Some(vec![integer_parameter("useinbandfec", 1)]);
-        consume.type_ = type_;
+            KeyValueParameters(vec![integer_parameter("useinbandfec", 1)]);
+        consume.r#type = type_;
 
         if type_ == RtpParametersType::Pipe {
             consume.rtp_parameters.encodings = vec![encoding(6990), encoding(CONSUMER_SSRC)];
         }
 
         assert_eq!(consume.rtp_parameters.encodings.len(), num_consumer_streams);
-        consume.preferred_layers = Some(Box::new(fbs::ConsumerLayers {
+        consume.preferred_layers = Some(ConsumerLayers {
             spatial_layer: 0,
             temporal_layer: None,
-        }));
+        });
         tester.produce(produce);
         tester.consume(consume);
 
@@ -1968,7 +2115,7 @@ fn remote_losses_are_reported_per_stream() {
         }
 
         let router = &mut tester.router;
-        let (_, producer) = router.producers.iter_mut().next().unwrap();
+        let producer = router.producers.values_mut_unmarked().next().unwrap();
         let blocks = producer.report_blocks(tester.now_us, |key, mapped_ssrc| {
             router.consumers[key].remote_fraction_lost(mapped_ssrc)
         });
@@ -1991,16 +2138,9 @@ fn packets_that_are_not_sent_do_not_count_in_transport_stats() {
     tester
         .request(
             "router",
-            Body::RouterCreatePlainTransport(Box::new(fbs::RouterCreatePlainTransportRequest {
-                transport_id: "plain".to_owned(),
-                options: Box::new(fbs::PlainTransportOptions {
-                    listen_info: Box::new(fbs::transport_types::ListenInfo {
-                        ip: "127.0.0.1".to_owned(),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
-            })),
+            Body::RouterCreatePlainTransport(Box::new(plain_transport_request(
+                TransportOptions::default(),
+            ))),
         )
         .unwrap();
 
@@ -2012,7 +2152,7 @@ fn packets_that_are_not_sent_do_not_count_in_transport_stats() {
         for is_retransmission in [false, true] {
             transport.send_consumer_packet(
                 consumer,
-                packet(CONSUMER_SSRC, 1, &[1; 10]),
+                &mut packet(CONSUMER_SSRC, 1, &[1; 10]),
                 is_retransmission,
                 tester.now_us,
             );
@@ -2026,9 +2166,7 @@ fn packets_that_are_not_sent_do_not_count_in_transport_stats() {
 
 #[test]
 fn priority() {
-    let body = |priority| {
-        Body::ConsumerSetPriority(Box::new(fbs::ConsumerSetPriorityRequest { priority }))
-    };
+    let body = |priority| Body::ConsumerSetPriority(ConsumerSetPriorityRequest { priority });
     let mut tester = Tester::with_consumer("audio/opus");
 
     assert_eq!(
@@ -2036,31 +2174,25 @@ fn priority() {
         "wrong priority (must be higher than 0)"
     );
     tester.request("consumer", body(7)).unwrap();
-    assert_eq!(
-        tester.take().responses,
-        [ChannelRequestResponseBody::ConsumerSetPriorityResponse(
-            Box::new(fbs::ConsumerSetPriorityResponse { priority: 7 })
-        )]
-    );
+    assert_eq!(tester.take().responses, [ResponseData::ConsumerPriority(7)]);
 }
 
 #[test]
 fn wrong_requests_are_rejected() {
     let mut tester = Tester::with_consumer("audio/opus");
-    let close_producer =
-        Body::TransportCloseProducer(Box::new(fbs::TransportCloseProducerRequest {
-            producer_id: "foo".to_owned(),
-        }));
+    let close_producer = Body::TransportCloseProducer(ProducerIdRequest {
+        producer_id: "foo".to_owned(),
+    });
 
     for (id, body, error) in [
         (
             "producer",
-            Body::ConsumerPause(Box::default()),
+            Body::ConsumerPause,
             "unknown method 'consumer.pause'",
         ),
         (
             "consumer",
-            Body::ProducerPause(Box::default()),
+            Body::ProducerPause,
             "unknown method 'producer.pause'",
         ),
         (
@@ -2080,12 +2212,10 @@ fn consumers_without_layers() {
     tester
         .request(
             "consumer",
-            Body::ConsumerSetPreferredLayers(Box::new(fbs::ConsumerSetPreferredLayersRequest {
-                preferred_layers: Box::new(fbs::ConsumerLayers {
-                    spatial_layer: 1,
-                    temporal_layer: None,
-                }),
-            })),
+            Body::ConsumerSetPreferredLayers(ConsumerLayers {
+                spatial_layer: 1,
+                temporal_layer: None,
+            }),
         )
         .unwrap();
 
@@ -2094,13 +2224,7 @@ fn consumers_without_layers() {
     assert_eq!(output.events, NOTHING);
     assert_eq!(
         output.responses,
-        [
-            ChannelRequestResponseBody::ConsumerSetPreferredLayersResponse(Box::new(
-                fbs::ConsumerSetPreferredLayersResponse {
-                    preferred_layers: None
-                }
-            ))
-        ]
+        [ResponseData::ConsumerPreferredLayers(None)]
     );
 }
 
@@ -2134,7 +2258,7 @@ fn pipe_consumers_send_every_stream() {
     let mut tester = Tester::new();
     let mut request = consume_request("video/VP8", 2);
 
-    request.type_ = RtpParametersType::Pipe;
+    request.r#type = RtpParametersType::Pipe;
     request.rtp_parameters.encodings = vec![encoding(7000), encoding(7010)];
     tester.produce(produce_request("video/VP8", encodings(2)));
     tester.consume(request);
@@ -2160,9 +2284,9 @@ fn closing_a_producer_closes_its_consumers() {
     tester
         .request(
             "send",
-            Body::TransportCloseProducer(Box::new(fbs::TransportCloseProducerRequest {
+            Body::TransportCloseProducer(ProducerIdRequest {
                 producer_id: "producer".to_owned(),
-            })),
+            }),
         )
         .unwrap();
     assert_eq!(tester.events(), ["consumer producer close"]);

@@ -1,7 +1,7 @@
-use super::{unknown_method, Router, Work};
+use super::{unknown_method, LinkWork, Router};
 use crate::channel::{ChannelRequest, HandlerId, Registration, RouterEntity};
-use crate::error::{ms_new_error, ms_new_not_found_error, Error, Result};
-use crate::fbs::channel::{ChannelNotificationBody, ChannelRequestBodyRef};
+use crate::error::{ms_new_not_found_error, Error, Result};
+use crate::protocol::{RequestBody, WorkerNotification};
 use crate::rtc::keys::{ProducerKey, RtpObserverKey};
 use crate::rtc::rtp_observer::RtpObserver;
 use std::rc::Rc;
@@ -17,21 +17,9 @@ pub(super) struct RegisteredRtpObserver {
 impl Router {
     pub(super) fn create_rtp_observer(
         &mut self,
-        method: &str,
         id: &str,
         create: impl FnOnce() -> Result<RtpObserver>,
     ) -> Result<()> {
-        if self
-            .rtp_observers
-            .values()
-            .any(|observer| observer.registration.id() == id)
-        {
-            return Err(ms_new_error!(
-                "CheckNoRtpObserver",
-                "an RtpObserver with same id already exists [method:{method}]"
-            ));
-        }
-
         let (shared, router_key) = (Rc::clone(&self.shared), self.key);
         let key = self.rtp_observers.try_insert_with_key(|key| {
             Ok::<_, Error>(RegisteredRtpObserver {
@@ -64,15 +52,13 @@ impl Router {
 
         self.rtp_observers.remove(key);
 
-        for producer in self.producers.values_mut() {
+        for producer in self.producers.values_mut_unmarked() {
             if producer.observers.contains(&key) {
                 producer.observers.retain(|other| *other != key);
-                self.pending_work
-                    .push_back(Work::MayCloseCopy(producer.transport));
+                self.pending_link_work
+                    .push_back(LinkWork::MayCloseCopy(producer.transport));
             }
         }
-
-        self.settle(self.shared.clock.now_us());
 
         Ok(())
     }
@@ -81,19 +67,20 @@ impl Router {
         &mut self,
         key: RtpObserverKey,
         request: &ChannelRequest<'_>,
+        body: &RequestBody,
         now_us: i64,
     ) -> Result<()> {
-        match request.body {
-            ChannelRequestBodyRef::RtpObserverPause(_) => {
+        match body {
+            RequestBody::RtpObserverPause => {
                 let notification = self.rtp_observers[key].inner.pause();
 
                 self.notify_from_rtp_observer(key, notification);
             }
-            ChannelRequestBodyRef::RtpObserverResume(_) => {
+            RequestBody::RtpObserverResume => {
                 self.rtp_observers[key].inner.resume(now_us);
             }
-            ChannelRequestBodyRef::RtpObserverAddProducer(body) => {
-                let producer_key = self.producer_for_rtp_observer(body.producer_id()?)?;
+            RequestBody::RtpObserverAddProducer(body) => {
+                let producer_key = self.producer_for_rtp_observer(&body.producer_id)?;
                 let producer = &mut self.producers[producer_key];
 
                 self.rtp_observers[key].inner.add_producer(
@@ -108,8 +95,8 @@ impl Router {
                     producer.observers.push(key);
                 }
             }
-            ChannelRequestBodyRef::RtpObserverRemoveProducer(body) => {
-                let producer_key = self.producer_for_rtp_observer(body.producer_id()?)?;
+            RequestBody::RtpObserverRemoveProducer(body) => {
+                let producer_key = self.producer_for_rtp_observer(&body.producer_id)?;
                 let notification = self.rtp_observers[key]
                     .inner
                     .remove_producer(producer_key, now_us);
@@ -119,8 +106,8 @@ impl Router {
                 let producer = &mut self.producers[producer_key];
 
                 producer.observers.retain(|other| *other != key);
-                self.pending_work
-                    .push_back(Work::MayCloseCopy(producer.transport));
+                self.pending_link_work
+                    .push_back(LinkWork::MayCloseCopy(producer.transport));
             }
             _ => return Err(unknown_method(request.method)),
         }
@@ -159,7 +146,7 @@ impl Router {
     fn notify_from_rtp_observer(
         &self,
         key: RtpObserverKey,
-        notification: Option<ChannelNotificationBody>,
+        notification: Option<WorkerNotification>,
     ) {
         if let Some(body) = notification {
             self.rtp_observers[key].registration.notify(body);

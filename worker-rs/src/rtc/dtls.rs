@@ -4,9 +4,8 @@ mod certificate;
 mod negotiation;
 mod transport;
 
-pub(crate) use crate::fbs::rtc::dtls::types::{
-    DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsRole, DtlsState,
-};
+use crate::types::TransportStatsDtlsRole;
+pub(crate) use crate::types::{DtlsFingerprint, DtlsFingerprintAlgorithm, DtlsRole, DtlsState};
 pub(crate) use certificate::{DtlsCertificate, DtlsContext};
 pub(crate) use transport::{DtlsEvent, DtlsTransport, SrtpKeys};
 
@@ -17,12 +16,23 @@ pub(crate) fn is_dtls(data: &[u8]) -> bool {
 }
 
 impl DtlsRole {
-    /// As the `dtlsRole` stat of W3C.
+    /// For logs.
     pub(crate) fn stats_name(self) -> &'static str {
         match self {
             Self::Auto => "unknown",
             Self::Client => "client",
             Self::Server => "server",
+        }
+    }
+}
+
+/// As the `dtlsRole` stat of W3C.
+impl From<DtlsRole> for TransportStatsDtlsRole {
+    fn from(role: DtlsRole) -> Self {
+        match role {
+            DtlsRole::Auto => Self::Unknown,
+            DtlsRole::Client => Self::Client,
+            DtlsRole::Server => Self::Server,
         }
     }
 }

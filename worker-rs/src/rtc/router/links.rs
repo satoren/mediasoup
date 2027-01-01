@@ -1,18 +1,17 @@
 //! Links with the same Router in other threads, see [`crate::threads`].
 
-use super::{Router, Work};
+use super::{LinkWork, Router};
 use crate::channel::{HandlerId, Registration, RouterEntity};
-use crate::error::{Error, Result};
-use crate::fbs::rtc as fbs;
+use crate::error::Result;
+use crate::protocol::TransportOptions;
 use crate::rtc::keys::{DataProducerKey, ProducerKey, TransportKey};
 use crate::rtc::transport::{LinkTransport, TransportKind};
 use crate::shared::SocketOwner;
 use crate::threads::{LinkId, LinkMessage, ProducerCopy, ProducerKind};
-use planus::{ReadAsRoot, WriteAsOffset};
 use std::rc::Rc;
 
 /// Those of links are internal, so it does not need to be unique.
-const LINK_ID: &str = "\0link";
+pub(super) const LINK_ID: &str = "\0link";
 
 impl Router {
     /// Whether it is in this thread, even if it is a copy.
@@ -77,31 +76,15 @@ impl Router {
         thread: usize,
         copy: ProducerCopy,
     ) -> Result<()> {
-        const METHOD: &str = "link";
-
         let now_us = self.shared.clock.now_us();
         let transport = self.create_link_transport(Some(link_id), thread)?;
         let result = match copy {
             ProducerCopy::Media { request, scores } => {
-                let request = serialize(*request);
-
-                fbs::TransportProduceRequestRef::read_as_root(&request)
-                    .map_err(Error::from)
-                    .and_then(|request| self.create_producer(transport, METHOD, request))
-                    .map(|key| {
-                        self.producers[key].set_remote_scores(scores, now_us);
-                        // Nobody consumes it yet, so there is nobody to be told about these ones.
-                        self.flush_producer(key, now_us);
-                    })
+                self.create_producer(transport, *request).map(|key| {
+                    self.producers[key].set_remote_scores(scores, now_us);
+                })
             }
-            ProducerCopy::Data(request) => {
-                let request = serialize(*request);
-
-                fbs::TransportProduceDataRequestRef::read_as_root(&request)
-                    .map_err(Error::from)
-                    .and_then(|request| self.create_data_producer(transport, METHOD, request))
-                    .map(drop)
-            }
+            ProducerCopy::Data(request) => self.create_data_producer(transport, *request).map(drop),
         };
 
         if result.is_err() {
@@ -118,7 +101,8 @@ impl Router {
         if let Some(transport) = self.producer_transport(kind, producer_id) {
             let now_us = self.shared.clock.now_us();
 
-            self.pending_work.push_back(Work::MayCloseCopy(transport));
+            self.pending_link_work
+                .push_back(LinkWork::MayCloseCopy(transport));
             self.settle(now_us);
         }
     }
@@ -170,10 +154,7 @@ impl Router {
     ) -> Result<TransportKey> {
         let shared = Rc::clone(&self.shared);
 
-        let options = serialize(fbs::TransportOptions::default());
-        let options = fbs::TransportOptionsRef::read_as_root(&options)?;
-
-        self.create_transport("link", LINK_ID, options, |owner| {
+        self.create_transport(None, &TransportOptions::default(), |owner| {
             let SocketOwner::Transport(router, transport) = owner else {
                 unreachable!("Transports own their sockets");
             };
@@ -196,9 +177,8 @@ impl Router {
             request: Box::new(producer.copy_request()),
             scores: producer.scores().to_vec(),
         };
-        let request = serialize(producer.consume_request_for_copy(LINK_ID));
-        let request = fbs::TransportConsumeRequestRef::read_as_root(&request)?;
-        let consumer = self.create_consumer(transport, "link", request)?;
+        let request = producer.consume_request_for_copy(LINK_ID);
+        let consumer = self.create_consumer(transport, request)?;
 
         self.may_connect_consumer(consumer, now_us);
 
@@ -227,17 +207,14 @@ impl Router {
         now_us: i64,
     ) {
         // It may have been closed by a previous message.
-        let Some(transport) = self.transports.get_mut(key) else {
+        let Some(transport) = self.transports.get(key) else {
             return;
         };
         let producer = transport.producers.first().copied();
         let data_producer = transport.data_producers.first().copied();
 
         match message {
-            LinkMessage::Packet(data) => {
-                transport.handle_link_packet(data);
-                self.handle_transport_events(key, now_us);
-            }
+            LinkMessage::Packet(data) => self.transports[key].handle_link_packet(data),
             LinkMessage::Data(message, filter) => {
                 if let Some(producer) = data_producer {
                     self.receive_message(producer, message, &filter, now_us);
@@ -258,7 +235,6 @@ impl Router {
             LinkMessage::Scores(scores) => {
                 if let Some(key) = producer {
                     self.producers[key].set_remote_scores(scores, now_us);
-                    self.flush_producer(key, now_us);
                 }
             }
             LinkMessage::Closed => self.close_transport(key, now_us),
@@ -293,9 +269,4 @@ impl Router {
             LinkMessage::Scores(self.producers[key].scores().to_vec())
         });
     }
-}
-
-/// Requests are given serialized to the code that handles them.
-fn serialize<T: WriteAsOffset<T>>(request: T) -> Vec<u8> {
-    planus::Builder::new().finish(request, None).to_vec()
 }

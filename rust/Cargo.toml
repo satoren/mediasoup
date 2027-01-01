@@ -29,25 +29,15 @@ async-trait = "0.1.92"
 atomic-take = "1.1.0"
 base64 = "0.23.1"
 event-listener-primitives = "2.0.3"
-fastrand = "2.5.0"
 futures-lite = "2.7.0"
 getrandom = "0.4.4"
-h264-profile-level-id = "0.2.0"
 hash_hasher = "2.0.4"
 log = "0.4.35"
 nohash-hasher = "0.2.0"
-once_cell = "1.21.4"
-planus = "1.3.0"
-serde_repr = "0.1.21"
-thiserror = "2.0.21"
 
 [dependencies.lru]
 default-features = false
 version = "0.19.2"
-
-[dependencies.mediasoup-types]
-path = "./types"
-version = "1.0.0"
 
 [dependencies.mediasoup-worker]
 path = "../worker-rs"
@@ -56,11 +46,6 @@ version = "0.1.0"
 [dependencies.parking_lot]
 version = "0.13.0"
 features = ["serde"]
-
-[dependencies.regex]
-default-features = false
-features = ["std", "perf"]
-version = "1.13.2"
 
 [dependencies.serde]
 features = ["derive"]
@@ -75,6 +60,7 @@ actix-ws = "0.4.1"
 async-io = "2.6.0"
 criterion = "0.8.2"
 env_logger = "0.11.12"
+fastrand = "2.5.0"
 portpicker = "0.1.1"
 serde_json = "1.0.157"
 
@@ -89,3 +75,6 @@ harness = false
 [[bench]]
 name = "producer"
 harness = false
+
+[lints.rust]
+unsafe_code = "forbid"

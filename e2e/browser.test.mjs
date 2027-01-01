@@ -45,7 +45,10 @@ const SIMULCAST = [
 const svc = scalabilityMode => [{ scalabilityMode, maxBitrate: 2000000 }];
 
 let browser;
-let clientCode;
+// It offers congestion control feedback (RFC 8888) instead of Transport-CC.
+let browserWithCcfb;
+/** By name of the file. */
+const clientCodes = {};
 
 /**
  * Forwards UDP datagrams to the given port dropping some of them in both
@@ -92,7 +95,18 @@ async function createLossyRelay(port, loss) {
  * Starts a call and returns what is needed to check it. Everything is closed once
  * the test ends.
  */
-async function startCall(t, { mimeType, encodings, protocol = 'udp', loss }) {
+async function startCall(
+	t,
+	{
+		mimeType,
+		encodings,
+		protocol = 'udp',
+		loss,
+		client = 'client.mjs',
+		withCcfb = false,
+		workerDtlsRole = 'auto',
+	}
+) {
 	const worker = await mediasoup.createWorker({ logLevel: 'warn' });
 	const transports = new Map();
 	const producers = {};
@@ -104,7 +118,7 @@ async function startCall(t, { mimeType, encodings, protocol = 'udp', loss }) {
 		diedError = error;
 	});
 
-	const context = await browser.newContext();
+	const context = await (withCcfb ? browserWithCcfb : browser).newContext();
 
 	t.after(async () => {
 		await context.close();
@@ -123,13 +137,14 @@ async function startCall(t, { mimeType, encodings, protocol = 'udp', loss }) {
 
 	const handlers = {
 		getCapabilities: () => router.rtpCapabilities,
-		createTransport: async () => {
+		createTransport: async ({ direction }) => {
 			const transport = await router.createWebRtcTransport({
 				...(webRtcServer
 					? { webRtcServer, enableUdp: false, enableTcp: true }
 					: { listenInfos: [{ protocol, ip: IP }] }),
 				enableSctp: true,
 				initialAvailableOutgoingBitrate: 1500000,
+				enableL4s: withCcfb,
 			});
 			const iceCandidates = transport.iceCandidates.map(candidate => ({
 				...candidate,
@@ -148,7 +163,12 @@ async function startCall(t, { mimeType, encodings, protocol = 'udp', loss }) {
 				id: transport.id,
 				iceParameters: transport.iceParameters,
 				iceCandidates,
-				dtlsParameters: transport.dtlsParameters,
+				dtlsParameters: {
+					...transport.dtlsParameters,
+					// NOTE: The browser is always the client when receiving, since it
+					// chooses it when answering the offers of mediasoup-client.
+					role: direction === 'send' ? workerDtlsRole : 'auto',
+				},
 				sctpParameters: transport.sctpParameters,
 			};
 		},
@@ -163,10 +183,10 @@ async function startCall(t, { mimeType, encodings, protocol = 'udp', loss }) {
 
 			return { id: producers[kind].id };
 		},
-		consume: async ({ transportId, producerId, rtpCapabilities }) => {
+		consume: async ({ transportId, producerId, rtpCapabilities, mid }) => {
 			const consumer = await transports
 				.get(transportId)
-				.consume({ producerId, rtpCapabilities, paused: true });
+				.consume({ producerId, rtpCapabilities, mid, paused: true });
 
 			consumers[consumer.kind] = consumer;
 
@@ -188,9 +208,11 @@ async function startCall(t, { mimeType, encodings, protocol = 'udp', loss }) {
 			return { id };
 		},
 		consumeData: async ({ transportId, dataProducerId }) => {
-			const { id, sctpStreamParameters } = await transports
+			consumers.data = await transports
 				.get(transportId)
 				.consumeData({ dataProducerId });
+
+			const { id, sctpStreamParameters } = consumers.data;
 
 			return { id, dataProducerId, sctpStreamParameters };
 		},
@@ -207,10 +229,11 @@ async function startCall(t, { mimeType, encodings, protocol = 'udp', loss }) {
 		}
 	});
 	await page.goto('about:blank');
-	await page.addScriptTag({ content: clientCode });
+	await page.addScriptTag({ content: clientCodes[client] });
 	await page.evaluate(options => window.start(options), {
 		mimeType,
 		encodings,
+		withCcfb,
 	});
 
 	const getState = () => page.evaluate(() => window.getState());
@@ -299,23 +322,54 @@ async function checkMessages({ page, getState }) {
 	]);
 }
 
+/**
+ * Checks that lost packets are retransmitted in both directions.
+ */
+async function checkRetransmissions({ producers, consumers, getState }) {
+	const sum = (stats, key) =>
+		stats.reduce((total, entry) => total + (entry[key] ?? 0), 0);
+
+	await waitFor(
+		async () => ({
+			...(await getState()),
+			received: sum(
+				await producers.video.getStats(),
+				'retransmittedPacketsReceived'
+			),
+			sent: sum(await consumers.video.getStats(), 'retransmittedPacketsSent'),
+		}),
+		'retransmissions',
+		({ received, sent }) => received > 0 && sent > 0
+	);
+}
+
 describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 	before(async () => {
-		const { outputFiles } = await esbuild.build({
-			entryPoints: [path.join(import.meta.dirname, 'client.mjs')],
-			bundle: true,
-			format: 'iife',
-			write: false,
-		});
+		for (const client of ['client.mjs', 'raw-client.mjs']) {
+			const { outputFiles } = await esbuild.build({
+				entryPoints: [path.join(import.meta.dirname, client)],
+				bundle: true,
+				format: 'iife',
+				write: false,
+			});
 
-		clientCode = outputFiles[0].text;
-		browser = await chromium.launch({
-			args: ['--autoplay-policy=no-user-gesture-required'],
+			clientCodes[client] = outputFiles[0].text;
+		}
+
+		const args = ['--autoplay-policy=no-user-gesture-required'];
+
+		browser = await chromium.launch({ args });
+		browserWithCcfb = await chromium.launch({
+			args: [
+				...args,
+				'--force-fieldtrials=WebRTC-RFC8888CongestionControlFeedback/Enabled,offer:true/',
+			],
 		});
 	});
 
 	after(async () => {
 		await browser?.close();
+		await browserWithCcfb?.close();
 	});
 
 	for (const protocol of ['udp', 'tcp']) {
@@ -350,6 +404,40 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 			for (const transport of transports.values()) {
 				assert.equal(transport.dtlsState, 'connected');
 				assert.equal(transport.iceSelectedTuple.protocol, protocol);
+			}
+
+			const remoteClosed = once(consumers.data, 'remoteclose', {
+				signal: AbortSignal.timeout(TIMEOUT_MS),
+			});
+
+			await page.evaluate(() => window.closeDataConsumer());
+			await remoteClosed;
+
+			assert.ok(consumers.data.closed);
+		});
+	}
+
+	for (const workerDtlsRole of ['server', 'client']) {
+		test(`DTLS 1.3 works with the worker as ${workerDtlsRole}`, async t => {
+			const call = await startCall(t, {
+				mimeType: 'video/VP8',
+				encodings: SIMULCAST,
+				workerDtlsRole,
+			});
+
+			await checkMediaFlows(call.getState);
+			await checkMessages(call);
+
+			// The first one is that through which the browser sends.
+			for (const [index, transport] of [
+				...call.transports.values(),
+			].entries()) {
+				const [stats] = await transport.getStats();
+
+				assert.equal(stats.dtlsRole, index === 0 ? workerDtlsRole : 'server');
+				assert.equal(stats.tlsVersion, 'FEFC');
+				assert.equal(stats.dtlsCipher, 'TLS_AES_128_GCM_SHA256');
+				assert.equal(stats.tlsGroup, 'X25519MLKEM768');
 			}
 		});
 	}
@@ -387,33 +475,97 @@ describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
 		});
 	}
 
+	test('congestion control feedback and L4S work in both directions', async t => {
+		const { transports, producers, consumers, getState } = await startCall(t, {
+			mimeType: 'video/VP8',
+			encodings: SIMULCAST,
+			withCcfb: true,
+		});
+		const getFeedback = ({ rtpParameters }) =>
+			rtpParameters.codecs[0].rtcpFeedback.map(({ type }) => type);
+
+		for (const kind of ['audio', 'video']) {
+			assert.ok(getFeedback(producers[kind]).includes('ack'));
+			assert.ok(getFeedback(consumers[kind]).includes('ack'));
+			assert.ok(!getFeedback(consumers[kind]).includes('transport-cc'));
+		}
+
+		await checkMediaFlows(getState);
+
+		// NOTE: The first one is the one that receives from the browser.
+		const [recvTransport, sendTransport] = transports.values();
+		const getTransportStats = async transport =>
+			(await transport.getStats()).find(({ type }) => type === 'transport');
+
+		await waitFor(
+			async () => ({
+				...(await getState()),
+				recv: await getTransportStats(recvTransport),
+				send: await getTransportStats(sendTransport),
+			}),
+			'feedback',
+			({ recv, send, ccfbReceived, packetsWithEct1 }) =>
+				recv.ccfbMessagesSent > 20 &&
+				recv.ccfbMessagesReceived === 0 &&
+				send.ccfbMessagesReceived > 20 &&
+				send.ccfbMessagesSent === 0 &&
+				// It is probed with the feedback.
+				send.availableOutgoingBitrate > 1500000 &&
+				ccfbReceived > 20 &&
+				packetsWithEct1 > 100
+		);
+		await checkMediaFlows(getState);
+	});
+
 	test('lost packets are retransmitted in both directions', async t => {
 		const call = await startCall(t, {
 			mimeType: 'video/VP8',
 			encodings: SIMULCAST,
 			loss: 0.05,
 		});
-		const { producers, consumers, getState } = call;
-		const getRetransmissions = async () => {
-			const sum = (stats, key) =>
-				stats.reduce((total, entry) => total + (entry[key] ?? 0), 0);
 
-			return {
-				received: sum(
-					await producers.video.getStats(),
-					'retransmittedPacketsReceived'
-				),
-				sent: sum(await consumers.video.getStats(), 'retransmittedPacketsSent'),
-			};
-		};
-
-		await checkMediaFlows(getState);
+		await checkMediaFlows(call.getState);
 		await checkMessages(call);
-		await waitFor(
-			async () => ({ ...(await getState()), ...(await getRetransmissions()) }),
-			'retransmissions',
-			({ received, sent }) => received > 0 && sent > 0
-		);
-		await checkMediaFlows(getState);
+		await checkRetransmissions(call);
+		await checkMediaFlows(call.getState);
 	});
+
+	for (const [mimeType, encodings] of [
+		['video/VP8', SIMULCAST],
+		['video/H264', SIMULCAST],
+		['video/VP9', svc('L2T3_KEY')],
+	]) {
+		test(`a call with ${mimeType} works without mediasoup-client`, async t => {
+			const call = await startCall(t, {
+				client: 'raw-client.mjs',
+				mimeType,
+				encodings,
+				loss: 0.02,
+			});
+			const { transports, consumers, getState } = call;
+			const [transport] = transports.values();
+
+			await checkMediaFlows(getState);
+			await checkMessages(call);
+			await checkRetransmissions(call);
+
+			// The browser does not number header extensions as the Router does, but
+			// they are needed to estimate the bitrate.
+			assert.ok(
+				consumers.video.rtpParameters.headerExtensions.some(({ uri }) =>
+					uri.endsWith('transport-wide-cc-extensions-01')
+				)
+			);
+
+			// If the browser did not understand them, everything would look lost and
+			// this would go down to the minimum.
+			const [{ availableOutgoingBitrate }] = await transport.getStats();
+
+			assert.ok(
+				availableOutgoingBitrate > 300000,
+				`availableOutgoingBitrate: ${availableOutgoingBitrate}`
+			);
+			await checkMediaFlows(getState);
+		});
+	}
 });

@@ -1,5 +1,4 @@
 use futures_lite::future;
-use hash_hasher::HashedSet;
 use mediasoup::prelude::*;
 use mediasoup::router::NewTransport;
 use parking_lot::Mutex;
@@ -96,11 +95,10 @@ fn create_direct_transport_succeeds() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(direct_transport.id());
-            set
-        });
+        assert_eq!(
+            router_dump.transport_ids,
+            vec![direct_transport.id().to_string()]
+        );
 
         assert_eq!(*new_transport_ids.lock(), vec![direct_transport.id()]);
         assert!(!direct_transport.closed());
@@ -114,11 +112,11 @@ fn create_direct_transport_succeeds() {
             .await
             .expect("Failed to dump Direct transport");
 
-        assert_eq!(dump.id, direct_transport.id());
-        assert_eq!(dump.producer_ids, vec![]);
-        assert_eq!(dump.consumer_ids, vec![]);
-        assert_eq!(dump.data_producer_ids, vec![]);
-        assert_eq!(dump.data_consumer_ids, vec![]);
+        assert_eq!(dump.id, direct_transport.id().to_string());
+        assert!(dump.producer_ids.is_empty());
+        assert!(dump.consumer_ids.is_empty());
+        assert!(dump.data_producer_ids.is_empty());
+        assert!(dump.data_consumer_ids.is_empty());
     });
 }
 
@@ -166,6 +164,8 @@ fn get_stats_succeeds() {
                 send_probation_rtp_bitrate: 0,
                 available_outgoing_bitrate: None,
                 available_incoming_bitrate: None,
+                ccfb_messages_sent: 0,
+                ccfb_messages_received: 0,
                 round_trip_time: None,
                 ice_role: None,
                 ice_local_username_fragment: None,
@@ -586,6 +586,7 @@ fn produce_removes_bwe_stuff_from_rtp_parameters() {
                             RtcpFeedback::NackPli,
                             RtcpFeedback::GoogRemb,
                             RtcpFeedback::TransportCc,
+                            RtcpFeedback::AckCcfb,
                         ],
                     }],
                     header_extensions: vec![
@@ -699,6 +700,7 @@ fn consume_removes_bwe_stuff_from_rtp_parameters() {
         for codec in &consumer.rtp_parameters().codecs {
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::GoogRemb));
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::TransportCc));
+            assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::AckCcfb));
         }
     });
 }
@@ -749,6 +751,6 @@ fn drop_closes_direct_transport() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, HashedSet::default());
+        assert!(router_dump.transport_ids.is_empty());
     });
 }

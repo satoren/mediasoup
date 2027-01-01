@@ -1,5 +1,4 @@
 use futures_lite::future;
-use hash_hasher::HashedSet;
 use mediasoup::prelude::*;
 use mediasoup::router::NewTransport;
 use parking_lot::Mutex;
@@ -108,11 +107,10 @@ fn create_plain_transport_succeeds() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, {
-            let mut set = HashedSet::default();
-            set.insert(plain_transport.id());
-            set
-        });
+        assert_eq!(
+            router_dump.transport_ids,
+            vec![plain_transport.id().to_string()]
+        );
 
         let new_transport_ids = Arc::new(Mutex::new(Vec::<TransportId>::new()));
 
@@ -135,6 +133,7 @@ fn create_plain_transport_succeeds() {
                     ..udp_listen_info()
                 });
 
+                plain_transport_options.enable_l4s = true;
                 plain_transport_options.enable_sctp = true;
                 plain_transport_options.app_data = AppData::new(CustomAppData { foo: "bar" });
 
@@ -176,13 +175,16 @@ fn create_plain_transport_succeeds() {
             .await
             .expect("Failed to dump Plain transport");
 
-        assert_eq!(dump1.id, plain_transport2.id());
-        assert_eq!(dump1.producer_ids, vec![]);
-        assert_eq!(dump1.consumer_ids, vec![]);
+        assert_eq!(dump1.base.id, plain_transport2.id().to_string());
+        assert!(dump1.base.producer_ids.is_empty());
+        assert!(dump1.base.consumer_ids.is_empty());
         assert_eq!(dump1.tuple, plain_transport2.tuple());
         assert_eq!(dump1.rtcp_tuple, plain_transport2.rtcp_tuple());
-        assert_eq!(dump1.sctp_parameters, plain_transport2.sctp_parameters());
-        assert_eq!(dump1.sctp_state, Some(SctpState::New));
+        assert_eq!(
+            dump1.base.sctp_parameters,
+            plain_transport2.sctp_parameters()
+        );
+        assert_eq!(dump1.base.sctp_state, Some(SctpState::New));
 
         drop(plain_transport2);
 
@@ -236,10 +238,10 @@ fn create_plain_transport_succeeds() {
             .await
             .expect("Failed to dump Plain transport");
 
-        assert_eq!(dump2.id, transport2.id());
+        assert_eq!(dump2.base.id, transport2.id().to_string());
         assert_eq!(dump2.tuple, transport2.tuple());
         assert_eq!(dump2.rtcp_tuple, transport2.rtcp_tuple());
-        assert_eq!(dump2.sctp_state, None);
+        assert_eq!(dump2.base.sctp_state, None);
     });
 }
 
@@ -675,6 +677,8 @@ fn get_stats_succeeds() {
                 send_probation_rtp_bitrate: 0,
                 available_outgoing_bitrate: None,
                 available_incoming_bitrate: None,
+                ccfb_messages_sent: 0,
+                ccfb_messages_received: 0,
                 round_trip_time: None,
                 ice_role: None,
                 ice_local_username_fragment: None,
@@ -906,6 +910,7 @@ fn enable_bwe_false_removes_bwe_stuff_from_rtp_parameters() {
                             RtcpFeedback::NackPli,
                             RtcpFeedback::GoogRemb,
                             RtcpFeedback::TransportCc,
+                            RtcpFeedback::AckCcfb,
                         ],
                     }],
                     header_extensions: vec![
@@ -977,6 +982,7 @@ fn enable_bwe_false_removes_bwe_stuff_from_rtp_parameters() {
         for codec in &consumer.rtp_parameters().codecs {
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::GoogRemb));
             assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::TransportCc));
+            assert!(!codec.rtcp_feedback().contains(&RtcpFeedback::AckCcfb));
         }
     });
 }
@@ -1047,6 +1053,6 @@ fn drop_closes_plain_transport() {
 
         let router_dump = router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(router_dump.transport_ids, HashedSet::default());
+        assert!(router_dump.transport_ids.is_empty());
     });
 }

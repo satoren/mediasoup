@@ -262,6 +262,14 @@ impl SimulcastProducerStreamManager {
         }
     }
 
+    /// Whether the layer is neither the current one nor the one to switch to. `None` if it is unknown.
+    pub(super) fn ignores_layer(&self, spatial_layer: Option<u8>) -> bool {
+        spatial_layer.is_none()
+            || (spatial_layer != self.current_spatial_layer
+                && (self.target_layers.temporal.is_none()
+                    || spatial_layer != self.target_layers.spatial))
+    }
+
     pub(super) fn process<S: ProducerStreams>(
         &mut self,
         common: &mut Common,
@@ -270,25 +278,22 @@ impl SimulcastProducerStreamManager {
         handlers: &PayloadDescriptorHandlers,
         sent: SentState,
     ) -> ProcessResult {
-        let Some(spatial_layer) = common.spatial_layer(packet.ssrc()) else {
+        let spatial_layer = common.spatial_layer(packet.ssrc());
+
+        if self.ignores_layer(spatial_layer) {
             return ProcessResult::SilentDrop;
-        };
-        let spatial_layer = Some(spatial_layer);
+        }
+
         let is_current = spatial_layer == self.current_spatial_layer;
-        let dropped = if is_current {
-            ProcessResult::DROP
-        } else {
-            ProcessResult::SilentDrop
-        };
 
         if self.target_layers.temporal.is_none() {
-            return dropped;
+            return ProcessResult::DROP;
         }
 
         let seq = packet.sequence_number();
         let is_key_frame = handlers.is_key_frame();
         let must_wait_for_key_frame = common.params.key_frame_supported && !is_key_frame;
-        let is_switch = !is_current && spatial_layer == self.target_layers.spatial;
+        let is_switch = !is_current;
 
         if is_switch {
             if must_wait_for_key_frame {
@@ -297,8 +302,6 @@ impl SimulcastProducerStreamManager {
 
             self.sync_required = true;
             self.spatial_layer_to_sync = spatial_layer;
-        } else if !is_current {
-            return ProcessResult::SilentDrop;
         }
 
         if self.sync_required && must_wait_for_key_frame {
@@ -307,7 +310,11 @@ impl SimulcastProducerStreamManager {
 
         // Do not send packets with just padding.
         if !packet.has_payload() {
-            return dropped;
+            return if is_current {
+                ProcessResult::DROP
+            } else {
+                ProcessResult::SilentDrop
+            };
         }
 
         let mut sync_seq = None;

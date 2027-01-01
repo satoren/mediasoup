@@ -13,7 +13,6 @@ const config = {
 	coveragePathIgnorePatterns: [
 		'node/src/Logger.ts',
 		'node/src/enhancedEvents.ts',
-		'node/src/fbs',
 		'node/src/test',
 	],
 	modulePathIgnorePatterns: ['worker', 'rust', 'target'],

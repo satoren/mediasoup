@@ -8,18 +8,17 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::Channel;
-use crate::fbs_conversions;
+use crate::channel::{expect_response, Channel};
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::protocol::*;
+use mediasoup_worker::types::{
     AppData, DataMessage, DataProducerDump, DataProducerId, DataProducerStats, DataProducerType,
-    NotificationError, RequestError, SctpStreamParameters, Stats,
+    NotificationError, RequestError, SctpStreamParameters, Stats, TransportId,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,21 +74,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::TransportCloseDataProducerRequest, _, _>(
-                        fbs::rtc::TransportCloseDataProducerRequest::builder()
-                            .data_producer_id(self.id.to_string()),
-                        self.transport.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    RequestBody::TransportCloseDataProducer(DataProducerIdRequest {
+                        data_producer_id: self.id.to_string(),
+                    }),
+                    self.transport.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<
-                            fbs::rtc::TransportCloseDataProducerRequest,
-                        >(pending_request)
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!(
                                     "data producer closing failed on drop: Channel already closed"
@@ -250,6 +244,10 @@ impl DataProducer {
         }
     }
 
+    pub(crate) fn transport_id(&self) -> TransportId {
+        self.inner().transport.id()
+    }
+
     /// Data producer identifier.
     #[must_use]
     pub fn id(&self) -> DataProducerId {
@@ -306,11 +304,10 @@ impl DataProducer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::DataProducerDumpRequest::builder(), self.id())
+            .request(RequestBody::DataProducerDump, self.id())
             .await?;
 
-        fbs_conversions::data_producer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*expect_response!(response, ResponseData::DataProducerDump(dump) => dump))
     }
 
     /// Returns current statistics of the data producer.
@@ -323,17 +320,18 @@ impl DataProducer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::DataProducerGetStatsRequest::builder(), self.id())
+            .request(RequestBody::DataProducerGetStats, self.id())
             .await?;
 
-        Ok(fbs_conversions::stats_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)?
-            .into_iter()
-            .map(|stats| match stats {
-                Stats::DataProducer(stats) => stats,
-                stats => panic!("Wrong stats from worker: {stats:?}"),
-            })
-            .collect())
+        Ok(
+            expect_response!(response, ResponseData::Stats(stats) => stats)
+                .into_iter()
+                .map(|stats| match stats {
+                    Stats::DataProducer(stats) => stats,
+                    stats => panic!("Wrong stats from worker: {stats:?}"),
+                })
+                .collect(),
+        )
     }
 
     /// Pauses the data producer (no message is sent to its associated data consumers).
@@ -342,12 +340,15 @@ impl DataProducer {
     pub async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        self.inner()
+        let was_paused = self
+            .inner()
             .channel
-            .request(fbs::rtc::DataProducerPauseRequest::builder(), self.id())
-            .await?;
+            .request_updating(RequestBody::DataProducerPause, self.id(), {
+                let inner = Arc::clone(self.inner());
 
-        let was_paused = self.inner().paused.swap(true, Ordering::SeqCst);
+                move |_| inner.paused.swap(true, Ordering::SeqCst)
+            })
+            .await?;
 
         if !was_paused {
             self.inner().handlers.pause.call_simple();
@@ -362,12 +363,15 @@ impl DataProducer {
     pub async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        self.inner()
+        let was_paused = self
+            .inner()
             .channel
-            .request(fbs::rtc::DataProducerResumeRequest::builder(), self.id())
-            .await?;
+            .request_updating(RequestBody::DataProducerResume, self.id(), {
+                let inner = Arc::clone(self.inner());
 
-        let was_paused = self.inner().paused.swap(false, Ordering::SeqCst);
+                move |_| inner.paused.swap(false, Ordering::SeqCst)
+            })
+            .await?;
 
         if was_paused {
             self.inner().handlers.resume.call_simple();
@@ -443,12 +447,13 @@ impl DirectDataProducer {
         let (ppid, payload) = data_message_ppid_and_payload(message, ppid);
 
         self.inner.channel.notify(
-            fbs::rtc::DataProducerSendNotification::builder()
-                .ppid(ppid)
-                .data(payload.as_ref())
-                .subchannels(subchannels.as_deref())
-                .required_subchannel(required_subchannel)
-                .ignored_subchannel(ignored_subchannel),
+            OwnerNotification::DataProducerSend(DataProducerSendNotification {
+                ppid,
+                data: payload.into_owned(),
+                subchannels: subchannels.unwrap_or_default(),
+                required_subchannel,
+                ignored_subchannel,
+            }),
             self.inner.id,
         )
     }

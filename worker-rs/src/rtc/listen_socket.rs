@@ -1,7 +1,7 @@
 use crate::error::{ms_new_error, ms_new_type_error, Result};
-use crate::fbs::rtc::transport_types as fbs;
 use crate::logger::ms_debug_tag;
 use crate::net::SocketId;
+use crate::protocol;
 use crate::rtc::port_manager::{PortManager, PortRangeKey, Protocol, SharedPort, SocketFlags};
 use crate::settings;
 use crate::shared::{Shared, SocketOwner};
@@ -31,32 +31,26 @@ pub(crate) struct ListenInfo {
 }
 
 impl ListenInfo {
-    pub(crate) fn from_fbs(info: fbs::ListenInfoRef<'_>) -> Result<Self> {
-        let port_range = info.port_range()?;
-        let flags = info.flags()?;
-
+    pub(crate) fn new(info: &protocol::ListenInfo) -> Result<Self> {
         Ok(Self {
-            protocol: match info.protocol()? {
-                fbs::Protocol::Udp => Protocol::Udp,
-                fbs::Protocol::Tcp => Protocol::Tcp,
-            },
-            ip: parse_ip(info.ip()?)?,
-            port: info.port()?,
+            protocol: info.protocol.into(),
+            ip: parse_ip(&info.ip)?,
+            port: info.port,
             port_offset: 0,
-            port_range: (port_range.min()?, port_range.max()?),
+            port_range: (info.port_range.min, info.port_range.max),
             flags: SocketFlags {
-                ipv6_only: flags.ipv6_only()?,
-                udp_reuse_port: flags.udp_reuse_port()?,
+                ipv6_only: info.flags.ipv6_only,
+                udp_reuse_port: info.flags.udp_reuse_port,
             },
-            send_buffer_size: info.send_buffer_size()?,
-            recv_buffer_size: info.recv_buffer_size()?,
+            send_buffer_size: info.send_buffer_size,
+            recv_buffer_size: info.recv_buffer_size,
             // As in C++, an empty one is the same as none.
             announced_address: info
-                .announced_address()?
-                .filter(|address| !address.is_empty())
-                .map(str::to_owned),
-            expose_internal_ip: info.expose_internal_ip()?,
-            tcp_validation_timeout_ms: info.tcp_validation_timeout_ms()?,
+                .announced_address
+                .clone()
+                .filter(|address| !address.is_empty()),
+            expose_internal_ip: info.expose_internal_ip,
+            tcp_validation_timeout_ms: info.tcp_validation_timeout_ms,
         })
     }
 

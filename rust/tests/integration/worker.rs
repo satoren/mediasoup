@@ -63,6 +63,7 @@ fn create_worker_succeeds() {
             .await
             .expect("Failed to create worker");
 
+        assert_ne!(worker2.id(), worker1.id());
         assert!(!worker2.closed());
         assert_eq!(
             worker2.app_data().downcast_ref::<CustomAppData>(),
@@ -137,7 +138,7 @@ fn create_worker_with_num_threads_succeeds() {
         let dump = worker.dump().await.expect("Failed to dump worker");
 
         assert_eq!(dump.router_ids.len(), 3);
-        assert_eq!(dump.webrtc_server_ids, vec![webrtc_server.id()]);
+        assert_eq!(dump.webrtc_server_ids, vec![webrtc_server.id().to_string()]);
 
         // Enough transports to need several threads.
         let router = worker
@@ -200,7 +201,7 @@ fn create_worker_with_num_threads_succeeds() {
         assert_eq!(dump.transport_ids.len(), 60);
         assert_eq!(dump.map_data_producer_id_data_consumer_ids.len(), 1);
         assert_eq!(
-            dump.map_data_producer_id_data_consumer_ids[&data_producer.id()].len(),
+            dump.map_data_producer_id_data_consumer_ids[0].values.len(),
             60
         );
     });
@@ -213,7 +214,7 @@ fn create_worker_with_wrong_settings_fails() {
     future::block_on(async move {
         let worker_manager = WorkerManager::new();
 
-        assert!(worker_manager
+        let error = worker_manager
             .create_worker({
                 let mut settings = WorkerSettings::default();
 
@@ -225,9 +226,11 @@ fn create_worker_with_wrong_settings_fails() {
                 settings
             })
             .await
-            .is_err());
+            .unwrap_err();
 
-        assert!(worker_manager
+        assert!(error.to_string().contains("dtlsCertificateFile"), "{error}");
+
+        let error = worker_manager
             .create_worker({
                 let mut settings = WorkerSettings::default();
 
@@ -239,10 +242,12 @@ fn create_worker_with_wrong_settings_fails() {
                 settings
             })
             .await
-            .is_err());
+            .unwrap_err();
+
+        assert!(error.to_string().contains("dtlsPrivateKeyFile"), "{error}");
 
         // Zero is not possible.
-        assert!(worker_manager
+        let error = worker_manager
             .create_worker({
                 let mut settings = WorkerSettings::default();
 
@@ -251,7 +256,9 @@ fn create_worker_with_wrong_settings_fails() {
                 settings
             })
             .await
-            .is_err());
+            .unwrap_err();
+
+        assert!(error.to_string().contains("numThreads"), "{error}");
     });
 }
 
@@ -295,8 +302,8 @@ fn dump_succeeds() {
 
         let dump = worker.dump().await.expect("Failed to dump worker");
 
-        assert_eq!(dump.router_ids, vec![]);
-        assert_eq!(dump.webrtc_server_ids, vec![]);
+        assert!(dump.router_ids.is_empty());
+        assert!(dump.webrtc_server_ids.is_empty());
         assert_eq!(
             dump.channel_message_handlers,
             WorkerDumpChannelMessageHandlers {

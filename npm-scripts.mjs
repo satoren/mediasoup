@@ -2,18 +2,19 @@ import * as process from 'node:process';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import fetch from 'node-fetch';
 import * as tar from 'tar';
 import pkg from './package.json' with { type: 'json' };
 
 const IS_WINDOWS = os.platform() === 'win32';
 const MAIN_BRANCH = 'main';
-const PYTHON = getPython();
-const PIP_INVOKE_DIR = path.resolve('worker/pip_invoke');
 const WORKER_RELEASE_DIR = 'worker/out/Release';
-const WORKER_RELEASE_BIN = 'mediasoup-worker';
+// It's a native addon rather than an executable.
+const WORKER_RELEASE_BIN = 'mediasoup-worker.node';
 const WORKER_RELEASE_BIN_PATH = `${WORKER_RELEASE_DIR}/${WORKER_RELEASE_BIN}`;
+// Name that Cargo gives to it.
+const WORKER_CARGO_LIB = getWorkerCargoLib();
 const WORKER_PREBUILD_DIR = 'worker/prebuild';
 // It is not the one of the Cargo workspace since it's removed after the
 // installation.
@@ -28,11 +29,7 @@ const ESLINT_PATHS = [
 	'npm-scripts.mjs',
 	'rust-scripts.mjs',
 ];
-// Paths for ESLint to ignore.
-const ESLINT_IGNORE_PATHS = ['node/src/fbs'];
 // Paths for Prettier to check/write.
-// NOTE: Prettier ignores paths in .gitignore so we don't need to care about
-// node/src/fbs.
 const PRETTIER_PATHS = [
 	'.github',
 	'CHANGELOG.md',
@@ -53,18 +50,6 @@ const PRETTIER_PATHS = [
 const task = process.argv[2];
 const taskArgs = process.argv.slice(3).join(' ');
 
-// PYTHONPATH env must be updated now so all invoke calls below will find the
-// pip invoke module.
-if (process.env.PYTHONPATH) {
-	if (IS_WINDOWS) {
-		process.env.PYTHONPATH = `${PIP_INVOKE_DIR};${process.env.PYTHONPATH}`;
-	} else {
-		process.env.PYTHONPATH = `${PIP_INVOKE_DIR}:${process.env.PYTHONPATH}`;
-	}
-} else {
-	process.env.PYTHONPATH = PIP_INVOKE_DIR;
-}
-
 void run();
 
 async function run() {
@@ -82,10 +67,8 @@ async function run() {
 		//   the `prepare` script will be run, before the package is packaged and
 		//   installed.
 		//
-		// So here we generate flatbuffers definitions for TypeScript and compile
-		// TypeScript to JavaScript.
+		// So here we compile TypeScript to JavaScript.
 		case 'prepare': {
-			await flatcNode({ force: false });
 			buildTypescript({ force: false });
 
 			break;
@@ -99,8 +82,6 @@ async function run() {
 
 				break;
 			}
-
-			checkWorkerPlatform();
 
 			// If MEDIASOUP_LOCAL_DEV is given, or if MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD
 			// env is given, or if mediasoup package is being installed via git+ssh
@@ -186,12 +167,6 @@ async function run() {
 			break;
 		}
 
-		case 'flatc:node': {
-			await flatcNode({ force: true });
-
-			break;
-		}
-
 		case 'test:node': {
 			testNode({ args: taskArgs });
 
@@ -236,24 +211,24 @@ async function run() {
 	}
 }
 
-function getPython() {
-	let python = process.env.PYTHON;
+function getWorkerCargoLib() {
+	switch (os.platform()) {
+		case 'darwin': {
+			return 'libmediasoup_worker_node.dylib';
+		}
 
-	if (!python) {
-		try {
-			execSync('python3 --version', { stdio: ['ignore', 'ignore', 'ignore'] });
+		case 'win32': {
+			return 'mediasoup_worker_node.dll';
+		}
 
-			python = 'python3';
-		} catch (error) {
-			python = 'python';
+		default: {
+			return 'libmediasoup_worker_node.so';
 		}
 	}
-
-	return python;
 }
 
 function getWorkerPrebuildTarName() {
-	let workerPrebuildTarName = `mediasoup-worker-rs-${pkg.version}-${os.platform()}-${os.arch()}`;
+	let workerPrebuildTarName = `mediasoup-worker-node-${pkg.version}-${os.platform()}-${os.arch()}`;
 
 	// In Linux we want to know about kernel version.
 	if (os.platform() === 'linux') {
@@ -269,20 +244,6 @@ function getWorkerPrebuildTarName() {
 	);
 
 	return workerPrebuildTarName;
-}
-
-function installInvoke() {
-	if (fs.existsSync(PIP_INVOKE_DIR)) {
-		return;
-	}
-
-	logInfo('installInvoke()');
-
-	// Install pip invoke into custom location, so we don't depend on system-wide
-	// installation.
-	executeCmd(
-		`"${PYTHON}" -m pip install --upgrade --no-user --target "${PIP_INVOKE_DIR}" invoke`
-	);
 }
 
 function deleteNodeLib() {
@@ -316,18 +277,15 @@ function watchTypescript({ args = '' } = {}) {
 	executeCmd(`tsc --watch ${args}`);
 }
 
-function checkWorkerPlatform() {
-	if (IS_WINDOWS) {
-		logError('checkWorkerPlatform() | the worker does not support Windows');
-
-		exitWithError();
-	}
+function isMusl() {
+	return (
+		os.platform() === 'linux' &&
+		!process.report.getReport().header.glibcVersionRuntime
+	);
 }
 
 function buildWorker() {
 	logInfo('buildWorker()');
-
-	checkWorkerPlatform();
 
 	try {
 		execSync('cargo --version', { stdio: ['ignore', 'ignore', 'ignore'] });
@@ -339,25 +297,44 @@ function buildWorker() {
 		exitWithError();
 	}
 
-	// There is no Cargo workspace in the NPM package, so worker-rs needs its own
+	// There is no Cargo workspace in the NPM package, so worker-node needs its own
 	// Cargo.lock to be built with the very same dependencies.
 	if (!fs.existsSync('Cargo.toml') && fs.existsSync('Cargo.lock')) {
-		fs.copyFileSync('Cargo.lock', 'worker-rs/Cargo.lock');
+		fs.copyFileSync('Cargo.lock', 'worker-node/Cargo.lock');
 	}
+
+	// Rust links musl statically by default, which does not allow building addons.
+	if (isMusl()) {
+		process.env.RUSTFLAGS =
+			`${process.env.RUSTFLAGS ?? ''} -C target-feature=-crt-static`.trim();
+	}
+	// Otherwise it would need the Visual C++ Redistributable, which Node does not
+	// install.
+	else if (IS_WINDOWS) {
+		process.env.RUSTFLAGS =
+			`${process.env.RUSTFLAGS ?? ''} -C target-feature=+crt-static`.trim();
+	}
+
+	// NOTE: This is not in a `[profile.release]` section because the workspace
+	// `Cargo.toml` is not in the NPM package, and Cargo ignores the profiles of
+	// the members of a workspace.
+	process.env.CARGO_PROFILE_RELEASE_LTO ??= 'fat';
+	process.env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ??= '1';
 
 	const isDebug = process.env.MEDIASOUP_BUILDTYPE === 'Debug';
 	const outDir = `worker/out/${isDebug ? 'Debug' : 'Release'}`;
 
 	executeCmd(
-		`cargo build ${isDebug ? '' : '--release '}--manifest-path worker-rs/Cargo.toml --bin mediasoup-worker --target-dir ${WORKER_CARGO_TARGET_DIR}`
+		`cargo build ${isDebug ? '' : '--release '}--manifest-path worker-node/Cargo.toml --target-dir ${WORKER_CARGO_TARGET_DIR}`
 	);
 
 	ensureDir(outDir);
 
-	// NOTE: Remove it first since the binary cannot be overwritten while it runs.
+	// NOTE: Remove it first since overwriting it would break the processes using
+	// it.
 	fs.rmSync(`${outDir}/${WORKER_RELEASE_BIN}`, { force: true });
 	fs.copyFileSync(
-		`${WORKER_CARGO_TARGET_DIR}/${isDebug ? 'debug' : 'release'}/${WORKER_RELEASE_BIN}`,
+		`${WORKER_CARGO_TARGET_DIR}/${isDebug ? 'debug' : 'release'}/${WORKER_CARGO_LIB}`,
 		`${outDir}/${WORKER_RELEASE_BIN}`
 	);
 }
@@ -376,14 +353,9 @@ function lintNode() {
 	// rules.
 	executeCmd('eslint-config-prettier eslint.config.mjs');
 
-	const eslintIgnorePatternArgs = ESLINT_IGNORE_PATHS.map(
-		entry => `--ignore-pattern ${entry}`
-	).join(' ');
 	const eslintFiles = ESLINT_PATHS.join(' ');
 
-	executeCmd(
-		`eslint -c eslint.config.mjs --max-warnings 0 ${eslintIgnorePatternArgs} ${eslintFiles}`
-	);
+	executeCmd(`eslint -c eslint.config.mjs --max-warnings 0 ${eslintFiles}`);
 
 	const prettierFiles = PRETTIER_PATHS.join(' ');
 
@@ -398,74 +370,6 @@ function formatNode() {
 	const prettierFiles = PRETTIER_PATHS.join(' ');
 
 	executeCmd(`prettier --write ${prettierFiles}`);
-}
-
-async function flatcNode({ force }) {
-	// Skip flatbuffers generation if the output already exists, unless forced.
-	if (!force && fs.existsSync(path.join('node', 'src', 'fbs'))) {
-		return;
-	}
-
-	logInfo(`flatcNode() [force:${force}]`);
-
-	// NOTE: Load dep on demand since it's a devDependency.
-	const ini = await import('ini');
-
-	installInvoke();
-
-	// Build flatc if needed.
-	executeCmd(`"${PYTHON}" -m invoke -r worker flatc`);
-
-	const buildType = process.env.MEDIASOUP_BUILDTYPE || 'Release';
-	const extension = IS_WINDOWS ? '.exe' : '';
-	const flatbuffersWrapFilePath = path.join(
-		'worker',
-		'subprojects',
-		'flatbuffers.wrap'
-	);
-	const flatbuffersWrap = ini.parse(
-		fs.readFileSync(flatbuffersWrapFilePath, {
-			encoding: 'utf-8',
-		})
-	);
-	const flatbuffersDir = flatbuffersWrap['wrap-file']['directory'];
-	const flatc = path.resolve(
-		path.join(
-			'worker',
-			'out',
-			buildType,
-			'build',
-			'subprojects',
-			flatbuffersDir,
-			`flatc${extension}`
-		)
-	);
-
-	const out = path.resolve(path.join('node', 'src'));
-
-	for (const dirent of fs.readdirSync(path.join('worker', 'fbs'), {
-		withFileTypes: true,
-		recursive: true,
-	})) {
-		if (!dirent.isFile() || path.parse(dirent.name).ext !== '.fbs') {
-			continue;
-		}
-
-		const filePath = path.resolve(path.join(dirent.parentPath, dirent.name));
-
-		// NOTE: `--ts-omit-entrypoint` prevents flatc from writing the index file
-		// of each namespace (e.g. `fbs/rtc.ts`), so every type is imported from
-		// its own file. Those index files are wrong:
-		// - Each schema rewrites the index file of its namespace with only its
-		//   own types, so a namespace spread over several schemas loses most of
-		//   them: https://github.com/google/flatbuffers/issues/9599
-		// - Namespaces with three or more levels get wrong paths and re-exports
-		//   of namespaces that are not their children:
-		//   https://github.com/google/flatbuffers/issues/9597
-		executeCmd(
-			`"${flatc}" --ts --ts-no-import-ext --ts-omit-entrypoint --gen-object-api -o "${out}" "${filePath}"`
-		);
-	}
 }
 
 function testNode({ args = '' } = {}) {
@@ -530,9 +434,8 @@ function publishDryRun() {
 	// package.json is already published (which is the usual state between
 	// releases), making it useless in CI.
 	//
-	// `npm pack --dry-run` still runs the `prepare` script (flatbuffers
-	// generation and TypeScript build) and assembles the tarball exactly as a
-	// real publish would, reporting its contents without writing any file or
+	// `npm pack --dry-run` still runs the `prepare` script (TypeScript build) and
+	// assembles the tarball exactly as a real publish would, reporting its contents without writing any file or
 	// contacting the registry. Useful to validate the `files` list in
 	// package.json and that the package builds before tagging a release.
 	executeCmd('npm pack --dry-run --loglevel warn');
@@ -542,14 +445,17 @@ async function checkRelease() {
 	logInfo('checkRelease()');
 
 	installNodeDeps();
-	await flatcNode({ force: true });
 	buildTypescript({ force: true });
 	buildWorker();
 	lintNode();
 	testNode();
 	// Same with the worker.
-	executeCmd('cargo fmt -p mediasoup-worker -- --check');
-	executeCmd('cargo clippy -p mediasoup-worker --all-targets -- -D warnings');
+	executeCmd(
+		'cargo fmt -p mediasoup-worker -p mediasoup-worker-node -- --check'
+	);
+	executeCmd(
+		'cargo clippy -p mediasoup-worker -p mediasoup-worker-node --all-targets -- -D warnings'
+	);
 	executeCmd('cargo test -p mediasoup-worker');
 	// Validate packaging (the `files` list in package.json) before the
 	// irreversible release steps (git push, GitHub release, npm publish).
@@ -725,46 +631,38 @@ async function downloadPrebuiltWorker() {
 
 	logInfo('downloadPrebuiltWorker() | got mediasoup-worker prebuilt binary');
 
-	try {
-		// Give execution permission to the binary.
-		fs.chmodSync(WORKER_RELEASE_BIN_PATH, 0o775);
-	} catch (error) {
-		logWarn(
-			`downloadPrebuiltWorker() | failed to give execution permissions to the mediasoup-worker prebuilt binary: ${error}`
-		);
-	}
-
-	// Let's confirm that the fetched mediasoup-worker prebuit binary does
-	// run in current host. This is to prevent weird issues related to
-	// different versions of libc in the system and so on.
-	// So run mediasoup-worker without the required MEDIASOUP_VERSION env
-	// and expect exit code 41 (see main.rs).
+	// Let's confirm that the fetched mediasoup-worker prebuit native addon can be
+	// loaded in current host. This is to prevent weird issues related to
+	// different versions of libc in the system and so on. Do it in another process
+	// since otherwise it could not be replaced if it is not valid.
 
 	logInfo(
 		'downloadPrebuiltWorker() | checking fetched mediasoup-worker prebuilt binary in current host'
 	);
 
-	let status = 0;
+	let status;
 
 	try {
-		const resolvedBinPath = path.resolve(WORKER_RELEASE_BIN_PATH);
+		execFileSync(
+			process.execPath,
+			[
+				'-e',
+				'if (!require(process.argv[1]).NativeWorker) process.exit(1)',
+				path.resolve(WORKER_RELEASE_BIN_PATH),
+			],
+			{
+				stdio: ['ignore', 'ignore', 'ignore'],
+				// Ensure no env is passed to avoid accidents.
+				env: {},
+			}
+		);
 
-		// This will always fail on purpose, but if status code is 41 then
-		// it's good.
-		execSync(`"${resolvedBinPath}"`, {
-			stdio: ['ignore', 'ignore', 'ignore'],
-			// Ensure no env is passed to avoid accidents.
-			env: {},
-		});
+		logInfo(
+			'downloadPrebuiltWorker() | fetched mediasoup-worker prebuilt binary is valid for current host'
+		);
+
+		return true;
 	} catch (error) {
-		if (error.status === 41) {
-			logInfo(
-				'downloadPrebuiltWorker() | fetched mediasoup-worker prebuilt binary is valid for current host'
-			);
-
-			return true;
-		}
-
 		status = error.status;
 	}
 
@@ -894,11 +792,6 @@ function executeInteractiveCmd(command, { cwd } = {}) {
 function logInfo(...args) {
 	// eslint-disable-next-line no-console
 	console.log(`npm-scripts.mjs \x1b[36m[INFO] [${task}]\x1b[0m`, ...args);
-}
-
-function logWarn(...args) {
-	// eslint-disable-next-line no-console
-	console.warn(`npm-scripts.mjs \x1b[33m[WARN] [${task}]\x1b\0m`, ...args);
 }
 
 function logError(...args) {

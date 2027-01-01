@@ -10,8 +10,17 @@ const THRESHOLD_GAIN: f64 = 4.0;
 /// Number of deltas needed for the trend not to be scaled down.
 const MIN_NUM_DELTAS: u64 = 60;
 const DELTA_COUNTER_MAX: u64 = 1000;
-/// How long the trend must be above the threshold.
-const OVERUSING_TIME_THRESHOLD_MS: f64 = 10.0;
+/// How long the trend must be above the threshold. Jitter usually exceeds it for less time.
+///
+/// It is 10 ms in libwebrtc, where a false overuse is harmless if the encoder fills the link. An SFU
+/// only sends the layers that were chosen, so the bitrate falls below what they need, no matter how
+/// much room there is.
+const OVERUSING_TIME_THRESHOLD_MS: f64 = 150.0;
+/// Same as above if the trend is higher than what jitter usually produces, so that the queue does not
+/// grow meanwhile.
+const HIGH_TREND_OVERUSING_TIME_THRESHOLD_MS: f64 = 10.0;
+/// It is not relative to the threshold because the latter grows along with the trend.
+const HIGH_TREND: f64 = 15.0;
 /// Rates at which the threshold is adapted, per millisecond.
 const THRESHOLD_UP_COEF: f64 = 0.0087;
 const THRESHOLD_DOWN_COEF: f64 = 0.039;
@@ -217,8 +226,14 @@ impl TrendlineEstimator {
             self.time_over_using_us = Some(time_over_using_us);
             self.overuse_counter += 1;
 
-            // It must persist to filter out isolated jitter spikes.
-            if time_over_using_us / 1000.0 > OVERUSING_TIME_THRESHOLD_MS
+            let time_threshold_ms = if modified_trend > HIGH_TREND {
+                HIGH_TREND_OVERUSING_TIME_THRESHOLD_MS
+            } else {
+                OVERUSING_TIME_THRESHOLD_MS
+            };
+
+            // It must persist to filter out jitter.
+            if time_over_using_us / 1000.0 > time_threshold_ms
                 && self.overuse_counter > 1
                 && trend >= self.previous_trend
             {
@@ -316,10 +331,10 @@ mod tests {
         for (pace, state) in [(1.0, Normal), (1.1, Overusing), (0.85, Underusing)] {
             let mut simulation = Simulation::new(TrendlineEstimatorOptions::default());
 
-            assert_eq!(simulation.run_until_state_change(pace, 25), state);
+            assert_eq!(simulation.run_until_state_change(pace, 40), state);
             // And it does not change.
-            assert_eq!(simulation.run_until_state_change(pace, 25), state);
-            assert_eq!(simulation.count, 25);
+            assert_eq!(simulation.run_until_state_change(pace, 40), state);
+            assert_eq!(simulation.count, 40);
         }
     }
 
@@ -331,6 +346,27 @@ mod tests {
         simulation.update(SEND_DELTA_US + 50_000);
         simulation.update(SEND_DELTA_US - 50_000);
         assert_eq!(simulation.estimator.state(), Normal);
+    }
+
+    /// The higher the trend the sooner it is detected.
+    #[test]
+    fn time_until_overuse() {
+        let time_over_threshold_ms = |pace| {
+            let mut simulation = Simulation::new(TrendlineEstimatorOptions::default());
+            let mut count = 0;
+
+            simulation.run_until_state_change(1.0, 100);
+
+            while simulation.estimator.state() == Normal {
+                simulation.update((SEND_DELTA_US as f64 * pace) as i64);
+                count += i64::from(simulation.estimator.time_over_using_us.is_some());
+            }
+
+            count * SEND_DELTA_US / 1000
+        };
+
+        assert!((140..=200).contains(&time_over_threshold_ms(1.04)));
+        assert!(time_over_threshold_ms(1.5) <= 80);
     }
 
     #[test]

@@ -1,28 +1,34 @@
 //! Bandwidth estimation of a Transport.
 
 use super::SendOutcome;
-use crate::error::Result;
-use crate::fbs::rtc as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::protocol::TransportOptions;
 use crate::rtc::bwe::bitrate_allocator::BitrateAllocator;
+use crate::rtc::bwe::pacer::{Pacer, PacketPriority};
 use crate::rtc::bwe::probe_packet_generator::ProbePacket;
 use crate::rtc::bwe::receiver_transport_congestion_controller::{
     ReceivedRtpPacket, ReceiverTransportCongestionController,
 };
+use crate::rtc::bwe::retransmission_limiter::RetransmissionLimiter;
 use crate::rtc::bwe::sender_transport_congestion_controller::{
-    PacketToBeSent, SenderTransportCongestionController, SenderTransportCongestionControllerOptions,
+    OutgoingRtpPacket, PacketToBeSent, SenderTransportCongestionController,
+    SenderTransportCongestionControllerOptions, TransportFeedback,
 };
 use crate::rtc::consts::{
     BWE_PROBE_RTP_CLOCK_RATE, BWE_PROBE_RTP_CNAME, BWE_PROBE_RTP_MID, BWE_PROBE_RTP_PAYLOAD_TYPE,
     BWE_PROBE_RTP_SSRC, OUTGOING_RTCP_PACKET_MAX_SIZE,
 };
+use crate::rtc::ecn::Ecn;
+use crate::rtc::keys::ConsumerKey;
 use crate::rtc::producer::mapped_extension_id;
+use crate::rtc::rtcp;
 use crate::rtc::rtp::packet::{Extension, Packet};
 use crate::rtc::rtp::parameters::{
-    CodecMimeType, MediaKind, MimeSubtype, RtpHeaderExtensionUriType,
+    CodecMimeType, ExtensionMapping, MediaKind, RtpHeaderExtensionUri,
 };
 use crate::rtc::rtp::rtp_stream::RtpStreamParams;
 use crate::rtc::rtp::rtp_stream_send::RtpStreamSend;
+use crate::types::{MimeType, MimeTypeVideo, TransportStats};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::Transport";
@@ -35,6 +41,7 @@ pub(crate) struct Sender {
     pub(crate) controller: SenderTransportCongestionController,
     /// Stream of the probe packets.
     pub(crate) probator: RtpStreamSend,
+    retransmission_limiter: RetransmissionLimiter,
 }
 
 /// What depends on the state of the Transport when a controller is needed.
@@ -44,6 +51,69 @@ pub(crate) struct TransportState {
     pub(crate) has_consumers: bool,
     pub(crate) packet_overhead: usize,
     pub(crate) rtcp_ssrc: u32,
+    /// Difference between NTP time and the clock of the Worker.
+    pub(crate) ntp_offset_us: i64,
+}
+
+/// Mechanisms supported by what is negotiated by a Consumer or Producer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct BweSupport {
+    pub(crate) transport_cc: bool,
+    pub(crate) remb: bool,
+    /// RFC 8888.
+    pub(crate) ccfb: bool,
+}
+
+/// What is supported by all the Consumers or Producers of a Transport.
+#[derive(Debug, Clone, Copy, Default)]
+struct TransportSupport {
+    /// By any of them, even if it is already closed.
+    any: BweSupport,
+    num_entities: usize,
+    num_with_ccfb: usize,
+}
+
+impl TransportSupport {
+    fn add(&mut self, support: BweSupport) {
+        self.any.transport_cc |= support.transport_cc;
+        self.any.remb |= support.remb;
+        self.any.ccfb |= support.ccfb;
+        self.num_entities += 1;
+        self.num_with_ccfb += usize::from(support.ccfb);
+    }
+
+    fn remove(&mut self, support: BweSupport) {
+        self.num_entities -= 1;
+        self.num_with_ccfb -= usize::from(support.ccfb);
+    }
+
+    fn supports_any(&self) -> bool {
+        self.any.transport_cc || self.any.remb || self.any.ccfb
+    }
+
+    /// RFC 8888 reports about all the packets of the transport, so browsers only use it if all their
+    /// media sections agree. Then it prevails over the others.
+    fn uses_ccfb(&self) -> bool {
+        self.num_entities > 0 && self.num_with_ccfb == self.num_entities
+    }
+
+    fn transport_feedback(&self) -> TransportFeedback {
+        if self.uses_ccfb() {
+            TransportFeedback::Ccfb
+        } else if self.any.transport_cc {
+            TransportFeedback::TransportCc
+        } else {
+            TransportFeedback::None
+        }
+    }
+}
+
+/// Packet of a Consumer that waits to be sent.
+pub(crate) struct PacedPacket {
+    pub(crate) consumer: ConsumerKey,
+    pub(crate) packet: Box<Packet>,
+    pub(crate) stream_index: usize,
+    pub(crate) is_retransmission: bool,
 }
 
 pub(crate) struct Bwe {
@@ -56,46 +126,45 @@ pub(crate) struct Bwe {
     pub(crate) min_outgoing_bitrate: i64,
     pub(crate) max_outgoing_bitrate: i64,
     initial_available_outgoing_bitrate: i64,
+    enable_l4s: bool,
     max_incoming_bitrate: i64,
-    /// Whether what is negotiated by some Consumer or Producer supports them.
-    send_supports_transport_cc: bool,
-    send_supports_remb: bool,
-    recv_supports_transport_cc: bool,
-    recv_supports_remb: bool,
+    send_support: TransportSupport,
+    recv_support: TransportSupport,
+    pacer: Pacer<PacedPacket>,
+    ccfb_messages_sent: u64,
+    ccfb_messages_received: u64,
 }
 
 impl Bwe {
-    pub(super) fn new(
-        options: fbs::TransportOptionsRef<'_>,
-        congestion_control_supported: bool,
-    ) -> Result<Self> {
+    pub(super) fn new(options: &TransportOptions, congestion_control_supported: bool) -> Self {
         let mut this = Self {
-            enabled: options.enable_bwe()? && congestion_control_supported,
+            enabled: options.enable_bwe && congestion_control_supported,
             sender: None,
             receiver: None,
             allocator: BitrateAllocator::default(),
             outgoing_desired_bitrate: 0,
             min_outgoing_bitrate: options
-                .min_outgoing_bitrate()?
+                .min_outgoing_bitrate
                 .map_or(ABSOLUTE_MIN_BITRATE, to_bitrate),
             max_outgoing_bitrate: options
-                .max_outgoing_bitrate()?
+                .max_outgoing_bitrate
                 .map_or(ABSOLUTE_MAX_BITRATE, to_bitrate),
             initial_available_outgoing_bitrate: options
-                .initial_available_outgoing_bitrate()?
+                .initial_available_outgoing_bitrate
                 .map_or(DEFAULT_INITIAL_AVAILABLE_OUTGOING_BITRATE, to_bitrate),
+            enable_l4s: options.enable_l4s,
             max_incoming_bitrate: options
-                .max_incoming_bitrate()?
+                .max_incoming_bitrate
                 .map_or(ABSOLUTE_MAX_BITRATE, to_bitrate),
-            send_supports_transport_cc: false,
-            send_supports_remb: false,
-            recv_supports_transport_cc: false,
-            recv_supports_remb: false,
+            send_support: TransportSupport::default(),
+            recv_support: TransportSupport::default(),
+            pacer: Pacer::default(),
+            ccfb_messages_sent: 0,
+            ccfb_messages_received: 0,
         };
 
         this.fix_limits();
-
-        Ok(this)
+        this
     }
 
     fn fix_limits(&mut self) {
@@ -124,7 +193,7 @@ impl Bwe {
             return;
         };
 
-        if self.recv_supports_remb {
+        if self.recv_support.any.remb {
             if bitrate.is_some() || may_be_removed {
                 receiver.set_max_incoming_bitrate(bitrate, now_us);
             }
@@ -161,30 +230,113 @@ impl Bwe {
 
     pub(crate) fn producer_added(
         &mut self,
-        supports_transport_cc: bool,
-        supports_remb: bool,
+        support: BweSupport,
         state: TransportState,
         now_us: i64,
     ) {
-        self.recv_supports_transport_cc |= supports_transport_cc;
-        self.recv_supports_remb |= supports_remb;
+        self.recv_support.add(support);
 
         // It may be the one that brings REMB.
-        if !self.may_create_receiver(state, now_us) && self.recv_supports_remb {
+        if !self.may_create_receiver(state, now_us) && self.recv_support.any.remb {
             self.apply_max_incoming_bitrate(false, now_us);
+        }
+
+        self.update_receiver_ccfb(state);
+    }
+
+    pub(crate) fn producer_removed(&mut self, support: BweSupport, state: TransportState) {
+        self.recv_support.remove(support);
+        self.update_receiver_ccfb(state);
+    }
+
+    fn update_receiver_ccfb(&mut self, state: TransportState) {
+        if let Some(receiver) = &mut self.receiver {
+            receiver.set_ccfb(self.recv_support.uses_ccfb(), state.ntp_offset_us);
         }
     }
 
-    pub(crate) fn consumer_added(&mut self, supports_transport_cc: bool, supports_remb: bool) {
-        self.send_supports_transport_cc |= supports_transport_cc;
-        self.send_supports_remb |= supports_remb;
+    pub(crate) fn consumer_added(&mut self, support: BweSupport) {
+        self.send_support.add(support);
+    }
+
+    pub(crate) fn consumer_removed(&mut self, support: BweSupport) {
+        self.send_support.remove(support);
+
+        if let Some(sender) = &mut self.sender {
+            // There may be feedback in flight about what the last one sent.
+            if self.send_support.num_entities > 0 {
+                sender
+                    .controller
+                    .set_transport_feedback(self.send_support.transport_feedback());
+            }
+        }
+    }
+
+    /// Returns the packet if it must be sent right now.
+    pub(crate) fn pace(
+        &mut self,
+        paced: PacedPacket,
+        is_audio: bool,
+        packet_overhead: usize,
+    ) -> Option<PacedPacket> {
+        let must_pace = self
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.controller.must_pace());
+
+        // Audio packets are small and they are not sent in bursts, so delaying them is useless.
+        if is_audio || (!must_pace && self.pacer.is_empty()) {
+            return Some(paced);
+        }
+
+        let size = paced.packet.len() + packet_overhead;
+        let priority = if paced.is_retransmission {
+            PacketPriority::Retransmission
+        } else {
+            PacketPriority::Media
+        };
+
+        self.pacer.push(paced, size, priority);
+
+        None
+    }
+
+    /// `None` if the retransmissions must not be limited.
+    pub(super) fn retransmission_limiter(
+        &mut self,
+        packet_overhead: usize,
+        now_us: i64,
+    ) -> Option<&mut RetransmissionLimiter> {
+        // NOTE: Otherwise the bitrate is not measured here, so it may stay well below the real one if
+        // there are some losses. REMB just limits it.
+        if self.send_support.transport_feedback() == TransportFeedback::None {
+            return None;
+        }
+
+        let sender = self.sender.as_mut()?;
+
+        sender.retransmission_limiter.refill(
+            sender.controller.available_bitrate(),
+            packet_overhead,
+            now_us,
+        );
+
+        Some(&mut sender.retransmission_limiter)
+    }
+
+    /// Next packet whose time has come.
+    pub(crate) fn poll_paced_packet(&mut self, now_us: i64) -> Option<PacedPacket> {
+        let sender = self.sender.as_ref()?;
+
+        self.pacer
+            .pop(sender.controller.available_bitrate(), now_us)
     }
 
     pub(crate) fn may_create_receiver(&mut self, state: TransportState, now_us: i64) -> bool {
         if !self.enabled
             || self.receiver.is_some()
             || !state.connected
-            || (!self.recv_supports_transport_cc && !self.recv_supports_remb)
+            || !self.recv_support.supports_any()
         {
             return false;
         }
@@ -195,10 +347,14 @@ impl Bwe {
             "enabling ReceiverTransportCongestionController"
         );
 
-        self.receiver = Some(ReceiverTransportCongestionController::new(
+        let mut receiver = ReceiverTransportCongestionController::new(
             OUTGOING_RTCP_PACKET_MAX_SIZE,
             state.rtcp_ssrc,
-        ));
+        );
+
+        receiver.set_ccfb(self.recv_support.uses_ccfb(), state.ntp_offset_us);
+
+        self.receiver = Some(receiver);
         self.apply_max_incoming_bitrate(false, now_us);
 
         true
@@ -215,6 +371,7 @@ impl Bwe {
             start_bitrate: self.initial_available_outgoing_bitrate,
             min_bitrate: self.min_outgoing_bitrate,
             max_bitrate: self.max_outgoing_bitrate,
+            enable_l4s: self.enable_l4s,
         };
         let sender = self.sender.get_or_insert_with(|| {
             ms_debug_tag!(
@@ -225,37 +382,74 @@ impl Bwe {
 
             Sender {
                 controller: SenderTransportCongestionController::new(options, now_us),
-                probator: RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID)),
+                probator: RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID), None),
+                retransmission_limiter: RetransmissionLimiter::default(),
             }
         });
         let controller = &mut sender.controller;
 
         controller.set_packet_overhead(state.packet_overhead);
-        controller.set_transport_cc_feedback_supported(self.send_supports_transport_cc);
+        controller.set_transport_feedback(self.send_support.transport_feedback());
         // Probing only makes sense towards a peer that measures what reaches it.
         // NOTE: This goes before telling that the network is available, which starts the probing.
-        controller.set_enable_probing(self.send_supports_transport_cc || self.send_supports_remb);
+        controller.set_enable_probing(self.send_support.supports_any());
         controller.set_network_available(true, now_us);
     }
 
     pub(crate) fn disconnected(&mut self, now_us: i64) {
+        self.pacer.clear();
+
         if let Some(sender) = &mut self.sender {
             sender.controller.set_enable_probing(false);
             sender.controller.set_network_available(false, now_us);
         }
     }
 
-    pub(crate) fn supports_transport_cc_feedback(&self) -> bool {
-        self.send_supports_transport_cc
+    /// Feedback about what we send.
+    pub(crate) fn receive_feedback(&mut self, packet: &rtcp::Packet, now_us: i64) {
+        if let rtcp::Packet::Ccfb(_) = packet {
+            self.ccfb_messages_received += 1;
+        }
+
+        let Some(Sender { controller, .. }) = &mut self.sender else {
+            return;
+        };
+
+        // NOTE: Regarding the other ones, the controller ignores the one that is not in use.
+        match packet {
+            rtcp::Packet::Remb(remb) if self.send_support.any.remb => {
+                controller.handle_remb(remb.bitrate);
+            }
+            rtcp::Packet::TransportWideCc(feedback) => {
+                controller.handle_transport_wide_cc_feedback(feedback, now_us);
+            }
+            rtcp::Packet::Ccfb(feedback) => controller.handle_ccfb(feedback, now_us),
+            _ => {}
+        }
     }
 
-    pub(crate) fn supports_remb_feedback(&self) -> bool {
-        self.send_supports_remb
+    /// Next RTCP packet with feedback about what we receive.
+    pub(crate) fn poll_feedback(&mut self) -> Option<rtcp::Packet> {
+        let packet = self.receiver.as_mut()?.poll_event()?;
+
+        if let rtcp::Packet::Ccfb(_) = packet {
+            self.ccfb_messages_sent += 1;
+        }
+
+        Some(packet)
+    }
+
+    /// Packets are sent through another path from now on.
+    pub(crate) fn path_changed(&mut self, now_us: i64) {
+        if let Some(sender) = &mut self.sender {
+            sender.controller.path_changed(now_us);
+        }
     }
 
     pub(crate) fn receive_rtp_packet(
         &mut self,
         packet: &Packet,
+        ecn: Ecn,
         kind: Option<MediaKind>,
         now_us: i64,
     ) {
@@ -263,6 +457,9 @@ impl Bwe {
             receiver.receive_rtp_packet(
                 &ReceivedRtpPacket {
                     ssrc: packet.ssrc(),
+                    sequence_number: packet.sequence_number(),
+                    marker: packet.has_marker(),
+                    ecn,
                     is_video: kind == Some(MediaKind::Video),
                     len: packet.len(),
                     payload_len: packet.payload_len() + packet.padding_len(),
@@ -275,18 +472,27 @@ impl Bwe {
         }
     }
 
-    /// Writes the header extensions of a packet that is about to be sent.
+    /// Writes the header extensions of a packet that is about to be sent. Returns its sequence number
+    /// for [`Self::packet_sent()`] and its mark.
     pub(super) fn prepare_packet(
         &mut self,
         packet: &mut Packet,
         is_audio: bool,
+        is_retransmission: bool,
         now_us: i64,
-    ) -> Option<i64> {
-        let sender = self.sender.as_mut()?;
+    ) -> (Option<i64>, Ecn) {
+        let Some(sender) = &mut self.sender else {
+            return (None, Ecn::NotEct);
+        };
         let values = sender.controller.on_packet_to_be_sent(
-            packet.len(),
-            is_audio,
-            packet.transport_wide_cc01().is_some(),
+            &OutgoingRtpPacket {
+                ssrc: packet.ssrc(),
+                sequence_number: packet.sequence_number(),
+                len: packet.len(),
+                is_audio,
+                is_retransmission,
+                has_transport_wide_cc: packet.transport_wide_cc01().is_some(),
+            },
             now_us,
         );
 
@@ -296,10 +502,11 @@ impl Bwe {
         }
 
         if let Some(sequence_number) = values.sequence_number {
+            // NOTE: Same as above.
             packet.update_transport_wide_cc01(sequence_number as u16);
         }
 
-        values.sequence_number
+        (values.sequence_number, values.ecn)
     }
 
     /// `len` is the length of the packet without protection.
@@ -327,7 +534,11 @@ impl Bwe {
             .as_ref()
             .and_then(ReceiverTransportCongestionController::next_timeout);
 
-        sender.into_iter().chain(receiver).min()
+        sender
+            .into_iter()
+            .chain(receiver)
+            .chain(self.pacer.next_timeout())
+            .min()
     }
 
     pub(crate) fn handle_timeout(&mut self, now_us: i64) {
@@ -352,9 +563,11 @@ impl Bwe {
     }
 
     /// The one that the remote side can send, if known, and the one that can be sent to it.
-    pub(super) fn fill_stats(&self, stats: &mut fbs::TransportStats) {
+    pub(super) fn fill_stats(&self, stats: &mut TransportStats) {
         let to_u64 = |bitrate: i64| u64::try_from(bitrate).unwrap_or(0);
 
+        stats.ccfb_messages_sent = self.ccfb_messages_sent;
+        stats.ccfb_messages_received = self.ccfb_messages_received;
         stats.available_outgoing_bitrate = self
             .sender
             .as_ref()
@@ -382,10 +595,7 @@ fn probator_params() -> RtpStreamParams {
     let mut params = RtpStreamParams::new(
         BWE_PROBE_RTP_SSRC,
         BWE_PROBE_RTP_PAYLOAD_TYPE,
-        CodecMimeType {
-            kind: MediaKind::Video,
-            subtype: MimeSubtype::Vp8,
-        },
+        CodecMimeType(MimeType::Video(MimeTypeVideo::Vp8)),
         BWE_PROBE_RTP_CLOCK_RATE,
     );
 
@@ -393,12 +603,14 @@ fn probator_params() -> RtpStreamParams {
     params
 }
 
-/// Builds a probe packet, whose payload is made of zeroes. `None` if it cannot be built.
+/// Builds a probe packet, whose payload is made of zeroes. `None` if it cannot be built. `mapping` is
+/// only given if its header extensions do not have the ids of the Router.
 pub(super) fn create_probe_packet(
     description: ProbePacket,
     extensions: PacketToBeSent,
+    mapping: Option<&ExtensionMapping>,
 ) -> Option<Rc<Packet>> {
-    use RtpHeaderExtensionUriType as Uri;
+    use RtpHeaderExtensionUri as Uri;
 
     let abs_send_time = extensions.abs_send_time.unwrap_or(0).to_be_bytes();
     let wide_seq = (extensions.sequence_number.unwrap_or(0) as u16).to_be_bytes();
@@ -421,11 +633,15 @@ pub(super) fn create_probe_packet(
             value: &abs_send_time[1..],
         },
         Extension {
-            uri: Uri::TransportWideCc01,
+            uri: Uri::TransportWideCcDraft01,
             id: mapped_extension_id::TRANSPORT_WIDE_CC_01,
             value: &wide_seq,
         },
     ]) && packet.set_payload(&vec![0; description.payload_len()]);
+
+    if let Some(mapping) = mapping {
+        packet.replace_extension_ids(mapping);
+    }
 
     built.then(|| Rc::new(packet))
 }
@@ -451,7 +667,9 @@ mod tests {
             PacketToBeSent {
                 abs_send_time: Some(0x0A_0B0C),
                 sequence_number: Some(0x1_0203),
+                ecn: Ecn::NotEct,
             },
+            None,
         )
         .unwrap();
 
@@ -459,6 +677,57 @@ mod tests {
         assert_eq!(packet.mid(), Some(BWE_PROBE_RTP_MID));
         assert_eq!(packet.abs_send_time(), Some(0x0A_0B0C));
         assert_eq!(packet.transport_wide_cc01(), Some(0x0203));
+    }
+
+    #[test]
+    fn probe_packets_have_the_header_extension_ids_of_the_remote_side() {
+        use crate::rtc::rtp::parameters::RtpHeaderExtensionParameters;
+        use crate::types;
+        use RtpHeaderExtensionUri as Uri;
+
+        // The ones of the Router, swapped, and without abs-send-time.
+        let parameters = [
+            (Uri::Mid, mapped_extension_id::TRANSPORT_WIDE_CC_01),
+            (Uri::TransportWideCcDraft01, mapped_extension_id::MID),
+        ]
+        .map(|(uri, id)| {
+            RtpHeaderExtensionParameters::new(types::RtpHeaderExtensionParameters {
+                uri,
+                id,
+                encrypt: None,
+                parameters: Default::default(),
+            })
+            .unwrap()
+        });
+        let packet = create_probe_packet(
+            ProbePacket {
+                ssrc: BWE_PROBE_RTP_SSRC,
+                payload_type: BWE_PROBE_RTP_PAYLOAD_TYPE,
+                sequence_number: 7,
+                timestamp: 1000,
+                len: 1200,
+                mid: BWE_PROBE_RTP_MID,
+            },
+            PacketToBeSent {
+                abs_send_time: Some(0x0A_0B0C),
+                sequence_number: Some(0x1_0203),
+                ecn: Ecn::NotEct,
+            },
+            Some(&ExtensionMapping::new(&parameters)),
+        )
+        .unwrap();
+        let packet = Packet::parse(packet.data().to_vec()).unwrap();
+
+        assert_eq!(packet.len(), 1200);
+        assert_eq!(
+            packet.extension(mapped_extension_id::TRANSPORT_WIDE_CC_01),
+            Some(BWE_PROBE_RTP_MID.as_bytes())
+        );
+        assert_eq!(
+            packet.extension(mapped_extension_id::MID),
+            Some(&[2, 3][..])
+        );
+        assert_eq!(packet.extension(mapped_extension_id::ABS_SEND_TIME), None);
     }
 
     /// Lets a whole burst out. `on_shot` is called before each packet, and also at the end, along with
@@ -473,13 +742,14 @@ mod tests {
                 start_bitrate: 300_000,
                 min_bitrate: 30_000,
                 max_bitrate: 5_000_000,
+                enable_l4s: false,
             },
             now_us,
         );
         let end_us = now_us + 500_000;
         let mut seqs = Vec::new();
 
-        controller.set_transport_cc_feedback_supported(true);
+        controller.set_transport_feedback(TransportFeedback::TransportCc);
         controller.set_enable_probing(true);
         controller.set_network_available(true, now_us);
 
@@ -494,7 +764,7 @@ mod tests {
                 } = event
                 {
                     let len = packet.len;
-                    let packet = create_probe_packet(packet, extensions).unwrap();
+                    let packet = create_probe_packet(packet, extensions, None).unwrap();
 
                     assert_eq!((packet.len(), packet.len() % 4), (len, 0));
                     assert_eq!(
@@ -525,7 +795,7 @@ mod tests {
 
     #[test]
     fn loss_of_the_probator() {
-        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID));
+        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID), None);
 
         // Nothing was sent yet.
         let result = probator.receive_report_block(&report_block(1000, 0), 100_000_000, 0);
@@ -548,7 +818,7 @@ mod tests {
     fn rtt_of_the_probator() {
         const NTP_OFFSET_US: i64 = 3_900_000_000_000_000;
 
-        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID));
+        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID), None);
         let sent_at_us = 100_000_000;
         // Answered after half a second.
         let block = ReportBlock {
@@ -566,7 +836,7 @@ mod tests {
 
     #[test]
     fn timestamp_of_the_sender_reports_of_the_probator_never_goes_backwards() {
-        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID));
+        let mut probator = RtpStreamSend::new(probator_params(), Some(BWE_PROBE_RTP_MID), None);
         let mut timestamps: Vec<u32> = Vec::new();
 
         run_burst(&mut probator, |probator, now_us| {
@@ -581,14 +851,8 @@ mod tests {
             .all(|pair| pair[1].wrapping_sub(pair[0]) < 1 << 31));
     }
 
-    fn new_bwe(options: fbs::TransportOptions) -> Bwe {
-        let data = planus::Builder::new().finish(options, None).to_vec();
-
-        Bwe::new(
-            planus::ReadAsRoot::read_as_root(&data[..]).unwrap(),
-            /* congestion_control_supported */ true,
-        )
-        .unwrap()
+    fn new_bwe(options: &TransportOptions) -> Bwe {
+        Bwe::new(options, /* congestion_control_supported */ true)
     }
 
     #[test]
@@ -631,7 +895,7 @@ mod tests {
                 (MIN, 300_000, 300_000, MAX),
             ),
         ] {
-            let bwe = new_bwe(fbs::TransportOptions {
+            let bwe = new_bwe(&TransportOptions {
                 min_outgoing_bitrate: min,
                 max_outgoing_bitrate: max,
                 initial_available_outgoing_bitrate: initial,
@@ -643,7 +907,7 @@ mod tests {
         }
 
         // Unlike above, 0 removes the limit.
-        let mut bwe = new_bwe(fbs::TransportOptions::default());
+        let mut bwe = new_bwe(&TransportOptions::default());
 
         bwe.set_max_outgoing_bitrate(1, 0);
         bwe.set_max_incoming_bitrate(1, 0);
@@ -667,6 +931,12 @@ mod tests {
             has_consumers: true,
             packet_overhead: 50,
             rtcp_ssrc: 1,
+            ntp_offset_us: 0,
+        };
+        let support = |transport_cc, remb| BweSupport {
+            transport_cc,
+            remb,
+            ccfb: false,
         };
         let disconnected = TransportState {
             connected: false,
@@ -677,25 +947,25 @@ mod tests {
             ..connected
         };
         let enabled = || {
-            new_bwe(fbs::TransportOptions {
+            new_bwe(&TransportOptions {
                 enable_bwe: true,
                 max_incoming_bitrate: Some(100_000),
                 ..Default::default()
             })
         };
-        let mut disabled = new_bwe(fbs::TransportOptions {
+        let mut disabled = new_bwe(&TransportOptions {
             enable_bwe: false,
             ..Default::default()
         });
 
-        disabled.producer_added(true, true, connected, 0);
+        disabled.producer_added(support(true, true), connected, 0);
         disabled.may_create_or_update_sender(connected, 0);
         assert!(disabled.sender.is_none() && disabled.receiver.is_none());
 
         let mut bwe = enabled();
 
-        bwe.producer_added(false, false, connected, 0);
-        bwe.producer_added(true, false, disconnected, 0);
+        bwe.producer_added(support(false, false), connected, 0);
+        bwe.producer_added(support(true, false), disconnected, 0);
         bwe.may_create_or_update_sender(disconnected, 0);
         bwe.may_create_or_update_sender(without_consumers, 0);
         assert!(bwe.sender.is_none() && bwe.receiver.is_none());
@@ -706,7 +976,7 @@ mod tests {
 
         // The limit is told by each Producer once there is REMB.
         let mut num_packets = |supports_remb, now_us| {
-            bwe.producer_added(false, supports_remb, connected, now_us);
+            bwe.producer_added(support(false, supports_remb), connected, now_us);
             let receiver = bwe.receiver.as_mut().unwrap();
 
             std::iter::from_fn(|| receiver.poll_event()).count()
@@ -715,5 +985,33 @@ mod tests {
         assert_eq!(num_packets(false, 1_000_000), 0);
         assert_eq!(num_packets(true, 2_000_000), 1);
         assert_eq!(num_packets(false, 3_000_000), 1);
+    }
+
+    #[test]
+    fn ccfb_is_used_if_everything_supports_it() {
+        use TransportFeedback::{Ccfb, TransportCc};
+
+        let both = BweSupport {
+            transport_cc: true,
+            remb: false,
+            ccfb: true,
+        };
+        let transport_cc = BweSupport {
+            ccfb: false,
+            ..both
+        };
+        let mut support = TransportSupport::default();
+
+        assert!(!support.supports_any());
+        assert_eq!(support.transport_feedback(), TransportFeedback::None);
+        support.add(both);
+        assert!(support.supports_any());
+        assert_eq!(support.transport_feedback(), Ccfb);
+        support.add(transport_cc);
+        assert_eq!(support.transport_feedback(), TransportCc);
+        support.remove(transport_cc);
+        assert_eq!(support.transport_feedback(), Ccfb);
+        support.remove(both);
+        assert_eq!(support.transport_feedback(), TransportCc);
     }
 }

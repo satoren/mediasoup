@@ -1,4 +1,3 @@
-import * as flatbuffers from 'flatbuffers';
 import * as mediasoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { ConsumerImpl } from '../Consumer';
@@ -12,10 +11,6 @@ import type {
 } from '../types';
 import * as utils from '../utils';
 import { createRtpPacket, createRtcpReceiverReportPacket } from './testUtils';
-import { ChannelNotification as FbsChannelNotification } from '../fbs/channel/channel-notification';
-import { ChannelNotificationBody as FbsChannelNotificationBody } from '../fbs/channel/channel-notification-body';
-import { ConsumerScoreT as FbsConsumerScoreT } from '../fbs/rtc/consumer-score';
-import { ConsumerScoreNotificationT as FbsConsumerScoreNotificationT } from '../fbs/rtc/consumer-score-notification';
 
 type TestContext = {
 	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
@@ -476,7 +471,7 @@ test('transport.consume() succeeds', async () => {
 	expect(videoConsumer.rtpParameters.codecs.length).toBe(2);
 	expect(videoConsumer.rtpParameters.codecs[0]).toEqual({
 		mimeType: 'video/H264',
-		payloadType: 103,
+		payloadType: 101,
 		clockRate: 90000,
 		parameters: {
 			'packetization-mode': 1,
@@ -491,9 +486,9 @@ test('transport.consume() succeeds', async () => {
 	});
 	expect(videoConsumer.rtpParameters.codecs[1]).toEqual({
 		mimeType: 'video/rtx',
-		payloadType: 104,
+		payloadType: 102,
 		clockRate: 90000,
-		parameters: { apt: 103 },
+		parameters: { apt: 101 },
 		rtcpFeedback: [],
 	});
 	expect(videoConsumer.rtpParameters.msid).toBe(undefined);
@@ -541,7 +536,7 @@ test('transport.consume() succeeds', async () => {
 	expect(videoPipeConsumer.rtpParameters.codecs.length).toBe(2);
 	expect(videoPipeConsumer.rtpParameters.codecs[0]).toEqual({
 		mimeType: 'video/H264',
-		payloadType: 103,
+		payloadType: 101,
 		clockRate: 90000,
 		parameters: {
 			'packetization-mode': 1,
@@ -556,9 +551,9 @@ test('transport.consume() succeeds', async () => {
 	});
 	expect(videoPipeConsumer.rtpParameters.codecs[1]).toEqual({
 		mimeType: 'video/rtx',
-		payloadType: 104,
+		payloadType: 102,
 		clockRate: 90000,
-		parameters: { apt: 103 },
+		parameters: { apt: 101 },
 		rtcpFeedback: [],
 	});
 	expect(videoPipeConsumer.type).toBe('pipe');
@@ -675,6 +670,20 @@ test('transport.consume() can be created with user provided mid', async () => {
 	expect(Number(audioConsumer1.rtpParameters.mid) + 1).toBe(
 		Number(audioConsumer3.rtpParameters.mid)
 	);
+}, 2000);
+
+test('transport.consume() does not use the mid of a Producer of the same Transport', async () => {
+	await ctx.webRtcTransport2!.produce({
+		...ctx.audioProducerOptions,
+		rtpParameters: { ...ctx.audioProducerOptions.rtpParameters, mid: '0' },
+	});
+
+	const audioConsumer = await ctx.webRtcTransport2!.consume({
+		producerId: ctx.audioProducer!.id,
+		rtpCapabilities: ctx.consumerDeviceCapabilities,
+	});
+
+	expect(audioConsumer.rtpParameters.mid).toBe('1');
 }, 2000);
 
 test('transport.consume() with pipe uses the given mid, and without it has no mid nor MID header extension', async () => {
@@ -869,7 +878,7 @@ test('consumer.dump() succeeds', async () => {
 	expect(Array.isArray(dump2.rtpParameters.codecs)).toBe(true);
 	expect(dump2.rtpParameters.codecs.length).toBe(2);
 	expect(dump2.rtpParameters.codecs[0]!.mimeType).toBe('video/H264');
-	expect(dump2.rtpParameters.codecs[0]!.payloadType).toBe(103);
+	expect(dump2.rtpParameters.codecs[0]!.payloadType).toBe(101);
 	expect(dump2.rtpParameters.codecs[0]!.clockRate).toBe(90000);
 	expect(dump2.rtpParameters.codecs[0]!.channels).toBeUndefined();
 	expect(dump2.rtpParameters.codecs[0]!.parameters).toEqual({
@@ -908,7 +917,7 @@ test('consumer.dump() succeeds', async () => {
 	expect(dump2.rtpParameters.encodings!.length).toBe(1);
 	expect(dump2.rtpParameters.encodings).toMatchObject([
 		{
-			codecPayloadType: 103,
+			codecPayloadType: 101,
 			ssrc: videoConsumer.rtpParameters.encodings![0]!.ssrc,
 			rtx: {
 				ssrc: videoConsumer.rtpParameters.encodings![0]!.rtx?.ssrc,
@@ -943,7 +952,7 @@ test('consumer.dump() succeeds', async () => {
 			scalabilityMode: 'L1T5',
 		})
 	);
-	expect(dump2.supportedCodecPayloadTypes).toEqual([103]);
+	expect(dump2.supportedCodecPayloadTypes).toEqual([101]);
 	expect(dump2.paused).toBe(true);
 	expect(dump2.producerPaused).toBe(false);
 	expect(dump2.priority).toBe(1);
@@ -988,7 +997,7 @@ test('consumer.getStats() succeeds', async () => {
 			mimeType: 'audio/opus',
 			clockRate: 48000,
 			channels: 2,
-			sdpFmtpLine: 'useinbandfec=1;usedtx=1;foo=222.222;bar=333;baz=',
+			sdpFmtpLine: 'bar=333;baz=;foo=222.222;usedtx=1;useinbandfec=1',
 		},
 	]);
 
@@ -1028,7 +1037,7 @@ test('consumer.getStats() succeeds', async () => {
 			type: 'codec',
 			timestamp: expect.any(Number),
 			transportId: expect.any(String),
-			payloadType: 103,
+			payloadType: 101,
 			mimeType: 'video/H264',
 			clockRate: 90000,
 			sdpFmtpLine: 'packetization-mode=1;profile-level-id=4d0032',
@@ -1595,8 +1604,22 @@ test('consumer.enableTraceEvent() succeed', async () => {
 
 	expect(dump2.traceEventTypes).toEqual(expect.arrayContaining([]));
 
-	// @ts-expect-error --- Testing purposes.
-	await audioConsumer.enableTraceEvent(['nack', 'FOO', 'fir']);
+	const onWarn = jest.fn();
+
+	mediasoup.setLogEventListeners({ onwarn: onWarn });
+
+	try {
+		// @ts-expect-error --- Testing purposes.
+		await audioConsumer.enableTraceEvent(['nack', 'FOO', 'fir']);
+	} finally {
+		mediasoup.setLogEventListeners();
+	}
+
+	expect(onWarn).toHaveBeenCalledTimes(1);
+	expect(onWarn).toHaveBeenCalledWith(
+		'mediasoup:WARN:Consumer',
+		expect.stringContaining('FOO')
+	);
 
 	const dump3 = await audioConsumer.dump();
 
@@ -1673,23 +1696,10 @@ test('Consumer emits "score"', async () => {
 	audioConsumer.on('score', onScore);
 
 	// Simulate a 'score' notification coming through the channel.
-	const builder = new flatbuffers.Builder();
-	const consumerScore = new FbsConsumerScoreT(9, 10, [8]);
-	const consumerScoreNotification = new FbsConsumerScoreNotificationT(
-		consumerScore
-	);
-	const notificationOffset = FbsChannelNotification.createChannelNotification(
-		builder,
-		builder.createString(audioConsumer.id),
-		FbsChannelNotificationBody.ConsumerScore,
-		consumerScoreNotification.pack(builder)
-	);
-
-	builder.finish(notificationOffset);
-
-	const notification = FbsChannelNotification.getRootAsChannelNotification(
-		new flatbuffers.ByteBuffer(builder.asUint8Array())
-	);
+	const notification = {
+		event: 'consumer.score',
+		data: { score: 9, producerScore: 10, producerScores: [8] },
+	};
 
 	channel.emit(audioConsumer.id, notification);
 	channel.emit(audioConsumer.id, notification);

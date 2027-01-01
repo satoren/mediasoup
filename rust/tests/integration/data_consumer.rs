@@ -1,5 +1,4 @@
 use futures_lite::future;
-use hash_hasher::HashedSet;
 use mediasoup::prelude::*;
 use parking_lot::Mutex;
 use std::env;
@@ -180,18 +179,18 @@ fn consume_data_succeeds() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_data_producer_id_data_consumer_ids
-                .get(&ctx.sctp_data_producer.id()),
-            Some(&[data_consumer.id()].into_iter().collect())
-        );
-        assert_eq!(
-            router_dump
-                .map_data_consumer_id_data_producer_id
-                .get(&data_consumer.id()),
-            Some(&ctx.sctp_data_producer.id())
-        );
+        assert!(router_dump
+            .map_data_producer_id_data_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.sctp_data_producer.id().to_string(),
+                values: vec![data_consumer.id().to_string()]
+            }));
+        assert!(router_dump
+            .map_data_consumer_id_data_producer_id
+            .contains(&DumpEntry {
+                key: data_consumer.id().to_string(),
+                value: ctx.sctp_data_producer.id().to_string()
+            }));
 
         let webrtc_transport2_dump = ctx
             .webrtc_transport2
@@ -199,11 +198,14 @@ fn consume_data_succeeds() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(webrtc_transport2_dump.id, ctx.webrtc_transport2.id());
-        assert_eq!(webrtc_transport2_dump.data_producer_ids, vec![]);
         assert_eq!(
-            webrtc_transport2_dump.data_consumer_ids,
-            vec![data_consumer.id()]
+            webrtc_transport2_dump.base.id,
+            ctx.webrtc_transport2.id().to_string()
+        );
+        assert!(webrtc_transport2_dump.base.data_producer_ids.is_empty());
+        assert_eq!(
+            webrtc_transport2_dump.base.data_consumer_ids,
+            vec![data_consumer.id().to_string()]
         );
     });
 }
@@ -254,6 +256,42 @@ fn consume_data_with_max_retransmits_replaces_data_producer_max_packet_life_time
 }
 
 #[test]
+fn consume_data_does_not_use_the_sctp_stream_id_of_a_data_producer_of_the_same_transport() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+        let consume_data = || async {
+            ctx.webrtc_transport2
+                .consume_data(DataConsumerOptions::new_sctp(ctx.sctp_data_producer.id()))
+                .await
+                .expect("Failed to consume data")
+        };
+        let stream_id = |data_consumer: &DataConsumer| {
+            data_consumer
+                .sctp_stream_parameters()
+                .expect("Missing SCTP stream parameters")
+                .stream_id()
+        };
+
+        let data_consumer1 = consume_data().await;
+        let stream_id1 = stream_id(&data_consumer1);
+
+        let _data_producer = ctx
+            .webrtc_transport2
+            .produce_data(DataProducerOptions::new_sctp(
+                SctpStreamParameters::new_ordered(stream_id1 + 1),
+            ))
+            .await
+            .expect("Failed to produce data");
+
+        let data_consumer2 = consume_data().await;
+
+        assert_eq!(stream_id(&data_consumer2), stream_id1 + 2);
+    });
+}
+
+#[test]
 fn dump_succeeds() {
     #[derive(Debug, PartialEq)]
     struct CustomAppData {
@@ -285,8 +323,11 @@ fn dump_succeeds() {
             .await
             .expect("Failed to dump data consumer");
 
-        assert_eq!(dump.id, data_consumer.id());
-        assert_eq!(dump.data_producer_id, data_consumer.data_producer_id());
+        assert_eq!(dump.id, data_consumer.id().to_string());
+        assert_eq!(
+            dump.data_producer_id,
+            data_consumer.data_producer_id().to_string()
+        );
         assert_eq!(dump.r#type, DataConsumerType::Sctp);
 
         let sctp_stream_parameters = dump
@@ -550,18 +591,18 @@ fn consume_data_from_a_direct_data_producer_succeeds() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_data_producer_id_data_consumer_ids
-                .get(&ctx.direct_data_producer.id()),
-            Some(&[data_consumer.id()].into_iter().collect())
-        );
-        assert_eq!(
-            router_dump
-                .map_data_consumer_id_data_producer_id
-                .get(&data_consumer.id()),
-            Some(&ctx.direct_data_producer.id())
-        );
+        assert!(router_dump
+            .map_data_producer_id_data_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.direct_data_producer.id().to_string(),
+                values: vec![data_consumer.id().to_string()]
+            }));
+        assert!(router_dump
+            .map_data_consumer_id_data_producer_id
+            .contains(&DumpEntry {
+                key: data_consumer.id().to_string(),
+                value: ctx.direct_data_producer.id().to_string()
+            }));
 
         let webrtc_transport2_dump = ctx
             .webrtc_transport2
@@ -569,11 +610,14 @@ fn consume_data_from_a_direct_data_producer_succeeds() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(webrtc_transport2_dump.id, ctx.webrtc_transport2.id());
-        assert_eq!(webrtc_transport2_dump.data_producer_ids, vec![]);
         assert_eq!(
-            webrtc_transport2_dump.data_consumer_ids,
-            vec![data_consumer.id()]
+            webrtc_transport2_dump.base.id,
+            ctx.webrtc_transport2.id().to_string()
+        );
+        assert!(webrtc_transport2_dump.base.data_producer_ids.is_empty());
+        assert_eq!(
+            webrtc_transport2_dump.base.data_consumer_ids,
+            vec![data_consumer.id().to_string()]
         );
     });
 }
@@ -604,8 +648,11 @@ fn dump_consuming_from_a_direct_data_producer_succeeds() {
             .await
             .expect("Failed to dump data consumer");
 
-        assert_eq!(dump.id, data_consumer.id());
-        assert_eq!(dump.data_producer_id, data_consumer.data_producer_id());
+        assert_eq!(dump.id, data_consumer.id().to_string());
+        assert_eq!(
+            dump.data_producer_id,
+            data_consumer.data_producer_id().to_string()
+        );
         assert_eq!(dump.r#type, DataConsumerType::Sctp);
 
         let sctp_stream_parameters = dump
@@ -687,14 +734,17 @@ fn consume_data_on_a_direct_transport_succeeds() {
             .await
             .expect("Failed to dump Direct transport");
 
-        assert_eq!(direct_transport_dump.id, ctx.direct_transport.id());
+        assert_eq!(
+            direct_transport_dump.id,
+            ctx.direct_transport.id().to_string()
+        );
         assert_eq!(
             direct_transport_dump.data_producer_ids,
-            vec![ctx.direct_data_producer.id()]
+            vec![ctx.direct_data_producer.id().to_string()]
         );
         assert_eq!(
             direct_transport_dump.data_consumer_ids,
-            vec![data_consumer.id()]
+            vec![data_consumer.id().to_string()]
         );
     });
 }
@@ -724,8 +774,11 @@ fn dump_on_a_direct_transport_succeeds() {
             .await
             .expect("Failed to dump data consumer");
 
-        assert_eq!(dump.id, data_consumer.id());
-        assert_eq!(dump.data_producer_id, data_consumer.data_producer_id());
+        assert_eq!(dump.id, data_consumer.id().to_string());
+        assert_eq!(
+            dump.data_producer_id,
+            data_consumer.data_producer_id().to_string()
+        );
         assert_eq!(dump.r#type, DataConsumerType::Direct);
         assert_eq!(dump.sctp_stream_parameters, None);
         assert_eq!(dump.label, "foo");
@@ -1088,12 +1141,12 @@ fn drop_closes_data_consumer() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_data_producer_id_data_consumer_ids
-                .get(&ctx.sctp_data_producer.id()),
-            Some(&HashedSet::default())
-        );
+        assert!(router_dump
+            .map_data_producer_id_data_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.sctp_data_producer.id().to_string(),
+                values: vec![]
+            }));
         assert!(router_dump.map_data_consumer_id_data_producer_id.is_empty());
 
         let webrtc_transport2_dump = ctx
@@ -1102,8 +1155,11 @@ fn drop_closes_data_consumer() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(webrtc_transport2_dump.id, ctx.webrtc_transport2.id());
-        assert_eq!(webrtc_transport2_dump.data_producer_ids, vec![]);
-        assert_eq!(webrtc_transport2_dump.data_consumer_ids, vec![]);
+        assert_eq!(
+            webrtc_transport2_dump.base.id,
+            ctx.webrtc_transport2.id().to_string()
+        );
+        assert!(webrtc_transport2_dump.base.data_producer_ids.is_empty());
+        assert!(webrtc_transport2_dump.base.data_consumer_ids.is_empty());
     });
 }

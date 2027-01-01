@@ -72,6 +72,7 @@ export type DataConsumerDump = {
 export type DataConsumerEvents = {
 	transportclose: [];
 	dataproducerclose: [];
+	remoteclose: [];
 	dataproducerpause: [];
 	dataproducerresume: [];
 	message: [Buffer, number];
@@ -80,6 +81,7 @@ export type DataConsumerEvents = {
 	// Private events.
 	'@close': [];
 	'@dataproducerclose': [];
+	'@remoteclose': [];
 };
 
 export type DataConsumerObserver =

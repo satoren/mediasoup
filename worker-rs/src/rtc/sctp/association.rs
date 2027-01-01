@@ -24,8 +24,8 @@ use super::types::{
     AssociationEvent, AssociationMetrics, AssociationState, ErrorKind, Message, ResetStreamsStatus,
     SctpImplementation, SendMessageStatus, ZeroChecksumMethod,
 };
-use crate::fbs::rtc::sctp::types as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::types::{SctpNegotiatedCapabilities, SctpParameters};
 use crate::utils::crypto::{random_bytes, random_u32};
 use crate::utils::time::us_to_ms;
 use capabilities::{Capabilities, NegotiatedCapabilities};
@@ -1560,11 +1560,11 @@ impl Association {
     }
 
     /// Parameters for the dump of the Transport.
-    pub(crate) fn to_fbs(&self) -> fbs::SctpParameters {
+    pub(crate) fn dump_parameters(&self) -> SctpParameters {
         let to_u32 = |size| u32::try_from(size).unwrap_or(u32::MAX);
         let options = &self.options;
 
-        fbs::SctpParameters {
+        SctpParameters {
             port: options.source_port,
             max_send_message_size: to_u32(options.max_send_message_size),
             max_receive_message_size: to_u32(options.max_receive_message_size),
@@ -1575,8 +1575,8 @@ impl Association {
         }
     }
 
-    pub(crate) fn negotiated_capabilities_to_fbs(&self) -> fbs::SctpNegotiatedCapabilities {
-        fbs::SctpNegotiatedCapabilities {
+    pub(crate) fn dump_negotiated_capabilities(&self) -> SctpNegotiatedCapabilities {
+        SctpNegotiatedCapabilities {
             negotiated_max_outbound_streams: self.negotiated_max_outbound_streams(),
             negotiated_max_inbound_streams: self.negotiated_max_inbound_streams(),
         }

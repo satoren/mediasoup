@@ -1,18 +1,20 @@
 //! RTP stream sent by a Consumer.
 
+use super::consumer_mapping::ConsumerMapping;
 use super::retransmission_buffer::{Item, RetransmissionBuffer, RetransmissionBufferParams};
 use super::rtp_rate_calculator::{self, RtpRateCalculator};
 use super::rtp_stream::{
     compute_score, discount_repaired, fraction_lost, RtpStream, RtpStreamParams, ScoreChange,
     SenderReportMapping, MAX_SCORE,
 };
-use crate::fbs::rtc::rtp as fbs;
 use crate::logger::{ms_debug_tag, ms_warn_tag};
+use crate::rtc::bwe::retransmission_limiter::RetransmissionLimiter;
 use crate::rtc::rtcp::{self, Nack, ReportBlock, SenderReport};
 use crate::rtc::rtp::codecs::Encoder;
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::parameters::MediaKind;
 use crate::rtc::stats::Stats;
+use crate::types::{OutboundRtpStats, RemoteInboundRtpStats};
 use crate::utils::crypto;
 use crate::utils::time::{self, Ntp};
 use crate::utils::unwrapped_sequence_number::Unwrapper;
@@ -218,9 +220,10 @@ struct Retransmitter {
 }
 
 impl Retransmitter {
-    fn new(kind: MediaKind, clock_rate: u32) -> Self {
+    fn new(kind: MediaKind, ssrc: u32, clock_rate: u32) -> Self {
         Self {
             buffer: RetransmissionBuffer::new(RetransmissionBufferParams {
+                ssrc,
                 max_items: RETRANSMISSION_BUFFER_MAX_ITEMS,
                 absolute_max_items: RETRANSMISSION_BUFFER_ABSOLUTE_MAX_ITEMS,
                 min_retention_us: RETRANSMISSION_BUFFER_MIN_RETENTION_US,
@@ -251,17 +254,19 @@ impl Retransmitter {
 
     /// Takes pending retransmissions until finding one that must be done. Returns the packet, whose RTX
     /// encoding is up to the caller, and whether it is its first retransmission.
-    fn next(&mut self, rtt_us: i64, now_us: i64) -> Option<(Packet, bool)> {
+    fn next(
+        &mut self,
+        rtt_us: i64,
+        limiter: &mut Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) -> Option<(Packet, bool)> {
         while let Some(seq) = self.pending.pop_front() {
             self.pending_set.remove(&seq);
 
-            let Some(item) = self.buffer.get_recent(seq, now_us) else {
-                continue;
-            };
-
             // It may have been requested again before the previous retransmission arrived.
-            if item
-                .resent_at_us
+            if self
+                .buffer
+                .resent_at_us(seq)
                 .is_some_and(|resent_at_us| now_us - resent_at_us <= rtt_us)
             {
                 ms_debug_tag!(
@@ -274,9 +279,21 @@ impl Retransmitter {
                 continue;
             }
 
-            let is_first = item.resent_at_us.replace(now_us).is_none();
+            let Some(len) = self.buffer.packet_len(seq, now_us) else {
+                continue;
+            };
 
-            return Some((item.rebuild(), is_first));
+            // It will be requested again if it is still useful by then.
+            if limiter
+                .as_mut()
+                .is_some_and(|limiter| !limiter.try_retransmit(len))
+            {
+                continue;
+            }
+
+            if let Some(retransmission) = self.buffer.resend(seq, now_us) {
+                return Some(retransmission);
+            }
         }
 
         None
@@ -288,6 +305,7 @@ pub(crate) struct RtpStreamSend {
     stream: RtpStream,
     /// Empty if there is not.
     mid: String,
+    mapping: Option<Rc<ConsumerMapping>>,
     /// `None` if NACK is not used.
     retransmitter: Option<Retransmitter>,
     /// Last one sent.
@@ -325,14 +343,20 @@ impl Deref for RtpStreamSend {
 }
 
 impl RtpStreamSend {
-    /// `mid` is written in retransmitted packets. The Consumer writes it in the remaining ones.
-    pub(crate) fn new(params: RtpStreamParams, mid: Option<&str>) -> Self {
+    /// `mid` and `mapping` are applied to retransmitted packets. The Consumer does it with the remaining
+    /// ones.
+    pub(crate) fn new(
+        params: RtpStreamParams,
+        mid: Option<&str>,
+        mapping: Option<Rc<ConsumerMapping>>,
+    ) -> Self {
         Self {
-            retransmitter: params
-                .use_nack
-                .then(|| Retransmitter::new(params.mime_type.kind, params.clock_rate)),
+            retransmitter: params.use_nack.then(|| {
+                Retransmitter::new(params.mime_type.kind(), params.ssrc, params.clock_rate)
+            }),
             stream: RtpStream::new(params),
             mid: mid.unwrap_or_default().to_owned(),
+            mapping,
             rtx_seq: 0,
             traffic: Traffic::default(),
             transmission: RtpRateCalculator::new(true, rtp_rate_calculator::DEFAULT_WINDOW_US),
@@ -361,14 +385,18 @@ impl RtpStreamSend {
         self.retransmitter.as_ref()?.timer_us
     }
 
-    /// Returns the packets to be sent.
+    /// Returns the packets to be sent. `limiter` is `None` if they must not be limited.
     #[must_use]
-    pub(crate) fn handle_timeout(&mut self, now_us: i64) -> Vec<Packet> {
+    pub(crate) fn handle_timeout(
+        &mut self,
+        limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) -> Vec<Packet> {
         match &mut self.retransmitter {
             Some(retransmitter) if retransmitter.timer_us.is_some_and(|it| it <= now_us) => {
                 retransmitter.timer_us = None;
 
-                self.retransmit_pending_packets(now_us)
+                self.retransmit_pending_packets(limiter, now_us)
             }
             _ => Vec::new(),
         }
@@ -427,7 +455,13 @@ impl RtpStreamSend {
 
     /// Returns the packets to be sent.
     #[must_use]
-    pub(crate) fn receive_nack(&mut self, nack: &Nack, now_us: i64) -> Vec<Packet> {
+    /// See [`Self::handle_timeout()`] about `limiter`.
+    pub(crate) fn receive_nack(
+        &mut self,
+        nack: &Nack,
+        limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) -> Vec<Packet> {
         self.stream.nack_count += 1;
 
         let Some(retransmitter) = &mut self.retransmitter else {
@@ -445,11 +479,15 @@ impl RtpStreamSend {
             return Vec::new();
         }
 
-        self.retransmit_pending_packets(now_us)
+        self.retransmit_pending_packets(limiter, now_us)
     }
 
     /// Retransmits some of the pending packets and schedules the next iteration if there are more.
-    fn retransmit_pending_packets(&mut self, now_us: i64) -> Vec<Packet> {
+    fn retransmit_pending_packets(
+        &mut self,
+        mut limiter: Option<&mut RetransmissionLimiter>,
+        now_us: i64,
+    ) -> Vec<Packet> {
         let rtt_us = self.rtt_us().unwrap_or(DEFAULT_RTT_US);
         let mut packets = Vec::new();
 
@@ -457,10 +495,14 @@ impl RtpStreamSend {
             let Some((mut packet, is_first)) = self
                 .retransmitter
                 .as_mut()
-                .and_then(|retransmitter| retransmitter.next(rtt_us, now_us))
+                .and_then(|retransmitter| retransmitter.next(rtt_us, &mut limiter, now_us))
             else {
                 break;
             };
+
+            if let Some(mapping) = &self.mapping {
+                mapping.apply(&mut packet);
+            }
 
             if !self.mid.is_empty() {
                 packet.update_mid(&self.mid);
@@ -680,28 +722,27 @@ impl RtpStreamSend {
     ) -> Vec<Stats> {
         let send_bitrate = self.bitrate(now_us).unsigned_abs();
         let ssrc = self.ssrc();
-        let kind = self.mime_type().kind;
+        let kind = self.mime_type().kind();
         let outbound_id = format!("outbound-rtp-{ssrc}");
         let remote_inbound_id = format!("remote-inbound-rtp-{ssrc}");
-        let remote_inbound =
-            (self.receiver_reports_count > 0).then(|| fbs::RemoteInboundRtpStats {
-                id: remote_inbound_id.clone(),
-                timestamp,
-                transport_id: transport_stats_id.to_owned(),
-                codec_id: codec_stats_id.to_owned(),
-                ssrc,
-                kind,
-                local_id: outbound_id.clone(),
-                packets_received: self.remote_packets_received,
-                packets_lost: self.packets_lost.into(),
-                fraction_lost: f64::from(self.fraction_lost) / 256.0,
-                reports_received: self.receiver_reports_count,
-                jitter: self.jitter_secs(),
-                round_trip_time: self.stream.rtt.last_secs(),
-                total_round_trip_time: self.stream.rtt.total_secs(),
-                round_trip_time_measurements: self.stream.rtt.measurements(),
-            });
-        let outbound = fbs::OutboundRtpStats {
+        let remote_inbound = (self.receiver_reports_count > 0).then(|| RemoteInboundRtpStats {
+            id: remote_inbound_id.clone(),
+            timestamp,
+            transport_id: transport_stats_id.to_owned(),
+            codec_id: codec_stats_id.to_owned(),
+            ssrc,
+            kind,
+            local_id: outbound_id.clone(),
+            packets_received: self.remote_packets_received,
+            packets_lost: self.packets_lost.into(),
+            fraction_lost: f64::from(self.fraction_lost) / 256.0,
+            reports_received: self.receiver_reports_count,
+            jitter: self.jitter_secs(),
+            round_trip_time: self.stream.rtt.last_secs(),
+            total_round_trip_time: self.stream.rtt.total_secs(),
+            round_trip_time_measurements: self.stream.rtt.measurements(),
+        });
+        let outbound = OutboundRtpStats {
             id: outbound_id,
             timestamp,
             transport_id: transport_stats_id.to_owned(),
@@ -710,7 +751,7 @@ impl RtpStreamSend {
             kind,
             remote_id: remote_inbound.is_some().then_some(remote_inbound_id),
             mid: Some(self.mid.clone()).filter(|mid| !mid.is_empty()),
-            rid: self.fbs_rid(),
+            rid: self.rid_to_expose(),
             rtx_ssrc: self.rtx_ssrc(),
             active,
             scalability_mode: (kind != MediaKind::Audio).then(|| scalability_mode.to_owned()),
@@ -732,8 +773,8 @@ impl RtpStreamSend {
             send_bitrate,
         };
 
-        std::iter::once(Stats::OutboundRtpStats(Box::new(outbound)))
-            .chain(remote_inbound.map(|stats| Stats::RemoteInboundRtpStats(Box::new(stats))))
+        std::iter::once(Stats::OutboundRtp(outbound))
+            .chain(remote_inbound.map(Stats::RemoteInboundRtp))
             .collect()
     }
 }
@@ -747,7 +788,7 @@ mod tests {
         CodecKind, EncodingContext, EncodingContextParams, ParsingContext,
     };
     use crate::rtc::rtp::packet::Extension;
-    use crate::rtc::rtp::parameters::RtpHeaderExtensionUriType;
+    use crate::rtc::rtp::parameters::RtpHeaderExtensionUri;
 
     const NOW_US: i64 = 1_000_000;
     const SSRC: u32 = 1111;
@@ -793,7 +834,7 @@ mod tests {
     impl TestStream {
         fn new(params: RtpStreamParams) -> Self {
             Self {
-                stream: RtpStreamSend::new(params, None),
+                stream: RtpStreamSend::new(params, None, None),
                 now_us: NOW_US,
             }
         }
@@ -818,7 +859,7 @@ mod tests {
 
         /// Sequence numbers sent right away and in each following iteration.
         fn retransmissions(&mut self, items: &[(u16, u16)]) -> Vec<Vec<u16>> {
-            let mut packets = self.stream.receive_nack(&nack(items), self.now_us);
+            let mut packets = self.stream.receive_nack(&nack(items), None, self.now_us);
             let mut iterations = Vec::new();
 
             loop {
@@ -829,9 +870,9 @@ mod tests {
                 };
 
                 assert_eq!(timeout_us, self.now_us + 10_000);
-                assert!(self.stream.handle_timeout(timeout_us - 1).is_empty());
+                assert!(self.stream.handle_timeout(None, timeout_us - 1).is_empty());
                 self.now_us = timeout_us;
-                packets = self.stream.handle_timeout(timeout_us);
+                packets = self.stream.handle_timeout(None, timeout_us);
             }
         }
 
@@ -892,18 +933,18 @@ mod tests {
 
         let mut retransmitted = stream
             .stream
-            .receive_nack(&nack(&[(21006, 0b1111)]), NOW_US);
+            .receive_nack(&nack(&[(21006, 0b1111)]), None, NOW_US);
 
         assert_eq!(retransmitted.len(), 2);
         // It is already scheduled.
         assert!(stream
             .stream
-            .receive_nack(&nack(&[(21008, 0)]), NOW_US)
+            .receive_nack(&nack(&[(21008, 0)]), None, NOW_US)
             .is_empty());
 
         for count in [2, 1] {
             let timeout_us = stream.stream.next_timeout().unwrap();
-            let packets = stream.stream.handle_timeout(timeout_us);
+            let packets = stream.stream.handle_timeout(None, timeout_us);
 
             assert_eq!(packets.len(), count);
             retransmitted.extend(packets);
@@ -1008,7 +1049,7 @@ mod tests {
             assert_eq!(
                 stream
                     .stream
-                    .receive_nack(&nack(&[(50001, 0b11)]), NOW_US)
+                    .receive_nack(&nack(&[(50001, 0b11)]), None, NOW_US)
                     .len(),
                 2
             );
@@ -1045,12 +1086,12 @@ mod tests {
     fn extensions<'a>(mid: &'a [u8], dependency_descriptor: &'a [u8]) -> [Extension<'a>; 2] {
         [
             Extension {
-                uri: RtpHeaderExtensionUriType::Mid,
+                uri: RtpHeaderExtensionUri::Mid,
                 id: 1,
                 value: mid,
             },
             Extension {
-                uri: RtpHeaderExtensionUriType::DependencyDescriptor,
+                uri: RtpHeaderExtensionUri::DependencyDescriptor,
                 id: 2,
                 value: dependency_descriptor,
             },
@@ -1060,9 +1101,12 @@ mod tests {
     /// Every Consumer retransmits a packet as it sent it, even if the received one is shared.
     #[test]
     fn retransmissions_are_rewritten() {
-        for (codec, prefer_dependency_descriptor) in
-            [(CodecKind::Vp8, false), (CodecKind::Av1, true)]
-        {
+        for (codec, prefer_dependency_descriptor) in [
+            (CodecKind::Vp8, false),
+            (CodecKind::Vp8, true),
+            (CodecKind::Av1, false),
+            (CodecKind::Av1, true),
+        ] {
             let mut parsing_context = ParsingContext::default();
             let mut received = [1, 2, 3].map(|number| {
                 let mut packet = packet(number, 1);
@@ -1094,7 +1138,7 @@ mod tests {
                         ..Default::default()
                     },
                 );
-                let mut stream = RtpStreamSend::new(params(), Some("sent"));
+                let mut stream = RtpStreamSend::new(params(), Some("sent"), None);
 
                 if rtx {
                     stream.set_rtx(96, RTX_SSRC);
@@ -1119,7 +1163,7 @@ mod tests {
                 assert!(sent.update_mid("sent"));
                 assert!(stream.receive_packet(&sent, &last, encoder, NOW_US));
 
-                let mut packets = stream.receive_nack(&nack(&[(77, 0)]), NOW_US);
+                let mut packets = stream.receive_nack(&nack(&[(77, 0)]), None, NOW_US);
 
                 assert_eq!(packets.len(), 1);
 
@@ -1412,8 +1456,7 @@ mod tests {
         let stats = stream
             .stream
             .stats(NOW_US + 100_000, 5000, "transport", "codec", true, "L1T3");
-        let [Stats::OutboundRtpStats(outbound), Stats::RemoteInboundRtpStats(remote)] = &stats[..]
-        else {
+        let [Stats::OutboundRtp(outbound), Stats::RemoteInboundRtp(remote)] = &stats[..] else {
             panic!("wrong stats");
         };
 

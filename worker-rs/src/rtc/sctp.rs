@@ -19,7 +19,7 @@
 //!   `negotiated_max_inbound_streams()`, `total_buffered_amount()`, `stream_buffered_amount()`,
 //!   `stream_buffered_amount_low_threshold()`, `set_stream_buffered_amount_low_threshold()`,
 //!   `stream_priority()`, `set_stream_priority()` and `set_max_send_message_size()`.
-//! - `to_fbs()`, `negotiated_capabilities_to_fbs()` and `AssociationState::to_fbs()`.
+//! - `dump_parameters()`, `dump_negotiated_capabilities()` and `AssociationState::dump()`.
 //!
 //! `poll_transmit()` and `poll_event()` must be drained after calling anything that changes the
 //! association, including `close()`. There are no more events after `Closed` or `Failed` except
@@ -37,10 +37,7 @@ pub(crate) use {
     association::Association,
     options::{SctpOptions, SendMessageOptions},
     packet::is_sctp,
-    types::{
-        AssociationEvent, AssociationState, Message, SctpStreamParameters, SendMessageStatus,
-        ZeroChecksumMethod,
-    },
+    types::{AssociationEvent, AssociationState, Message, SctpStreamParameters, SendMessageStatus},
 };
 
 type Events = std::collections::VecDeque<AssociationEvent>;

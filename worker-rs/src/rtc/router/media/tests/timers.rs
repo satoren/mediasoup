@@ -171,19 +171,19 @@ fn key_frames_are_requested_with_what_is_supported() {
         let mut request = produce_request("video/VP8", encodings(1));
         let feedback = &mut request.rtp_parameters.codecs[0].rtcp_feedback;
 
-        feedback.as_mut().unwrap().drain(1..=removed);
+        feedback.drain(1..=removed);
         tester.produce(request);
         tester
             .request(
                 "producer",
-                Body::ProducerEnableTraceEvent(Box::new(fbs::ProducerEnableTraceEventRequest {
-                    events: vec![producer_types::TraceEventType::Fir],
-                })),
+                Body::ProducerEnableTraceEvent(EnableTraceEventRequest {
+                    events: vec![ProducerTraceEventType::Fir],
+                }),
             )
             .unwrap();
         tester.receive(&packet(SSRC, 1, &vp8(false)));
 
-        let trace = expected.map(|_| "producer trace Fir DirectionOut 1000");
+        let trace = expected.map(|_| "producer trace Fir Out 1000");
 
         assert_eq!(
             tester.events()[1..],

@@ -1,5 +1,7 @@
 mod active_speaker_observer;
 mod audio_level_observer;
+mod cancellation;
+mod concurrent_requests;
 mod consumer;
 mod data_consumer;
 mod data_producer;
@@ -10,8 +12,10 @@ mod plain_transport;
 mod producer;
 mod red;
 mod router;
+mod rtp_types;
 mod smoke;
 mod test_utils;
 mod webrtc_server;
 mod webrtc_transport;
 mod worker;
+mod worker_thread;

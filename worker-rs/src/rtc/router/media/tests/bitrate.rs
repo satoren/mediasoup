@@ -16,7 +16,7 @@ impl Simulcast {
         tester.produce(produce_request("video/VP8", encodings(2)));
         tester.create_plain_transport(
             ("127.0.0.1", 9),
-            fbs::TransportOptions {
+            TransportOptions {
                 initial_available_outgoing_bitrate: Some(initial_bitrate),
                 ..Default::default()
             },
@@ -61,17 +61,19 @@ impl Simulcast {
     }
 
     fn consume(&mut self, id: &str, ssrc: u32) {
+        self.consume_with_feedback(id, ssrc, "goog-remb");
+    }
+
+    fn consume_with_feedback(&mut self, id: &str, ssrc: u32, feedback: &str) {
         let mut request = consume_request("video/VP8", 2);
 
         request.consumer_id = id.to_owned();
         request.rtp_parameters.encodings[0].ssrc = Some(ssrc);
-        request.rtp_parameters.encodings[0].rtx =
-            Some(Box::new(RtpRtxParameters { ssrc: ssrc + 1 }));
+        request.rtp_parameters.encodings[0].rtx = Some(RtpEncodingParametersRtx { ssrc: ssrc + 1 });
         request.rtp_parameters.codecs[0]
             .rtcp_feedback
-            .get_or_insert_default()
             .push(RtcpFeedback {
-                type_: "goog-remb".to_owned(),
+                r#type: feedback.to_owned(),
                 parameter: None,
             });
         self.tester
@@ -117,11 +119,7 @@ fn layers_depend_on_the_available_bitrate() {
         .tester
         .request(
             "plain",
-            Body::TransportSetMinOutgoingBitrate(Box::new(
-                fbs::TransportSetMinOutgoingBitrateRequest {
-                    min_outgoing_bitrate: 2_000_000,
-                },
-            )),
+            Body::TransportSetMinOutgoingBitrate(BitrateRequest { bitrate: 2_000_000 }),
         )
         .unwrap();
     assert_eq!(simulcast.layers(), ["consumer layers 1:0"]);
@@ -131,11 +129,7 @@ fn layers_depend_on_the_available_bitrate() {
         .tester
         .request(
             "plain",
-            Body::TransportSetMinOutgoingBitrate(Box::new(
-                fbs::TransportSetMinOutgoingBitrateRequest {
-                    min_outgoing_bitrate: 0,
-                },
-            )),
+            Body::TransportSetMinOutgoingBitrate(BitrateRequest { bitrate: 0 }),
         )
         .unwrap();
     simulcast.receive_remb(200_000);
@@ -160,7 +154,7 @@ fn consumers_share_the_available_bitrate() {
             .tester
             .request(
                 id,
-                Body::ConsumerSetPriority(Box::new(fbs::ConsumerSetPriorityRequest { priority })),
+                Body::ConsumerSetPriority(ConsumerSetPriorityRequest { priority }),
             )
             .unwrap();
     };
@@ -176,25 +170,19 @@ fn consumers_share_the_available_bitrate() {
     assert!(layers.contains(&"b layers 1:0".to_owned()), "{layers:?}");
 
     // What a paused Consumer does not need is for the others.
-    simulcast
-        .tester
-        .request("b", Body::ConsumerPause(Box::default()))
-        .unwrap();
+    simulcast.tester.request("b", Body::ConsumerPause).unwrap();
     assert_eq!(simulcast.layers(), ["b layers none", "a layers 1:0"]);
 
     // Same if it is closed.
-    simulcast
-        .tester
-        .request("b", Body::ConsumerResume(Box::default()))
-        .unwrap();
+    simulcast.tester.request("b", Body::ConsumerResume).unwrap();
     simulcast.layers();
     simulcast
         .tester
         .request(
             "plain",
-            Body::TransportCloseConsumer(Box::new(fbs::TransportCloseConsumerRequest {
+            Body::TransportCloseConsumer(ConsumerIdRequest {
                 consumer_id: "b".to_owned(),
-            })),
+            }),
         )
         .unwrap();
     assert_eq!(simulcast.layers(), ["a layers 1:0"]);
@@ -202,9 +190,9 @@ fn consumers_share_the_available_bitrate() {
     assert_eq!(
         simulcast.tester.request_error(
             "plain",
-            Body::TransportCloseConsumer(Box::new(fbs::TransportCloseConsumerRequest {
+            Body::TransportCloseConsumer(ConsumerIdRequest {
                 consumer_id: "b".to_owned(),
-            })),
+            }),
         ),
         "Consumer not found [method:transport.closeConsumer]"
     );
@@ -256,9 +244,9 @@ fn losses_lower_the_available_bitrate() {
             .tester
             .request(
                 "consumer",
-                Body::ConsumerEnableTraceEvent(Box::new(fbs::ConsumerEnableTraceEventRequest {
-                    events: vec![consumer_types::TraceEventType::Rtp],
-                })),
+                Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                    events: vec![ConsumerTraceEventType::Rtp],
+                }),
             )
             .unwrap();
 
@@ -311,7 +299,7 @@ fn losses_lower_the_available_bitrate() {
         }
 
         match &simulcast.tester.stats("plain")[0] {
-            Stats::TransportStats(stats) => stats.available_outgoing_bitrate.unwrap(),
+            Stats::Transport(stats) => stats.available_outgoing_bitrate.unwrap(),
             stats => panic!("{stats:?}"),
         }
     };
@@ -327,6 +315,124 @@ fn losses_lower_the_available_bitrate() {
     }
 }
 
+/// Bitrate of the retransmissions if packets of the layer of 500 kbps are requested all the time, while
+/// SCTP packets take `sctp_bitrate`.
+fn retransmission_bitrate(available_bitrate: u64, feedback: &str, sctp_bitrate: i64) -> i64 {
+    // Later the available bitrate goes down, since there is no transport feedback.
+    const DURATION_MS: i64 = 2000;
+    const INTERVAL_MS: i64 = 200;
+    const SCTP_PACKET_LEN: usize = 1000;
+
+    let mut simulcast = Simulcast::new(available_bitrate);
+
+    simulcast.consume_with_feedback("consumer", CONSUMER_SSRC, feedback);
+    simulcast.layers();
+    simulcast
+        .tester
+        .request(
+            "consumer",
+            Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                events: vec![ConsumerTraceEventType::Rtp],
+            }),
+        )
+        .unwrap();
+    // So that the last packets are known.
+    simulcast.send(1000, false);
+
+    let mut last_seq = simulcast.tester.take().traced_seqs.last().unwrap().1;
+    let mut num_retransmitted = 0;
+
+    for _ in 0..DURATION_MS / INTERVAL_MS {
+        let tester = &mut simulcast.tester;
+        let key = tester.transport("plain");
+
+        for _ in 0..sctp_bitrate * INTERVAL_MS / 1000 / (SCTP_PACKET_LEN as i64 * 8) {
+            tester.router.transports[key].send_sctp(&[0; SCTP_PACKET_LEN], tester.now_us);
+        }
+
+        tester.receive_rtcp(
+            "plain",
+            rtcp::Nack {
+                sender_ssrc: 0,
+                media_ssrc: CONSUMER_SSRC,
+                items: (0..3)
+                    .map(|index| rtcp::NackItem {
+                        packet_id: last_seq - 16 - index * 17,
+                        lost_packet_bitmask: u16::MAX,
+                    })
+                    .collect(),
+            },
+        );
+        simulcast.send(INTERVAL_MS, false);
+
+        for (ssrc, seq) in simulcast.tester.take().traced_seqs {
+            if ssrc == CONSUMER_RTX_SSRC {
+                num_retransmitted += 1;
+            } else {
+                last_seq = seq;
+            }
+        }
+    }
+
+    num_retransmitted * 1250 * 8 * 1000 / DURATION_MS
+}
+
+/// Otherwise they may keep a link full by themselves, since what is lost is requested again.
+#[test]
+fn retransmissions_fit_in_the_available_bitrate() {
+    let bitrate = retransmission_bitrate(700_000, "transport-cc", 0);
+
+    assert!((50_000..=400_000).contains(&bitrate), "{bitrate}");
+
+    // Everything else is taken into account.
+    let without_sctp = retransmission_bitrate(2_000_000, "transport-cc", 0);
+    let with_sctp = retransmission_bitrate(2_000_000, "transport-cc", 1_000_000);
+
+    assert!(without_sctp > 1_000_000, "{without_sctp}");
+    assert!(
+        (100_000..=600_000).contains(&with_sctp),
+        "{without_sctp} {with_sctp}"
+    );
+}
+
+/// The available bitrate may be well below the real one.
+#[test]
+fn retransmissions_are_not_limited_without_transport_feedback() {
+    for feedback in ["goog-remb", "nack"] {
+        let bitrate = retransmission_bitrate(700_000, feedback, 0);
+
+        assert!(bitrate > 1_000_000, "{feedback}: {bitrate}");
+    }
+}
+
+/// As the available bitrate does.
+#[test]
+fn headers_of_the_network_count_as_sent() {
+    let mut simulcast = Simulcast::new(1_000_000);
+
+    simulcast.consume_with_feedback("consumer", CONSUMER_SSRC, "transport-cc");
+
+    let tester = &mut simulcast.tester;
+    let key = tester.transport("plain");
+    let before = tester.router.transports[key]
+        .retransmission_limiter(MediaKind::Video, tester.now_us)
+        .unwrap()
+        .spare_bits();
+
+    tester.router.transports[key].send_sctp(&[0; 100], tester.now_us);
+
+    let transport = &mut tester.router.transports[key];
+    let limiter = transport
+        .retransmission_limiter(MediaKind::Video, tester.now_us)
+        .unwrap();
+    let after = limiter.spare_bits();
+
+    // Those of IPv4 and UDP.
+    assert_eq!(before - after, 128 * 8);
+    assert!(limiter.try_retransmit(100));
+    assert_eq!(after - limiter.spare_bits(), 128 * 8);
+}
+
 /// Whoever measures it, it is the one of the Transport.
 #[test]
 fn round_trip_time() {
@@ -336,10 +442,8 @@ fn round_trip_time() {
     request.producer_id = "other".to_owned();
     request.rtp_parameters.codecs[0]
         .rtcp_feedback
-        .as_mut()
-        .unwrap()
         .push(RtcpFeedback {
-            type_: "transport-cc".to_owned(),
+            r#type: "transport-cc".to_owned(),
             parameter: None,
         });
     simulcast
@@ -362,7 +466,7 @@ fn round_trip_time() {
         tester.receive_rtcp("plain", packet(ntp.to_compact()));
 
         match &tester.stats("plain")[0] {
-            Stats::TransportStats(stats) => {
+            Stats::Transport(stats) => {
                 let rtt = stats.round_trip_time.unwrap() * 1000.0;
 
                 assert!((rtt - rtt_ms as f64).abs() <= 1.0, "{rtt} {rtt_ms}");
@@ -400,4 +504,102 @@ fn round_trip_time() {
         }
         .into()
     });
+}
+
+/// If the media starts a while after the Consumer is created, the available bitrate may not change
+/// between that and the first periodic probe.
+#[test]
+fn desired_bitrate_is_up_to_date_when_probing() {
+    const BITRATE: u64 = 100_000_000;
+
+    let mut tester = Tester::new();
+    let mut request = consume_request("video/VP8", 1);
+
+    tester.produce(produce_request("video/VP8", encodings(1)));
+    tester.create_plain_transport(
+        ("127.0.0.1", 9),
+        TransportOptions {
+            initial_available_outgoing_bitrate: Some(BITRATE),
+            // So that the estimate does not change.
+            max_outgoing_bitrate: Some(BITRATE),
+            ..Default::default()
+        },
+    );
+    request.rtp_parameters.codecs[0]
+        .rtcp_feedback
+        .push(RtcpFeedback {
+            r#type: "transport-cc".to_owned(),
+            parameter: None,
+        });
+    tester
+        .request("plain", Body::TransportConsume(Box::new(request)))
+        .unwrap();
+    tester
+        .request(
+            "consumer",
+            Body::ConsumerEnableTraceEvent(EnableTraceEventRequest {
+                events: vec![ConsumerTraceEventType::Rtp],
+            }),
+        )
+        .unwrap();
+
+    let start_us = tester.now_us;
+    let report = |tester: &mut Tester, wide_seq| {
+        let mut builder = rtcp::TransportWideCcBuilder::new(1200, true);
+        let received_at_us = tester.now_us - start_us + 1_000_000;
+
+        builder.set_base(wide_seq, received_at_us);
+        assert!(builder.add_received_packet(wide_seq, received_at_us));
+        tester.receive_rtcp("plain", builder.build());
+    };
+    let bwe = |tester: &Tester| {
+        let bwe = &tester.router.transports[tester.transport("plain")].bwe;
+
+        (
+            bwe.sender.as_ref().unwrap().controller.available_bitrate(),
+            bwe.outgoing_desired_bitrate,
+        )
+    };
+    let probation_bytes = |tester: &mut Tester| match &tester.stats("plain")[0] {
+        Stats::Transport(stats) => stats.probation_rtp_bytes_sent,
+        stats => panic!("{stats:?}"),
+    };
+
+    // The initial probes, and then nothing.
+    tester.advance(100);
+    report(&mut tester, 0);
+    tester.advance(1500);
+    assert_eq!(bwe(&tester), (BITRATE as i64, 0));
+
+    let initial_bytes = probation_bytes(&mut tester);
+    let mut burst_bytes = 0;
+
+    // About 500 kbps.
+    for seq in 1..300 {
+        let mut payload = [0; 1238];
+
+        payload[..4].copy_from_slice(&vp8(seq == 1));
+
+        let mut packet = packet(SSRC, seq, &payload);
+
+        packet.set_timestamp(u32::from(seq) * 1800);
+        tester.receive(&packet);
+
+        for wide_seq in tester.take().traced_wide_seqs {
+            report(&mut tester, wide_seq);
+        }
+
+        tester.advance(20);
+        burst_bytes = probation_bytes(&mut tester) - initial_bytes;
+
+        if burst_bytes > 0 {
+            break;
+        }
+    }
+
+    // Otherwise this does not test anything.
+    assert_eq!(bwe(&tester).0, BITRATE as i64);
+    assert!((400_000..700_000).contains(&bwe(&tester).1));
+    // It lasts 15 ms at twice the desired bitrate, rather than at the available one.
+    assert!((1..10_000).contains(&burst_bytes), "{burst_bytes}");
 }

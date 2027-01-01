@@ -9,19 +9,18 @@
 #[cfg(test)]
 mod tests;
 
-use crate::channel::{Channel, SubscriptionHandler};
+use crate::channel::{expect_response, Channel, SubscriptionHandler};
 use crate::data_producer::{DataProducer, WeakDataProducer};
-use crate::fbs_conversions;
 use crate::transport::TransportChildren;
 use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_types::{
+use mediasoup_worker::protocol::*;
+use mediasoup_worker::types::{
     AppData, DataConsumerDump, DataConsumerId, DataConsumerStats, DataConsumerType, DataMessage,
     DataProducerId, RequestError, SctpStreamParameters, Stats,
 };
-use mediasoup_worker::fbs;
 use parking_lot::Mutex;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +33,7 @@ struct Handlers {
     sctp_send_buffer_full: Bag<Arc<dyn Fn() + Send + Sync>>,
     buffered_amount_low: Bag<Arc<dyn Fn(u32) + Send + Sync>>,
     data_producer_close: BagOnce<Box<dyn FnOnce() + Send>>,
+    remote_close: BagOnce<Box<dyn FnOnce() + Send>>,
     pause: Bag<Arc<dyn Fn() + Send + Sync>>,
     resume: Bag<Arc<dyn Fn() + Send + Sync>>,
     data_producer_pause: Bag<Arc<dyn Fn() + Send + Sync>>,
@@ -90,21 +90,16 @@ impl Inner {
             self.handlers.close.call_simple();
 
             if close_request && self.weak_data_producer.upgrade().is_some() {
-                let pending_request = self
-                    .channel
-                    .send_request::<fbs::rtc::TransportCloseDataConsumerRequest, _, _>(
-                        fbs::rtc::TransportCloseDataConsumerRequest::builder()
-                            .data_consumer_id(self.id.to_string()),
-                        self.transport.id(),
-                    );
+                let pending_request = self.channel.send_request(
+                    RequestBody::TransportCloseDataConsumer(DataConsumerIdRequest {
+                        data_consumer_id: self.id.to_string(),
+                    }),
+                    self.transport.id(),
+                );
 
                 self.executor
                     .spawn(async move {
-                        match Channel::wait_for_response::<
-                            fbs::rtc::TransportCloseDataConsumerRequest,
-                        >(pending_request)
-                        .await
-                        {
+                        match Channel::wait_for_response(pending_request).await {
                             Err(RequestError::ChannelClosed) => {
                                 debug!(
                                     "data consumer closing failed on drop: Channel already closed"
@@ -251,89 +246,71 @@ impl DataConsumer {
             let data_producer_paused = Arc::clone(&data_producer_paused);
             let inner_weak = Arc::clone(&inner_weak);
 
-            channel.subscribe_to_notifications(id.into(), move |notification| {
-                let result = (|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    match notification.body()? {
-                        fbs::channel::ChannelNotificationBodyRef::DataConsumerDataProducerClose(
-                            _,
-                        ) => {
-                            let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
+            channel.subscribe_to_notifications(id.into(), move |notification| match notification {
+                WorkerNotification::DataConsumerDataProducerClose => {
+                    let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
 
-                            if let Some(inner) = maybe_inner {
-                                if !closed.swap(true, Ordering::SeqCst) {
-                                    debug!("close()");
+                    if let Some(inner) = maybe_inner {
+                        if !closed.swap(true, Ordering::SeqCst) {
+                            debug!("close()");
 
-                                    handlers.data_producer_close.call_simple();
-                                    inner.handlers.close.call_simple();
-                                }
-                            }
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::DataConsumerDataProducerPause(
-                            _,
-                        ) => {
-                            let paused = {
-                                let paused = paused.lock();
-                                let mut data_producer_paused = data_producer_paused.lock();
-                                *data_producer_paused = true;
-
-                                *paused
-                            };
-
-                            handlers.data_producer_pause.call_simple();
-
-                            if !paused {
-                                handlers.pause.call_simple();
-                            }
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::DataConsumerDataProducerResume(
-                            _,
-                        ) => {
-                            let paused = {
-                                let paused = paused.lock();
-                                let mut data_producer_paused = data_producer_paused.lock();
-                                *data_producer_paused = false;
-
-                                *paused
-                            };
-
-                            handlers.data_producer_resume.call_simple();
-
-                            if !paused {
-                                handlers.resume.call_simple();
-                            }
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::DataConsumerSctpSendBufferFull(
-                            _,
-                        ) => {
-                            handlers.sctp_send_buffer_full.call_simple();
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::DataConsumerMessage(body) => {
-                            let message = body.data()?;
-                            let ppid = body.ppid()?;
-
-                            handlers.message.call(|callback| {
-                                callback(message, ppid);
-                            });
-                        }
-                        fbs::channel::ChannelNotificationBodyRef::DataConsumerBufferedAmountLow(
-                            body,
-                        ) => {
-                            let buffered_amount = body.buffered_amount()?;
-
-                            handlers.buffered_amount_low.call(|callback| {
-                                callback(buffered_amount);
-                            });
-                        }
-                        _ => {
-                            error!("ignoring unknown notification");
+                            handlers.data_producer_close.call_simple();
+                            inner.handlers.close.call_simple();
                         }
                     }
+                }
+                WorkerNotification::DataConsumerRemoteClose => {
+                    let maybe_inner = inner_weak.lock().as_ref().and_then(Weak::upgrade);
 
-                    Ok(())
-                })();
+                    if let Some(inner) = maybe_inner {
+                        inner.close_with_event(false, || handlers.remote_close.call_simple());
+                    }
+                }
+                WorkerNotification::DataConsumerDataProducerPause => {
+                    let paused = {
+                        let paused = paused.lock();
+                        let mut data_producer_paused = data_producer_paused.lock();
+                        *data_producer_paused = true;
 
-                if let Err(error) = result {
-                    error!("failed to parse notification: {error}");
+                        *paused
+                    };
+
+                    handlers.data_producer_pause.call_simple();
+
+                    if !paused {
+                        handlers.pause.call_simple();
+                    }
+                }
+                WorkerNotification::DataConsumerDataProducerResume => {
+                    let paused = {
+                        let paused = paused.lock();
+                        let mut data_producer_paused = data_producer_paused.lock();
+                        *data_producer_paused = false;
+
+                        *paused
+                    };
+
+                    handlers.data_producer_resume.call_simple();
+
+                    if !paused {
+                        handlers.resume.call_simple();
+                    }
+                }
+                WorkerNotification::DataConsumerSctpSendBufferFull => {
+                    handlers.sctp_send_buffer_full.call_simple();
+                }
+                WorkerNotification::DataConsumerMessage { ppid, data } => {
+                    handlers.message.call(|callback| {
+                        callback(data, *ppid);
+                    });
+                }
+                WorkerNotification::DataConsumerBufferedAmountLow { buffered_amount } => {
+                    handlers.buffered_amount_low.call(|callback| {
+                        callback(*buffered_amount);
+                    });
+                }
+                _ => {
+                    error!("ignoring unknown notification");
                 }
             })
         };
@@ -454,11 +431,10 @@ impl DataConsumer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::DataConsumerDumpRequest::builder(), self.id())
+            .request(RequestBody::DataConsumerDump, self.id())
             .await?;
 
-        fbs_conversions::data_consumer_dump_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)
+        Ok(*expect_response!(response, ResponseData::DataConsumerDump(dump) => dump))
     }
 
     /// Returns current statistics of the data consumer.
@@ -471,35 +447,39 @@ impl DataConsumer {
         let response = self
             .inner()
             .channel
-            .request(fbs::rtc::DataConsumerGetStatsRequest::builder(), self.id())
+            .request(RequestBody::DataConsumerGetStats, self.id())
             .await?;
 
-        Ok(fbs_conversions::stats_from_fbs(response.body()?)
-            .map_err(RequestError::ResponseConversion)?
-            .into_iter()
-            .map(|stats| match stats {
-                Stats::DataConsumer(stats) => stats,
-                stats => panic!("Wrong stats from worker: {stats:?}"),
-            })
-            .collect())
+        Ok(
+            expect_response!(response, ResponseData::Stats(stats) => stats)
+                .into_iter()
+                .map(|stats| match stats {
+                    Stats::DataConsumer(stats) => stats,
+                    stats => panic!("Wrong stats from worker: {stats:?}"),
+                })
+                .collect(),
+        )
     }
 
     /// Pauses the data consumer (no mossage is sent to the consuming endpoint).
     pub async fn pause(&self) -> Result<(), RequestError> {
         debug!("pause()");
 
-        self.inner()
+        let was_paused = self
+            .inner()
             .channel
-            .request(fbs::rtc::DataConsumerPauseRequest::builder(), self.id())
+            .request_updating(RequestBody::DataConsumerPause, self.id(), {
+                let inner = Arc::clone(self.inner());
+
+                move |_| {
+                    let mut paused = inner.paused.lock();
+                    let was_paused = *paused || *inner.data_producer_paused.lock();
+                    *paused = true;
+
+                    was_paused
+                }
+            })
             .await?;
-
-        let was_paused = {
-            let mut paused = self.inner().paused.lock();
-            let was_paused = *paused || *self.inner().data_producer_paused.lock();
-            *paused = true;
-
-            was_paused
-        };
 
         if !was_paused {
             self.inner().handlers.pause.call_simple();
@@ -512,18 +492,21 @@ impl DataConsumer {
     pub async fn resume(&self) -> Result<(), RequestError> {
         debug!("resume()");
 
-        self.inner()
+        let (was_paused, data_producer_paused) = self
+            .inner()
             .channel
-            .request(fbs::rtc::DataConsumerResumeRequest::builder(), self.id())
+            .request_updating(RequestBody::DataConsumerResume, self.id(), {
+                let inner = Arc::clone(self.inner());
+
+                move |_| {
+                    let mut paused = inner.paused.lock();
+                    let was_paused = *paused;
+                    *paused = false;
+
+                    (was_paused, *inner.data_producer_paused.lock())
+                }
+            })
             .await?;
-
-        let (was_paused, data_producer_paused) = {
-            let mut paused = self.inner().paused.lock();
-            let was_paused = *paused;
-            *paused = false;
-
-            (was_paused, *self.inner().data_producer_paused.lock())
-        };
 
         if was_paused && !data_producer_paused {
             self.inner().handlers.resume.call_simple();
@@ -534,69 +517,41 @@ impl DataConsumer {
 
     /// Sets subchannels to the worker DataConsumer.
     pub async fn set_subchannels(&self, subchannels: Vec<u16>) -> Result<(), RequestError> {
-        let response = self
-            .inner()
-            .channel
-            .request(
-                fbs::rtc::DataConsumerSetSubchannelsRequest::builder()
-                    .subchannels(subchannels.as_slice()),
-                self.id(),
-            )
-            .await?;
-        let subchannels = response
-            .body()?
-            .subchannels()
-            .map_err(|error| RequestError::ResponseConversion(Box::new(error)))?
-            .iter()
-            .collect();
-
-        *self.inner().subchannels.lock() = subchannels;
-
-        Ok(())
+        self.request_subchannels(RequestBody::DataConsumerSetSubchannels(
+            DataConsumerSetSubchannelsRequest { subchannels },
+        ))
+        .await
     }
 
     /// Adds a subchannel to the worker DataConsumer.
     pub async fn add_subchannel(&self, subchannel: u16) -> Result<(), RequestError> {
-        let response = self
-            .inner()
-            .channel
-            .request(
-                fbs::rtc::DataConsumerAddSubchannelRequest::builder().subchannel(subchannel),
-                self.id(),
-            )
-            .await?;
-        let subchannels = response
-            .body()?
-            .subchannels()
-            .map_err(|error| RequestError::ResponseConversion(Box::new(error)))?
-            .iter()
-            .collect();
-
-        *self.inner().subchannels.lock() = subchannels;
-
-        Ok(())
+        self.request_subchannels(RequestBody::DataConsumerAddSubchannel(SubchannelRequest {
+            subchannel,
+        }))
+        .await
     }
 
     /// Removes a subchannel to the worker DataConsumer.
     pub async fn remove_subchannel(&self, subchannel: u16) -> Result<(), RequestError> {
-        let response = self
-            .inner()
+        self.request_subchannels(RequestBody::DataConsumerRemoveSubchannel(
+            SubchannelRequest { subchannel },
+        ))
+        .await
+    }
+
+    /// Sends a request that changes the subchannels.
+    async fn request_subchannels(&self, request: RequestBody) -> Result<(), RequestError> {
+        let inner = Arc::clone(self.inner());
+
+        self.inner()
             .channel
-            .request(
-                fbs::rtc::DataConsumerRemoveSubchannelRequest::builder().subchannel(subchannel),
-                self.id(),
-            )
-            .await?;
-        let subchannels = response
-            .body()?
-            .subchannels()
-            .map_err(|error| RequestError::ResponseConversion(Box::new(error)))?
-            .iter()
-            .collect();
-
-        *self.inner().subchannels.lock() = subchannels;
-
-        Ok(())
+            .request_updating(request, self.id(), move |response| {
+                *inner.subchannels.lock() = expect_response!(
+                    response,
+                    ResponseData::DataConsumerSubchannels(subchannels) => subchannels.clone()
+                );
+            })
+            .await
     }
 
     /// Callback is called when a message has been received from the corresponding data producer,
@@ -646,6 +601,16 @@ impl DataConsumer {
             .handlers
             .data_producer_close
             .add(Box::new(callback))
+    }
+
+    /// Callback is called when the remote endpoint closes the data channel. The data consumer itself
+    /// is also closed.
+    ///
+    /// # Notes on usage
+    /// Only applicable for consumers of type `Sctp` created in a
+    /// [`WebRtcTransport`](crate::webrtc_transport::WebRtcTransport).
+    pub fn on_remote_close<F: FnOnce() + Send + 'static>(&self, callback: F) -> HandlerId {
+        self.inner().handlers.remote_close.add(Box::new(callback))
     }
 
     /// Callback is called when the data consumer or its associated data producer is
@@ -745,17 +710,15 @@ impl RegularDataConsumer {
             .inner
             .channel
             .request(
-                fbs::rtc::DataConsumerSendRequest::builder()
-                    .ppid(ppid)
-                    .data(payload.as_ref()),
+                RequestBody::DataConsumerSend(DataConsumerSendRequest {
+                    ppid,
+                    data: payload.into_owned(),
+                }),
                 self.inner.id,
             )
             .await?;
 
-        response
-            .body()?
-            .buffered_amount()
-            .map_err(|error| RequestError::ResponseConversion(Box::new(error)))
+        Ok(expect_response!(response, ResponseData::DataConsumerBufferedAmount(amount) => amount))
     }
 
     /// Returns the number of bytes of data currently buffered to be sent over the underlying SCTP
@@ -774,16 +737,10 @@ impl RegularDataConsumer {
         let response = self
             .inner
             .channel
-            .request(
-                fbs::rtc::DataConsumerGetBufferedAmountRequest::builder(),
-                self.inner.id,
-            )
+            .request(RequestBody::DataConsumerGetBufferedAmount, self.inner.id)
             .await?;
 
-        response
-            .body()?
-            .buffered_amount()
-            .map_err(|error| RequestError::ResponseConversion(Box::new(error)))
+        Ok(expect_response!(response, ResponseData::DataConsumerBufferedAmount(amount) => amount))
     }
 
     /// Whenever the underlying SCTP association buffered bytes drop to this value,
@@ -806,8 +763,9 @@ impl RegularDataConsumer {
         self.inner
             .channel
             .request(
-                fbs::rtc::DataConsumerSetBufferedAmountLowThresholdRequest::builder()
-                    .threshold(threshold),
+                RequestBody::DataConsumerSetBufferedAmountLowThreshold(
+                    DataConsumerSetBufferedAmountLowThresholdRequest { threshold },
+                ),
                 self.inner.id,
             )
             .await?;

@@ -1,6 +1,0 @@
-namespace FBS.Channel;
-
-table ChannelMessageRegistratorDump {
-    channel_request_handlers: [string] (required);
-    channel_notification_handlers: [string] (required);
-}

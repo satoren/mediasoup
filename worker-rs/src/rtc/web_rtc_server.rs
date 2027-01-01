@@ -1,11 +1,11 @@
 use crate::channel::{ChannelRequest, HandlerId, Registration};
 use crate::error::{ms_new_error, ms_new_type_error, Result};
-use crate::fbs::channel::{ChannelRequestBodyRef, ChannelRequestResponseBody};
-use crate::fbs::rtc as fbs;
+use crate::protocol::{ListenInfo, RequestBody, ResponseData};
 use crate::rtc::keys::WebRtcServerKey;
 use crate::rtc::port_manager::Protocol;
 use crate::rtc::web_rtc_listener::WebRtcListener;
 use crate::shared::{Shared, SocketOwner};
+use crate::types::{WebRtcServerDump, WebRtcServerDumpIpPort};
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::WebRtcServer";
@@ -22,7 +22,7 @@ impl WebRtcServer {
         shared: &Rc<Shared>,
         key: WebRtcServerKey,
         id: &str,
-        listen_infos: planus::Vector<'_, planus::Result<fbs::transport_types::ListenInfoRef<'_>>>,
+        listen_infos: &[ListenInfo],
     ) -> Result<Self> {
         if listen_infos.is_empty() {
             return Err(ms_new_type_error!(
@@ -31,12 +31,13 @@ impl WebRtcServer {
             ));
         }
 
+        // NOTE: Before the listener, so no sockets are created if the id already exists.
+        let registration = Registration::new(shared, id, HandlerId::WebRtcServer(key))?;
         let listener = Rc::new(WebRtcListener::new(
             shared,
             listen_infos,
             SocketOwner::WebRtcServer(key),
         )?);
-        let registration = Registration::new(shared, id, HandlerId::WebRtcServer(key))?;
 
         shared
             .web_rtc_listeners
@@ -54,12 +55,14 @@ impl WebRtcServer {
         self.registration.id()
     }
 
-    pub(crate) fn handle_request(&mut self, request: &ChannelRequest<'_>) -> Result<()> {
-        match request.body {
-            ChannelRequestBodyRef::WebRtcServerDump(_) => {
-                request.accept_with(ChannelRequestResponseBody::WebRtcServerDump(Box::new(
-                    self.dump(),
-                )));
+    pub(crate) fn handle_request(
+        &mut self,
+        request: &ChannelRequest<'_>,
+        body: &RequestBody,
+    ) -> Result<()> {
+        match body {
+            RequestBody::WebRtcServerDump => {
+                request.accept_with(ResponseData::WebRtcServerDump(Box::new(self.dump())));
 
                 Ok(())
             }
@@ -71,24 +74,24 @@ impl WebRtcServer {
         }
     }
 
-    fn dump(&self) -> fbs::WebRtcServerDump {
+    fn dump(&self) -> WebRtcServerDump {
         let dump_sockets = |protocol| {
             self.listener
                 .sockets()
                 .filter(|socket| socket.protocol() == protocol)
-                .map(|socket| fbs::WebRtcServerIpPort {
-                    ip: socket.local_ip().to_string(),
+                .map(|socket| WebRtcServerDumpIpPort {
+                    ip: socket.local_ip(),
                     port: socket.local_port(),
                 })
                 .collect()
         };
 
-        fbs::WebRtcServerDump {
+        WebRtcServerDump {
             id: self.id().to_owned(),
             udp_sockets: dump_sockets(Protocol::Udp),
             tcp_servers: dump_sockets(Protocol::Tcp),
-            web_rtc_transport_ids: self.listener.transport_ids(),
-            local_ice_username_fragments: self.listener.local_username_fragments_to_fbs(),
+            webrtc_transport_ids: self.listener.transport_ids(),
+            local_ice_username_fragments: self.listener.dump_local_username_fragments(),
         }
     }
 }

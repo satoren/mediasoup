@@ -13,7 +13,7 @@ The last column tells whether the Rust worker has the same problem.
 | --- | --- | --- | --- | --- |
 | 1 | Buffered packets are sent with the MID of another Consumer | `RTC/Consumer.cpp` | Reproduced | Fixed |
 | 2 | Nagle's algorithm is not disabled in TCP connections, so the available bitrate is too low | `handles/TcpConnectionHandle.cpp` | Reproduced | Fixed |
-| 3 | The available bitrate stays low once the limit is gone | BWE | Reproduced | Fixed except in jittery links |
+| 3 | The available bitrate stays low once the limit is gone | BWE | Reproduced | Fixed except with extreme jitter |
 | 4 | An unnegotiated FORWARD-TSN aborts the peer but does not close the association | `RTC/SCTP/association/Association.cpp` | Reproduced | Fixed |
 | 5 | `Shutdown()` during the SCTP handshake stalls if COOKIE-ECHO is lost | `RTC/SCTP/association/Association.cpp` | Reproduced, unused by the worker | Fixed |
 | 6 | Late packets are not stored around a timestamp wrap | `RTC/RTP/RetransmissionBuffer.cpp` | By reading, reproduced in Rust | Fixed |
@@ -24,6 +24,11 @@ The last column tells whether the Rust worker has the same problem.
 | 11 | Layers are chosen without taking into account the overhead of the packets ([#2122](https://github.com/versatica/mediasoup/issues/2122)) | `RTC/Transport.cpp` | By reading | Fixed |
 | 12 | AudioLevelObserver ignores Producers that send long packets ([#1022](https://github.com/versatica/mediasoup/issues/1022)) | `RTC/AudioLevelObserver.cpp` | By reading | Fixed |
 | 13 | A SVC Consumer never sends anything if there is no BWE and a single spatial layer | `RTC/SvcProducerStreamManager.cpp` | Reproduced | Fixed |
+| 14 | Retransmissions may keep a full link full | `RTC/RTP/RtpStreamSend.cpp` | By reading, reproduced in Rust | Fixed with transport feedback |
+| 15 | Consumers take turns in every distribution of the bitrate | `RTC/BWE/BitrateAllocator.cpp` | By reading, reproduced in Rust | Fixed |
+| 16 | Late packets are judged by the layers of long ago | `RTC/RTP/Codecs/PayloadDescriptorHandler.hpp` | By reading, reproduced in Rust | Fixed |
+| 17 | The SCTP association is closed if messages of hundreds of streams are abandoned at once | `RTC/SCTP/tx/OutstandingData.cpp` | By reading, reproduced in Rust | Fixed |
+| 18 | Resetting hundreds of SCTP streams at once resets none of them | `RTC/SCTP/association/StreamResetHandler.cpp` | By reading, reproduced in Rust | Fixed |
 
 ### 1. Buffered packets are sent with the MID of another Consumer
 
@@ -46,10 +51,14 @@ The last column tells whether the Rust worker has the same problem.
 - **Trigger**: seen with Chromium behind a relay limited to 900 kbps. In some of the runs it stayed at around 300 kbps, with both workers alike.
 - **Consequence**: Consumers get lower layers than they could.
 - **Cause 1, fixed in Rust**: `SenderTransportCongestionController::MayNotifyTargetBitrate()` tells `ProbeController` why the bandwidth is limited only if the target bitrate, or something else that is notified, has changed. If the last change happened during the congestion, `ProbeController` keeps on believing that there is congestion and refuses to probe. Without probing the estimation cannot grow beyond 1.5 times what is being sent, so nothing changes any more and it remains there forever. Reproduced in Rust with a simulated link.
-- **Cause 2, fixed in Rust**: if nothing is sent (video turned off and no audio), neither `AlrDetector` nor the delay based state are ever updated, so there is no probing at all. In Rust the former advances with time and what was measured before a silence of 2 seconds is not taken as congestion.
+- **Cause 2, fixed in Rust**: if nothing is sent (video turned off and no audio), neither `AlrDetector` nor the delay based state are ever updated, so there is no probing at all. In Rust the former advances with time and what was measured before a silence of 2 seconds is not taken as congestion. Since periodic probing may then be due soon after the media starts, the desired bitrate is updated before it. Otherwise it may still be 0, which does not limit the bursts.
 - **Cause 3, fixed in Rust**: while loss limited, `LossBasedController` does not let the estimation exceed 1.2 or 1.5 times the acknowledged bitrate. An SFU cannot send more unless a higher layer fits, so without a single loss it may remain limited forever. In Rust that limit no longer applies once the hold is over, the estimation was not reduced in 4 seconds and the average loss is 2% at most.
 - **Evidence**: in simulations with 5 sets of layers, 3 limits and 10 seeds each, in which the limit lasts 3 minutes, the highest layer was not back 2 minutes after removing it in 35 of 150 runs with just the cause 1 fixed, and in none with all of them fixed. While the limit exists the sent bitrate is similar on average, but in some cases it is lower (from 300 to 236 kbps in the worst one) since it is no longer frozen. Not checked with a real browser.
-- **Remaining, same in Rust**: the estimation is too low in links with a lot of jitter and no other limit, because jitter is taken as congestion. With 150 ms of delay and 30 ms of jitter only the lowest layer is sent.
+- **Cause 4, mitigated in Rust**: jitter is taken as congestion. `TrendlineEstimator` keeps its threshold at the minimum even with 30 ms of jitter, and exceeding it for 10 ms is enough. Each false overuse reduces the estimation to 0.85 times the acknowledged bitrate, which in a SFU is what the chosen layers take rather than what the link allows. So a lower layer is chosen, the next false overuse starts from there, and so on. In Rust the threshold must be exceeded for 150 ms, or for 10 ms if the trend is higher than 15, which means that a queue is really growing.
+  - In simulations with layers of 190, 440 and 1540 kbps the average sent went from 116 to 1123 kbps with 30 ms of jitter, and from 7 to 1422 kbps with 15 ms of jitter that changes slowly. The latter still fails with 25 ms (13 kbps).
+  - The price is a later reaction to a real congestion. When a link of 5 Mbps falls to 300 kbps while 440 kbps are sent, packets wait for more than 200 ms during 0.84 seconds rather than 0.56, and in a link of 800 kbps that is full the 95th percentile of the wait goes from 73 to 79 ms. Not checked with a real network.
+- **Discarded for jitter**: not reducing the estimation in ALR (it ignores links that get narrow, with waits of 1 second), a threshold proportional to the measured jitter (the queues it allows are much longer), and comparing the trend with a multiple of the threshold instead of 15 (the threshold grows along with the trend, so it never applies).
+- **Discarded**: forgetting the capacity of the link after 30 seconds without congestion, as `WebRTC-Bwe-AimdFastRecovery` does in libwebrtc. In simulations with a fixed desired bitrate the highest layer sometimes took almost a minute to come back once a limit was gone. With Chromium and a relay that limits the bitrate it takes 1 to 3 seconds with or without it, since the desired bitrate changes all the time and each increase probes. Without those probes it takes 3 to 11 seconds, and forgetting the capacity does not improve it either.
 - **Discarded**: periodic probing out of ALR while the estimation is lower than the desired bitrate. It helps with jitter, but the bursts reduce what is sent through links that really are limited (up to 20% less, even if the period is doubled each time).
 
 ### 4. An unnegotiated FORWARD-TSN aborts the peer but does not close the association
@@ -105,6 +114,39 @@ The last column tells whether the Rust worker has the same problem.
 - **Trigger**: a stream with a single spatial layer and several temporal ones (`L1T3`), a Transport without BWE (a DirectTransport or `enableBwe: false`), and a Consumer created before the first packet.
 - **Consequence**: the Consumer sends nothing until something else makes it choose layers, such as being paused and resumed.
 - **Possible fix**: do not require bitrate when there is a single spatial layer.
+
+### 14. Retransmissions may keep a full link full
+
+- **What**: the only limit of the retransmissions is 2 packets every 10 ms per stream, almost 2 Mbps, no matter the available bitrate. In a full link they are lost as well, so they are requested again. The available bitrate does not go down because it is never lower than the bitrate that is received, which is the capacity of the link.
+- **Trigger**: the capacity of the link drops below what is being sent. Measured with Chromium and an emulated link whose queue holds 300 ms: usually it lasts 1 or 2 seconds, but with 3 videos it once took the whole 30 seconds that were measured, with 12000 packets dropped.
+- **Fix in Rust**: video retransmissions take what everything else leaves of the available bitrate, or 10% of it if that is more. Not without transport feedback (just REMB or nothing), since then the available bitrate may be well below the real one. The ones that do not fit are skipped, since they are requested again if they are still needed. With a 10% of random losses in a link that is not full, videos freeze as much as before. With 25% rather than 10%, they were not better.
+
+### 15. Consumers take turns in every distribution of the bitrate
+
+- **What**: in every distribution the order of the Consumers with the same priority is rotated, so that the first one does not always get what remains. If there is not enough for all of them, the one that goes first takes the bitrate of the one that had it. The hysteresis does not avoid it, since it is just a higher price.
+- **Consequence**: with 2 videos in a link where just one fits, they were stopped and resumed every 60 ms in turns. Resuming needs a key frame, which did not arrive on time, so none of them was properly seen. The same happens with the higher layers.
+- **Fix in Rust**: the ones with a higher current option go first. The others remain stopped, or with lower layers, until there is enough bitrate or those that had it lose it. The order is only rotated among those with the same option.
+
+### 16. Late packets are judged by the layers of long ago
+
+- **What**: `FrameIdList` keeps the latest layer changes to know the layer that applies to a reordered frame, but old ones are only removed when there is another change. Half a cycle of frame ids later (about 9 minutes at 30 fps in VP8 and VP9), they look newer than any frame.
+- **Trigger**: a Consumer that got a lower layer and then a higher one, no more changes for that time, and a reordered or retransmitted packet of the higher layer.
+- **Consequence**: such packets are dropped for another half a cycle. If it got a higher layer and then a lower one, packets that it cannot decode are sent instead.
+- **Fix in Rust**: old changes are removed in every new frame, and all of them when the stream is replaced.
+
+### 17. The SCTP association is closed if messages of hundreds of streams are abandoned at once
+
+- **What**: `AddForwardTsn()` and `AddIForwardTsn()` skip all the abandoned messages in a single chunk, which has an entry per stream, and send nothing if it does not fit in the packet. It is then never sent.
+- **Trigger**: a transport with more than about 290 ordered streams (145 with message interleaving) that discard messages at once because of `maxRetransmits` or `maxPacketLifeTime`.
+- **Consequence**: the peer never acknowledges those messages, so the association is closed after too many retransmissions.
+- **Fix in Rust**: skip just the messages that fit. The others go in the next chunks.
+
+### 18. Resetting hundreds of SCTP streams at once resets none of them
+
+- **What**: `AddStreamResetRequest()` cancels the reset of all the streams if they do not fit in a single request.
+- **Trigger**: closing more than 578 DataConsumers of a transport at once.
+- **Consequence**: the remote side does not know that those data channels are closed.
+- **Fix in Rust**: as many streams as fit go in each request.
 
 ## Suspected or minor
 

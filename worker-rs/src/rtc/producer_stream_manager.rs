@@ -502,6 +502,17 @@ impl ProducerStreamManager {
         }
     }
 
+    /// Whether the packets of a stream, given its mapped SSRC, are neither sent nor dropped in the manager
+    /// of sequence numbers. There is no need to give them to [`Self::process_rtp_packet()`].
+    pub(crate) fn ignores_stream(&self, mapped_ssrc: u32) -> bool {
+        match &self.strategy {
+            Strategy::Simulcast(manager) => {
+                manager.ignores_layer(self.common.spatial_layer(mapped_ssrc))
+            }
+            Strategy::Simple(_) | Strategy::Svc(_) | Strategy::Pipe(_) => false,
+        }
+    }
+
     /// Takes the packet with the values given by the Producer, whose SSRC is the mapped one, and rewrites
     /// its payload if it must be sent.
     pub(crate) fn process_rtp_packet<S: ProducerStreams>(
@@ -795,7 +806,7 @@ mod test_utils {
         process_rtp_packet, CodecKind, EncodingContextParams, ParsingContext,
     };
     use crate::rtc::rtp::packet::Extension;
-    use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUriType};
+    use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUri};
     use std::collections::BTreeMap;
 
     pub(super) const SSRCS: [u32; 3] = [1000, 2000, 3000];
@@ -1009,7 +1020,7 @@ mod test_utils {
             assert!(packet.set_payload(&test_packet.payload));
 
             if let Some(value) = &test_packet.dependency_descriptor {
-                let uri = RtpHeaderExtensionUriType::DependencyDescriptor;
+                let uri = RtpHeaderExtensionUri::DependencyDescriptor;
                 let mut mapping = ExtensionMapping::default();
 
                 mapping.set(uri, 1);

@@ -402,7 +402,7 @@ fn expected_video_consumer_codecs() -> Vec<RtpCodecParameters> {
     vec![
         RtpCodecParameters::Video {
             mime_type: MimeTypeVideo::H264,
-            payload_type: 103,
+            payload_type: 101,
             clock_rate: NonZeroU32::new(90000).unwrap(),
             parameters: RtpCodecParametersParameters::from([
                 ("packetization-mode", 1_u32.into()),
@@ -417,9 +417,9 @@ fn expected_video_consumer_codecs() -> Vec<RtpCodecParameters> {
         },
         RtpCodecParameters::Video {
             mime_type: MimeTypeVideo::Rtx,
-            payload_type: 104,
+            payload_type: 102,
             clock_rate: NonZeroU32::new(90000).unwrap(),
-            parameters: RtpCodecParametersParameters::from([("apt", 103_u32.into())]),
+            parameters: RtpCodecParametersParameters::from([("apt", 101_u32.into())]),
             rtcp_feedback: vec![],
         },
     ]
@@ -585,18 +585,18 @@ fn consume_succeeds() {
 
         let router_dump1 = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump1
-                .map_producer_id_consumer_ids
-                .get(&ctx.audio_producer.id()),
-            Some(&[audio_consumer.id()].into_iter().collect())
-        );
-        assert_eq!(
-            router_dump1
-                .map_consumer_id_producer_id
-                .get(&audio_consumer.id()),
-            Some(&ctx.audio_producer.id())
-        );
+        assert!(router_dump1
+            .map_producer_id_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.audio_producer.id().to_string(),
+                values: vec![audio_consumer.id().to_string()]
+            }));
+        assert!(router_dump1
+            .map_consumer_id_producer_id
+            .contains(&DumpEntry {
+                key: audio_consumer.id().to_string(),
+                value: ctx.audio_producer.id().to_string()
+            }));
 
         let webrtc_transport2_dump1 = ctx
             .webrtc_transport2
@@ -604,11 +604,14 @@ fn consume_succeeds() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(webrtc_transport2_dump1.id, ctx.webrtc_transport2.id());
-        assert_eq!(webrtc_transport2_dump1.producer_ids, vec![]);
         assert_eq!(
-            webrtc_transport2_dump1.consumer_ids,
-            vec![audio_consumer.id()]
+            webrtc_transport2_dump1.base.id,
+            ctx.webrtc_transport2.id().to_string()
+        );
+        assert!(webrtc_transport2_dump1.base.producer_ids.is_empty());
+        assert_eq!(
+            webrtc_transport2_dump1.base.consumer_ids,
+            vec![audio_consumer.id().to_string()]
         );
 
         assert!(ctx
@@ -717,40 +720,39 @@ fn consume_succeeds() {
 
         let router_dump2 = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump2
-                .map_producer_id_consumer_ids
-                .get(&ctx.audio_producer.id()),
-            Some(&[audio_consumer.id()].into_iter().collect())
-        );
-        assert_eq!(
-            router_dump2
-                .map_producer_id_consumer_ids
-                .get(&ctx.video_producer.id()),
-            Some(
-                &[video_consumer.id(), video_pipe_consumer.id()]
-                    .into_iter()
-                    .collect()
-            )
-        );
-        assert_eq!(
-            router_dump2
-                .map_consumer_id_producer_id
-                .get(&audio_consumer.id()),
-            Some(&ctx.audio_producer.id())
-        );
-        assert_eq!(
-            router_dump2
-                .map_consumer_id_producer_id
-                .get(&video_consumer.id()),
-            Some(&ctx.video_producer.id())
-        );
-        assert_eq!(
-            router_dump2
-                .map_consumer_id_producer_id
-                .get(&video_pipe_consumer.id()),
-            Some(&ctx.video_producer.id())
-        );
+        assert!(router_dump2
+            .map_producer_id_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.audio_producer.id().to_string(),
+                values: vec![audio_consumer.id().to_string()]
+            }));
+        assert!(router_dump2
+            .map_producer_id_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.video_producer.id().to_string(),
+                values: vec![
+                    video_consumer.id().to_string(),
+                    video_pipe_consumer.id().to_string()
+                ]
+            }));
+        assert!(router_dump2
+            .map_consumer_id_producer_id
+            .contains(&DumpEntry {
+                key: audio_consumer.id().to_string(),
+                value: ctx.audio_producer.id().to_string()
+            }));
+        assert!(router_dump2
+            .map_consumer_id_producer_id
+            .contains(&DumpEntry {
+                key: video_consumer.id().to_string(),
+                value: ctx.video_producer.id().to_string()
+            }));
+        assert!(router_dump2
+            .map_consumer_id_producer_id
+            .contains(&DumpEntry {
+                key: video_pipe_consumer.id().to_string(),
+                value: ctx.video_producer.id().to_string()
+            }));
 
         let webrtc_transport2_dump2 = ctx
             .webrtc_transport2
@@ -758,15 +760,21 @@ fn consume_succeeds() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(webrtc_transport2_dump2.id, ctx.webrtc_transport2.id());
-        assert_eq!(webrtc_transport2_dump2.producer_ids, vec![]);
+        assert_eq!(
+            webrtc_transport2_dump2.base.id,
+            ctx.webrtc_transport2.id().to_string()
+        );
+        assert!(webrtc_transport2_dump2.base.producer_ids.is_empty());
 
         for consumer_id in [
             audio_consumer.id(),
             video_consumer.id(),
             video_pipe_consumer.id(),
         ] {
-            assert!(webrtc_transport2_dump2.consumer_ids.contains(&consumer_id));
+            assert!(webrtc_transport2_dump2
+                .base
+                .consumer_ids
+                .contains(&consumer_id.to_string()));
         }
     });
 }
@@ -855,6 +863,33 @@ fn consume_can_be_created_with_user_provided_mid() {
             .expect("mid is not a number");
 
         assert_eq!(mid1 + 1, mid3);
+    });
+}
+
+#[test]
+fn consume_does_not_use_the_mid_of_a_producer_of_the_same_transport() {
+    init();
+
+    future::block_on(async move {
+        let ctx = create_context().await;
+
+        let _producer = ctx
+            .webrtc_transport2
+            .produce({
+                let mut options = audio_producer_options();
+
+                options.rtp_parameters.mid = Some("0".to_string());
+
+                options
+            })
+            .await
+            .expect("Failed to produce audio");
+
+        let audio_consumer = consume(&ctx.webrtc_transport2, &ctx.audio_producer, |_| {})
+            .await
+            .expect("Failed to consume audio");
+
+        assert_eq!(audio_consumer.rtp_parameters().mid, Some("1".to_string()));
     });
 }
 
@@ -1012,6 +1047,13 @@ fn consume_with_incompatible_rtp_capabilities_fails() {
     });
 }
 
+fn dumped_feedback(r#type: &str, parameter: Option<&str>) -> RtcpFeedbackDump {
+    RtcpFeedbackDump {
+        r#type: r#type.to_string(),
+        parameter: parameter.map(str::to_string),
+    }
+}
+
 #[test]
 fn dump_succeeds() {
     init();
@@ -1028,26 +1070,33 @@ fn dump_succeeds() {
             .await
             .expect("Failed to dump audio consumer");
 
-        assert_eq!(dump1.id, audio_consumer.id());
-        assert_eq!(dump1.producer_id, audio_consumer.producer_id());
+        assert_eq!(dump1.id, audio_consumer.id().to_string());
+        assert_eq!(dump1.producer_id, audio_consumer.producer_id().to_string());
         assert_eq!(dump1.kind, audio_consumer.kind());
         assert_eq!(
             dump1.rtp_parameters.codecs,
-            vec![expected_audio_consumer_codec(vec![])]
+            vec![RtpCodecParametersDump {
+                mime_type: MimeType::Audio(MimeTypeAudio::Opus),
+                payload_type: 100,
+                clock_rate: 48_000,
+                channels: Some(2),
+                parameters: audio_codec_parameters(),
+                rtcp_feedback: vec![],
+            }]
         );
         assert_eq!(
             dump1.rtp_parameters.header_extensions,
             vec![
-                RtpHeaderExtensionParameters {
+                RtpHeaderExtensionParametersDump {
                     uri: RtpHeaderExtensionUri::Mid,
                     id: 1,
-                    encrypt: Some(false),
+                    encrypt: false,
                     parameters: RtpCodecParametersParameters::default(),
                 },
-                RtpHeaderExtensionParameters {
+                RtpHeaderExtensionParametersDump {
                     uri: RtpHeaderExtensionUri::SsrcAudioLevel,
                     id: 6,
-                    encrypt: Some(false),
+                    encrypt: false,
                     parameters: RtpCodecParametersParameters::default(),
                 },
             ]
@@ -1087,33 +1136,48 @@ fn dump_succeeds() {
             .await
             .expect("Failed to dump video consumer");
 
-        assert_eq!(dump2.id, video_consumer.id());
-        assert_eq!(dump2.producer_id, video_consumer.producer_id());
+        assert_eq!(dump2.id, video_consumer.id().to_string());
+        assert_eq!(dump2.producer_id, video_consumer.producer_id().to_string());
         assert_eq!(dump2.kind, video_consumer.kind());
         assert_eq!(dump2.rtp_parameters.codecs.len(), 2);
         assert_eq!(
             dump2.rtp_parameters.codecs[0],
-            expected_video_consumer_codecs()[0]
+            RtpCodecParametersDump {
+                mime_type: MimeType::Video(MimeTypeVideo::H264),
+                payload_type: 101,
+                clock_rate: 90_000,
+                channels: None,
+                parameters: RtpCodecParametersParameters::from([
+                    ("packetization-mode", 1_u32.into()),
+                    ("profile-level-id", "4d0032".into()),
+                ]),
+                rtcp_feedback: vec![
+                    dumped_feedback("nack", None),
+                    dumped_feedback("nack", Some("pli")),
+                    dumped_feedback("ccm", Some("fir")),
+                    dumped_feedback("goog-remb", None),
+                ],
+            }
         );
         assert_eq!(
             dump2.rtp_parameters.header_extensions,
             vec![
-                RtpHeaderExtensionParameters {
+                RtpHeaderExtensionParametersDump {
                     uri: RtpHeaderExtensionUri::Mid,
                     id: 1,
-                    encrypt: Some(false),
+                    encrypt: false,
                     parameters: RtpCodecParametersParameters::default(),
                 },
-                RtpHeaderExtensionParameters {
+                RtpHeaderExtensionParametersDump {
                     uri: RtpHeaderExtensionUri::AbsSendTime,
                     id: 4,
-                    encrypt: Some(false),
+                    encrypt: false,
                     parameters: RtpCodecParametersParameters::default(),
                 },
-                RtpHeaderExtensionParameters {
+                RtpHeaderExtensionParametersDump {
                     uri: RtpHeaderExtensionUri::VideoOrientation,
                     id: 8,
-                    encrypt: Some(false),
+                    encrypt: false,
                     parameters: RtpCodecParametersParameters::default(),
                 },
             ]
@@ -1121,7 +1185,7 @@ fn dump_succeeds() {
         assert_eq!(dump2.rtp_parameters.encodings.len(), 1);
         assert_eq!(
             dump2.rtp_parameters.encodings[0].codec_payload_type,
-            Some(103)
+            Some(101)
         );
         assert_eq!(
             dump2.rtp_parameters.encodings[0].ssrc,
@@ -1153,7 +1217,7 @@ fn dump_succeeds() {
             );
         }
 
-        assert_eq!(dump2.supported_codec_payload_types, vec![103]);
+        assert_eq!(dump2.supported_codec_payload_types, vec![101]);
         assert!(dump2.paused);
         assert!(!dump2.producer_paused);
         assert_eq!(dump2.priority, 1);
@@ -1286,7 +1350,7 @@ fn get_stats_succeeds() {
                 id: video_codec_stats.id.clone(),
                 timestamp: video_codec_stats.timestamp,
                 transport_id: video_codec_stats.transport_id.clone(),
-                payload_type: 103,
+                payload_type: 101,
                 mime_type: MimeType::Video(MimeTypeVideo::H264),
                 clock_rate: 90000,
                 channels: None,
@@ -2192,23 +2256,24 @@ fn drop_closes_consumer() {
 
         let router_dump = ctx.router.dump().await.expect("Failed to dump router");
 
-        assert_eq!(
-            router_dump
-                .map_producer_id_consumer_ids
-                .get(&ctx.audio_producer.id()),
-            Some(&Default::default())
-        );
-        assert_eq!(
-            router_dump
-                .map_producer_id_consumer_ids
-                .get(&ctx.video_producer.id()),
-            Some(&[video_consumer.id()].into_iter().collect())
-        );
+        assert!(router_dump
+            .map_producer_id_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.audio_producer.id().to_string(),
+                values: vec![]
+            }));
+        assert!(router_dump
+            .map_producer_id_consumer_ids
+            .contains(&DumpEntries {
+                key: ctx.video_producer.id().to_string(),
+                values: vec![video_consumer.id().to_string()]
+            }));
         assert_eq!(
             router_dump.map_consumer_id_producer_id,
-            [(video_consumer.id(), ctx.video_producer.id())]
-                .into_iter()
-                .collect()
+            vec![DumpEntry {
+                key: video_consumer.id().to_string(),
+                value: ctx.video_producer.id().to_string()
+            }]
         );
 
         let webrtc_transport2_dump = ctx
@@ -2217,11 +2282,14 @@ fn drop_closes_consumer() {
             .await
             .expect("Failed to dump WebRTC transport");
 
-        assert_eq!(webrtc_transport2_dump.id, ctx.webrtc_transport2.id());
-        assert_eq!(webrtc_transport2_dump.producer_ids, vec![]);
         assert_eq!(
-            webrtc_transport2_dump.consumer_ids,
-            vec![video_consumer.id()]
+            webrtc_transport2_dump.base.id,
+            ctx.webrtc_transport2.id().to_string()
+        );
+        assert!(webrtc_transport2_dump.base.producer_ids.is_empty());
+        assert_eq!(
+            webrtc_transport2_dump.base.consumer_ids,
+            vec![video_consumer.id().to_string()]
         );
     });
 }
