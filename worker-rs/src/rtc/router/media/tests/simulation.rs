@@ -22,12 +22,6 @@ use std::collections::BinaryHeap;
 use viewer::Viewer;
 
 const MS: i64 = 1000;
-fn envi(n: &str) -> usize {
-    std::env::var(n)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
-}
 /// Time that the estimate has to grow before anything is measured.
 const WARM_UP_MS: i64 = 8000;
 const RTP_HEADERS_LEN: usize = 28;
@@ -61,7 +55,6 @@ struct Simulation {
     viewers: Vec<(Viewer, Link)>,
     /// Whether to print what happens to the first viewer.
     trace: bool,
-    est: Vec<(i64, usize, i64)>,
 }
 
 impl Simulation {
@@ -87,64 +80,6 @@ impl Simulation {
             this.transmit();
         }
 
-        if scenario.capacities.len() == 3 && scenario.capacities[1].1 == 30_000 {
-            let t0 = this.start_us + (WARM_UP_MS + scenario.capacities[2].0) * MS;
-            for (i, (viewer, _)) in this.viewers.iter().enumerate() {
-                for (j, video) in viewer.videos.iter().enumerate() {
-                    let first = video
-                        .shown
-                        .iter()
-                        .find(|it| it.at_us >= t0 && it.at_us - it.delay_us >= t0 - 300 * MS)
-                        .map_or(99_999, |it| (it.at_us - t0) / MS);
-                    let base = video
-                        .shown
-                        .iter()
-                        .rev()
-                        .find(|it| it.at_us < t0 - scenario.capacities[2].0 * MS + 2000 * MS)
-                        .map_or(0, |it| it.layer);
-                    let top = video
-                        .shown
-                        .iter()
-                        .find(|it| {
-                            it.at_us >= t0
-                                && it.at_us - it.delay_us >= t0 - 300 * MS
-                                && it.layer >= base
-                        })
-                        .map_or(99_999, |it| (it.at_us - t0) / MS);
-                    {
-                        let pre = this
-                            .est
-                            .iter()
-                            .rfind(|(at, v, _)| {
-                                *v == i && *at < t0 - (scenario.capacities[2].0 - 2000) * MS
-                            })
-                            .unwrap()
-                            .2;
-                        let est = this
-                            .est
-                            .iter()
-                            .find(|(at, v, e)| *v == i && *at >= t0 && *e * 2 >= pre)
-                            .map_or(99_999, |(at, ..)| (at - t0) / MS);
-                        println!(
-                            "REC {} {} {} {} {} {} {} {} {} {} {} {} {}",
-                            scenario.seed,
-                            i,
-                            j,
-                            scenario.delay_ms,
-                            scenario.jitter_ms,
-                            scenario.loss_percent,
-                            scenario.max_queue_ms,
-                            scenario.num_videos,
-                            scenario.num_viewers,
-                            scenario.capacities[2].0 - scenario.capacities[1].0,
-                            first,
-                            top,
-                            est
-                        );
-                    }
-                }
-            }
-        }
         let duration_ms = scenario.duration_ms;
         let key_frames = this
             .senders
@@ -193,7 +128,6 @@ impl Simulation {
             senders,
             viewers,
             trace: std::env::var_os("TRACE").is_some(),
-            est: Vec::new(),
         }
     }
 
@@ -231,13 +165,6 @@ impl Simulation {
 
         for packet in self.tester.take().rtcp {
             if let rtcp::Packet::Pli(pli) = packet {
-                if self.trace {
-                    println!(
-                        "    {} router PLI to sender {}",
-                        (now_us - self.start_us) / MS - WARM_UP_MS,
-                        pli.media_ssrc
-                    );
-                }
                 self.schedule(
                     now_us + sender::DELAY_US,
                     Event::KeyFrameRequest(pli.media_ssrc),
@@ -300,45 +227,12 @@ impl Simulation {
                 let id = self.viewers[index].0.id.clone();
 
                 for packet in rtcp::CompoundPacket::parse(&data).unwrap().packets {
-                    if self.trace && index == envi("V") {
-                        let t = (now_us - self.start_us) / MS - WARM_UP_MS;
-                        match &packet {
-                            rtcp::Packet::Pli(p) => println!("    {t} viewer PLI {}", p.media_ssrc),
-                            rtcp::Packet::Nack(p) => println!("    {t} viewer NACK {p:?}"),
-                            _ => {}
-                        }
-                    }
                     self.tester.receive_rtcp(&id, packet);
                 }
             }
             Event::Sample => {
                 for (_, link) in &mut self.viewers {
                     link.sample(now_us);
-                }
-                let extra = envi("ORACLE") as i64;
-                if extra > 0 {
-                    for (viewer, link) in &self.viewers {
-                        let at = now_us - 2 * scenario.delay_ms * MS - extra * MS;
-                        let c = link.capacity(at);
-                        let q = link
-                            .queue
-                            .iter()
-                            .rfind(|(t, _)| *t <= at)
-                            .map_or(0, |it| it.1);
-                        let e = (c * 95 / 100 - c * q / 300_000).max(c / 10);
-                        let id = self.tester.transport(&viewer.id).clone();
-                        if let Some(s) = self.tester.router.transports[id].bwe.sender.as_mut() {
-                            s.controller.oracle = e;
-                        }
-                    }
-                }
-                for (i, (viewer, _)) in self.viewers.iter().enumerate() {
-                    let e = self.tester.router.transports[self.tester.transport(&viewer.id)]
-                        .bwe
-                        .sender
-                        .as_ref()
-                        .map_or(0, |s| s.controller.available_bitrate());
-                    self.est.push((now_us, i, e));
                 }
                 if self.trace && (now_us - self.start_us) % (500 * MS) == 0 {
                     self.print_state();
@@ -353,7 +247,7 @@ impl Simulation {
         const INTERVAL_US: i64 = 500 * MS;
 
         let now_us = self.tester.now_us;
-        let (viewer, link) = &self.viewers[envi("V")];
+        let (viewer, link) = &self.viewers[0];
         let bwe = &self.tester.router.transports[self.tester.transport(&viewer.id)].bwe;
         let available_bitrate = bwe
             .sender
@@ -466,8 +360,8 @@ fn sudden_falls() {
     let average =
         |column: report::Column| reports.iter().map(column).sum::<f64>() / reports.len() as f64;
 
-    assert!(average(|it| it.queue_s) < 1.8, "{reports:?}");
-    assert!(average(|it| it.longest_freeze_s) < 2.6, "{reports:?}");
+    assert!(average(|it| it.queue_s) < 0.3, "{reports:?}");
+    assert!(average(|it| it.longest_freeze_s) < 1.6, "{reports:?}");
 }
 
 /// Not a test, but a tool to compare changes. Set `SIMULATIONS` to the number of scenarios, and `KIND` to

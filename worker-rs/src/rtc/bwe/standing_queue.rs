@@ -1,131 +1,299 @@
+//! Measure of the queue that remains in the link after congestion, in order to drain it.
+//!
+//! The delay based estimator just looks at how the delay changes. So if the capacity of the link falls and its queue
+//! gets full, the delay no longer grows and everything looks normal, although packets wait for long and many of them
+//! are lost. Since what is sent from then on is about the capacity, the queue would remain for seconds.
+
 use super::types::ReceivedPacket;
 use std::collections::VecDeque;
 
-fn e(n: &str, d: i64) -> i64 {
-    std::env::var(n)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(d)
-}
+/// Time during which the lowest delay is the one of a link without queue. The clocks of both ends drift and the route
+/// may change, so it cannot be too long.
+const BASE_WINDOW_US: i64 = 10_000_000;
+const BASE_BUCKET_US: i64 = 1_000_000;
+/// The lowest delay within it does not include the jitter.
+const QUEUE_WINDOW_US: i64 = 200_000;
+/// Queue that is worth draining, and the one that is taken as empty.
+const LONG_QUEUE_US: i64 = 50_000;
+const EMPTY_QUEUE_US: i64 = 20_000;
+/// The longer it is the less the bitrate is reduced.
+const DRAIN_TIME_US: i64 = 500_000;
+/// Fraction of the bitrate that is always kept.
+const MIN_FRACTION: f64 = 0.1;
+/// If there is still a queue after this time, it is not ours or it is not a queue.
+const DRAIN_TIMEOUT_US: i64 = 3_000_000;
 
 #[derive(Debug, Default)]
 pub(crate) struct StandingQueue {
-    base: VecDeque<(i64, i64)>,
-    recent: VecDeque<(i64, i64)>,
+    /// Lowest one-way delay of each bucket, and when the latter started. They include the offset between the clocks.
+    base_delays: VecDeque<(i64, i64)>,
+    /// Arrival time of the last packets, and their one-way delay.
+    delays: VecDeque<(i64, i64)>,
+    /// When the packets that were not reported yet were sent, and their size in bytes.
+    in_flight: VecDeque<(i64, usize)>,
+    /// When the last packet that was received was sent.
+    last_reported_us: Option<i64>,
+    /// Bitrate at which the queue is drained.
+    link_bitrate: i64,
     draining_since_us: Option<i64>,
-    last_us: i64,
-    sent: VecDeque<(i64, i64)>,
-    last_sent_us: i64,
-    capacity: i64,
-    now_us: i64,
+    /// What a packet sent at the last update would wait for.
+    queue_us: i64,
 }
 
 impl StandingQueue {
-    pub(crate) fn handle(&mut self, packets: &[ReceivedPacket], is_congested: bool, now_us: i64) {
-        if !packets.is_empty() {
-            self.last_us = now_us;
-        }
-        for p in packets {
-            let owd = p.receive_time_us - p.sent_packet.send_time_us;
-            self.recent.push_back((p.receive_time_us, owd));
-            match self.base.back_mut() {
-                Some((at, min)) if now_us - *at < 1_000_000 => *min = (*min).min(owd),
-                _ => self.base.push_back((now_us, owd)),
-            }
-        }
-        let last = self.recent.back().map_or(0, |it| it.0);
+    pub(crate) fn packet_sent(&mut self, size: usize, now_us: i64) {
+        // Without feedback nobody would remove them.
         while self
-            .recent
+            .in_flight
             .front()
-            .is_some_and(|it| last - it.0 > e("QWIN", 200) * 1000)
+            .is_some_and(|(sent_us, _)| now_us - sent_us > BASE_WINDOW_US)
         {
-            self.recent.pop_front();
-        }
-        while self
-            .base
-            .front()
-            .is_some_and(|it| now_us - it.0 > 10_000_000)
-        {
-            self.base.pop_front();
+            self.in_flight.pop_front();
         }
 
-        self.now_us = now_us;
-        if let Some(l) = packets.iter().map(|p| p.sent_packet.send_time_us).max() {
-            self.last_sent_us = self.last_sent_us.max(l);
-        }
-        let delay = self.current_us();
-        match self.draining_since_us {
-            None => {
-                if is_congested && delay > e("QMIN", 50) * 1000 {
-                    self.draining_since_us = Some(now_us);
+        self.in_flight.push_back((now_us, size));
+    }
+
+    /// `packets` are sorted by arrival time.
+    pub(crate) fn handle_feedback(
+        &mut self,
+        packets: &[ReceivedPacket],
+        link_bitrate: i64,
+        is_congested: bool,
+        now_us: i64,
+    ) {
+        self.link_bitrate = link_bitrate;
+
+        for packet in packets {
+            let sent_us = packet.sent_packet.send_time_us;
+            let delay_us = packet.receive_time_us - sent_us;
+
+            self.last_reported_us = self.last_reported_us.max(Some(sent_us));
+            self.delays.push_back((packet.receive_time_us, delay_us));
+
+            match self.base_delays.back_mut() {
+                Some((start_us, lowest_us)) if now_us - *start_us < BASE_BUCKET_US => {
+                    *lowest_us = delay_us.min(*lowest_us);
                 }
+                _ => self.base_delays.push_back((now_us, delay_us)),
             }
-            Some(_) if delay < e("QEND", 20) * 1000 => self.draining_since_us = None,
-            Some(since) if now_us - since > e("QTO", 3000) * 1000 => {
-                self.draining_since_us = None;
-                self.base.clear();
-            }
-            Some(_) => {}
         }
-    }
-    pub(crate) fn delay_us(&self) -> i64 {
-        let min = |it: &VecDeque<(i64, i64)>| it.iter().map(|it| it.1).min();
-        match (min(&self.recent), min(&self.base)) {
-            (Some(r), Some(b)) => r - b,
-            _ => 0,
+
+        if let Some((last_us, _)) = self.delays.back().copied() {
+            self.delays
+                .retain(|(arrival_us, _)| last_us - arrival_us <= QUEUE_WINDOW_US);
         }
-    }
-    pub(crate) fn sent(&mut self, len: usize, now_us: i64) {
-        self.sent.push_back((now_us, len as i64));
+
+        self.base_delays
+            .retain(|(start_us, _)| now_us - start_us <= BASE_WINDOW_US);
+
         while self
-            .sent
+            .in_flight
             .front()
-            .is_some_and(|it| now_us - it.0 > 5_000_000)
+            .is_some_and(|(sent_us, _)| Some(*sent_us) <= self.last_reported_us)
         {
-            self.sent.pop_front();
+            self.in_flight.pop_front();
+        }
+
+        self.update(now_us);
+
+        if is_congested && self.queue_us > LONG_QUEUE_US {
+            self.draining_since_us.get_or_insert(now_us);
         }
     }
-    pub(crate) fn set_capacity(&mut self, c: i64) {
-        self.capacity = c;
-    }
-    /// Queue that a packet sent right now would find.
-    pub(crate) fn current_us(&self) -> i64 {
-        if e("QI", 0) == 0 || self.capacity == 0 {
-            return self.delay_us();
-        }
-        let bytes: i64 = self
-            .sent
-            .iter()
-            .rev()
-            .take_while(|it| it.0 > self.last_sent_us)
-            .map(|it| it.1)
-            .sum();
-        (self.delay_us() + bytes * 8_000_000 / self.capacity - (self.now_us - self.last_sent_us))
-            .max(0)
-    }
-    pub(crate) fn tick(&mut self, now_us: i64) {
-        self.now_us = now_us;
-        if e("QI", 0) != 0 {
-            if self.is_draining() && self.current_us() < e("QEND", 20) * 1000 {
-                self.draining_since_us = None;
-            }
+
+    /// It must also be called periodically. Once the queue is known to be empty there is no need to wait for the
+    /// feedback, which may even not come if nothing is being sent.
+    pub(crate) fn update(&mut self, now_us: i64) {
+        self.queue_us = self.expected_queue_us(now_us);
+
+        let Some(since_us) = self.draining_since_us else {
             return;
-        }
-        if now_us - self.last_us > self.delay_us() + e("QS", 200) * 1000 {
+        };
+
+        if self.queue_us < EMPTY_QUEUE_US {
             self.draining_since_us = None;
+        } else if now_us - since_us > DRAIN_TIMEOUT_US {
+            self.draining_since_us = None;
+            self.base_delays.clear();
         }
     }
-    pub(crate) fn cancel(&mut self) {
+
+    pub(crate) fn stop_draining(&mut self) {
         self.draining_since_us = None;
     }
+
     pub(crate) fn is_draining(&self) -> bool {
         self.draining_since_us.is_some()
     }
-    pub(crate) fn limit(&self, bitrate: i64) -> i64 {
-        if e("QT", 0) == 0 || !self.is_draining() {
+
+    /// Bitrate to be sent so that the queue is drained, given the one that the link can deliver.
+    pub(crate) fn limit_bitrate(&self, bitrate: i64) -> i64 {
+        if !self.is_draining() {
             return bitrate;
         }
-        let t = e("QT", 0) * 1000;
-        (bitrate * (t - self.current_us()).max(t / 10) / t).max(1)
+
+        let fraction = 1.0 - self.queue_us as f64 / DRAIN_TIME_US as f64;
+
+        (bitrate as f64 * fraction.max(MIN_FRACTION)) as i64
+    }
+
+    /// The feedback tells how the queue was a round trip ago. What was sent since then is known, and so is the time
+    /// that the link had to deliver it.
+    fn expected_queue_us(&self, now_us: i64) -> i64 {
+        let lowest = |delays: &VecDeque<(i64, i64)>| delays.iter().map(|(_, delay)| *delay).min();
+        let (Some(delay_us), Some(base_us), Some(last_reported_us)) = (
+            lowest(&self.delays),
+            lowest(&self.base_delays),
+            self.last_reported_us,
+        ) else {
+            return 0;
+        };
+        let in_flight: usize = self.in_flight.iter().map(|(_, size)| size).sum();
+        let in_flight_us = in_flight as i64 * 8_000_000 / self.link_bitrate.max(1);
+
+        (delay_us - base_us + in_flight_us - (now_us - last_reported_us)).max(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::SentPacket;
+    use super::*;
+
+    const MS: i64 = 1000;
+    /// The clock of the other end has nothing to do with this one.
+    const CLOCK_OFFSET_US: i64 = -7_000_000;
+    const PROPAGATION_US: i64 = 30 * MS;
+    const BITRATE: i64 = 1_000_000;
+    /// 10 ms each.
+    const PACKET_SIZE: usize = 1250;
+    const INTERVAL_US: i64 = 10 * MS;
+
+    struct Tester {
+        queue: StandingQueue,
+        now_us: i64,
+    }
+
+    impl Tester {
+        /// It knows the delay of the link without queue.
+        fn new() -> Self {
+            let mut tester = Self {
+                queue: StandingQueue::default(),
+                now_us: 100_000_000,
+            };
+
+            tester.run(0, false, 50);
+            assert!(!tester.queue.is_draining());
+
+            tester
+        }
+
+        /// Sends packets that wait for the given time, each one reported at once.
+        fn run(&mut self, queue_us: i64, is_congested: bool, count: usize) {
+            for _ in 0..count {
+                self.now_us += INTERVAL_US;
+                self.queue.packet_sent(PACKET_SIZE, self.now_us);
+                self.report(queue_us, is_congested);
+            }
+        }
+
+        /// The last packet sent reaches the other end.
+        fn report(&mut self, queue_us: i64, is_congested: bool) {
+            let sent_packet = SentPacket {
+                send_time_us: self.now_us,
+                ..Default::default()
+            };
+            let packet = ReceivedPacket {
+                sent_packet,
+                receive_time_us: self.now_us + CLOCK_OFFSET_US + PROPAGATION_US + queue_us,
+            };
+
+            self.queue
+                .handle_feedback(&[packet], BITRATE, is_congested, self.now_us);
+        }
+
+        fn limit(&self) -> i64 {
+            self.queue.limit_bitrate(BITRATE)
+        }
+    }
+
+    #[test]
+    fn the_queue_is_drained_if_there_is_congestion() {
+        let mut tester = Tester::new();
+
+        tester.run(200 * MS, false, 30);
+        assert_eq!(tester.limit(), BITRATE);
+        tester.run(200 * MS, true, 1);
+        assert_eq!(tester.limit(), 600_000);
+        // No matter whether it still looks like congestion, until it is empty.
+        tester.run(100 * MS, false, 30);
+        assert_eq!(tester.limit(), 800_000);
+        tester.run(21 * MS, false, 30);
+        assert!(tester.queue.is_draining());
+        tester.run(19 * MS, false, 1);
+        assert_eq!(tester.limit(), BITRATE);
+    }
+
+    #[test]
+    fn something_is_sent_even_with_a_very_long_queue() {
+        let mut tester = Tester::new();
+
+        tester.run(900 * MS, true, 30);
+        assert_eq!(tester.limit(), BITRATE / 10);
+    }
+
+    #[test]
+    fn short_queues_and_jitter_are_ignored() {
+        let mut tester = Tester::new();
+
+        tester.run(50 * MS, true, 30);
+        assert!(!tester.queue.is_draining());
+
+        for _ in 0..30 {
+            tester.run(150 * MS, true, 5);
+            tester.run(0, true, 1);
+        }
+
+        assert!(!tester.queue.is_draining());
+    }
+
+    #[test]
+    fn what_is_sent_later_counts() {
+        let mut tester = Tester::new();
+
+        tester.run(100 * MS, true, 30);
+
+        // 50 ms to deliver them, and 20 that have gone by.
+        for _ in 0..5 {
+            tester.queue.packet_sent(PACKET_SIZE, tester.now_us + 1);
+        }
+
+        tester.queue.update(tester.now_us + 20 * MS);
+        assert_eq!(tester.limit(), 740_000);
+    }
+
+    #[test]
+    fn it_ends_without_feedback() {
+        let mut tester = Tester::new();
+
+        tester.run(100 * MS, true, 30);
+        tester.queue.update(tester.now_us + 80 * MS);
+        assert!(tester.queue.is_draining());
+        tester.queue.update(tester.now_us + 81 * MS);
+        assert!(!tester.queue.is_draining());
+    }
+
+    /// For instance because of another route, or if the queue is filled by others.
+    #[test]
+    fn a_delay_that_does_not_go_down_is_accepted() {
+        let mut tester = Tester::new();
+
+        tester.run(100 * MS, true, 320);
+        assert!(!tester.queue.is_draining());
+        tester.run(100 * MS, true, 1000);
+        assert!(!tester.queue.is_draining());
+        tester.run(200 * MS, true, 30);
+        assert!(tester.queue.is_draining());
     }
 }

@@ -1261,21 +1261,12 @@ impl Router {
                 current_option: options.current_option,
             })
             .collect();
-        let lowest: i64 = options
-            .iter()
-            .filter_map(|(_, _, bitrates)| bitrates.iter().copied().filter(|it| *it > 0).min())
-            .sum();
-        let changes = transport.bwe.allocator.distribute(
-            if std::env::var_os("QL").is_some() {
-                sender
-                    .controller
-                    .available_bitrate()
-                    .max(lowest.min(sender.controller.estimate()))
-            } else {
-                sender.controller.available_bitrate()
-            },
-            &candidates,
+        let bitrate = keep_lowest_layers(
+            sender.controller.available_bitrate(),
+            sender.controller.estimated_bitrate(),
+            options.iter().map(|(.., bitrates)| bitrates.as_slice()),
         );
+        let changes = transport.bwe.allocator.distribute(bitrate, &candidates);
 
         for (candidate, option) in changes {
             let (consumer, options, _) = &options[candidate];
@@ -1404,6 +1395,21 @@ pub(super) fn trace_events<T: PartialEq>(events: Vec<T>) -> Vec<T> {
     }
 
     unique_events
+}
+
+/// While the queue of the link is being drained the available bitrate is lower than the estimated one. The lowest
+/// layers that fit in the latter are kept. Otherwise a key frame, which is much larger than what was not sent, would
+/// be needed to resume them.
+fn keep_lowest_layers<'a>(
+    available_bitrate: i64,
+    estimated_bitrate: i64,
+    options: impl Iterator<Item = &'a [i64]>,
+) -> i64 {
+    let lowest_bitrate = options
+        .filter_map(|bitrates| bitrates.iter().copied().filter(|it| *it > 0).min())
+        .sum::<i64>();
+
+    available_bitrate.max(lowest_bitrate.min(estimated_bitrate))
 }
 
 #[cfg(test)]

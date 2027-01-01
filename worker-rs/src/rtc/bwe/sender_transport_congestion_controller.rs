@@ -14,9 +14,10 @@ use super::probe_packet_generator::ProbePacket;
 use super::probing_scheduler::ProbingScheduler;
 use super::robust_throughput_estimator::RobustThroughputEstimator;
 use super::send_packet_history::{RtpPacketId, SendPacketHistory};
+use super::standing_queue::StandingQueue;
 use super::target_rate_controller::TargetRateController;
 use super::types::{
-    apply_bitrate_factor, BandwidthUsage, ProbeCluster, ProbeClusterConfig,
+    apply_bitrate_factor, BandwidthUsage, ProbeCluster, ProbeClusterConfig, ReceivedPacket,
     TransportPacketsFeedback,
 };
 use crate::logger::ms_warn_tag;
@@ -136,8 +137,7 @@ pub(crate) struct SenderTransportCongestionController {
     delivered_bitrates: VecDeque<(i64, i64)>,
     target_rate_controller: TargetRateController,
     outage_detector: OutageDetector,
-    pub(crate) oracle: i64,
-    standing_queue: super::standing_queue::StandingQueue,
+    standing_queue: StandingQueue,
     alr_detector: AlrDetector,
     probe_controller: ProbeController,
     probe_bitrate_estimator: ProbeBitrateEstimator,
@@ -171,9 +171,8 @@ impl SenderTransportCongestionController {
             acknowledged_bitrate_estimator: RobustThroughputEstimator::default(),
             delivered_bitrates: VecDeque::new(),
             target_rate_controller: TargetRateController::default(),
-            standing_queue: Default::default(),
-            oracle: 0,
             outage_detector: OutageDetector::default(),
+            standing_queue: StandingQueue::default(),
             alr_detector: AlrDetector::default(),
             // An SFU cannot produce more media so usually it does not fill the link.
             probe_controller: ProbeController::new(ProbeControllerOptions {
@@ -343,7 +342,7 @@ impl SenderTransportCongestionController {
             ect1_policy.packet_sent(packet.ecn, sent_at_us);
         }
 
-        self.standing_queue.sent(packet.size, sent_at_us);
+        self.standing_queue.packet_sent(packet.size, sent_at_us);
         self.alr_detector
             .on_bytes_sent(packet.size as i64, sent_at_us);
 
@@ -520,10 +519,7 @@ impl SenderTransportCongestionController {
         // NOTE: Otherwise it would have to wait until the queue that the outage left is drained.
         if let Some(bitrate) = self
             .sustained_delivered_bitrate(received_at_us)
-            .filter(|_| {
-                self.outage_detector.is_recovering(received_at_us)
-                    || (std::env::var_os("QF").is_some() && self.standing_queue.is_draining())
-            })
+            .filter(|_| self.outage_detector.is_recovering(received_at_us))
         {
             let bitrate = apply_bitrate_factor(bitrate, PROBE_DROP_THROUGHPUT_FRACTION);
 
@@ -544,25 +540,16 @@ impl SenderTransportCongestionController {
                 num_packets: feedback.packets.len(),
                 num_lost_packets: feedback.packets.len() - received_packets.len(),
                 delay_state: self.delay_based_bwe.last_state(),
-                target_bitrate: self.target_rate_controller.target_bitrate(),
+                target_bitrate: self.estimated_bitrate(),
             },
             received_at_us,
         );
-        let congested = self.delay_based_bwe.last_state() == BandwidthUsage::Overusing
-            || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing;
-        let was = self.standing_queue.is_draining();
-        self.standing_queue.set_capacity(
-            recent_bitrate
-                .unwrap_or(0)
-                .max(self.target_rate_controller.target_bitrate()),
-        );
-        self.standing_queue
-            .handle(&received_packets, congested, received_at_us);
-        if std::env::var_os("QO").is_some() && self.outage_detector.is_recovering(received_at_us) {
-            self.standing_queue.cancel();
-        }
 
-        if result.target_bitrate.is_some() || was || self.standing_queue.is_draining() {
+        let was_draining = self.standing_queue.is_draining();
+
+        self.update_standing_queue(&received_packets, recent_bitrate, received_at_us);
+
+        if result.target_bitrate.is_some() || was_draining || self.standing_queue.is_draining() {
             self.may_notify_target_bitrate(received_at_us);
         }
 
@@ -578,6 +565,29 @@ impl SenderTransportCongestionController {
                 .push_back(SenderTransportCongestionControllerEvent::CongestedLink(
                     bitrate,
                 ));
+        }
+    }
+
+    fn update_standing_queue(
+        &mut self,
+        received_packets: &[ReceivedPacket],
+        recent_bitrate: Option<i64>,
+        now_us: i64,
+    ) {
+        // While there is a queue the link delivers as much as it can, which may be more than the estimate.
+        let link_bitrate = self.estimated_bitrate().max(recent_bitrate.unwrap_or(0));
+
+        self.standing_queue.handle_feedback(
+            received_packets,
+            link_bitrate,
+            self.is_congested(),
+            now_us,
+        );
+
+        // The queue of an outage is gone as soon as the link is back, so sending less would just delay the
+        // recovery.
+        if self.outage_detector.is_recovering(now_us) {
+            self.standing_queue.stop_draining();
         }
     }
 
@@ -670,18 +680,17 @@ impl SenderTransportCongestionController {
     /// The available bitrate may be much lower than what the link delivers because of jitter that was
     /// taken as congestion, so what was actually delivered a moment ago also counts.
     fn congested_link_bitrate(&self) -> Option<i64> {
-        if self.oracle > 0 {
-            return None;
-        }
-        let is_congested = self.delay_based_bwe.last_state() == BandwidthUsage::Overusing
-            || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing;
-
-        is_congested.then(|| {
+        self.is_congested().then(|| {
             self.delivered_bitrates
                 .iter()
                 .map(|(_, bitrate)| *bitrate)
-                .fold(self.target_rate_controller.target_bitrate(), i64::max)
+                .fold(self.estimated_bitrate(), i64::max)
         })
+    }
+
+    fn is_congested(&self) -> bool {
+        self.delay_based_bwe.last_state() == BandwidthUsage::Overusing
+            || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing
     }
 
     /// Lowest bitrate that the link delivered during the last instants. `None` if it was not measured for
@@ -701,16 +710,15 @@ impl SenderTransportCongestionController {
             })
     }
 
-    /// Latest target bitrate.
-    pub(crate) fn estimate(&self) -> i64 {
-        self.target_rate_controller.target_bitrate()
-    }
+    /// Latest target bitrate. It is lower than [`Self::estimated_bitrate()`] while the queue of the link is being
+    /// drained.
     pub(crate) fn available_bitrate(&self) -> i64 {
-        if self.oracle > 0 {
-            return self.oracle;
-        }
-        self.standing_queue
-            .limit(self.target_rate_controller.target_bitrate())
+        self.standing_queue.limit_bitrate(self.estimated_bitrate())
+    }
+
+    /// What the link is expected to deliver.
+    pub(crate) fn estimated_bitrate(&self) -> i64 {
+        self.target_rate_controller.target_bitrate()
     }
 
     pub(crate) fn next_timeout(&self) -> Option<i64> {
@@ -768,7 +776,7 @@ impl SenderTransportCongestionController {
 
         self.was_video_stalled = is_video_stalled;
         self.target_rate_controller.update(now_us);
-        self.standing_queue.tick(now_us);
+        self.standing_queue.update(now_us);
 
         self.alr_detector.process(now_us);
 
@@ -856,7 +864,7 @@ impl SenderTransportCongestionController {
 
         if self.delay_based_bwe.last_state() != BandwidthUsage::Normal
             || self.l4s_controller.is_congested()
-            || (std::env::var_os("QC").is_some() && self.standing_queue.is_draining())
+            || self.standing_queue.is_draining()
         {
             return BandwidthLimitedCause::DelayBasedLimitedDelayIncreased;
         }
