@@ -50,7 +50,6 @@
 		"README.md",
 		"node/lib",
 		"npm-scripts.mjs",
-		"scripts-common.mjs",
 		"worker-node/Cargo.toml",
 		"worker-node/build.rs",
 		"worker-node/src",
@@ -77,12 +76,7 @@
 		"test:node": "node npm-scripts.mjs test:node",
 		"test:browser": "node npm-scripts.mjs test:browser",
 		"coverage": "node npm-scripts.mjs coverage:node",
-		"coverage:node": "node npm-scripts.mjs coverage:node",
-		"publish:dry-run": "node npm-scripts.mjs publish:dry-run",
-		"release:check": "node npm-scripts.mjs release:check",
-		"release": "node npm-scripts.mjs release",
-		"release:rust:check": "node rust-scripts.mjs release:check",
-		"release:rust": "node rust-scripts.mjs release"
+		"coverage:node": "node npm-scripts.mjs coverage:node"
 	},
 	"dependencies": {
 		"debug": "^4.4.3",
@@ -101,7 +95,6 @@
 		"globals": "^17.15.1",
 		"jest": "^30.5.2",
 		"knip": "^6.58.0",
-		"marked": "^18.4.4",
 		"open-cli": "^9.0.0",
 		"pick-port": "^2.2.1",
 		"prettier": "^3.10.3",

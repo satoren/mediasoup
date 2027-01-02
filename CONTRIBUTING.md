@@ -27,7 +27,6 @@ Once all changes are done, run the following commands to verify that the code in
 - `npm run lint`: Check TypeScript linting rules. Formating errors can be automatically fixed by running `npm run format`.
 - `npm run typescript:build`: Compile TypeScript code (under `src` folder) into JavaScript code (under `lib` folder).
 - `npm run test`: Run JavaScript test units.
-- Instead, you can run `npm run release:check` which will run all those steps.
 - `cargo fmt`, `cargo clippy` and `cargo test` to ensure that everything is good in Rust side. Add `-p mediasoup-worker` to check the Rust worker.
 
 The full list of `npm` scripts and `cargo` commands is available in the [doc/Building.md](/doc/Building.md) file.

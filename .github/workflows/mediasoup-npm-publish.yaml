@@ -1,9 +1,8 @@
 name: mediasoup-npm-publish
 
-# Triggered by pushing a Node release tag (SEMVER, e.g. 3.20.8), which the
-# `release` task in npm-scripts.mjs creates. It checks version consistency,
-# creates the GitHub release from the CHANGELOG and publishes the NPM package via
-# OIDC trusted publishing.
+# Triggered by pushing a Node release tag (SEMVER, e.g. 3.20.8). It checks
+# version consistency, creates the GitHub release from the CHANGELOG and
+# publishes the NPM package via OIDC trusted publishing. See doc/Building.md.
 #
 # Only if this workflow succeeds, `mediasoup-worker-prebuild.yaml` runs (via its
 # `workflow_run` trigger) to build the mediasoup-worker prebuilt binaries and
