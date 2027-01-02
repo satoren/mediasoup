@@ -15,6 +15,7 @@ name = "mediasoup_worker"
 aes = "0.9"
 aes-gcm = "0.11"
 base64ct = { version = "1.8.3", features = ["alloc"] }
+crc32c = "0.6.9"
 ctr = "0.10"
 der = { version = "0.8", features = ["std"] }
 # NOTE: Its default features depend on C code.

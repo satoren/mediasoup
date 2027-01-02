@@ -33,6 +33,7 @@
 - Worker: Reduce the CPU usage of receiving RTP packets by not allocating memory for each of their header extensions.
 - Do not use FlatBuffers to communicate with the worker, so Python and a C++ compiler are no longer needed to build the package from the repository, and the `flatbuffers` dependency is removed.
 - Worker: Reduce system calls by receiving many UDP datagrams at once (`recvmmsg()`, just in Linux) and not waking up the event loop every time that something is sent through UDP.
+- Worker: Reduce the CPU usage of SCTP with endpoints that do not support zero checksum (RFC 9653) by computing it with the instructions that CPUs have for it.
 - Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
 - Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), limit the bitrate of video retransmissions to what everything else leaves of the available one, with a minimum of 10%. Before, a full link could be kept full for a long time by retransmissions, which were lost and requested again.
 - Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), pace the packets of video while it is received, rather than sending each frame at once, which filled the queues of slow links. In exchange, they may be delayed for some tens of milliseconds.

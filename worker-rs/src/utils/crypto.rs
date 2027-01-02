@@ -3,16 +3,14 @@
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 
-/// Reflected generator polynomials.
+/// Reflected generator polynomial.
 const CRC32_POLYNOMIAL: u32 = 0xEDB8_8320;
-const CRC32C_POLYNOMIAL: u32 = 0x82F6_3B78;
 
 const CRC_SLICES: usize = 8;
 
 type CrcTables = [[u32; 256]; CRC_SLICES];
 
 static CRC32_TABLES: CrcTables = generate_crc_tables(CRC32_POLYNOMIAL);
-static CRC32C_TABLES: CrcTables = generate_crc_tables(CRC32C_POLYNOMIAL);
 
 const fn generate_crc_tables(polynomial: u32) -> CrcTables {
     let mut tables = [[0; 256]; CRC_SLICES];
@@ -77,8 +75,19 @@ pub(crate) fn crc32(data: &[u8]) -> u32 {
 
 /// CRC-32C (Castagnoli) with its bytes swapped as in RFC 9260 Appendix A, so it must be written in
 /// big endian into SCTP packets.
+///
+/// NOTE: Unlike the one above it is computed for whole packets, so it uses the instructions that CPUs have
+/// for it.
 pub(crate) fn crc32c(data: &[u8]) -> u32 {
-    compute_crc(&CRC32C_TABLES, data).swap_bytes()
+    crc32c_of_parts(&[data])
+}
+
+/// Same as above, with the data split into consecutive parts.
+pub(crate) fn crc32c_of_parts(parts: &[&[u8]]) -> u32 {
+    parts
+        .iter()
+        .fold(0, |crc, part| crc32c::crc32c_append(crc, part))
+        .swap_bytes()
 }
 
 pub(crate) fn hmac_sha1(key: &[u8], data: &[&[u8]]) -> [u8; 20] {
