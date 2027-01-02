@@ -93,6 +93,8 @@ pub(crate) struct OutageDetector {
     last_losses_us: Option<i64>,
     /// Since when every report says so, in [`Self::reported_us`].
     losses_since_us: Option<i64>,
+    /// Whether there are losses of an outage that were not forgotten yet.
+    has_outage_losses: bool,
     /// `None` if there is congestion.
     uncongested_since_us: Option<i64>,
     /// `None` if nothing was probed since the last outage.
@@ -121,7 +123,11 @@ impl OutageDetector {
 
         if is_almost_everything_lost {
             self.last_losses_us = Some(now_us);
-            self.losses_since_us.get_or_insert(self.reported_us);
+
+            let since_us = *self.losses_since_us.get_or_insert(self.reported_us);
+
+            // Otherwise they are due to congestion.
+            self.has_outage_losses = self.reported_us - since_us < MAX_LOSSES_DURATION_US;
             self.last_outage_us = Some(self.reported_us);
 
             // It is another one, unless what was lost is the probe.
@@ -196,17 +202,27 @@ impl OutageDetector {
                 .is_some_and(|since_us| self.reported_us - since_us >= MAX_LOSSES_DURATION_US)
     }
 
+    /// Whether an outage that did not lower the estimate is over, so what was lost must not be taken into account anymore.
+    /// It is returned once.
+    pub(crate) fn take_outage_losses(&mut self, now_us: i64) -> bool {
+        self.drop.is_none()
+            && self.is_uncongested(now_us)
+            && std::mem::take(&mut self.has_outage_losses)
+    }
+
+    /// Whether there has been no congestion for a while.
+    fn is_uncongested(&self, now_us: i64) -> bool {
+        self.uncongested_since_us
+            .is_some_and(|since_us| now_us - since_us >= MIN_TIME_WITHOUT_CONGESTION_US)
+    }
+
     /// Returns the bitrate to be probed if the outage seems to be over. The losses that were reported
     /// during it must not be taken into account anymore.
     ///
     /// NOTE: It must also be called periodically. If a probe is lost the bitrate may be too low to send
     /// anything else, so there would be no more reports.
     pub(crate) fn bitrate_to_probe(&mut self, now_us: i64) -> Option<i64> {
-        if !self.is_recovering()
-            || self
-                .uncongested_since_us
-                .is_none_or(|since_us| now_us - since_us < MIN_TIME_WITHOUT_CONGESTION_US)
-        {
+        if !self.is_recovering() || !self.is_uncongested(now_us) {
             return None;
         }
 
@@ -497,6 +513,35 @@ mod tests {
 
         // Several outages.
         assert!((0..10).all(|_| !report(50, MAX_SILENCE_US)));
+    }
+
+    #[test]
+    fn the_losses_of_an_outage_are_forgotten_once() {
+        // Number of reports with losses, the bitrate after them, and whether they are forgotten.
+        for (count, bitrate, expected) in [
+            (1, BITRATE, true),
+            // It is done when probing.
+            (1, 70_000, false),
+            // It was congestion.
+            (MAX_LOSSES_DURATION_US / INTERVAL_US + 1, BITRATE, false),
+        ] {
+            let mut tester = Tester::new();
+
+            for _ in 0..count {
+                tester.report(50, 49, BandwidthUsage::Normal, bitrate);
+                assert!(!tester.detector.take_outage_losses(tester.now_us));
+            }
+
+            // Once there has been no congestion for a while.
+            let forgotten: Vec<_> = (0..20)
+                .filter(|_| {
+                    tester.report(50, 0, BandwidthUsage::Normal, bitrate);
+                    tester.detector.take_outage_losses(tester.now_us)
+                })
+                .collect();
+
+            assert_eq!(forgotten, if expected { vec![2] } else { vec![] });
+        }
     }
 
     #[test]

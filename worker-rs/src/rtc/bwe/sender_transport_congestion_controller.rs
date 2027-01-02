@@ -657,6 +657,12 @@ impl SenderTransportCongestionController {
             return;
         }
 
+        // NOTE: The estimate may not have fallen, since nothing is reported meanwhile, and then there is nothing to probe.
+        // But those losses would still lower it some seconds later.
+        if self.outage_detector.take_outage_losses(now_us) {
+            self.target_rate_controller.forget_losses();
+        }
+
         let Some(bitrate) = self.outage_detector.bitrate_to_probe(now_us) else {
             return;
         };
@@ -1692,6 +1698,8 @@ mod tests {
     struct Relay {
         simulation: Simulation,
         capacity: Option<i64>,
+        /// Everything is lost.
+        is_down: bool,
         /// When the relay ends sending what it has.
         busy_until_us: i64,
         /// `None` if transport-cc is used.
@@ -1711,6 +1719,8 @@ mod tests {
         /// Bitrates of the layers, of which only one is sent.
         layers: Vec<i64>,
         next_feedback_us: i64,
+        /// First sequence number of the next report.
+        next_reported: Option<u16>,
         next_frame_us: i64,
         /// `None` if there is no audio.
         next_audio_us: Option<i64>,
@@ -1737,6 +1747,7 @@ mod tests {
             Self {
                 simulation,
                 capacity: None,
+                is_down: false,
                 busy_until_us: 0,
                 ccfb_generator: None,
                 next_rtp_sequence_number: 0,
@@ -1748,6 +1759,7 @@ mod tests {
                 arrivals: VecDeque::new(),
                 layers: layers.to_vec(),
                 next_feedback_us: START_US,
+                next_reported: None,
                 next_frame_us: START_US,
                 next_audio_us: None,
                 jitter_us: 0,
@@ -1794,6 +1806,10 @@ mod tests {
             let now_us = self.simulation.now_us;
             let queue_us = self.busy_until_us - now_us;
             let mut ecn = extensions.ecn;
+
+            if self.is_down {
+                return;
+            }
 
             self.max_queue_us = self.max_queue_us.max(queue_us);
 
@@ -1970,11 +1986,17 @@ mod tests {
             let remote_us = |arrival_us: i64| REMOTE_US + arrival_us - START_US;
             let mut builder = TransportWideCcBuilder::new(1200, true);
 
-            builder.set_base(sequence_number, remote_us(arrival_us));
+            // What was lost since the previous one is also reported.
+            builder.set_base(
+                self.next_reported.unwrap_or(sequence_number),
+                remote_us(arrival_us),
+            );
             assert!(builder.add_received_packet(sequence_number, remote_us(arrival_us)));
+            self.next_reported = Some(sequence_number.wrapping_add(1));
 
             for (arrival_us, sequence_number, _) in arrivals {
                 assert!(builder.add_received_packet(sequence_number, remote_us(arrival_us)));
+                self.next_reported = Some(sequence_number.wrapping_add(1));
             }
 
             self.simulation
@@ -2037,6 +2059,34 @@ mod tests {
                 assert!(relay.sent_bitrate() > 0, "{has_audio} {seed}");
                 relay.run(10_000_000);
                 assert_eq!(relay.sent_bitrate(), 1_500_000, "{has_audio} {seed}");
+            }
+        }
+    }
+
+    /// The estimate does not change meanwhile since nothing is reported. But some seconds later, once less than before
+    /// was delivered, what was lost looked like the consequence of sending more than that.
+    #[test]
+    fn what_is_lost_in_an_outage_does_not_lower_the_target_later() {
+        for (outage_us, bitrate, retransmissions_us, last_bitrate) in [
+            (3_000_000, 1_250_000, 2_000_000, 1_250_000),
+            (1_000_000, 1_600_000, 1_000_000, 700_000),
+        ] {
+            for seed in 1..=8 {
+                let mut relay = Relay::new(&[bitrate], seed);
+
+                relay.next_audio_us = Some(START_US);
+                relay.capacity = Some(2_600_000);
+                relay.run(20_000_000);
+                relay.is_down = true;
+                relay.run(outage_us);
+                relay.is_down = false;
+                relay.layers = vec![2_200_000];
+                relay.run(retransmissions_us);
+                relay.layers = vec![last_bitrate];
+
+                let lowest = (0..40).map(|_| relay.run(100_000)).min().unwrap();
+
+                assert!(lowest > 2_000_000, "{outage_us} {seed} {lowest}");
             }
         }
     }
