@@ -234,7 +234,6 @@ impl DataConsumer {
         let handlers = Arc::<Handlers>::default();
         let closed = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(Mutex::new(paused));
-        #[allow(clippy::mutex_atomic)]
         let data_producer_paused = Arc::new(Mutex::new(data_producer_paused));
         let subchannels = Arc::new(Mutex::new(subchannels));
 

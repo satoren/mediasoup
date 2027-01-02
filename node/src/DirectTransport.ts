@@ -10,18 +10,8 @@ import type {
 } from './DirectTransportTypes';
 import type { Transport } from './TransportTypes';
 import { TransportConstructorOptions, TransportImpl } from './Transport';
-import type { SctpParameters } from './sctpTypes';
 import { UnsupportedError } from './errors';
 import type { AppData } from './types';
-
-type DirectTransportConstructorOptions<DirectTransportAppData> =
-	TransportConstructorOptions<DirectTransportAppData> & {
-		data: DirectTransportData;
-	};
-
-export type DirectTransportData = {
-	sctpParameters?: SctpParameters;
-};
 
 const logger = new Logger('DirectTransport');
 
@@ -35,23 +25,13 @@ export class DirectTransportImpl<
 	>
 	implements Transport, DirectTransport
 {
-	// DirectTransport data.
-	// eslint-disable-next-line no-unused-private-class-members
-	readonly #data: DirectTransportData;
-
-	constructor(
-		options: DirectTransportConstructorOptions<DirectTransportAppData>
-	) {
+	constructor(options: TransportConstructorOptions<DirectTransportAppData>) {
 		const observer: DirectTransportObserver =
 			new EnhancedEventEmitter<DirectTransportObserverEvents>();
 
 		super(options, observer);
 
 		logger.debug('constructor()');
-
-		this.#data = {
-			// Nothing.
-		};
 
 		this.handleWorkerNotifications();
 		this.handleListenerError();

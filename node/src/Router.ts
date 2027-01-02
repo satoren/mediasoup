@@ -135,7 +135,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 	}
 
 	get rtpCapabilities(): RtpCapabilities {
-		return utils.clone(this.#data.rtpCapabilities);
+		return structuredClone(this.#data.rtpCapabilities);
 	}
 
 	get appData(): RouterAppData {
@@ -650,7 +650,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 
 		const transportId = utils.generateUUIDv4();
 
-		const directTransportData = await this.#channel.request(
+		await this.#channel.request(
 			'router.createDirectTransport',
 			this.#internal.routerId,
 			{
@@ -673,7 +673,6 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 					...this.#internal,
 					transportId: transportId,
 				},
-				data: directTransportData,
 				channel: this.#channel,
 				appData,
 				enableBwe: false,
@@ -1030,7 +1029,8 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		}
 
 		// Clone given RTP capabilities to not modify input data.
-		const clonedRtpCapabilities = utils.clone<RtpCapabilities>(rtpCapabilities);
+		const clonedRtpCapabilities =
+			structuredClone<RtpCapabilities>(rtpCapabilities);
 
 		try {
 			return ortc.canConsume(
@@ -1048,7 +1048,7 @@ export class RouterImpl<RouterAppData extends AppData = AppData>
 		logger.debug('updateMediaCodecs()');
 
 		// Clone given media codecs to not modify input data.
-		const clonedMediaCodecs = utils.clone<
+		const clonedMediaCodecs = structuredClone<
 			RouterRtpCodecCapability[] | undefined
 		>(mediaCodecs);
 

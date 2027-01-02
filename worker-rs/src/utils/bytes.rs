@@ -2,27 +2,33 @@
 //!
 //! They panic if out of bounds, so lengths coming from the network must be validated before.
 
-macro_rules! define_accessors {
-    ($get:ident, $set:ident, $type:ty) => {
-        pub(crate) fn $get(data: &[u8], offset: usize) -> $type {
+macro_rules! define_getter {
+    ($name:ident, $type:ty) => {
+        pub(crate) fn $name(data: &[u8], offset: usize) -> $type {
             let mut bytes = [0; size_of::<$type>()];
 
             bytes.copy_from_slice(&data[offset..offset + size_of::<$type>()]);
 
             <$type>::from_be_bytes(bytes)
         }
+    };
+}
 
-        // NOTE: Not all of them are used.
-        #[allow(dead_code)]
-        pub(crate) fn $set(data: &mut [u8], offset: usize, value: $type) {
+macro_rules! define_setter {
+    ($name:ident, $type:ty) => {
+        pub(crate) fn $name(data: &mut [u8], offset: usize, value: $type) {
             data[offset..offset + size_of::<$type>()].copy_from_slice(&value.to_be_bytes());
         }
     };
 }
 
-define_accessors!(get_u16, set_u16, u16);
-define_accessors!(get_u32, set_u32, u32);
-define_accessors!(get_u64, set_u64, u64);
+define_getter!(get_u16, u16);
+define_getter!(get_u32, u32);
+define_getter!(get_u64, u64);
+define_setter!(set_u16, u16);
+define_setter!(set_u32, u32);
+#[cfg(test)]
+define_setter!(set_u64, u64);
 
 pub(crate) fn get_u24(data: &[u8], offset: usize) -> u32 {
     let bytes = &data[offset..offset + 3];

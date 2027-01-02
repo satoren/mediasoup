@@ -17,7 +17,6 @@ import type {
 	SctpNegotiatedCapabilities,
 } from './sctpTypes';
 import type { AppData } from './types';
-import * as utils from './utils';
 import * as protocolConversions from './protocolConversions';
 
 type PlainTransportConstructorOptions<PlainTransportAppData> =
@@ -84,15 +83,15 @@ export class PlainTransportImpl<PlainTransportAppData extends AppData = AppData>
 	}
 
 	get tuple(): TransportTuple {
-		return utils.clone(this.#data.tuple);
+		return structuredClone(this.#data.tuple);
 	}
 
 	get rtcpTuple(): TransportTuple | undefined {
-		return utils.clone(this.#data.rtcpTuple);
+		return structuredClone(this.#data.rtcpTuple);
 	}
 
 	get sctpParameters(): SctpParameters | undefined {
-		return utils.clone(this.#data.sctpParameters);
+		return structuredClone(this.#data.sctpParameters);
 	}
 
 	get sctpState(): SctpState | undefined {
@@ -100,11 +99,11 @@ export class PlainTransportImpl<PlainTransportAppData extends AppData = AppData>
 	}
 
 	get sctpNegotiatedCapabilities(): SctpNegotiatedCapabilities | undefined {
-		return utils.clone(this.#data.sctpNegotiatedCapabilities);
+		return structuredClone(this.#data.sctpNegotiatedCapabilities);
 	}
 
 	get srtpParameters(): SrtpParameters | undefined {
-		return utils.clone(this.#data.srtpParameters);
+		return structuredClone(this.#data.srtpParameters);
 	}
 
 	protected override handleClosed(): void {

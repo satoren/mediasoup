@@ -3,12 +3,10 @@ import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
-import fetch from 'node-fetch';
 import * as tar from 'tar';
 import pkg from './package.json' with { type: 'json' };
 
 const IS_WINDOWS = os.platform() === 'win32';
-const MAIN_BRANCH = 'main';
 const WORKER_RELEASE_DIR = 'worker/out/Release';
 // It's a native addon rather than an executable.
 const WORKER_RELEASE_BIN = 'mediasoup-worker.node';
@@ -27,7 +25,6 @@ const ESLINT_PATHS = [
 	'knip.config.mjs',
 	'node/src',
 	'npm-scripts.mjs',
-	'rust-scripts.mjs',
 ];
 // Paths for Prettier to check/write.
 const PRETTIER_PATHS = [
@@ -43,7 +40,6 @@ const PRETTIER_PATHS = [
 	'node/src',
 	'npm-scripts.mjs',
 	'package.json',
-	'rust-scripts.mjs',
 	'tsconfig.json',
 ];
 
@@ -143,12 +139,6 @@ async function run() {
 			break;
 		}
 
-		case 'worker:prebuild-name': {
-			getWorkerPrebuildTarName();
-
-			break;
-		}
-
 		case 'worker:prebuild': {
 			await prebuildWorker();
 
@@ -185,24 +175,6 @@ async function run() {
 			break;
 		}
 
-		case 'publish:dry-run': {
-			publishDryRun();
-
-			break;
-		}
-
-		case 'release:check': {
-			await checkRelease();
-
-			break;
-		}
-
-		case 'release': {
-			await release({ args: taskArgs });
-
-			break;
-		}
-
 		default: {
 			logError('unknown task');
 
@@ -228,16 +200,7 @@ function getWorkerCargoLib() {
 }
 
 function getWorkerPrebuildTarName() {
-	let workerPrebuildTarName = `mediasoup-worker-node-${pkg.version}-${os.platform()}-${os.arch()}`;
-
-	// In Linux we want to know about kernel version.
-	if (os.platform() === 'linux') {
-		const kernelMajorVersion = Number(os.release().split('.')[0]);
-
-		workerPrebuildTarName += `-kernel${kernelMajorVersion}`;
-	}
-
-	workerPrebuildTarName = `${workerPrebuildTarName}.tgz`;
+	const workerPrebuildTarName = `mediasoup-worker-node-${pkg.version}-${os.platform()}-${os.arch()}.tgz`;
 
 	logInfo(
 		`getWorkerPrebuildTarName() [workerPrebuildTarName:${workerPrebuildTarName}]`
@@ -381,7 +344,6 @@ function testNode({ args = '' } = {}) {
 function testBrowser() {
 	logInfo('testBrowser()');
 
-	executeCmd('npm ci --prefix e2e');
 	executeCmd('npm test --prefix e2e');
 }
 
@@ -390,19 +352,6 @@ function coverageNode({ args = '' } = {}) {
 
 	executeCmd(`jest --coverage ${args}`);
 	executeCmd('open-cli coverage/lcov-report/index.html');
-}
-
-function installNodeDeps() {
-	logInfo('installNodeDeps()');
-
-	// Install/update Node deps.
-	executeCmd('npm ci --ignore-scripts');
-
-	// Update package-lock.json.
-	executeCmd('npm install --package-lock-only --ignore-scripts');
-
-	// Check vulnerabilities in deps.
-	executeCmd('npm audit --omit dev');
 }
 
 /**
@@ -418,113 +367,11 @@ function prepublishOnly() {
 
 	if (process.env.GITHUB_ACTIONS !== 'true') {
 		logError(
-			"prepublishOnly() | refusing to 'npm publish' outside of GitHub Actions: mediasoup is published only by the mediasoup-npm-publish workflow (triggered by pushing a release tag via 'npm run release')"
+			"prepublishOnly() | refusing to 'npm publish' outside of GitHub Actions: mediasoup is published only by the mediasoup-npm-publish workflow (triggered by pushing a release tag)"
 		);
 
 		exitWithError();
 	}
-}
-
-function publishDryRun() {
-	logInfo('publishDryRun()');
-
-	// NOTE: We use `npm pack --dry-run` rather than `npm publish --dry-run`
-	// because the latter contacts the registry and fails with "You cannot
-	// publish over the previously published versions" whenever the version in
-	// package.json is already published (which is the usual state between
-	// releases), making it useless in CI.
-	//
-	// `npm pack --dry-run` still runs the `prepare` script (TypeScript build) and
-	// assembles the tarball exactly as a real publish would, reporting its contents without writing any file or
-	// contacting the registry. Useful to validate the `files` list in
-	// package.json and that the package builds before tagging a release.
-	executeCmd('npm pack --dry-run --loglevel warn');
-}
-
-async function checkRelease() {
-	logInfo('checkRelease()');
-
-	installNodeDeps();
-	buildTypescript({ force: true });
-	buildWorker();
-	lintNode();
-	testNode();
-	// Same with the worker.
-	executeCmd(
-		'cargo fmt -p mediasoup-worker -p mediasoup-worker-node -- --check'
-	);
-	executeCmd(
-		'cargo clippy -p mediasoup-worker -p mediasoup-worker-node --all-targets -- -D warnings'
-	);
-	executeCmd('cargo test -p mediasoup-worker');
-	// Validate packaging (the `files` list in package.json) before the
-	// irreversible release steps (git push, GitHub release, npm publish).
-	publishDryRun();
-}
-
-async function release({ args = '' } = {}) {
-	logInfo('release()');
-
-	const version = args.trim();
-
-	if (!/^\d+\.\d+\.\d+$/.test(version)) {
-		logError(
-			`release() | a SEMVER 'x.y.z' argument is required, but got '${version}'`
-		);
-
-		exitWithError();
-	}
-
-	// Must be on the main branch.
-	const branch = execSync('git rev-parse --abbrev-ref HEAD', {
-		encoding: 'utf-8',
-	}).trim();
-
-	if (branch !== MAIN_BRANCH) {
-		logError(
-			`release() | must be on '${MAIN_BRANCH}' branch, but it is on '${branch}' branch`
-		);
-
-		exitWithError();
-	}
-
-	// Clean working tree required before bumping the version.
-	checkGitClean();
-
-	// CHANGELOG.md must have unreleased changes in its "### NEXT" section.
-	// Checked before the slow build steps.
-	try {
-		await checkChangelog();
-	} catch (error) {
-		logError(`release() | ${error.message}`);
-
-		exitWithError();
-	}
-
-	// Lint, test, build and publish dry-run.
-	await checkRelease();
-
-	// Bump the version in package.json + package-lock.json and in CHANGELOG.md.
-	executeCmd(`npm version ${version} --no-git-tag-version`);
-	await updateChangelog(version);
-
-	// Commit the bump, tag it, and push both. The pushed tag triggers
-	// `mediasoup-npm-publish` workflow, which checks, creates the GitHub release
-	// and publishes to NPM; on its success `mediasoup-worker-prebuild` builds
-	// and uploads the prebuilt binaries.
-	//
-	// The commit message carries a "[no-ci]" marker so the regular branch CI
-	// workflows skip this commit: it only
-	// bumps version/CHANGELOG (no code change) and its parent already passed CI,
-	// and the release is driven by the tag-triggered workflows instead.
-	//
-	// NOTE: "[no-ci]" (with a hyphen) is a custom marker, NOT GitHub's native
-	// "[skip ci]"/"[no ci]" (which would also skip `mediasoup-npm-publish`
-	// workflow, since the tag push shares this same commit).
-	executeCmd(`git commit -am 'release ${version} [no-ci]'`);
-	executeCmd(`git tag -a ${version} -m '${version}'`);
-	executeCmd(`git push origin ${MAIN_BRANCH}`);
-	executeCmd(`git push origin '${version}'`);
 }
 
 function ensureDir(dir) {
@@ -677,113 +524,15 @@ async function downloadPrebuiltWorker() {
 	return false;
 }
 
-function checkGitClean() {
-	logInfo('checkGitClean()');
-
-	const status = execSync('git status --porcelain', {
-		encoding: 'utf-8',
-		stdio: ['ignore', 'pipe', 'ignore'],
-	});
-
-	if (status.trim()) {
-		logError(
-			'checkGitClean() | Git working tree is not clean, commit or stash your changes first'
-		);
-
-		exitWithError();
-	}
-}
-
-/**
- * Verifies that the first section of CHANGELOG.md is "### NEXT" and that it is
- * not empty.
- */
-async function checkChangelog() {
-	logInfo('checkChangelog()');
-
-	// NOTE: Load dep on demand since it's a devDependency.
-	const marked = await import('marked');
-
-	const changelog = fs.readFileSync('./CHANGELOG.md', { encoding: 'utf-8' });
-	const tokens = marked.lexer(changelog);
-	const idx = tokens.findIndex(
-		token => token.type === 'heading' && token.depth === 3
-	);
-
-	if (idx === -1 || tokens[idx].text !== 'NEXT') {
-		throw new Error("first section in CHANGELOG.md is not '### NEXT'");
-	}
-
-	// Collect every token after the "### NEXT" heading until the next heading.
-	// NOTE: We cannot just use `tokens[idx + 1].raw` because `marked` inserts a
-	// `space` token between the heading and its content.
-	let changes = '';
-
-	for (let next = idx + 1; next < tokens.length; ++next) {
-		if (tokens[next].type === 'heading') {
-			break;
-		}
-
-		changes += tokens[next].raw;
-	}
-
-	if (!changes.trim()) {
-		throw new Error("'### NEXT' section in CHANGELOG.md is empty");
-	}
-}
-
-async function updateChangelog(version) {
-	logInfo(`updateChangelog() [version:${version}]`);
-
-	// NOTE: Load dep on demand since it's a devDependency.
-	const marked = await import('marked');
-
-	const changelog = fs.readFileSync('./CHANGELOG.md', { encoding: 'utf-8' });
-	const tokens = marked.lexer(changelog);
-
-	// Locate the top "### NEXT" heading.
-	const nextHeading = tokens.find(
-		token =>
-			token.type === 'heading' && token.depth === 3 && token.text === 'NEXT'
-	);
-
-	if (!nextHeading) {
-		throw new Error("no '### NEXT' heading found in CHANGELOG.md");
-	}
-
-	// Insert "### <version>" right below "### NEXT" (keeping the empty "### NEXT"
-	// for future unreleased changes), preserving the heading's trailing newlines.
-	const updatedChangelog = changelog.replace(
-		nextHeading.raw,
-		`### NEXT\n\n### ${version}${nextHeading.raw.slice('### NEXT'.length)}`
-	);
-
-	fs.writeFileSync('./CHANGELOG.md', updatedChangelog);
-}
-
-function executeCmd(command, { cwd } = {}) {
-	logInfo(`executeCmd(): ${command}${cwd ? ` [cwd:${cwd}]` : ''}`);
+function executeCmd(command) {
+	logInfo(`executeCmd(): ${command}`);
 
 	try {
 		execSync(command, {
-			cwd,
 			stdio: ['ignore', process.stdout, process.stderr],
 		});
 	} catch (error) {
 		logError(`executeCmd() failed, exiting: ${error}`);
-
-		exitWithError();
-	}
-}
-
-// eslint-disable-next-line no-unused-vars
-function executeInteractiveCmd(command, { cwd } = {}) {
-	logInfo(`executeInteractiveCmd(): ${command}${cwd ? ` [cwd:${cwd}]` : ''}`);
-
-	try {
-		execSync(command, { cwd, stdio: 'inherit', env: process.env });
-	} catch (error) {
-		logError(`executeInteractiveCmd() failed, exiting: ${error}`);
 
 		exitWithError();
 	}

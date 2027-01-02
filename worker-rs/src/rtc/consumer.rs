@@ -132,7 +132,6 @@ fn sent_payload_types(parameters: &RtpParameters) -> impl Iterator<Item = u8> + 
 }
 
 impl Consumer {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         shared: &Rc<Shared>,
         registration: Registration,

@@ -22,7 +22,6 @@ import type {
 	CodecStats,
 } from './statsTypes';
 import type { AppData } from './types';
-import * as utils from './utils';
 import * as protocolConversions from './protocolConversions';
 
 type ConsumerInternal = TransportInternal & {
@@ -132,7 +131,7 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 	}
 
 	get rtpParameters(): RtpParameters {
-		return utils.clone(this.#data.rtpParameters);
+		return structuredClone(this.#data.rtpParameters);
 	}
 
 	get type(): ConsumerType {
@@ -152,15 +151,15 @@ export class ConsumerImpl<ConsumerAppData extends AppData = AppData>
 	}
 
 	get score(): ConsumerScore {
-		return utils.clone(this.#score);
+		return structuredClone(this.#score);
 	}
 
 	get preferredLayers(): ConsumerLayers | undefined {
-		return utils.clone(this.#preferredLayers);
+		return structuredClone(this.#preferredLayers);
 	}
 
 	get currentLayers(): ConsumerLayers | undefined {
-		return utils.clone(this.#currentLayers);
+		return structuredClone(this.#currentLayers);
 	}
 
 	get appData(): ConsumerAppData {

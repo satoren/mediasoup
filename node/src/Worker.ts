@@ -263,7 +263,7 @@ export class WorkerImpl<WorkerAppData extends AppData = AppData>
 		}
 
 		// Clone given media codecs to not modify input data.
-		const clonedMediaCodecs = utils.clone<
+		const clonedMediaCodecs = structuredClone<
 			RouterRtpCodecCapability[] | undefined
 		>(mediaCodecs);
 

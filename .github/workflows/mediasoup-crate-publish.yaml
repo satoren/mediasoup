@@ -1,7 +1,7 @@
 name: mediasoup-crate-publish
 
-# Publishes a mediasoup Rust crate to crates.io. Triggered by the `release` task
-# in rust-scripts.mjs in one of two ways:
+# Publishes a mediasoup Rust crate to crates.io. Triggered in one of two
+# ways (see doc/Rust-crates.md):
 #
 # - `mediasoup` crate: a pushed `rust-X.Y.Z` Git tag. A GitHub release is created
 #   from the matching rust/CHANGELOG.md entry and the crate is published.
@@ -57,7 +57,7 @@ jobs:
   #
   # The condition matches only commits whose first line starts with a sibling
   # crate name followed by a space (the `<crate> X.Y.Z [crate-publish] [no-ci]`
-  # format that `release:rust` produces).
+  # format).
   setup:
     if: >-
       ${{ github.ref_type == 'tag' ||

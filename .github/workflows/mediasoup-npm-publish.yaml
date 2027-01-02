@@ -1,9 +1,8 @@
 name: mediasoup-npm-publish
 
-# Triggered by pushing a Node release tag (SEMVER, e.g. 3.20.8), which the
-# `release` task in npm-scripts.mjs creates. It checks version consistency,
-# creates the GitHub release from the CHANGELOG and publishes the NPM package via
-# OIDC trusted publishing.
+# Triggered by pushing a Node release tag (SEMVER, e.g. 3.20.8). It checks
+# version consistency, creates the GitHub release from the CHANGELOG and
+# publishes the NPM package via OIDC trusted publishing. See doc/Building.md.
 #
 # Only if this workflow succeeds, `mediasoup-worker-prebuild.yaml` runs (via its
 # `workflow_run` trigger) to build the mediasoup-worker prebuilt binaries and
@@ -68,7 +67,6 @@ jobs:
   # Create the GitHub release from the matching CHANGELOG.md entry.
   release:
     needs: check
-    if: ${{ !cancelled() && needs.check.result == 'success' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -100,7 +98,6 @@ jobs:
   # Publish the NPM package via OIDC trusted publishing.
   publish:
     needs: [check, release]
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.release.result == 'success' }}
     runs-on: ubuntu-26.04
     # The publish itself takes a few minutes. The rest of the budget is for the
     # "Wait for NPM availability" step below, which has its own deadline.
@@ -115,15 +112,12 @@ jobs:
         with:
           ref: ${{ github.ref_name }}
 
+      # NOTE: Trusted publishing requires npm >= 11.5.1, which Node 26 includes.
       - name: Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 26
           registry-url: 'https://registry.npmjs.org'
-
-      # Trusted publishing requires a recent npm (>= 11.5.1).
-      - name: Update npm
-        run: npm install -g npm@latest
 
       # `--ignore-scripts` skips the package postinstall (no mediasoup-worker
       # build/download needed here). `npm publish` below then runs the `prepare`
