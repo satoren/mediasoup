@@ -56,6 +56,12 @@ impl Entry<'_> {
     fn climb_bitrate(&self) -> Option<i64> {
         let next = self.option + 1;
         let next_bitrate = *self.candidate.options.get(next)?;
+
+        // Its bitrate is not known, so it seems to fit even if the link is congested.
+        if self.candidate.is_all_or_nothing && next_bitrate == 0 && !self.candidate.may_resume {
+            return None;
+        }
+
         let is_climbing_back = self
             .candidate
             .current_option
@@ -160,6 +166,12 @@ impl BitrateAllocator {
         // If the estimate reached the maximum nobody knows whether the link delivers more.
         let is_maximum_available = available_bitrate >= max_bitrate;
 
+        // NOTE: Also of those that have a single option, since it may be just because nothing is received for now.
+        let retry_us = candidates
+            .iter()
+            .any(|candidate| candidate.is_all_or_nothing)
+            .then_some(now_us + RETRY_INTERVAL_US);
+
         self.timeout_us = None;
         self.relies_on_free_link = false;
 
@@ -175,6 +187,8 @@ impl BitrateAllocator {
             .collect();
 
         if entries.is_empty() {
+            self.timeout_us = retry_us;
+
             return Vec::new();
         }
 
@@ -302,26 +316,31 @@ impl BitrateAllocator {
             }
         }
 
-        if entries
+        self.timeout_us = self.timeout_us.into_iter().chain(retry_us).min();
+
+        let is_stopped_by_maximum = |index: usize, candidate: &AllocationCandidate<'_>| {
+            let option = entries
+                .iter()
+                .find(|entry| entry.index == index)
+                .map(|entry| entry.option);
+
+            match option {
+                Some(0) if candidate.must_keep_sending => true,
+                Some(0) | None => {
+                    !candidate.is_sending
+                        && self.stopped_by_maximum.iter().any(|id| id == candidate.id)
+                }
+                Some(_) => false,
+            }
+        };
+
+        self.stopped_by_maximum = candidates
             .iter()
-            .any(|entry| entry.candidate.is_all_or_nothing)
-        {
-            let retry_us = now_us + RETRY_INTERVAL_US;
-
-            self.timeout_us = Some(self.timeout_us.map_or(retry_us, |it| it.min(retry_us)));
-        }
-
-        self.stopped_by_maximum = entries
-            .iter()
-            .filter(|entry| {
-                let id = entry.candidate.id;
-
-                entry.candidate.is_all_or_nothing
-                    && entry.option == 0
-                    && (entry.candidate.must_keep_sending
-                        || self.stopped_by_maximum.iter().any(|it| it == id))
+            .enumerate()
+            .filter(|(index, candidate)| {
+                candidate.is_all_or_nothing && is_stopped_by_maximum(*index, candidate)
             })
-            .map(|entry| entry.candidate.id.to_owned())
+            .map(|(_, candidate)| candidate.id.to_owned())
             .collect();
 
         entries

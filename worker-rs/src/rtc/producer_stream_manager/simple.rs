@@ -14,6 +14,12 @@ const MS_CLASS: &str = "RTC::SimpleProducerStreamManager";
 /// What the stream is told apart by, since it has no layers.
 const LAYERS: VideoLayers = VideoLayers::new(0, 0);
 
+/// Time during which a stream that was resumed without knowing its bitrate must not be resumed like that again if it
+/// was stopped soon. It is doubled every time. Otherwise a big key frame and then nothing, such as the ones of a shared
+/// screen, would congest the link every few seconds.
+const MIN_BLIND_RESUME_INTERVAL_US: i64 = 10_000_000;
+const MAX_BLIND_RESUME_INTERVAL_US: i64 = 60_000_000;
+
 /// What the bitrate allocation decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Allocation {
@@ -30,6 +36,11 @@ pub(super) struct SimpleProducerStreamManager {
     allocation: Allocation,
     /// [`LAYERS`] unless it was stopped and no packet has been sent since then.
     current_layers: VideoLayers,
+    /// When it was resumed for the last time, if its bitrate was not known.
+    blindly_resumed_at_us: Option<i64>,
+    /// When it can be done again, and how long it had to wait for.
+    blind_resume_from_us: i64,
+    blind_resume_interval_us: i64,
 }
 
 impl SimpleProducerStreamManager {
@@ -39,6 +50,9 @@ impl SimpleProducerStreamManager {
             sync_required: false,
             allocation: Allocation::Pending,
             current_layers: LAYERS,
+            blindly_resumed_at_us: None,
+            blind_resume_from_us: 0,
+            blind_resume_interval_us: 0,
         }
     }
 
@@ -59,11 +73,27 @@ impl SimpleProducerStreamManager {
     }
 
     /// `bitrate` is the one of the stream, or 0 if it is unknown.
-    pub(super) fn bitrate_options(&self, common: &Common, bitrate: i64) -> BitrateOptions {
+    pub(super) fn bitrate_options(
+        &self,
+        common: &Common,
+        bitrate: i64,
+        now_us: i64,
+    ) -> BitrateOptions {
         let is_stopped = self.is_stopped();
 
-        if bitrate == 0 || !common.can_stop_single_stream() {
+        if !common.can_stop_single_stream() {
             return BitrateOptions::single(bitrate);
+        }
+
+        // If nothing is received there is nothing to stop. But if it is stopped, the last thing that was received may
+        // have not been sent, and nobody knows when there will be anything else.
+        if bitrate == 0 && (!is_stopped || now_us < self.blind_resume_from_us) {
+            return BitrateOptions {
+                is_sending: !is_stopped,
+                is_all_or_nothing: true,
+                is_stopped,
+                ..BitrateOptions::single(0)
+            };
         }
 
         let is_sending =
@@ -89,9 +119,18 @@ impl SimpleProducerStreamManager {
         }
     }
 
-    pub(super) fn set_bitrate_option(&mut self, common: &mut Common, option: BitrateOption) {
+    pub(super) fn set_bitrate_option(
+        &mut self,
+        common: &mut Common,
+        option: BitrateOption,
+        now_us: i64,
+    ) {
         if option.layers.spatial.is_some() {
-            self.may_resume(common);
+            if self.is_stopped() {
+                self.blindly_resumed_at_us = (option.bitrate == 0).then_some(now_us);
+                self.may_resume(common);
+            }
+
             self.allocation = Allocation::Sent;
         } else if !self.is_stopped() {
             ms_debug_tag!(
@@ -100,6 +139,18 @@ impl SimpleProducerStreamManager {
                 "stream stopped, there is not enough bitrate for it"
             );
 
+            let is_soon = self
+                .blindly_resumed_at_us
+                .take()
+                .is_some_and(|at_us| now_us - at_us < MAX_BLIND_RESUME_INTERVAL_US);
+
+            self.blind_resume_interval_us = if is_soon {
+                (self.blind_resume_interval_us * 2)
+                    .clamp(MIN_BLIND_RESUME_INTERVAL_US, MAX_BLIND_RESUME_INTERVAL_US)
+            } else {
+                0
+            };
+            self.blind_resume_from_us = now_us + self.blind_resume_interval_us;
             self.allocation = Allocation::Stopped;
             self.current_layers = VideoLayers::NONE;
             common.events.extend([
@@ -359,13 +410,10 @@ mod tests {
         tester.call(|manager, state| manager.request_key_frame_for_current_spatial_layer(state));
         assert_eq!(tester.events(), []);
 
-        // If its bitrate is not known there is nothing to choose, so it remains stopped.
+        // Once it is not known it may be resumed.
         let streams = std::mem::take(&mut tester.streams);
 
-        assert_eq!(
-            tester.call(|manager, state| manager.bitrate_options(state, 0)),
-            BitrateOptions::single(0)
-        );
+        assert_eq!(options(&mut tester), (vec![0, 0], None, false, true));
         tester.streams = streams;
         tester.call(|manager, state| manager.producer_layer_bitrates_changed(state));
         assert_eq!(tester.events(), [NeedBitrateChange]);
@@ -422,6 +470,44 @@ mod tests {
 
             check_single_option(tester);
         }
+    }
+
+    #[test]
+    fn blind_resumes_are_spaced() {
+        let mut common = Common {
+            params: tester(true).manager.common.params,
+            bwe_managed: true,
+            bitrate_measured: true,
+            bitrate_allocated: true,
+            requests_key_frames: true,
+            events: std::collections::VecDeque::new(),
+        };
+        let mut manager = super::SimpleProducerStreamManager::new(None);
+        let mut now_us = 0;
+        let can_resume = |manager: &super::SimpleProducerStreamManager, common: &Common, now_us| {
+            manager.bitrate_options(common, 0, now_us).options.len() > 1
+        };
+        let resumed = BitrateOption {
+            bitrate: 0,
+            layers: super::LAYERS,
+        };
+
+        for interval_us in [
+            0, 10_000_000, 20_000_000, 40_000_000, 60_000_000, 60_000_000,
+        ] {
+            manager.set_bitrate_option(&mut common, BitrateOption::default(), now_us);
+            now_us += interval_us;
+            assert!(!can_resume(&manager, &common, now_us - 1));
+            assert!(can_resume(&manager, &common, now_us));
+            manager.set_bitrate_option(&mut common, resumed, now_us);
+            assert!(!manager.is_stopped());
+            now_us += 1_000_000;
+        }
+
+        // It was fine for a while.
+        now_us += super::MAX_BLIND_RESUME_INTERVAL_US;
+        manager.set_bitrate_option(&mut common, BitrateOption::default(), now_us);
+        assert!(can_resume(&manager, &common, now_us));
     }
 
     fn check_single_option(mut tester: Tester) {

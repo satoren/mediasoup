@@ -510,7 +510,7 @@ impl ProducerStreamManager {
                         stream.known_sent_bitrate(state.now_us, packet_overhead)
                     });
 
-                return manager.bitrate_options(&self.common, bitrate);
+                return manager.bitrate_options(&self.common, bitrate, state.now_us);
             }
             Strategy::Pipe(_) => {
                 return BitrateOptions::single(self.desired_bitrate(state, packet_overhead))
@@ -554,7 +554,7 @@ impl ProducerStreamManager {
         self.common.bitrate_allocated = true;
 
         if let Strategy::Simple(manager) = &mut self.strategy {
-            manager.set_bitrate_option(&mut self.common, option);
+            manager.set_bitrate_option(&mut self.common, option, state.now_us);
 
             return;
         }

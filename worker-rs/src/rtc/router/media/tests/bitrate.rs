@@ -1187,6 +1187,82 @@ fn video_without_layers_is_not_stopped_by_its_first_key_frame() {
     }
 }
 
+/// Such as a shared screen that stops moving during the congestion. Nobody knows when it will send anything else.
+#[test]
+fn video_without_layers_is_resumed_even_if_its_source_is_quiet() {
+    let count_requests = |stream: &mut SingleStream, duration_ms: i64| {
+        let mut count = 0;
+
+        for _ in 0..duration_ms / 20 {
+            stream.tester.advance(20);
+            count += stream
+                .tester
+                .events()
+                .iter()
+                .filter(|event| event.contains("rtcp PLI"))
+                .count();
+            stream.send_feedback();
+        }
+
+        count
+    };
+
+    // So low that the bitrate of the video never seems to fit while it falls to nothing.
+    for estimate in [20_000, 50_000, 100_000] {
+        for duration_ms in [1500, 1700, 1900, 2100, 2300] {
+            let mut stream = SingleStream::new(true);
+
+            stream.fix_estimate(estimate);
+            stream.queue_us = 300_000;
+            assert_eq!(stream.send(duration_ms).1, ["consumer layers none"]);
+            stream.queue_us = 0;
+            assert!(count_requests(&mut stream, 5000) > 0);
+            // It is being sent, so there is nothing else to do.
+            count_requests(&mut stream, 2000);
+            assert_eq!(count_requests(&mut stream, 20_000), 0);
+            stream.fix_estimate(1_000_000);
+            assert_eq!(stream.send(1000).1, ["consumer layers 0:0"]);
+            stream.assert_sent();
+        }
+    }
+}
+
+/// It sends a big key frame each time that it is requested, and nothing else.
+#[test]
+fn a_shared_screen_that_does_not_fit_is_not_resumed_all_the_time() {
+    let mut stream = SingleStream::new(true);
+
+    stream.fix_estimate(50_000);
+
+    for (min_ms, max_ms) in [(1000, 5000), (9000, 12_000)] {
+        // The first packets of the key frame find the link empty.
+        stream.send(200);
+        stream.queue_us = 300_000;
+        assert_eq!(stream.send(1000).1, ["consumer layers none"]);
+        stream.queue_us = 0;
+
+        let stopped_at_us = stream.tester.now_us;
+
+        while !stream
+            .tester
+            .events()
+            .iter()
+            .any(|event| event.contains("rtcp PLI"))
+        {
+            stream.tester.advance(20);
+            stream.send_feedback();
+
+            let elapsed_ms = (stream.tester.now_us - stopped_at_us) / 1000;
+
+            assert!(elapsed_ms <= max_ms, "{elapsed_ms}");
+        }
+
+        let elapsed_ms = (stream.tester.now_us - stopped_at_us) / 1000;
+
+        assert!(elapsed_ms >= min_ms, "{elapsed_ms}");
+    }
+}
+
 /// Such as a shared screen that starts moving.
 #[test]
 fn video_without_layers_stops_if_its_bitrate_exceeds_the_maximum() {
