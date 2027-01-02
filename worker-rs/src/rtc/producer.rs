@@ -94,6 +94,9 @@ impl ProducerStreams for Streams {
     }
 }
 
+/// Header extensions that the packets given to the Consumers may have, which are all those of video.
+const MAX_MAPPED_EXTENSIONS: usize = 8;
+
 /// It must be polled after calling any method that takes the current time.
 pub(crate) struct Producer {
     pub(crate) transport: TransportKey,
@@ -131,6 +134,8 @@ pub(crate) struct Producer {
     wanted_layers: Option<WantedLayers>,
     /// SSRC of the key frame that is about to be delivered to the Consumers, if any.
     current_key_frame_ssrc: Option<u32>,
+    /// See [`Self::mangle_packet()`]. It is kept to not allocate memory for each packet.
+    extension_values: Vec<u8>,
     events: VecDeque<ProducerEvent>,
 }
 
@@ -277,6 +282,7 @@ impl Producer {
             video_orientation: None,
             wanted_layers,
             current_key_frame_ssrc: None,
+            extension_values: Vec::new(),
             events: VecDeque::new(),
         })
     }
@@ -818,7 +824,13 @@ impl Producer {
 
         let received_len = packet.len();
 
-        if !self.mangle_packet(&mut packet, mapped_ssrc, estimator.as_deref()) {
+        let mut values = mem::take(&mut self.extension_values);
+        let mangled =
+            self.mangle_packet(&mut packet, mapped_ssrc, estimator.as_deref(), &mut values);
+
+        self.extension_values = values;
+
+        if !mangled {
             return (result, None);
         }
 
@@ -1304,11 +1316,14 @@ impl Producer {
 
     /// Makes the packet the one that Consumers expect: with mapped payload type and SSRC, and with the
     /// RTP header extensions of the Router. Returns `false` if it must be discarded.
+    ///
+    /// The content of `values` is meaningless. It is just memory for the values of the extensions.
     fn mangle_packet(
         &self,
         packet: &mut Packet,
         mapped_ssrc: u32,
         estimator: Option<&RemoteCaptureTimeEstimator>,
+        values: &mut Vec<u8>,
     ) -> bool {
         const FUNC: &str = "MangleRtpPacket";
 
@@ -1345,81 +1360,97 @@ impl Producer {
                 .extension(self.extension_mapping.id(uri))
                 .filter(|value| !value.is_empty())
         };
+        values.clear();
+
+        let mut extensions = [(Uri::Mid, 0, 0); MAX_MAPPED_EXTENSIONS];
+        let mut num_extensions = 0;
+        // Adds an extension with the given length, being zeroed what follows the value. Returns where the
+        // latter is.
+        let mut add = |uri, id, value: &[u8], len: usize| {
+            let start = values.len();
+
+            values.extend_from_slice(value);
+            values.resize(start + len, 0);
+            extensions[num_extensions] = (uri, id, len);
+            num_extensions += 1;
+
+            start..start + value.len()
+        };
+
         // NOTE: Some of them have no value since it is given by Consumers or their Transports.
-        let abs_capture_time = received(Uri::AbsCaptureTime)
-            .and_then(|value| self.forwarded_abs_capture_time(value, estimator));
-        let new_packet_id = Packet::next_mediasoup_packet_id;
-        let packet_id = match received(Uri::MediasoupPacketId) {
-            Some(value) => Some(value.to_vec()),
-            None => self
-                .enable_mediasoup_packet_id
-                .then(|| new_packet_id().to_be_bytes().to_vec()),
-        };
-        let dependency_descriptor = received(Uri::DependencyDescriptor).map(<[u8]>::to_vec);
-        // Room for the longest one that a Consumer that filters layers may write.
-        let dependency_descriptor_with_room = dependency_descriptor.as_ref().map(|value| {
-            let mut value = value.clone();
-            let len = value.len().max(packet.dependency_descriptor_max_length());
+        add(Uri::Mid, MID, &[], MID_RTP_EXTENSION_MAX_LENGTH);
+        add(Uri::TransportWideCcDraft01, TRANSPORT_WIDE_CC_01, &[], 2);
 
-            value.resize(len, 0);
-            value
-        });
-        let mut extensions = vec![
-            (Uri::Mid, MID, vec![0; MID_RTP_EXTENSION_MAX_LENGTH]),
-            (
-                Uri::TransportWideCcDraft01,
-                TRANSPORT_WIDE_CC_01,
-                vec![0; 2],
-            ),
-        ];
-        let mut add = |uri, id, value: Option<Vec<u8>>| {
-            if let Some(value) = value {
-                extensions.push((uri, id, value));
-            }
-        };
+        if let Some(value) = received(Uri::AbsCaptureTime)
+            .and_then(|value| self.forwarded_abs_capture_time(value, estimator))
+        {
+            add(Uri::AbsCaptureTime, ABS_CAPTURE_TIME, &value, value.len());
+        }
 
-        add(Uri::AbsCaptureTime, ABS_CAPTURE_TIME, abs_capture_time);
-        add(
-            Uri::PlayoutDelay,
-            PLAYOUT_DELAY,
-            received(Uri::PlayoutDelay).map(<[u8]>::to_vec),
-        );
-        add(Uri::MediasoupPacketId, MEDIASOUP_PACKET_ID, packet_id);
+        if let Some(value) = received(Uri::PlayoutDelay) {
+            add(Uri::PlayoutDelay, PLAYOUT_DELAY, value, value.len());
+        }
+
+        if let Some(value) = received(Uri::MediasoupPacketId) {
+            add(
+                Uri::MediasoupPacketId,
+                MEDIASOUP_PACKET_ID,
+                value,
+                value.len(),
+            );
+        } else if self.enable_mediasoup_packet_id {
+            let value = Packet::next_mediasoup_packet_id().to_be_bytes();
+
+            add(
+                Uri::MediasoupPacketId,
+                MEDIASOUP_PACKET_ID,
+                &value,
+                value.len(),
+            );
+        }
+
+        let mut dependency_descriptor = None;
 
         match self.kind {
-            MediaKind::Audio => add(
-                Uri::SsrcAudioLevel,
-                SSRC_AUDIO_LEVEL,
-                received(Uri::SsrcAudioLevel).map(<[u8]>::to_vec),
-            ),
+            MediaKind::Audio => {
+                if let Some(value) = received(Uri::SsrcAudioLevel) {
+                    add(Uri::SsrcAudioLevel, SSRC_AUDIO_LEVEL, value, value.len());
+                }
+            }
             MediaKind::Video => {
-                add(Uri::AbsSendTime, ABS_SEND_TIME, Some(vec![0; 3]));
-                add(
-                    Uri::DependencyDescriptor,
-                    DEPENDENCY_DESCRIPTOR,
-                    dependency_descriptor_with_room,
-                );
-                add(
-                    Uri::VideoOrientation,
-                    VIDEO_ORIENTATION,
-                    received(Uri::VideoOrientation).map(<[u8]>::to_vec),
-                );
+                add(Uri::AbsSendTime, ABS_SEND_TIME, &[], 3);
+
+                if let Some(value) = received(Uri::DependencyDescriptor) {
+                    // Room for the longest one that a Consumer that filters layers may write.
+                    let len = value.len().max(packet.dependency_descriptor_max_length());
+
+                    dependency_descriptor = Some(add(
+                        Uri::DependencyDescriptor,
+                        DEPENDENCY_DESCRIPTOR,
+                        value,
+                        len,
+                    ));
+                }
+
+                if let Some(value) = received(Uri::VideoOrientation) {
+                    add(Uri::VideoOrientation, VIDEO_ORIENTATION, value, value.len());
+                }
             }
         }
 
-        let extensions: Vec<_> = extensions
-            .iter()
-            .map(|(uri, id, value)| Extension {
-                uri: *uri,
-                id: *id,
-                value,
-            })
-            .collect();
+        let mut remaining = values.as_slice();
+        let extensions = extensions.map(|(uri, id, len)| {
+            let (value, next) = remaining.split_at(len);
+
+            remaining = next;
+
+            Extension { uri, id, value }
+        });
 
         packet.set_payload_type(*payload_type);
         packet.set_ssrc(mapped_ssrc);
 
-        if !packet.set_extensions(&extensions) {
+        if !packet.set_extensions(&extensions[..num_extensions]) {
             ms_warn_tag!(
                 Rtp,
                 FUNC,
@@ -1434,8 +1465,8 @@ impl Producer {
         }
 
         // Leave the room as padding after the received one.
-        if let (Some(value), MediaKind::Video) = (dependency_descriptor, self.kind) {
-            packet.update_dependency_descriptor(&value);
+        if let Some(range) = dependency_descriptor {
+            packet.update_dependency_descriptor(&values[range]);
         }
 
         true
@@ -1451,7 +1482,7 @@ impl Producer {
         &self,
         value: &[u8],
         estimator: Option<&RemoteCaptureTimeEstimator>,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<[u8; 16]> {
         if !matches!(value.len(), 8 | 16) {
             return None;
         }
@@ -1469,15 +1500,13 @@ impl Producer {
             0
         };
 
-        Some(
-            [
-                &value[..8],
-                &capture_clock_offset
-                    .wrapping_sub(remote_clock_offset)
-                    .to_be_bytes(),
-            ]
-            .concat(),
-        )
+        let offset = capture_clock_offset.wrapping_sub(remote_clock_offset);
+        let mut forwarded = [0; 16];
+
+        forwarded[..8].copy_from_slice(&value[..8]);
+        forwarded[8..].copy_from_slice(&offset.to_be_bytes());
+
+        Some(forwarded)
     }
 
     fn check_video_orientation(&mut self, packet: &Packet) {
