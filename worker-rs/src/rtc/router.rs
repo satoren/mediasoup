@@ -593,12 +593,11 @@ impl Router {
         self.flush_bwe(key, now_us);
         self.flush_pacer(key, now_us);
 
-        if mem::take(
-            &mut self
-                .transports
-                .get_mut_unmarked(key)
-                .bitrate_distribution_needed,
-        ) {
+        let transport = self.transports.get_mut_unmarked(key);
+
+        if mem::take(&mut transport.bitrate_distribution_needed)
+            || transport.bwe.must_check_congestion(now_us)
+        {
             self.distribute_bitrate(key, now_us);
         }
 

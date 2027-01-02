@@ -13,6 +13,8 @@ const KEEP_FACTOR: f64 = 0.5;
 /// It must be longer than what the available bitrate takes to recover, and than the time along which the
 /// bitrate of the layers is measured, since they look bigger while it includes a key frame.
 const KEEP_TIME_US: i64 = LAYERS_WINDOW_WITH_DTX_US + 1_000_000;
+/// Nothing tells that the bitrate of somebody that is all or nothing has changed, so that it fits or not.
+const RETRY_INTERVAL_US: i64 = 1_000_000;
 
 /// Somebody that may be given bitrate.
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +34,12 @@ pub(crate) struct AllocationCandidate<'a> {
     /// Whether it is already sending, and going on with its second option takes nothing else. Otherwise
     /// there is no reason to give it what does not fit.
     pub(crate) can_keep_sending: bool,
+    /// Whether it is only stopped if it clearly exceeds `max_bitrate`, no matter the available one.
+    pub(crate) must_keep_sending: bool,
+    /// Whether it was stopped and the link is not congested anymore.
+    pub(crate) may_resume: bool,
+    /// Whether it is sent as it is or not at all.
+    pub(crate) is_all_or_nothing: bool,
 }
 
 #[derive(Debug)]
@@ -48,6 +56,12 @@ impl Entry<'_> {
     fn climb_bitrate(&self) -> Option<i64> {
         let next = self.option + 1;
         let next_bitrate = *self.candidate.options.get(next)?;
+
+        // Its bitrate is not known, so it seems to fit even if the link is congested.
+        if self.candidate.is_all_or_nothing && next_bitrate == 0 && !self.candidate.may_resume {
+            return None;
+        }
+
         let is_climbing_back = self
             .candidate
             .current_option
@@ -91,13 +105,22 @@ pub(crate) struct BitrateAllocator {
     num_distributions: usize,
     /// There is never more than one, so that what is sent in excess is limited.
     kept: Option<Kept>,
-    /// When to stop keeping it.
+    /// When to stop keeping it, or to check again those that are all or nothing.
     timeout_us: Option<i64>,
+    /// Whether somebody was given bitrate without checking the available one, since the link is not congested.
+    relies_on_free_link: bool,
+    /// Those that were stopped because they exceeded the maximum, rather than because of congestion.
+    stopped_by_maximum: Vec<String>,
 }
 
 impl BitrateAllocator {
     pub(crate) fn next_timeout(&self) -> Option<i64> {
         self.timeout_us
+    }
+
+    /// Whether the bitrate must be distributed again as soon as the link is congested.
+    pub(crate) fn relies_on_free_link(&self) -> bool {
+        self.relies_on_free_link
     }
 
     /// Whether it was given something although it does not fit.
@@ -140,7 +163,17 @@ impl BitrateAllocator {
         let kept = self.kept.take();
         let is_kept = |id: &str| kept.as_ref().is_some_and(|kept| kept.id == id);
 
+        // If the estimate reached the maximum nobody knows whether the link delivers more.
+        let is_maximum_available = available_bitrate >= max_bitrate;
+
+        // NOTE: Also of those that have a single option, since it may be just because nothing is received for now.
+        let retry_us = candidates
+            .iter()
+            .any(|candidate| candidate.is_all_or_nothing)
+            .then_some(now_us + RETRY_INTERVAL_US);
+
         self.timeout_us = None;
+        self.relies_on_free_link = false;
 
         let mut entries: Vec<_> = candidates
             .iter()
@@ -154,6 +187,8 @@ impl BitrateAllocator {
             .collect();
 
         if entries.is_empty() {
+            self.timeout_us = retry_us;
+
             return Vec::new();
         }
 
@@ -163,6 +198,10 @@ impl BitrateAllocator {
             .sum();
         let mut available_bitrate = available_bitrate.saturating_sub(fixed_bitrate).max(0);
         let mut estimated_bitrate = estimated_bitrate.saturating_sub(fixed_bitrate).max(0);
+        // The bitrate of a stream varies, for instance because of its key frames. Otherwise one that is about the maximum
+        // would be stopped and resumed all the time.
+        let mut max_kept_bitrate =
+            apply_bitrate_factor(max_bitrate, HYSTERESIS_FACTOR).saturating_sub(fixed_bitrate);
         let drained_bitrate = estimated_bitrate - available_bitrate;
         let total_weight: i64 = entries
             .iter()
@@ -188,7 +227,18 @@ impl BitrateAllocator {
 
         // First give one option to each one.
         for entry in &mut entries {
-            let bitrate = if entry.candidate.is_sending {
+            // What was sent before the congestion must be sent again after it. But if it was stopped by the maximum, it
+            // would happen again soon.
+            let may_exceed_maximum = entry.candidate.must_keep_sending
+                || (entry.candidate.may_resume
+                    && is_maximum_available
+                    && !self
+                        .stopped_by_maximum
+                        .iter()
+                        .any(|id| id == entry.candidate.id));
+            let bitrate = if may_exceed_maximum {
+                max_kept_bitrate
+            } else if entry.candidate.is_sending {
                 estimated_bitrate
             } else {
                 available_bitrate.min(estimated_bitrate)
@@ -199,7 +249,9 @@ impl BitrateAllocator {
                 .filter(|climb_bitrate| *climb_bitrate <= bitrate)
             {
                 entry.option += 1;
+                self.relies_on_free_link |= may_exceed_maximum;
                 estimated_bitrate -= climb_bitrate;
+                max_kept_bitrate = max_kept_bitrate.saturating_sub(climb_bitrate);
                 // It may be exceeded, so there is nothing else to distribute.
                 available_bitrate -= climb_bitrate;
             }
@@ -264,6 +316,33 @@ impl BitrateAllocator {
             }
         }
 
+        self.timeout_us = self.timeout_us.into_iter().chain(retry_us).min();
+
+        let is_stopped_by_maximum = |index: usize, candidate: &AllocationCandidate<'_>| {
+            let option = entries
+                .iter()
+                .find(|entry| entry.index == index)
+                .map(|entry| entry.option);
+
+            match option {
+                Some(0) if candidate.must_keep_sending => true,
+                Some(0) | None => {
+                    !candidate.is_sending
+                        && self.stopped_by_maximum.iter().any(|id| id == candidate.id)
+                }
+                Some(_) => false,
+            }
+        };
+
+        self.stopped_by_maximum = candidates
+            .iter()
+            .enumerate()
+            .filter(|(index, candidate)| {
+                candidate.is_all_or_nothing && is_stopped_by_maximum(*index, candidate)
+            })
+            .map(|(_, candidate)| candidate.id.to_owned())
+            .collect();
+
         entries
             .iter()
             .filter(|entry| entry.candidate.current_option != Some(entry.option))
@@ -286,6 +365,9 @@ mod tests {
             current_option,
             is_sending: current_option.is_some_and(|option| option > 0),
             can_keep_sending: current_option > Some(0),
+            must_keep_sending: false,
+            may_resume: false,
+            is_all_or_nothing: false,
         }
     }
 
@@ -309,6 +391,57 @@ mod tests {
         AllocationCandidate {
             options,
             ..candidate("fixed", 1, Some(0))
+        }
+    }
+
+    #[test]
+    fn what_must_be_kept_is_just_stopped_by_the_maximum() {
+        let kept = AllocationCandidate {
+            options: &[0, 400],
+            can_keep_sending: false,
+            must_keep_sending: true,
+            is_all_or_nothing: true,
+            ..candidate("kept", 1, Some(1))
+        };
+        let fixed = fixed_candidate(&[50]);
+
+        for (must_keep_sending, max_bitrate, is_stopped) in
+            [(true, 375, false), (true, 374, true), (false, 375, true)]
+        {
+            let candidates = [
+                AllocationCandidate {
+                    must_keep_sending,
+                    ..kept
+                },
+                fixed,
+                // There is nothing left for it.
+                candidate("other", 1, None),
+            ];
+            let mut expected = vec![(2, 0)];
+
+            if is_stopped {
+                expected = vec![(0, 0), (2, 1)];
+            }
+
+            let mut allocator = BitrateAllocator::default();
+
+            assert_eq!(
+                allocator.distribute(150, 150, max_bitrate, &candidates, 0),
+                expected,
+                "{must_keep_sending} {max_bitrate}"
+            );
+            // It must be checked as soon as the link is congested, and every so often since its bitrate may change.
+            assert_eq!(allocator.relies_on_free_link(), !is_stopped);
+            assert_eq!(allocator.next_timeout(), Some(RETRY_INTERVAL_US));
+            // Now the available bitrate is checked.
+            let congested = candidates.map(|candidate| AllocationCandidate {
+                must_keep_sending: false,
+                ..candidate
+            });
+
+            allocator.distribute(900, 900, 900, &congested, 0);
+            assert!(!allocator.relies_on_free_link());
+            assert_eq!(allocator.next_timeout(), Some(RETRY_INTERVAL_US));
         }
     }
 
@@ -773,6 +906,9 @@ mod tests {
                     current_option: current_options[index],
                     is_sending: current_options[index].is_some_and(|option| option > 0),
                     can_keep_sending: current_options[index] > Some(0),
+                    must_keep_sending: false,
+                    may_resume: false,
+                    is_all_or_nothing: false,
                 })
                 .collect();
             let changes = distribute(&mut allocator, available_bitrate, &candidates, 0);

@@ -61,11 +61,15 @@ pub(crate) enum RtpStreamRecvEvent {
     KeyFrameRequired,
 }
 
+/// Shortest time for which what is received is extrapolated in [`LayerTransmission::known_bitrate()`].
+const MIN_KNOWN_PERIOD_US: i64 = 1_000_000;
+
 /// Packets of a layer.
 #[derive(Debug, Clone)]
 struct LayerTransmission {
     all: RtpRateCalculator,
     key_frames: RtpRateCalculator,
+    window_us: i64,
 }
 
 impl LayerTransmission {
@@ -75,6 +79,7 @@ impl LayerTransmission {
         Self {
             all: calculator.clone(),
             key_frames: calculator,
+            window_us,
         }
     }
 
@@ -90,19 +95,54 @@ impl LayerTransmission {
     /// NOTE: The first key frame is much bigger than what follows. If it was measured just over the time
     /// elapsed since then, layers that fit in the link would seem not to.
     fn sustained_bitrate(&mut self, overhead: i64, now_us: i64) -> i64 {
-        let key_frames = self.key_frames.bitrate_over_window(overhead, now_us);
-        let others = self.all.bitrate_over_window(overhead, now_us) - key_frames;
+        let bitrate = self.bitrate_with_key_frames(overhead, f64::INFINITY, now_us);
 
         // There is nothing yet that tells how much follows the key frame.
-        if key_frames == 0 || others <= 0 {
-            return self
-                .all
-                .bitrate_with_overhead(overhead, now_us)
-                .unwrap_or(0);
+        if bitrate == self.key_frames.bitrate_over_window(overhead, now_us) {
+            return self.elapsed_bitrate(overhead, now_us);
         }
 
-        key_frames + (others as f64 * self.all.window_factor(now_us)) as i64
+        bitrate
     }
+
+    /// Same but if nothing follows the key frame yet, just what the latter takes.
+    ///
+    /// NOTE: What was received during an instant, such as when a shared screen starts moving, is not taken as if it was
+    /// going on.
+    fn known_bitrate(&mut self, overhead: i64, now_us: i64) -> i64 {
+        let max_factor = self.window_us as f64 / MIN_KNOWN_PERIOD_US as f64;
+
+        self.bitrate_with_key_frames(overhead, max_factor, now_us)
+    }
+
+    /// `max_factor` limits how much is extrapolated what was received since the stream started.
+    fn bitrate_with_key_frames(&mut self, overhead: i64, max_factor: f64, now_us: i64) -> i64 {
+        let key_frames = self.key_frames.bitrate_over_window(overhead, now_us);
+        let all = self.all.bitrate_over_window(overhead, now_us);
+
+        if key_frames == 0 {
+            return self
+                .elapsed_bitrate(overhead, now_us)
+                .min((all as f64 * max_factor) as i64);
+        }
+
+        let others = (all - key_frames).max(0);
+
+        key_frames + (others as f64 * self.all.window_factor(now_us).min(max_factor)) as i64
+    }
+
+    fn elapsed_bitrate(&mut self, overhead: i64, now_us: i64) -> i64 {
+        self.all
+            .bitrate_with_overhead(overhead, now_us)
+            .unwrap_or(0)
+    }
+}
+
+/// What a key frame takes.
+#[derive(Debug, Clone, Copy, Default)]
+struct KeyFrameSize {
+    bytes: i64,
+    packets: i64,
 }
 
 /// Bitrate of every layer.
@@ -115,6 +155,9 @@ struct LayersTransmission {
     layers: Vec<Vec<RefCell<LayerTransmission>>>,
     /// RTP timestamp of the last key frame.
     key_frame_ts: Option<u32>,
+    /// The previous key frame and the last one, which may not be complete yet.
+    key_frame_sizes: [KeyFrameSize; 2],
+    window_us: i64,
 }
 
 impl LayersTransmission {
@@ -127,17 +170,26 @@ impl LayersTransmission {
         Self {
             layers: vec![temporal; usize::from(spatial_layers.max(1))],
             key_frame_ts: None,
+            key_frame_sizes: Default::default(),
+            window_us,
         }
     }
 
     /// Layers higher than the known ones are taken as the highest known one.
     fn update(&mut self, packet: &Packet, now_us: i64) {
         // NOTE: Just the first packet of a key frame tells that it is one.
-        if packet.is_key_frame() {
+        if packet.is_key_frame() && self.key_frame_ts != Some(packet.timestamp()) {
             self.key_frame_ts = Some(packet.timestamp());
+            self.key_frame_sizes = [self.key_frame_sizes[1], KeyFrameSize::default()];
         }
 
         let is_key_frame = self.key_frame_ts == Some(packet.timestamp());
+
+        if is_key_frame {
+            self.key_frame_sizes[1].bytes += packet.len() as i64;
+            self.key_frame_sizes[1].packets += 1;
+        }
+
         let spatial = usize::from(packet.spatial_layer()).min(self.layers.len() - 1);
         let temporal_layers = &mut self.layers[spatial];
         let temporal = usize::from(packet.temporal_layer()).min(temporal_layers.len() - 1);
@@ -169,6 +221,23 @@ impl LayersTransmission {
         self.sum(spatial_layers, temporal_layers, |layer| {
             layer.sustained_bitrate(overhead, now_us)
         })
+    }
+
+    /// See [`LayerTransmission::known_bitrate()`].
+    fn known_bitrate(&self, overhead: i64, now_us: i64) -> i64 {
+        self.sum(0..=u8::MAX, 0..=u8::MAX, |layer| {
+            layer.known_bitrate(overhead, now_us)
+        })
+    }
+
+    /// Bitrate that a key frame takes by itself during the window, no matter when it was received. 0 if there has been
+    /// none.
+    fn key_frame_bitrate(&self, overhead: i64) -> i64 {
+        self.key_frame_sizes
+            .iter()
+            .map(|size| (size.bytes + size.packets * overhead) * 8_000_000 / self.window_us)
+            .max()
+            .unwrap_or(0)
     }
 
     fn sum(
@@ -1289,6 +1358,16 @@ impl ProducerStream for RtpStreamRecv {
             packet_overhead as i64 + self.header_growth,
             now_us,
         )
+    }
+
+    fn known_sent_bitrate(&self, now_us: i64, packet_overhead: usize) -> i64 {
+        self.layers_transmission
+            .known_bitrate(packet_overhead as i64 + self.header_growth, now_us)
+    }
+
+    fn key_frame_bitrate(&self, packet_overhead: usize) -> i64 {
+        self.layers_transmission
+            .key_frame_bitrate(packet_overhead as i64 + self.header_growth)
     }
 }
 

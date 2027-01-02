@@ -34,6 +34,8 @@ const PROCESS_INTERVAL_US: i64 = 100_000;
 /// Time without feedback about the sent packets after which it is taken as if it was not supported. Much
 /// longer than any round trip time.
 const FEEDBACK_TIMEOUT_US: i64 = 2_000_000;
+/// Time after which there is no hope that it comes back, so it is as if it had not been negotiated.
+const FEEDBACK_LOST_TIMEOUT_US: i64 = 10_000_000;
 /// Time without sending anything after which the measures of the link are outdated.
 const MEASURES_TIMEOUT_US: i64 = 2_000_000;
 /// Jitter reduces what is received during some instants, but not during all this time.
@@ -156,6 +158,8 @@ pub(crate) struct SenderTransportCongestionController {
     first_transport_feedback_received: bool,
     /// When the first packet of video after the last feedback was sent.
     waiting_for_feedback_since_us: Option<i64>,
+    /// Same but of any kind that must be reported.
+    unreported_since_us: Option<i64>,
     previously_in_alr: bool,
     last_notified: Option<Notified>,
     next_process_us: i64,
@@ -194,6 +198,7 @@ impl SenderTransportCongestionController {
             was_video_stalled: false,
             first_transport_feedback_received: false,
             waiting_for_feedback_since_us: None,
+            unreported_since_us: None,
             previously_in_alr: false,
             last_notified: None,
             next_process_us: now_us + PROCESS_INTERVAL_US,
@@ -247,6 +252,11 @@ impl SenderTransportCongestionController {
         self.delay_based_bwe.inhibit_increase(false);
     }
 
+    #[cfg(test)]
+    pub(crate) fn next_wire_sequence_number(&self) -> u16 {
+        self.send_packet_history.next_wire_sequence_number()
+    }
+
     pub(crate) fn on_packet_to_be_sent(
         &mut self,
         packet: &OutgoingRtpPacket,
@@ -279,6 +289,18 @@ impl SenderTransportCongestionController {
                 .is_none_or(|since_us| now_us - since_us < FEEDBACK_TIMEOUT_US)
     }
 
+    /// Whether the remote side tells what reaches it, so the available bitrate is measured.
+    ///
+    /// NOTE: It is not told by an outage of the link unless it is long. If nothing is being sent there is nothing
+    /// to report.
+    pub(crate) fn is_bitrate_measured(&self, now_us: i64) -> bool {
+        self.transport_feedback != TransportFeedback::None
+            && self.first_transport_feedback_received
+            && self
+                .unreported_since_us
+                .is_none_or(|since_us| now_us - since_us < FEEDBACK_LOST_TIMEOUT_US)
+    }
+
     fn must_mark(&self) -> bool {
         self.ect1_policy.as_ref().is_some_and(Ect1Policy::must_mark)
     }
@@ -290,6 +312,13 @@ impl SenderTransportCongestionController {
         now_us: i64,
     ) -> (Option<i64>, Ecn) {
         let size = packet.len + self.packet_overhead;
+
+        if self.transport_feedback == TransportFeedback::Ccfb
+            || (self.transport_feedback == TransportFeedback::TransportCc
+                && packet.has_transport_wide_cc)
+        {
+            self.unreported_since_us.get_or_insert(now_us);
+        }
 
         match self.transport_feedback {
             TransportFeedback::Ccfb => {
@@ -447,6 +476,7 @@ impl SenderTransportCongestionController {
 
         self.first_transport_feedback_received = true;
         self.waiting_for_feedback_since_us = None;
+        self.unreported_since_us = None;
 
         // The lowest one, without the time that packets wait for the feedback to be sent.
         if let Some(last) = received_packets.last() {
@@ -627,6 +657,12 @@ impl SenderTransportCongestionController {
             return;
         }
 
+        // NOTE: The estimate may not have fallen, since nothing is reported meanwhile, and then there is nothing to probe.
+        // But those losses would still lower it some seconds later.
+        if self.outage_detector.take_outage_losses(now_us) {
+            self.target_rate_controller.forget_losses();
+        }
+
         let Some(bitrate) = self.outage_detector.bitrate_to_probe(now_us) else {
             return;
         };
@@ -726,6 +762,25 @@ impl SenderTransportCongestionController {
                 .map(|(_, bitrate)| *bitrate)
                 .fold(self.estimated_bitrate(), i64::max)
         })
+    }
+
+    /// Whether there are signs of congestion other than the estimate, which may fall just because of jitter.
+    ///
+    /// NOTE: [`StandingQueue::is_long()`] is not enough. A key frame that was just sent looks like a queue if the
+    /// estimate is low, no matter what the link delivers. And what is lost during an outage says nothing about the
+    /// capacity that the link will have once it is back, unless they do not end.
+    pub(crate) fn is_link_full(&self, now_us: i64) -> bool {
+        if self.outage_detector.is_link_down(now_us) {
+            return self.outage_detector.is_link_flooded(now_us);
+        }
+
+        self.standing_queue.is_draining()
+            || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing
+    }
+
+    /// Whether what was stopped may be sent again. Nothing would be received during an outage.
+    pub(crate) fn may_send_more(&self, now_us: i64) -> bool {
+        !self.outage_detector.is_link_down(now_us) && !self.is_link_full(now_us)
     }
 
     fn is_congested(&self) -> bool {
@@ -1259,27 +1314,34 @@ mod tests {
         assert!(targets[159] >= BWE_MIN_BITRATE);
     }
 
+    /// Of a packet that is sent now.
+    fn report_delay(
+        controller: &mut SenderTransportCongestionController,
+        queue_us: i64,
+        is_congested: bool,
+        now_us: i64,
+    ) {
+        let packet = ReceivedPacket {
+            sent_packet: SentPacket {
+                send_time_us: now_us,
+                ..Default::default()
+            },
+            receive_time_us: REMOTE_US + now_us + queue_us,
+        };
+
+        controller
+            .standing_queue
+            .handle_feedback(&[packet], None, 1_000_000, is_congested, now_us);
+    }
+
     /// Lets the controller know that there is a queue, after some seconds without it.
     fn fill_queue(controller: &mut SenderTransportCongestionController, queue_us: i64) -> i64 {
         let mut now_us = START_US;
 
         for index in 0..200 {
             let queue_us = if index < 100 { 0 } else { queue_us };
-            let packet = ReceivedPacket {
-                sent_packet: SentPacket {
-                    send_time_us: now_us,
-                    ..Default::default()
-                },
-                receive_time_us: REMOTE_US + now_us + queue_us,
-            };
 
-            controller.standing_queue.handle_feedback(
-                &[packet],
-                None,
-                1_000_000,
-                index >= 100,
-                now_us,
-            );
+            report_delay(controller, queue_us, index >= 100, now_us);
             now_us += 10_000;
         }
 
@@ -1384,6 +1446,50 @@ mod tests {
         controller.is_probe_pending = true;
         controller.path_changed(START_US);
         assert!(!controller.is_probe_pending);
+    }
+
+    #[test]
+    fn a_burst_is_not_congestion() {
+        for (queue_us, is_link_full) in [(0, false), (250_000, true)] {
+            let mut simulation = Simulation::new();
+            let controller = &mut simulation.controller;
+            let mut now_us = START_US;
+
+            for _ in 0..100 {
+                report_delay(controller, 0, false, now_us);
+                now_us += 10_000;
+            }
+
+            for _ in 0..30 {
+                controller.standing_queue.packet_sent(1200, now_us);
+            }
+
+            report_delay(controller, queue_us, queue_us > 0, now_us - 1);
+            assert!(controller.standing_queue.is_long());
+            assert_eq!(controller.is_link_full(now_us), is_link_full);
+        }
+    }
+
+    #[test]
+    fn an_outage_is_not_congestion_unless_it_lasts() {
+        let mut simulation = Simulation::new();
+        let controller = &mut simulation.controller;
+        let now_us = fill_queue(controller, 250_000);
+
+        assert!(controller.is_link_full(now_us));
+        controller.outage_detector.handle_report(
+            LinkReport {
+                num_packets: 20,
+                num_lost_packets: 20,
+                delay_state: BandwidthUsage::Normal,
+                target_bitrate: 1_000_000,
+                max_bitrate: 5_000_000,
+            },
+            now_us,
+        );
+        assert!(!controller.is_link_full(now_us));
+        assert!(!controller.may_send_more(now_us));
+        assert!(controller.is_link_full(now_us + 1_100_000));
     }
 
     #[test]
@@ -1598,6 +1704,8 @@ mod tests {
     struct Relay {
         simulation: Simulation,
         capacity: Option<i64>,
+        /// Everything is lost.
+        is_down: bool,
         /// When the relay ends sending what it has.
         busy_until_us: i64,
         /// `None` if transport-cc is used.
@@ -1617,6 +1725,8 @@ mod tests {
         /// Bitrates of the layers, of which only one is sent.
         layers: Vec<i64>,
         next_feedback_us: i64,
+        /// First sequence number of the next report.
+        next_reported: Option<u16>,
         next_frame_us: i64,
         /// `None` if there is no audio.
         next_audio_us: Option<i64>,
@@ -1643,6 +1753,7 @@ mod tests {
             Self {
                 simulation,
                 capacity: None,
+                is_down: false,
                 busy_until_us: 0,
                 ccfb_generator: None,
                 next_rtp_sequence_number: 0,
@@ -1654,6 +1765,7 @@ mod tests {
                 arrivals: VecDeque::new(),
                 layers: layers.to_vec(),
                 next_feedback_us: START_US,
+                next_reported: None,
                 next_frame_us: START_US,
                 next_audio_us: None,
                 jitter_us: 0,
@@ -1700,6 +1812,10 @@ mod tests {
             let now_us = self.simulation.now_us;
             let queue_us = self.busy_until_us - now_us;
             let mut ecn = extensions.ecn;
+
+            if self.is_down {
+                return;
+            }
 
             self.max_queue_us = self.max_queue_us.max(queue_us);
 
@@ -1876,11 +1992,17 @@ mod tests {
             let remote_us = |arrival_us: i64| REMOTE_US + arrival_us - START_US;
             let mut builder = TransportWideCcBuilder::new(1200, true);
 
-            builder.set_base(sequence_number, remote_us(arrival_us));
+            // What was lost since the previous one is also reported.
+            builder.set_base(
+                self.next_reported.unwrap_or(sequence_number),
+                remote_us(arrival_us),
+            );
             assert!(builder.add_received_packet(sequence_number, remote_us(arrival_us)));
+            self.next_reported = Some(sequence_number.wrapping_add(1));
 
             for (arrival_us, sequence_number, _) in arrivals {
                 assert!(builder.add_received_packet(sequence_number, remote_us(arrival_us)));
+                self.next_reported = Some(sequence_number.wrapping_add(1));
             }
 
             self.simulation
@@ -1943,6 +2065,34 @@ mod tests {
                 assert!(relay.sent_bitrate() > 0, "{has_audio} {seed}");
                 relay.run(10_000_000);
                 assert_eq!(relay.sent_bitrate(), 1_500_000, "{has_audio} {seed}");
+            }
+        }
+    }
+
+    /// The estimate does not change meanwhile since nothing is reported. But some seconds later, once less than before
+    /// was delivered, what was lost looked like the consequence of sending more than that.
+    #[test]
+    fn what_is_lost_in_an_outage_does_not_lower_the_target_later() {
+        for (outage_us, bitrate, retransmissions_us, last_bitrate) in [
+            (3_000_000, 1_250_000, 2_000_000, 1_250_000),
+            (1_000_000, 1_600_000, 1_000_000, 700_000),
+        ] {
+            for seed in 1..=8 {
+                let mut relay = Relay::new(&[bitrate], seed);
+
+                relay.next_audio_us = Some(START_US);
+                relay.capacity = Some(2_600_000);
+                relay.run(20_000_000);
+                relay.is_down = true;
+                relay.run(outage_us);
+                relay.is_down = false;
+                relay.layers = vec![2_200_000];
+                relay.run(retransmissions_us);
+                relay.layers = vec![last_bitrate];
+
+                let lowest = (0..40).map(|_| relay.run(100_000)).min().unwrap();
+
+                assert!(lowest > 2_000_000, "{outage_us} {seed} {lowest}");
             }
         }
     }

@@ -13,6 +13,10 @@ const MIN_LOSS_PERCENT: usize = 90;
 const OUTAGE_BITRATE_RATIO: f64 = 0.1;
 /// Time until the estimate falls since almost everything is lost, and the one that the fall may take.
 const MAX_DROP_DELAY_US: i64 = 1_000_000;
+/// Time with reports that say that almost everything is lost since which it is congestion. There are hardly any of them
+/// during an outage, and a single one or a few once it is over. But if what is sent is many times what the link delivers
+/// they never end.
+const MAX_LOSSES_DURATION_US: i64 = 500_000;
 /// Time without reports that is taken as another outage.
 const MAX_SILENCE_US: i64 = 1_000_000;
 /// Time that a single report may stand for. Nothing is known about the rest.
@@ -87,6 +91,10 @@ pub(crate) struct OutageDetector {
     last_outage_us: Option<i64>,
     /// When almost everything was lost for the last time.
     last_losses_us: Option<i64>,
+    /// Since when every report says so, in [`Self::reported_us`].
+    losses_since_us: Option<i64>,
+    /// Whether there are losses of an outage that were not forgotten yet.
+    has_outage_losses: bool,
     /// `None` if there is congestion.
     uncongested_since_us: Option<i64>,
     /// `None` if nothing was probed since the last outage.
@@ -100,6 +108,7 @@ impl OutageDetector {
         self.reported_us += silence_us.min(MAX_REPORT_INTERVAL_US);
 
         if silence_us > MAX_SILENCE_US {
+            self.losses_since_us = None;
             self.probing = None;
             self.uncongested_since_us = None;
         }
@@ -114,6 +123,11 @@ impl OutageDetector {
 
         if is_almost_everything_lost {
             self.last_losses_us = Some(now_us);
+
+            let since_us = *self.losses_since_us.get_or_insert(self.reported_us);
+
+            // Otherwise they are due to congestion.
+            self.has_outage_losses = self.reported_us - since_us < MAX_LOSSES_DURATION_US;
             self.last_outage_us = Some(self.reported_us);
 
             // It is another one, unless what was lost is the probe.
@@ -135,6 +149,10 @@ impl OutageDetector {
             {
                 self.last_outage_us = Some(self.reported_us);
             }
+        }
+
+        if !is_almost_everything_lost {
+            self.losses_since_us = None;
         }
 
         // A single one may be lost for any other reason, but not if nothing else is received.
@@ -175,17 +193,36 @@ impl OutageDetector {
             .is_some_and(|losses_us| now_us - losses_us <= MAX_DROP_DELAY_US)
     }
 
+    /// Whether almost everything is lost because much more than what the link delivers is being sent, rather than because
+    /// of an outage.
+    pub(crate) fn is_link_flooded(&self, now_us: i64) -> bool {
+        self.is_link_down(now_us)
+            && self
+                .losses_since_us
+                .is_some_and(|since_us| self.reported_us - since_us >= MAX_LOSSES_DURATION_US)
+    }
+
+    /// Whether an outage that did not lower the estimate is over, so what was lost must not be taken into account anymore.
+    /// It is returned once.
+    pub(crate) fn take_outage_losses(&mut self, now_us: i64) -> bool {
+        self.drop.is_none()
+            && self.is_uncongested(now_us)
+            && std::mem::take(&mut self.has_outage_losses)
+    }
+
+    /// Whether there has been no congestion for a while.
+    fn is_uncongested(&self, now_us: i64) -> bool {
+        self.uncongested_since_us
+            .is_some_and(|since_us| now_us - since_us >= MIN_TIME_WITHOUT_CONGESTION_US)
+    }
+
     /// Returns the bitrate to be probed if the outage seems to be over. The losses that were reported
     /// during it must not be taken into account anymore.
     ///
     /// NOTE: It must also be called periodically. If a probe is lost the bitrate may be too low to send
     /// anything else, so there would be no more reports.
     pub(crate) fn bitrate_to_probe(&mut self, now_us: i64) -> Option<i64> {
-        if !self.is_recovering()
-            || self
-                .uncongested_since_us
-                .is_none_or(|since_us| now_us - since_us < MIN_TIME_WITHOUT_CONGESTION_US)
-        {
+        if !self.is_recovering() || !self.is_uncongested(now_us) {
             return None;
         }
 
@@ -455,6 +492,56 @@ mod tests {
         assert!(!tester
             .detector
             .is_link_down(tester.now_us + MAX_DROP_DELAY_US + 1));
+    }
+
+    #[test]
+    fn the_link_is_flooded_if_the_losses_do_not_end() {
+        let mut tester = Tester::new();
+        let mut report = |num_lost_packets, silence_us| {
+            tester.now_us += silence_us;
+            tester.report(50, num_lost_packets, BandwidthUsage::Normal, 50_000);
+
+            tester.detector.is_link_flooded(tester.now_us)
+        };
+        let count = MAX_LOSSES_DURATION_US / INTERVAL_US;
+
+        assert!((0..count).all(|_| !report(49, 0)));
+        assert!(report(49, 0));
+        // Something else is received, so it starts again.
+        assert!(!report(0, 0));
+        assert!((0..count).all(|_| !report(49, 0)));
+
+        // Several outages.
+        assert!((0..10).all(|_| !report(50, MAX_SILENCE_US)));
+    }
+
+    #[test]
+    fn the_losses_of_an_outage_are_forgotten_once() {
+        // Number of reports with losses, the bitrate after them, and whether they are forgotten.
+        for (count, bitrate, expected) in [
+            (1, BITRATE, true),
+            // It is done when probing.
+            (1, 70_000, false),
+            // It was congestion.
+            (MAX_LOSSES_DURATION_US / INTERVAL_US + 1, BITRATE, false),
+        ] {
+            let mut tester = Tester::new();
+
+            for _ in 0..count {
+                tester.report(50, 49, BandwidthUsage::Normal, bitrate);
+                assert!(!tester.detector.take_outage_losses(tester.now_us));
+            }
+
+            // Once there has been no congestion for a while.
+            let forgotten: Vec<_> = (0..20)
+                .filter(|_| {
+                    tester.report(50, 0, BandwidthUsage::Normal, bitrate);
+                    tester.detector.take_outage_losses(tester.now_us)
+                })
+                .collect();
+
+            assert_eq!(forgotten, if expected { vec![2] } else { vec![] });
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::rtc::rtp::packet_pool::PacketPool;
 use crate::rtc::rtp::parameters::{MediaKind, RtpHeaderExtensionUri};
 use crate::rtc::rtp::rtp_stream_send::Loss;
 use crate::rtc::stats::stats_response;
-use crate::rtc::transport::{entity_not_found, PacedPacket, SendOutcome, Transport};
+use crate::rtc::transport::{entity_not_found, Bwe, PacedPacket, SendOutcome, Transport};
 use crate::threads::LinkMessage;
 use crate::utils::time::Ntp;
 use std::rc::Rc;
@@ -868,12 +868,13 @@ impl Router {
             }
             rtcp::Packet::Remb(_) | rtcp::Packet::TransportWideCc(_) | rtcp::Packet::Ccfb(_) => {
                 let transport = &mut self.transports[key];
-                let max_bitrate = transport.bwe.max_bitrate_to_send();
+                let limits =
+                    |bwe: &Bwe| (bwe.max_bitrate_to_send(), bwe.is_bitrate_measured(now_us));
+                let previous_limits = limits(&transport.bwe);
 
                 transport.bwe.receive_feedback(&packet, now_us);
-                // What is sent may be above it even if the available bitrate is not.
-                transport.bitrate_distribution_needed |=
-                    transport.bwe.max_bitrate_to_send() != max_bitrate;
+                // What is sent may be above them even if the available bitrate is the same.
+                transport.bitrate_distribution_needed |= limits(&transport.bwe) != previous_limits;
             }
             rtcp::Packet::Bye(bye) => {
                 for ssrc in bye.ssrcs {
@@ -1234,12 +1235,34 @@ impl Router {
         }
     }
 
+    /// Tells the Consumers of a Transport whether its available bitrate is measured.
+    fn update_bitrate_measured(&mut self, key: TransportKey, now_us: i64) {
+        let transport = &self.transports[key];
+        let measured = transport.bwe.is_bitrate_measured(now_us);
+        let outdated: Vec<_> = transport
+            .consumers
+            .iter()
+            .copied()
+            .filter(|key| self.consumers[*key].is_bitrate_measured() != measured)
+            .collect();
+
+        for key in outdated {
+            self.with_consumer(key, now_us, |consumer, producer| {
+                consumer.set_bitrate_measured(producer, measured, now_us);
+            });
+        }
+    }
+
     /// Distributes the available bitrate among the Consumers of a Transport.
     pub(super) fn distribute_bitrate(&mut self, key: TransportKey, now_us: i64) {
+        self.update_bitrate_measured(key, now_us);
+
         let transport = self.transports.get_mut_unmarked(key);
         let Some(sender) = &transport.bwe.sender else {
             return;
         };
+        let is_link_full = sender.controller.is_link_full(now_us);
+        let may_send_more = sender.controller.may_send_more(now_us);
         let max_bitrate = transport.bwe.max_bitrate_to_send();
         // NOTE: The available bitrate includes the overhead, so the one of the streams must do it too.
         let packet_overhead = transport.packet_overhead();
@@ -1268,6 +1291,11 @@ impl Router {
                 current_option: options.current_option,
                 is_sending: options.is_sending,
                 can_keep_sending: options.can_keep_sending,
+                must_keep_sending: options.is_all_or_nothing
+                    && !options.is_stopped
+                    && !is_link_full,
+                may_resume: options.is_stopped && may_send_more,
+                is_all_or_nothing: options.is_all_or_nothing,
             })
             .collect();
         let changes = transport.bwe.allocator.distribute(

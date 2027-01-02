@@ -1108,8 +1108,8 @@ impl Producer {
             }
             RtpStreamRecvEvent::SpatialLayerActivityChanged { .. }
             | RtpStreamRecvEvent::LayersMeasured => {
-                // Otherwise there is nothing to choose.
-                if self.type_ != RtpParametersType::Simple {
+                // Audio is always sent.
+                if self.kind == MediaKind::Video {
                     self.events.push_back(ProducerEvent::LayerBitratesChanged);
                 }
             }
