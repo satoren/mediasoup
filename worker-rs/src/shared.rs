@@ -5,6 +5,7 @@ use crate::net::Net;
 use crate::rtc::dtls::DtlsContext;
 use crate::rtc::keys::{RouterKey, TransportKey, WebRtcServerKey};
 use crate::rtc::port_manager::PortManager;
+use crate::rtc::rtp::packet_pool::PacketPool;
 use crate::rtc::web_rtc_listener::WebRtcListener;
 use crate::threads::ThreadLinks;
 use crate::timers::Timers;
@@ -35,6 +36,9 @@ pub(crate) struct Shared {
     pub(crate) web_rtc_listeners: RefCell<HashMap<String, Rc<WebRtcListener>>>,
     /// Entities of the Routers that must be told when the time comes.
     pub(crate) timers: RefCell<Timers<(RouterKey, RouterEntity)>>,
+    /// NOTE: It is not in each Router since otherwise all of them would keep their own memory, even if they
+    /// have nothing else to send.
+    pub(crate) packet_pool: RefCell<PacketPool>,
 }
 
 impl Shared {
@@ -57,6 +61,7 @@ impl Shared {
             dtls_context: Rc::new(dtls_context),
             web_rtc_listeners: RefCell::default(),
             timers: RefCell::default(),
+            packet_pool: RefCell::default(),
         }
     }
 

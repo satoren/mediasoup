@@ -1,9 +1,12 @@
 //! Benchmarks, which are ignored unless asked for. See the README.
 
+use super::bwe::received_packet;
 use super::media::{key_frame, RemoteKind};
 use super::web_rtc::{individual, Client};
 use super::*;
+use crate::rtc::bwe::receiver_transport_congestion_controller::ReceiverTransportCongestionController;
 use crate::rtc::dtls::DtlsRole;
+use crate::rtc::ecn::Ecn;
 use dimpl::{NamedGroup, ProtocolVersion};
 
 const PACKETS: usize = 20_000;
@@ -98,6 +101,132 @@ fn forward_rtp(consumers: usize, payload_len: usize, enable_bwe: bool) -> Durati
     }
 
     time
+}
+
+/// Same as above but in real time and with receivers that send transport feedback, so packets are paced.
+/// Otherwise they never are, even if the available bitrate is estimated.
+#[test]
+#[ignore = "benchmark"]
+fn bench_forward_paced_rtp() {
+    for consumers in [100, 300] {
+        let time = forward_paced_rtp(consumers);
+
+        println!("consumers:{consumers} => {} ns/packet", time.as_nanos());
+    }
+}
+
+/// Returns the time per packet sent, including the probes.
+fn forward_paced_rtp(consumers: usize) -> Duration {
+    const PAYLOAD_LEN: usize = 1100;
+    /// The bitrate is about 2 Mbps.
+    const PACKETS_PER_FRAME: usize = 8;
+    const FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
+    /// Time that the estimator needs to settle.
+    const WARM_UP: Duration = Duration::from_secs(2);
+    const DURATION: Duration = Duration::from_secs(8);
+    const FEEDBACK: &str = "transport-cc";
+
+    let options = || TransportOptions {
+        enable_bwe: true,
+        initial_available_outgoing_bitrate: Some(5_000_000),
+        ..Default::default()
+    };
+    let (mut tester, mut sender) =
+        Tester::with_remote(RemoteKind::WebRtc(TransportProtocol::Udp), options());
+
+    tester.produce("t", FEEDBACK);
+
+    let mut receivers: Vec<_> = (0..consumers)
+        .map(|index| {
+            let id = format!("r{index}");
+            let remote = tester.connect_web_rtc(&id, TransportProtocol::Udp, options());
+
+            tester.consume(&id, "pt", ConsumerType::Simple, FEEDBACK);
+
+            (remote, ReceiverTransportCongestionController::new(1200, 1))
+        })
+        .collect();
+
+    // Logs would be measured otherwise.
+    settings::apply(settings::Settings::default()).unwrap();
+
+    let mut events = Events::with_capacity(EVENTS_CAPACITY);
+    let mut time = Duration::ZERO;
+    let (mut frames, mut seq, mut received) = (0, 0, 0);
+    let start = Instant::now();
+
+    while start.elapsed() < WARM_UP + DURATION {
+        let is_warm = start.elapsed() >= WARM_UP;
+
+        if start.elapsed() >= FRAME_INTERVAL * frames {
+            for _ in 0..PACKETS_PER_FRAME {
+                let mut packet = key_frame(seq, PAYLOAD_LEN);
+
+                packet.set_timestamp(frames * TIMESTAMPS_PER_FRAME as u32);
+                sender.send_rtp(&packet);
+                seq = seq.wrapping_add(1);
+            }
+
+            frames += 1;
+        }
+
+        for (remote, feedback) in &mut receivers {
+            remote.process();
+
+            let now_us = tester.worker.shared.clock.now_us();
+
+            for packet in mem::take(&mut remote.srtp().rtp) {
+                let packet = received_packet(&packet, Ecn::NotEct, true);
+
+                feedback.receive_rtp_packet(&packet, now_us, now_us);
+                received += usize::from(is_warm);
+            }
+
+            if feedback
+                .next_timeout()
+                .is_some_and(|timeout| timeout <= now_us)
+            {
+                feedback.handle_timeout(now_us);
+            }
+
+            while let Some(packet) = feedback.poll_event() {
+                remote.send_rtcp(packet);
+            }
+        }
+
+        let max_timeout = Duration::from_millis(1);
+        let timeout = tester
+            .worker
+            .poll_timeout()
+            .map_or(max_timeout, |timeout| timeout.min(max_timeout));
+
+        tester.poll.poll(&mut events, Some(timeout)).unwrap();
+
+        let start = Instant::now();
+
+        tester.worker.handle_timeout();
+
+        for event in &events {
+            tester.worker.handle_net_event(event);
+        }
+
+        if is_warm {
+            time += start.elapsed();
+        }
+
+        tester.received.try_iter().for_each(drop);
+    }
+
+    // Otherwise the result would be meaningless.
+    let media =
+        DURATION.as_micros() / FRAME_INTERVAL.as_micros() * (PACKETS_PER_FRAME * consumers) as u128;
+
+    assert!(
+        received as u128 >= media * 9 / 10,
+        "packets were not forwarded"
+    );
+
+    time / received as u32
 }
 
 /// Time that the Worker is unable to do anything else, such as forwarding packets, when many

@@ -36,6 +36,35 @@ fn set_max_incoming(bitrate: u64) -> Request {
     Request::TransportSetMaxIncomingBitrate(BitrateRequest { bitrate })
 }
 
+/// What the congestion control of the receiver needs to know about a packet.
+pub(super) fn received_packet(
+    packet: &Packet,
+    ecn: Ecn,
+    has_transport_cc: bool,
+) -> ReceivedRtpPacket {
+    let extension = |uri| {
+        EXTENSIONS
+            .iter()
+            .find(|(other, _)| *other == uri)
+            .and_then(|(_, id)| packet.extension(*id))
+    };
+
+    ReceivedRtpPacket {
+        ssrc: packet.ssrc(),
+        sequence_number: packet.sequence_number(),
+        marker: packet.has_marker(),
+        ecn,
+        is_video: true,
+        len: packet.len(),
+        payload_len: packet.payload_len(),
+        wide_sequence_number: extension(Uri::TransportWideCcDraft01)
+            .filter(|_| has_transport_cc)
+            .map(|value| u16::from_be_bytes(value.try_into().unwrap())),
+        abs_send_time: extension(Uri::AbsSendTime)
+            .map(|value| u32::from_be_bytes([0, value[0], value[1], value[2]])),
+    }
+}
+
 /// Media sent through a Consumer, whose feedback is generated as a browser does.
 struct Sender {
     tester: Tester,
@@ -139,17 +168,6 @@ impl Sender {
 
     /// Goes on sending until the closure, called after each iteration, returns `true`.
     fn run_until(&mut self, mut condition: impl FnMut(&mut Tester) -> bool) {
-        let mapping = {
-            let id = |uri| {
-                EXTENSIONS
-                    .iter()
-                    .find(|(other, _)| *other == uri)
-                    .unwrap()
-                    .1
-            };
-
-            (id(Uri::AbsSendTime), id(Uri::TransportWideCcDraft01))
-        };
         let Self {
             tester,
             remote,
@@ -193,22 +211,7 @@ impl Sender {
                 }
 
                 feedback.receive_rtp_packet(
-                    &ReceivedRtpPacket {
-                        ssrc: packet.ssrc(),
-                        sequence_number: packet.sequence_number(),
-                        marker: packet.has_marker(),
-                        ecn,
-                        is_video: true,
-                        len: packet.len(),
-                        payload_len: packet.payload_len(),
-                        wide_sequence_number: packet
-                            .extension(mapping.1)
-                            .filter(|_| *has_transport_cc)
-                            .map(|value| u16::from_be_bytes(value.try_into().unwrap())),
-                        abs_send_time: packet
-                            .extension(mapping.0)
-                            .map(|value| u32::from_be_bytes([0, value[0], value[1], value[2]])),
-                    },
+                    &received_packet(&packet, ecn, *has_transport_cc),
                     now_us,
                     now_us,
                 );
