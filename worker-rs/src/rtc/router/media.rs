@@ -23,6 +23,7 @@ use crate::rtc::stats::stats_response;
 use crate::rtc::transport::{entity_not_found, Bwe, PacedPacket, SendOutcome, Transport};
 use crate::threads::LinkMessage;
 use crate::utils::time::Ntp;
+use std::mem;
 use std::rc::Rc;
 
 const MS_CLASS: &str = "RTC::Router";
@@ -605,10 +606,13 @@ impl Router {
             self.transports[transport_key].bitrate_distribution_needed = true;
         }
 
-        self.schedule(
-            RouterEntity::Consumer(key),
-            self.consumers[key].next_timeout(),
-        );
+        let deadline_us = consumer.next_timeout();
+        let was_scheduled = mem::replace(&mut consumer.is_scheduled, deadline_us.is_some());
+
+        // NOTE: This runs for each packet sent, and there is nearly never something to wait for.
+        if was_scheduled || deadline_us.is_some() {
+            self.schedule(RouterEntity::Consumer(key), deadline_us);
+        }
 
         if has_paced_packets {
             self.flush_pacer(transport_key, now_us);
@@ -702,7 +706,7 @@ impl Router {
             return;
         }
 
-        let Some(packet) = Packet::parse(data.to_vec()) else {
+        let Some(packet) = Packet::parse(Packet::copy_received(data)) else {
             ms_warn_tag!(Rtp, FUNC, "received data is not a valid RTP packet");
 
             return;

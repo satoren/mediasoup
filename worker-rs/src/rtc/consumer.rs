@@ -93,6 +93,9 @@ pub(crate) struct Consumer {
     pub(crate) transport: TransportKey,
     pub(crate) producer: ProducerKey,
     pub(crate) kind: MediaKind,
+    /// Whether the Router may have a timer for it, which is the case if it had something to wait for when
+    /// it was flushed.
+    pub(crate) is_scheduled: bool,
     registration: Registration,
     shared: Rc<Shared>,
     transport_stats_id: String,
@@ -240,6 +243,7 @@ impl Consumer {
             transport,
             producer: producer_key,
             kind,
+            is_scheduled: false,
             registration,
             shared: Rc::clone(shared),
             transport_stats_id,

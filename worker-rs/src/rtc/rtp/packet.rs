@@ -28,6 +28,10 @@ pub(crate) const FIXED_HEADER_LEN: usize = 12;
 /// Packets cannot grow beyond it.
 const MAX_LEN: usize = INCOMING_RTP_PACKET_MAX_SIZE;
 
+/// Room for the header extensions that the Producer adds to the packets that it receives. It is enough for
+/// all of them but the Dependency Descriptor, which if present is already in the packet.
+const RECEIVED_PACKET_ROOM: usize = 64;
+
 const ONE_BYTE_EXTENSIONS_ID: u16 = 0xBEDE;
 const TWO_BYTE_EXTENSIONS_ID: u16 = 0x1000;
 const ONE_BYTE_EXTENSION_MAX_ID: u8 = 14;
@@ -98,6 +102,18 @@ pub(crate) struct Packet {
 }
 
 impl Packet {
+    /// Copies a received packet, to be parsed once decrypted.
+    ///
+    /// NOTE: Without room for its header extensions it would be reallocated when they are added, and its
+    /// capacity doubled for as long as it is in the retransmission buffers.
+    pub(crate) fn copy_received(data: &[u8]) -> Vec<u8> {
+        let mut copy = Vec::with_capacity(data.len() + RECEIVED_PACKET_ROOM);
+
+        copy.extend_from_slice(data);
+
+        copy
+    }
+
     /// Whether it may be a RTP packet. It is also true for RTCP packets, so check those before.
     pub(crate) fn is_rtp(data: &[u8]) -> bool {
         // See RFC 7983. It also implies that the version is 2.
@@ -1039,6 +1055,31 @@ mod tests {
         assert_eq!(sorted(&parsed), sorted(packet));
         assert_eq!(parsed.payload(), packet.payload());
         assert_eq!(parsed.padding_len(), packet.padding_len());
+    }
+
+    #[test]
+    fn received_packets_have_room_for_their_extensions() {
+        let mut data = vec![0; 1000];
+
+        data[0] = 0x80;
+
+        let mut packet = Packet::parse(Packet::copy_received(&data)).unwrap();
+        let capacity = packet.data.capacity();
+        // The longest ones, in the longest form.
+        let extensions = [
+            extension(Mid, 1, &[1; MID_RTP_EXTENSION_MAX_LENGTH]),
+            extension(TransportWideCcDraft01, 2, &[1; 2]),
+            extension(AbsCaptureTime, 3, &[1; 16]),
+            extension(PlayoutDelay, 4, &[1; 3]),
+            extension(MediasoupPacketId, 5, &[1; 4]),
+            extension(AbsSendTime, 6, &[1; 3]),
+            extension(VideoOrientation, 15, &[1]),
+        ];
+
+        assert!(packet.set_extensions(&extensions));
+        assert_eq!(packet.extensions_form(), Some(ExtensionsForm::TwoByte));
+        assert_eq!(packet.data.capacity(), capacity);
+        assert!(capacity < data.len() * 2);
     }
 
     #[test]

@@ -141,7 +141,7 @@ pub(crate) fn receive_rtp(
 ) -> Option<Packet> {
     const FUNC: &str = "OnRtpDataReceived";
 
-    let mut data = data.to_vec();
+    let mut data = Packet::copy_received(data);
     let new_ssrc = get_rtp_ssrc(&data).filter(|ssrc| {
         session
             .as_ref()
