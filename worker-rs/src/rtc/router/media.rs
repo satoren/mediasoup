@@ -1262,6 +1262,7 @@ impl Router {
             return;
         };
         let is_link_full = sender.controller.is_link_full(now_us);
+        let may_send_more = sender.controller.may_send_more(now_us);
         let max_bitrate = transport.bwe.max_bitrate_to_send();
         // NOTE: The available bitrate includes the overhead, so the one of the streams must do it too.
         let packet_overhead = transport.packet_overhead();
@@ -1293,7 +1294,7 @@ impl Router {
                 must_keep_sending: options.is_all_or_nothing
                     && !options.is_stopped
                     && !is_link_full,
-                may_resume: options.is_stopped && !is_link_full,
+                may_resume: options.is_stopped && may_send_more,
                 is_all_or_nothing: options.is_all_or_nothing,
             })
             .collect();

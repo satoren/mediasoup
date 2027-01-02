@@ -10,7 +10,7 @@ use crate::rtc::rtp::codecs::{Encoder, EncodingContext, PayloadDescriptorHandler
 use crate::rtc::rtp::packet::Packet;
 use crate::rtc::rtp::parameters::MediaKind;
 use pipe::PipeProducerStreamManager;
-use simple::SimpleProducerStreamManager;
+use simple::{SimpleProducerStreamManager, SingleStreamBitrates};
 use simulcast::SimulcastProducerStreamManager;
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
@@ -59,6 +59,9 @@ pub(crate) trait ProducerStream {
     /// Same but of all the layers, and if there is just a key frame yet it is not taken as if more of them followed.
     /// That would be much more than what the stream really takes, so a video without layers could be stopped.
     fn known_sent_bitrate(&self, now_us: i64, packet_overhead: usize) -> i64;
+
+    /// Bitrate that the last key frame takes by itself, even if it was received long ago. 0 if there has been none.
+    fn key_frame_bitrate(&self, packet_overhead: usize) -> i64;
 }
 
 /// Streams that the Producer is receiving.
@@ -493,6 +496,22 @@ impl ProducerStreamManager {
         }
     }
 
+    fn single_stream_bitrates<S: ProducerStreams>(
+        &self,
+        state: ConsumerState<'_, S>,
+        packet_overhead: usize,
+    ) -> SingleStreamBitrates {
+        self.common
+            .first_mapped_ssrc()
+            .and_then(|ssrc| state.streams.stream(ssrc))
+            .map_or_else(SingleStreamBitrates::default, |stream| {
+                SingleStreamBitrates {
+                    known: stream.known_sent_bitrate(state.now_us, packet_overhead),
+                    key_frame: stream.key_frame_bitrate(packet_overhead),
+                }
+            })
+    }
+
     /// Points at which the Consumer may run. If there is just one its bitrate cannot be changed.
     /// See [`ProducerStream::sent_bitrate()`] about `packet_overhead`.
     pub(crate) fn bitrate_options<S: ProducerStreams>(
@@ -502,15 +521,9 @@ impl ProducerStreamManager {
     ) -> BitrateOptions {
         let options = match &self.strategy {
             Strategy::Simple(manager) => {
-                let bitrate = self
-                    .common
-                    .first_mapped_ssrc()
-                    .and_then(|ssrc| state.streams.stream(ssrc))
-                    .map_or(0, |stream| {
-                        stream.known_sent_bitrate(state.now_us, packet_overhead)
-                    });
+                let bitrates = self.single_stream_bitrates(state, packet_overhead);
 
-                return manager.bitrate_options(&self.common, bitrate, state.now_us);
+                return manager.bitrate_options(&self.common, bitrates, state.now_us);
             }
             Strategy::Pipe(_) => {
                 return BitrateOptions::single(self.desired_bitrate(state, packet_overhead))
@@ -607,6 +620,11 @@ impl ProducerStreamManager {
             });
 
         match &self.strategy {
+            // NOTE: It may not be receiving anything, but the link must be probed to know whether it can be resumed.
+            Strategy::Simple(manager) if manager.is_stopped() => self
+                .single_stream_bitrates(state, packet_overhead)
+                .to_resume()
+                .max(bitrates.sum()),
             Strategy::Simple(_) | Strategy::Pipe(_) => bitrates.sum(),
             // NOTE: A higher stream that has just started may have less bitrate than a lower one.
             Strategy::Simulcast(_) => bitrates.max().unwrap_or(0),
@@ -1010,6 +1028,10 @@ mod test_utils {
             temporal_layer: u8,
         ) -> i64 {
             self.bitrates[usize::from(spatial_layer)][usize::from(temporal_layer)]
+        }
+
+        fn key_frame_bitrate(&self, _packet_overhead: usize) -> i64 {
+            0
         }
 
         /// Every layer sends a packet per second.

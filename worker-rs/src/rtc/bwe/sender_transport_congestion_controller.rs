@@ -778,6 +778,11 @@ impl SenderTransportCongestionController {
             || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing
     }
 
+    /// Whether what was stopped may be sent again. Nothing would be received during an outage.
+    pub(crate) fn may_send_more(&self, now_us: i64) -> bool {
+        !self.outage_detector.is_link_down(now_us) && !self.is_link_full(now_us)
+    }
+
     fn is_congested(&self) -> bool {
         self.delay_based_bwe.last_state() == BandwidthUsage::Overusing
             || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing
@@ -1483,6 +1488,7 @@ mod tests {
             now_us,
         );
         assert!(!controller.is_link_full(now_us));
+        assert!(!controller.may_send_more(now_us));
         assert!(controller.is_link_full(now_us + 1_100_000));
     }
 

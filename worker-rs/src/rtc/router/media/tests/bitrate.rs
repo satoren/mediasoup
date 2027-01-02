@@ -1252,39 +1252,130 @@ fn video_without_layers_is_resumed_even_if_its_source_is_quiet() {
     }
 }
 
-/// It sends a big key frame each time that it is requested, and nothing else.
-#[test]
-fn a_shared_screen_that_does_not_fit_is_not_resumed_all_the_time() {
-    let mut stream = SingleStream::new(true);
+/// A shared screen of a [`SingleStream`] that sends a big key frame each time that it is requested, and a small packet from
+/// time to time.
+struct SharedScreen {
+    stream: SingleStream,
+    /// How often the small ones are sent, if they are.
+    interval_ms: Option<i64>,
+    elapsed_ms: i64,
+}
 
-    stream.fix_estimate(50_000);
+impl SharedScreen {
+    /// 75 KB.
+    const KEY_FRAME_PACKETS: usize = 60;
 
-    for (min_ms, max_ms) in [(1000, 5000), (9000, 12_000)] {
-        // The first packets of the key frame find the link empty.
-        stream.send(200);
-        stream.queue_us = 300_000;
-        assert_eq!(stream.send(1000).1, ["consumer layers none"]);
-        stream.queue_us = 0;
+    fn send_frame(&mut self, num_packets: usize, payload_len: usize) {
+        let stream = &mut self.stream;
 
-        let stopped_at_us = stream.tester.now_us;
+        for index in 0..num_packets {
+            let mut payload = vec![0; payload_len];
 
-        while !stream
-            .tester
-            .events()
-            .iter()
-            .any(|event| event.contains("rtcp PLI"))
-        {
+            stream.seq += 1;
+            payload[..4].copy_from_slice(&vp8(num_packets > 1 && index == 0));
+
+            let mut packet = packet(SSRC, stream.seq, &payload);
+
+            packet.set_timestamp(self.elapsed_ms as u32 * 90);
+            stream.tester.receive(&packet);
+        }
+    }
+
+    /// Returns when it was stopped and when it was resumed. The link delivers `capacity`.
+    fn run(&mut self, capacity: i64, duration_ms: i64) -> (Vec<i64>, Vec<i64>) {
+        let mut stopped = Vec::new();
+        let mut resumed = Vec::new();
+
+        for elapsed_ms in (0..duration_ms).step_by(20) {
+            self.elapsed_ms += 20;
+
+            if self
+                .interval_ms
+                .is_some_and(|interval_ms| self.elapsed_ms % interval_ms == 0)
+            {
+                self.send_frame(1, 200);
+            }
+
+            let stream = &mut self.stream;
+
             stream.tester.advance(20);
+
+            let events = stream.tester.events();
+            let num_sent = events
+                .iter()
+                .filter(|event| event.contains("Rtp Out"))
+                .count() as i64;
+            let sent_us = num_sent * 1250 * 8_000_000 / capacity;
+
+            stream.queue_us = (stream.queue_us + sent_us - 20_000).clamp(0, 400_000);
             stream.send_feedback();
 
-            let elapsed_ms = (stream.tester.now_us - stopped_at_us) / 1000;
+            if events.iter().any(|event| event.contains("layers none")) {
+                stopped.push(elapsed_ms);
+            }
 
-            assert!(elapsed_ms <= max_ms, "{elapsed_ms}");
+            if events.iter().any(|event| event.contains("rtcp PLI")) {
+                resumed.push(elapsed_ms);
+                self.send_frame(Self::KEY_FRAME_PACKETS, 1238);
+            }
         }
 
-        let elapsed_ms = (stream.tester.now_us - stopped_at_us) / 1000;
+        (stopped, resumed)
+    }
+}
 
-        assert!(elapsed_ms >= min_ms, "{elapsed_ms}");
+/// Otherwise its key frame would congest the link every few seconds. But once it fits there is nothing to wait for.
+#[test]
+fn a_shared_screen_is_resumed_as_soon_as_its_key_frame_fits() {
+    for interval_ms in [None, Some(200), Some(1500)] {
+        let mut screen = SharedScreen {
+            stream: SingleStream::new(true),
+            interval_ms,
+            elapsed_ms: 0,
+        };
+
+        screen.stream.fix_estimate(50_000);
+        screen.stream.tester.take();
+        screen.send_frame(SharedScreen::KEY_FRAME_PACKETS, 1238);
+
+        let (stopped, resumed) = screen.run(100_000, 25_000);
+
+        assert_eq!((stopped.len(), resumed.len()), (2, 1), "{interval_ms:?}");
+        assert!((9000..12_000).contains(&resumed[0]), "{resumed:?}");
+
+        // It would have to wait for 10 seconds more otherwise.
+        screen.stream.fix_estimate(1_000_000);
+
+        let (stopped, resumed) = screen.run(10_000_000, 5000);
+
+        assert!(stopped.is_empty(), "{stopped:?}");
+        assert_eq!(resumed.len(), 1);
+        assert!(resumed[0] < 1500, "{resumed:?}");
+    }
+}
+
+/// What it sends at once does not go on.
+#[test]
+fn a_shared_screen_that_starts_moving_is_not_stopped() {
+    for quiet_ms in [100, 200, 600, 4000] {
+        let mut screen = SharedScreen {
+            stream: SingleStream::new(true),
+            interval_ms: None,
+            elapsed_ms: 0,
+        };
+
+        screen.stream.tester.advance(6000);
+        screen.stream.send_feedback();
+        screen.stream.tester.take();
+        screen.send_frame(10, 1238);
+        assert_eq!(screen.run(10_000_000, quiet_ms).0, [0; 0]);
+
+        // 50 KB without a key frame.
+        for _ in 0..40 {
+            screen.send_frame(1, 1238);
+        }
+
+        assert_eq!(screen.run(10_000_000, 3000).0, [0; 0], "{quiet_ms}");
     }
 }
 
