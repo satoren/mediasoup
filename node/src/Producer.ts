@@ -22,7 +22,6 @@ import type {
 	CodecStats,
 } from './statsTypes';
 import type { AppData } from './types';
-import * as utils from './utils';
 import * as protocolConversions from './protocolConversions';
 
 type ProducerInternal = TransportInternal & {
@@ -113,7 +112,7 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	}
 
 	get rtpParameters(): RtpParameters {
-		return utils.clone(this.#data.rtpParameters);
+		return structuredClone(this.#data.rtpParameters);
 	}
 
 	get type(): ProducerType {
@@ -121,7 +120,7 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	}
 
 	get consumableRtpParameters(): RtpParameters {
-		return utils.clone(this.#data.consumableRtpParameters);
+		return structuredClone(this.#data.consumableRtpParameters);
 	}
 
 	get paused(): boolean {
@@ -129,11 +128,11 @@ export class ProducerImpl<ProducerAppData extends AppData = AppData>
 	}
 
 	get score(): ProducerScore[] {
-		return utils.clone(this.#score);
+		return structuredClone(this.#score);
 	}
 
 	get wantedLayers(): ProducerLayers | undefined {
-		return utils.clone(this.#wantedLayers);
+		return structuredClone(this.#wantedLayers);
 	}
 
 	get appData(): ProducerAppData {

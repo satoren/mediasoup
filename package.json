@@ -50,6 +50,7 @@
 		"README.md",
 		"node/lib",
 		"npm-scripts.mjs",
+		"scripts-common.mjs",
 		"worker-node/Cargo.toml",
 		"worker-node/build.rs",
 		"worker-node/src",
@@ -67,7 +68,6 @@
 		"typescript:build": "node npm-scripts.mjs typescript:build",
 		"typescript:watch": "node npm-scripts.mjs typescript:watch",
 		"worker:build": "node npm-scripts.mjs worker:build",
-		"worker:prebuild-name": "node npm-scripts.mjs worker:prebuild-name",
 		"worker:prebuild": "node npm-scripts.mjs worker:prebuild",
 		"lint": "node npm-scripts.mjs lint:node",
 		"lint:node": "node npm-scripts.mjs lint:node",
@@ -86,7 +86,6 @@
 	},
 	"dependencies": {
 		"debug": "^4.4.3",
-		"node-fetch": "^3.3.2",
 		"supports-color": "^11.0.0",
 		"tar": "^8.2.0"
 	},

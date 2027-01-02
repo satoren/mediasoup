@@ -3,12 +3,21 @@ import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
-import fetch from 'node-fetch';
 import * as tar from 'tar';
 import pkg from './package.json' with { type: 'json' };
+import {
+	MAIN_BRANCH,
+	checkChangelog,
+	checkGitClean,
+	checkMainBranch,
+	executeCmd,
+	exitWithError,
+	logError,
+	logInfo,
+	updateChangelog,
+} from './scripts-common.mjs';
 
 const IS_WINDOWS = os.platform() === 'win32';
-const MAIN_BRANCH = 'main';
 const WORKER_RELEASE_DIR = 'worker/out/Release';
 // It's a native addon rather than an executable.
 const WORKER_RELEASE_BIN = 'mediasoup-worker.node';
@@ -28,6 +37,7 @@ const ESLINT_PATHS = [
 	'node/src',
 	'npm-scripts.mjs',
 	'rust-scripts.mjs',
+	'scripts-common.mjs',
 ];
 // Paths for Prettier to check/write.
 const PRETTIER_PATHS = [
@@ -44,6 +54,7 @@ const PRETTIER_PATHS = [
 	'npm-scripts.mjs',
 	'package.json',
 	'rust-scripts.mjs',
+	'scripts-common.mjs',
 	'tsconfig.json',
 ];
 
@@ -143,12 +154,6 @@ async function run() {
 			break;
 		}
 
-		case 'worker:prebuild-name': {
-			getWorkerPrebuildTarName();
-
-			break;
-		}
-
 		case 'worker:prebuild': {
 			await prebuildWorker();
 
@@ -228,16 +233,7 @@ function getWorkerCargoLib() {
 }
 
 function getWorkerPrebuildTarName() {
-	let workerPrebuildTarName = `mediasoup-worker-node-${pkg.version}-${os.platform()}-${os.arch()}`;
-
-	// In Linux we want to know about kernel version.
-	if (os.platform() === 'linux') {
-		const kernelMajorVersion = Number(os.release().split('.')[0]);
-
-		workerPrebuildTarName += `-kernel${kernelMajorVersion}`;
-	}
-
-	workerPrebuildTarName = `${workerPrebuildTarName}.tgz`;
+	const workerPrebuildTarName = `mediasoup-worker-node-${pkg.version}-${os.platform()}-${os.arch()}.tgz`;
 
 	logInfo(
 		`getWorkerPrebuildTarName() [workerPrebuildTarName:${workerPrebuildTarName}]`
@@ -381,7 +377,6 @@ function testNode({ args = '' } = {}) {
 function testBrowser() {
 	logInfo('testBrowser()');
 
-	executeCmd('npm ci --prefix e2e');
 	executeCmd('npm test --prefix e2e');
 }
 
@@ -475,38 +470,21 @@ async function release({ args = '' } = {}) {
 		exitWithError();
 	}
 
-	// Must be on the main branch.
-	const branch = execSync('git rev-parse --abbrev-ref HEAD', {
-		encoding: 'utf-8',
-	}).trim();
-
-	if (branch !== MAIN_BRANCH) {
-		logError(
-			`release() | must be on '${MAIN_BRANCH}' branch, but it is on '${branch}' branch`
-		);
-
-		exitWithError();
-	}
+	checkMainBranch();
 
 	// Clean working tree required before bumping the version.
 	checkGitClean();
 
 	// CHANGELOG.md must have unreleased changes in its "### NEXT" section.
 	// Checked before the slow build steps.
-	try {
-		await checkChangelog();
-	} catch (error) {
-		logError(`release() | ${error.message}`);
-
-		exitWithError();
-	}
+	await checkChangelog('CHANGELOG.md');
 
 	// Lint, test, build and publish dry-run.
 	await checkRelease();
 
 	// Bump the version in package.json + package-lock.json and in CHANGELOG.md.
 	executeCmd(`npm version ${version} --no-git-tag-version`);
-	await updateChangelog(version);
+	await updateChangelog('CHANGELOG.md', version);
 
 	// Commit the bump, tag it, and push both. The pushed tag triggers
 	// `mediasoup-npm-publish` workflow, which checks, creates the GitHub release
@@ -675,130 +653,4 @@ async function downloadPrebuiltWorker() {
 	} catch (error) {}
 
 	return false;
-}
-
-function checkGitClean() {
-	logInfo('checkGitClean()');
-
-	const status = execSync('git status --porcelain', {
-		encoding: 'utf-8',
-		stdio: ['ignore', 'pipe', 'ignore'],
-	});
-
-	if (status.trim()) {
-		logError(
-			'checkGitClean() | Git working tree is not clean, commit or stash your changes first'
-		);
-
-		exitWithError();
-	}
-}
-
-/**
- * Verifies that the first section of CHANGELOG.md is "### NEXT" and that it is
- * not empty.
- */
-async function checkChangelog() {
-	logInfo('checkChangelog()');
-
-	// NOTE: Load dep on demand since it's a devDependency.
-	const marked = await import('marked');
-
-	const changelog = fs.readFileSync('./CHANGELOG.md', { encoding: 'utf-8' });
-	const tokens = marked.lexer(changelog);
-	const idx = tokens.findIndex(
-		token => token.type === 'heading' && token.depth === 3
-	);
-
-	if (idx === -1 || tokens[idx].text !== 'NEXT') {
-		throw new Error("first section in CHANGELOG.md is not '### NEXT'");
-	}
-
-	// Collect every token after the "### NEXT" heading until the next heading.
-	// NOTE: We cannot just use `tokens[idx + 1].raw` because `marked` inserts a
-	// `space` token between the heading and its content.
-	let changes = '';
-
-	for (let next = idx + 1; next < tokens.length; ++next) {
-		if (tokens[next].type === 'heading') {
-			break;
-		}
-
-		changes += tokens[next].raw;
-	}
-
-	if (!changes.trim()) {
-		throw new Error("'### NEXT' section in CHANGELOG.md is empty");
-	}
-}
-
-async function updateChangelog(version) {
-	logInfo(`updateChangelog() [version:${version}]`);
-
-	// NOTE: Load dep on demand since it's a devDependency.
-	const marked = await import('marked');
-
-	const changelog = fs.readFileSync('./CHANGELOG.md', { encoding: 'utf-8' });
-	const tokens = marked.lexer(changelog);
-
-	// Locate the top "### NEXT" heading.
-	const nextHeading = tokens.find(
-		token =>
-			token.type === 'heading' && token.depth === 3 && token.text === 'NEXT'
-	);
-
-	if (!nextHeading) {
-		throw new Error("no '### NEXT' heading found in CHANGELOG.md");
-	}
-
-	// Insert "### <version>" right below "### NEXT" (keeping the empty "### NEXT"
-	// for future unreleased changes), preserving the heading's trailing newlines.
-	const updatedChangelog = changelog.replace(
-		nextHeading.raw,
-		`### NEXT\n\n### ${version}${nextHeading.raw.slice('### NEXT'.length)}`
-	);
-
-	fs.writeFileSync('./CHANGELOG.md', updatedChangelog);
-}
-
-function executeCmd(command, { cwd } = {}) {
-	logInfo(`executeCmd(): ${command}${cwd ? ` [cwd:${cwd}]` : ''}`);
-
-	try {
-		execSync(command, {
-			cwd,
-			stdio: ['ignore', process.stdout, process.stderr],
-		});
-	} catch (error) {
-		logError(`executeCmd() failed, exiting: ${error}`);
-
-		exitWithError();
-	}
-}
-
-// eslint-disable-next-line no-unused-vars
-function executeInteractiveCmd(command, { cwd } = {}) {
-	logInfo(`executeInteractiveCmd(): ${command}${cwd ? ` [cwd:${cwd}]` : ''}`);
-
-	try {
-		execSync(command, { cwd, stdio: 'inherit', env: process.env });
-	} catch (error) {
-		logError(`executeInteractiveCmd() failed, exiting: ${error}`);
-
-		exitWithError();
-	}
-}
-
-function logInfo(...args) {
-	// eslint-disable-next-line no-console
-	console.log(`npm-scripts.mjs \x1b[36m[INFO] [${task}]\x1b[0m`, ...args);
-}
-
-function logError(...args) {
-	// eslint-disable-next-line no-console
-	console.error(`npm-scripts.mjs \x1b[31m[ERROR] [${task}]\x1b[0m`, ...args);
-}
-
-function exitWithError() {
-	process.exit(1);
 }

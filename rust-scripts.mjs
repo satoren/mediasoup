@@ -1,11 +1,20 @@
 import * as process from 'node:process';
 import * as fs from 'node:fs';
 import { execSync } from 'node:child_process';
-import fetch from 'node-fetch';
+import {
+	MAIN_BRANCH,
+	checkChangelog,
+	checkGitClean,
+	checkMainBranch,
+	executeCmd,
+	exitWithError,
+	logError,
+	logInfo,
+	updateChangelog,
+} from './scripts-common.mjs';
 
 const GH_OWNER = 'satoren';
 const GH_REPO = 'mediasoup';
-const MAIN_BRANCH = 'main';
 // The two publishable mediasoup Rust crates. For each one: `manifest` is the
 // Cargo.toml that holds its `[package].version`, `changelog` (if any) is the
 // CHANGELOG whose "### NEXT" section becomes the released version, and
@@ -100,7 +109,7 @@ function publishDryRun() {
 async function checkRelease(crate = MEDIASOUP_CRATE) {
 	logInfo(`checkRelease() [crate:${crate.name}]`);
 
-	const { version } = readCrate(crate.manifest);
+	const version = readCrateVersion(crate.manifest);
 
 	// Ensure Cargo.lock is in sync before running any cargo command that could
 	// silently regenerate it.
@@ -112,7 +121,7 @@ async function checkRelease(crate = MEDIASOUP_CRATE) {
 
 	// Validate packaging only when the crate version is not yet on crates.io (i.e.
 	// it has been bumped and is about to be published). Otherwise Cargo resolves
-	// the dependencies among the three crates against the already-published copies
+	// the dependency between both crates against the already-published copies
 	// on crates.io and any schema/API change made since the last release fails
 	// verification spuriously even though nothing is being published.
 	let published;
@@ -158,18 +167,7 @@ async function release({ args = '' } = {}) {
 		exitWithError();
 	}
 
-	// Must be on the main branch.
-	const branch = execSync('git rev-parse --abbrev-ref HEAD', {
-		encoding: 'utf-8',
-	}).trim();
-
-	if (branch !== MAIN_BRANCH) {
-		logError(
-			`release() | must be on '${MAIN_BRANCH}' branch, but it is on '${branch}' branch`
-		);
-
-		exitWithError();
-	}
+	checkMainBranch();
 
 	// Clean working tree required before bumping the version.
 	checkGitClean();
@@ -177,13 +175,7 @@ async function release({ args = '' } = {}) {
 	// The crate's CHANGELOG (if any) must have unreleased changes in its
 	// "### NEXT" section. Checked before the slow build steps.
 	if (crate.changelog) {
-		try {
-			await checkChangelog(crate.changelog);
-		} catch (error) {
-			logError(`release() | ${error.message}`);
-
-			exitWithError();
-		}
+		await checkChangelog(crate.changelog);
 	}
 
 	// Lint, test, doc and publish dry-run.
@@ -191,17 +183,18 @@ async function release({ args = '' } = {}) {
 
 	// Bump the crate version in its Cargo.toml and reflect it in the (workspace)
 	// root Cargo.lock.
-	bumpCargoVersion(crate.manifest, version);
+	setManifestVersion(crate.manifest, 'package', version);
 
 	// Keep every workspace manifest that depends on this crate pointing at the
 	// just-released version (e.g. the `version` requirement on
-	// 'mediasoup-worker' in rust/Cargo.toml). These are `path` + `version` dependencies, so the requirement must keep accepting the
-	// sibling's actual version (otherwise a breaking bump would fail the
+	// 'mediasoup-worker' in rust/Cargo.toml). These are `path` + `version`
+	// dependencies, so the requirement must keep accepting the sibling's actual
+	// version (otherwise a breaking bump would fail the
 	// `cargo metadata` in syncCargoLock()); bumping it here also makes the next
 	// 'mediasoup' release depend on the new version, and it is committed together
 	// with this release commit.
 	for (const dependent of crate.dependents ?? []) {
-		updateDependencyVersion(dependent, crate.name, version);
+		setManifestVersion(dependent, `dependencies.${crate.name}`, version);
 	}
 
 	syncCargoLock();
@@ -249,23 +242,6 @@ async function release({ args = '' } = {}) {
 	}
 }
 
-function checkGitClean() {
-	logInfo('checkGitClean()');
-
-	const status = execSync('git status --porcelain', {
-		encoding: 'utf-8',
-		stdio: ['ignore', 'pipe', 'ignore'],
-	});
-
-	if (status.trim()) {
-		logError(
-			'checkGitClean() | Git working tree is not clean, commit or stash your changes first'
-		);
-
-		exitWithError();
-	}
-}
-
 function checkCargoLock() {
 	logInfo('checkCargoLock()');
 
@@ -304,215 +280,52 @@ function syncCargoLock() {
 }
 
 /**
- * Verifies that the first section of the given CHANGELOG is "### NEXT" and that
- * it is not empty.
+ * Position of the version in the given section of the content of a Cargo.toml,
+ * such as `package` or `dependencies.mediasoup-worker`. Other sections are
+ * ignored, and dependencies must have their own one.
  */
-async function checkChangelog(changelogPath) {
-	logInfo(`checkChangelog() [changelog:${changelogPath}]`);
+function findManifestVersion(manifestPath, content, section) {
+	const header = `\n[${section}]\n`;
+	// NOTE: The first section has nothing before.
+	const start = `\n${content}`.indexOf(header);
+	const body =
+		start === -1
+			? undefined
+			: content.slice(start + header.length - 1).split(/^\[/m)[0];
+	const match = body?.match(/^version\s*=\s*"([^"]+)"/m);
 
-	// NOTE: Load dep on demand since it's a devDependency.
-	const marked = await import('marked');
-
-	const changelog = fs.readFileSync(changelogPath, { encoding: 'utf-8' });
-	const tokens = marked.lexer(changelog);
-	const idx = tokens.findIndex(
-		token => token.type === 'heading' && token.depth === 3
-	);
-
-	if (idx === -1 || tokens[idx].text !== 'NEXT') {
-		throw new Error(`first section in ${changelogPath} is not '### NEXT'`);
-	}
-
-	// Collect every token after the "### NEXT" heading until the next heading.
-	// NOTE: We cannot just use `tokens[idx + 1].raw` because `marked` inserts a
-	// `space` token between the heading and its content.
-	let changes = '';
-
-	for (let next = idx + 1; next < tokens.length; ++next) {
-		if (tokens[next].type === 'heading') {
-			break;
-		}
-
-		changes += tokens[next].raw;
-	}
-
-	if (!changes.trim()) {
-		throw new Error(`'### NEXT' section in ${changelogPath} is empty`);
-	}
-}
-
-async function updateChangelog(changelogPath, version) {
-	logInfo(`updateChangelog() [changelog:${changelogPath}, version:${version}]`);
-
-	// NOTE: Load dep on demand since it's a devDependency.
-	const marked = await import('marked');
-
-	const changelog = fs.readFileSync(changelogPath, { encoding: 'utf-8' });
-	const tokens = marked.lexer(changelog);
-
-	// Locate the top "### NEXT" heading.
-	const nextHeading = tokens.find(
-		token =>
-			token.type === 'heading' && token.depth === 3 && token.text === 'NEXT'
-	);
-
-	if (!nextHeading) {
-		throw new Error(`no '### NEXT' heading found in ${changelogPath}`);
-	}
-
-	// Insert "### <version>" right below "### NEXT" (keeping the empty "### NEXT"
-	// for future unreleased changes), preserving the heading's trailing newlines.
-	const updatedChangelog = changelog.replace(
-		nextHeading.raw,
-		`### NEXT\n\n### ${version}${nextHeading.raw.slice('### NEXT'.length)}`
-	);
-
-	fs.writeFileSync(changelogPath, updatedChangelog);
-}
-
-/**
- * Rewrites the `version` key of the `[package]` section of the given Cargo.toml,
- * leaving the `version` keys under `[dependencies.*]` sections untouched.
- */
-function bumpCargoVersion(manifestPath, version) {
-	logInfo(`bumpCargoVersion() [manifest:${manifestPath}, version:${version}]`);
-
-	const content = fs.readFileSync(manifestPath, { encoding: 'utf-8' });
-	const lines = content.split('\n');
-
-	let inPackageSection = false;
-	let bumped = false;
-
-	for (let idx = 0; idx < lines.length; ++idx) {
-		const trimmed = lines[idx].trim();
-
-		if (trimmed.startsWith('[')) {
-			inPackageSection = trimmed === '[package]';
-
-			continue;
-		}
-
-		if (inPackageSection && /^version\s*=\s*"[^"]+"/.test(trimmed)) {
-			lines[idx] = lines[idx].replace(
-				/version\s*=\s*"[^"]+"/,
-				`version = "${version}"`
-			);
-			bumped = true;
-
-			break;
-		}
-	}
-
-	if (!bumped) {
+	if (!match) {
 		logError(
-			`bumpCargoVersion() | no 'version' key found in [package] section of '${manifestPath}'`
+			`findManifestVersion() | no 'version' key found in '[${section}]' section of '${manifestPath}'`
 		);
 
 		exitWithError();
 	}
 
-	fs.writeFileSync(manifestPath, lines.join('\n'));
+	const end = start + header.length - 1 + match.index + match[0].length - 1;
+
+	return { start: end - match[1].length, end };
 }
 
-/**
- * Rewrites the `version` key of every `[dependencies.<depName>]` table of the
- * given Cargo.toml (the table form used across the workspace, e.g.
- * `[dependencies.mediasoup-worker]`), leaving its `path` and any other keys
- * untouched. Used to keep the `mediasoup` crate's requirement on a sibling crate
- * in sync when that sibling is released.
- */
-function updateDependencyVersion(manifestPath, depName, version) {
+function readCrateVersion(manifestPath) {
+	const content = fs.readFileSync(manifestPath, { encoding: 'utf-8' });
+	const { start, end } = findManifestVersion(manifestPath, content, 'package');
+
+	return content.slice(start, end);
+}
+
+function setManifestVersion(manifestPath, section, version) {
 	logInfo(
-		`updateDependencyVersion() [manifest:${manifestPath}, dep:${depName}, version:${version}]`
+		`setManifestVersion() [manifest:${manifestPath}, section:${section}, version:${version}]`
 	);
 
 	const content = fs.readFileSync(manifestPath, { encoding: 'utf-8' });
-	const lines = content.split('\n');
-	const sectionName = `dependencies.${depName}`;
+	const { start, end } = findManifestVersion(manifestPath, content, section);
 
-	let inDepSection = false;
-	let bumped = false;
-
-	for (let idx = 0; idx < lines.length; ++idx) {
-		const trimmed = lines[idx].trim();
-
-		if (trimmed.startsWith('[')) {
-			inDepSection = trimmed === `[${sectionName}]`;
-
-			continue;
-		}
-
-		if (inDepSection && /^version\s*=\s*"[^"]+"/.test(trimmed)) {
-			lines[idx] = lines[idx].replace(
-				/version\s*=\s*"[^"]+"/,
-				`version = "${version}"`
-			);
-			bumped = true;
-		}
-	}
-
-	if (!bumped) {
-		logError(
-			`updateDependencyVersion() | no 'version' key found in '[${sectionName}]' section of '${manifestPath}'`
-		);
-
-		exitWithError();
-	}
-
-	fs.writeFileSync(manifestPath, lines.join('\n'));
-}
-
-function readCrate(manifestPath) {
-	const content = fs.readFileSync(manifestPath, { encoding: 'utf-8' });
-
-	return parseManifest(content);
-}
-
-/**
- * Extracts `name` and `version` from the `[package]` section of a Cargo.toml,
- * ignoring the `version` keys under `[dependencies.*]` sections.
- */
-function parseManifest(content) {
-	let inPackageSection = false;
-	let name;
-	let version;
-
-	for (const line of content.split('\n')) {
-		const trimmed = line.trim();
-
-		// A new section starts. We only care about `[package]`.
-		if (trimmed.startsWith('[')) {
-			inPackageSection = trimmed === '[package]';
-
-			continue;
-		}
-
-		if (!inPackageSection) {
-			continue;
-		}
-
-		const nameMatch = trimmed.match(/^name\s*=\s*"([^"]+)"/);
-
-		if (nameMatch) {
-			name = nameMatch[1];
-
-			continue;
-		}
-
-		const versionMatch = trimmed.match(/^version\s*=\s*"([^"]+)"/);
-
-		if (versionMatch) {
-			version = versionMatch[1];
-		}
-	}
-
-	if (!name || !version) {
-		throw new Error(
-			"failed to parse 'name'/'version' from Cargo.toml [package] section"
-		);
-	}
-
-	return { name, version };
+	fs.writeFileSync(
+		manifestPath,
+		content.slice(0, start) + version + content.slice(end)
+	);
 }
 
 /**
@@ -549,52 +362,4 @@ async function isCratePublished(name, version) {
 	throw new Error(
 		`unexpected crates.io response for '${name}@${version}': ${res.status} ${res.statusText}`
 	);
-}
-
-function executeCmd(command, { cwd } = {}) {
-	logInfo(`executeCmd(): ${command}${cwd ? ` [cwd:${cwd}]` : ''}`);
-
-	try {
-		execSync(command, {
-			cwd,
-			stdio: ['ignore', process.stdout, process.stderr],
-		});
-	} catch (error) {
-		logError(`executeCmd() failed, exiting: ${error}`);
-
-		exitWithError();
-	}
-}
-
-// eslint-disable-next-line no-unused-vars
-function executeInteractiveCmd(command, { cwd } = {}) {
-	logInfo(`executeInteractiveCmd(): ${command}${cwd ? ` [cwd:${cwd}]` : ''}`);
-
-	try {
-		execSync(command, { cwd, stdio: 'inherit', env: process.env });
-	} catch (error) {
-		logError(`executeInteractiveCmd() failed, exiting: ${error}`);
-
-		exitWithError();
-	}
-}
-
-function logInfo(...args) {
-	// eslint-disable-next-line no-console
-	console.log(`rust-scripts.mjs \x1b[36m[INFO] [${task}]\x1b[0m`, ...args);
-}
-
-// eslint-disable-next-line no-unused-vars
-function logWarn(...args) {
-	// eslint-disable-next-line no-console
-	console.warn(`rust-scripts.mjs \x1b[33m[WARN] [${task}]\x1b[0m`, ...args);
-}
-
-function logError(...args) {
-	// eslint-disable-next-line no-console
-	console.error(`rust-scripts.mjs \x1b[31m[ERROR] [${task}]\x1b[0m`, ...args);
-}
-
-function exitWithError() {
-	process.exit(1);
 }

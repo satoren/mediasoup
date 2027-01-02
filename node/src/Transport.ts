@@ -10,10 +10,6 @@ import type {
 	Transport,
 } from './TransportTypes';
 import type { RouterInternal } from './Router';
-import type { WebRtcTransportData } from './WebRtcTransport';
-import type { PlainTransportData } from './PlainTransport';
-import type { PipeTransportData } from './PipeTransport';
-import type { DirectTransportData } from './DirectTransport';
 import type { ProducerOptions, Producer } from './ProducerTypes';
 import { ProducerImpl } from './Producer';
 import type { ConsumerOptions, ConsumerType, Consumer } from './ConsumerTypes';
@@ -50,7 +46,6 @@ import * as protocolConversions from './protocolConversions';
 
 export type TransportConstructorOptions<TransportAppData> = {
 	internal: TransportInternal;
-	data: TransportData;
 	channel: Channel;
 	appData?: TransportAppData;
 	enableBwe: boolean;
@@ -62,12 +57,6 @@ export type TransportConstructorOptions<TransportAppData> = {
 export type TransportInternal = RouterInternal & {
 	transportId: string;
 };
-
-type TransportData =
-	| WebRtcTransportData
-	| PlainTransportData
-	| PipeTransportData
-	| DirectTransportData;
 
 const logger = new Logger('Transport');
 
@@ -84,10 +73,6 @@ export abstract class TransportImpl<
 {
 	// Internal data.
 	protected readonly internal: TransportInternal;
-
-	// Transport data. This is set by the subclass.
-	// eslint-disable-next-line no-unused-private-class-members
-	readonly #data: TransportData;
 
 	// Channel instance.
 	protected readonly channel: Channel;
@@ -148,7 +133,6 @@ export abstract class TransportImpl<
 	protected constructor(
 		{
 			internal,
-			data,
 			channel,
 			appData,
 			enableBwe,
@@ -163,7 +147,6 @@ export abstract class TransportImpl<
 		logger.debug('constructor()');
 
 		this.internal = internal;
-		this.#data = data;
 		this.channel = channel;
 		this.#appData = appData ?? ({} as TransportAppData);
 		this.enableBwe = enableBwe;
@@ -392,7 +375,7 @@ export abstract class TransportImpl<
 		}
 
 		// Clone given RTP parameters to not modify input data.
-		const clonedRtpParameters = utils.clone<RtpParameters>(rtpParameters);
+		const clonedRtpParameters = structuredClone<RtpParameters>(rtpParameters);
 
 		// This may throw.
 		ortc.validateAndNormalizeRtpParameters(clonedRtpParameters);
@@ -533,7 +516,8 @@ export abstract class TransportImpl<
 		}
 
 		// Clone given RTP capabilities to not modify input data.
-		const clonedRtpCapabilities = utils.clone<RtpCapabilities>(rtpCapabilities);
+		const clonedRtpCapabilities =
+			structuredClone<RtpCapabilities>(rtpCapabilities);
 
 		// This may throw.
 		ortc.validateAndNormalizeRtpCapabilities(clonedRtpCapabilities);
@@ -669,7 +653,7 @@ export abstract class TransportImpl<
 		let type: DataProducerType;
 
 		// Clone given SCTP stream parameters to not modify input data.
-		let clonedSctpStreamParameters = utils.clone<
+		let clonedSctpStreamParameters = structuredClone<
 			SctpStreamParameters | undefined
 		>(sctpStreamParameters);
 
@@ -815,7 +799,9 @@ export abstract class TransportImpl<
 			sctpStreamId = this.allocateSctpStreamId();
 
 			sctpStreamParameters = dataProducer.sctpStreamParameters
-				? utils.clone<SctpStreamParameters>(dataProducer.sctpStreamParameters)
+				? structuredClone<SctpStreamParameters>(
+						dataProducer.sctpStreamParameters
+					)
 				: {
 						streamId: sctpStreamId,
 						ordered: true,
