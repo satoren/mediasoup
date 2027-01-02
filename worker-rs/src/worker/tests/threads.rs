@@ -12,6 +12,7 @@ use super::requests::create_plain;
 use super::web_rtc::{options, server, Client};
 use super::*;
 use crate::rtc::router::Router;
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
 
 impl Tester {
@@ -88,7 +89,13 @@ fn free_ports(len: u16) -> u16 {
 
     (20_000 + offset..60_000)
         .step_by(10)
-        .find(|port| (0..len).all(|i| UdpSocket::bind(("127.0.0.1", port + i)).is_ok()))
+        .find(|port| {
+            (*port..port + len).all(|port| {
+                // NOTE: They may be used just by one of the protocols.
+                UdpSocket::bind(("127.0.0.1", port)).is_ok()
+                    && TcpListener::bind(("127.0.0.1", port)).is_ok()
+            })
+        })
         .unwrap()
 }
 

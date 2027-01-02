@@ -1,7 +1,8 @@
 //! Timers of the event loop.
 
+use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 use std::hash::Hash;
 
 #[derive(Debug, Clone, Copy)]
@@ -16,9 +17,12 @@ struct Deadline {
 ///
 /// Targets are told when the time comes and then they must be scheduled again with whatever they
 /// wait for next.
+///
+/// NOTE: Each packet sent schedules something, so targets are hashed in a fast way that is not safe against
+/// collisions made on purpose. They must be given by the Worker rather than by the network.
 #[derive(Debug)]
 pub(crate) struct Timers<T> {
-    deadlines: HashMap<T, Deadline>,
+    deadlines: FxHashMap<T, Deadline>,
     /// It may have entries no longer valid, which are those that do not match `deadlines`.
     queue: BinaryHeap<Reverse<(i64, T)>>,
 }
@@ -26,7 +30,7 @@ pub(crate) struct Timers<T> {
 impl<T: Ord> Default for Timers<T> {
     fn default() -> Self {
         Self {
-            deadlines: HashMap::new(),
+            deadlines: FxHashMap::default(),
             queue: BinaryHeap::new(),
         }
     }
