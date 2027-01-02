@@ -21,7 +21,6 @@ import type {
 } from './sctpTypes';
 import { NotFoundError } from './errors';
 import type { AppData } from './types';
-import * as utils from './utils';
 import { generateUUIDv4 } from './utils';
 import * as ortc from './ortc';
 import * as protocolConversions from './protocolConversions';
@@ -84,11 +83,11 @@ export class PipeTransportImpl<PipeTransportAppData extends AppData = AppData>
 	}
 
 	get tuple(): TransportTuple {
-		return utils.clone(this.#data.tuple);
+		return structuredClone(this.#data.tuple);
 	}
 
 	get sctpParameters(): SctpParameters | undefined {
-		return utils.clone(this.#data.sctpParameters);
+		return structuredClone(this.#data.sctpParameters);
 	}
 
 	get sctpState(): SctpState | undefined {
@@ -96,11 +95,11 @@ export class PipeTransportImpl<PipeTransportAppData extends AppData = AppData>
 	}
 
 	get sctpNegotiatedCapabilities(): SctpNegotiatedCapabilities | undefined {
-		return utils.clone(this.#data.sctpNegotiatedCapabilities);
+		return structuredClone(this.#data.sctpNegotiatedCapabilities);
 	}
 
 	get srtpParameters(): SrtpParameters | undefined {
-		return utils.clone(this.#data.srtpParameters);
+		return structuredClone(this.#data.srtpParameters);
 	}
 
 	protected override handleClosed(): void {

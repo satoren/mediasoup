@@ -42,7 +42,6 @@ pub(crate) struct SctpStreamInfo {
 }
 
 impl DataConsumer {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         registration: Registration,
         transport: TransportKey,

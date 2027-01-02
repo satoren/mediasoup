@@ -20,10 +20,6 @@ Builds the `mediasoup-worker.node` native addon and places it at `worker/out/Rel
 
 It builds the `worker-node` crate, which runs the Rust worker in the `worker-rs` folder in threads of the Node process, so it requires [Rust](https://rustup.rs) (along with the Visual Studio C++ build tools in Windows).
 
-### `npm run worker:prebuild-name`
-
-Prints the name of the corresponding `mediasoup-worker` prebuild tar file.
-
 ### `npm run worker:prebuild`
 
 Creates a prebuilt of the `mediasoup-worker.node` native addon in the `worker/prebuild` folder.
@@ -76,54 +72,23 @@ Runs `coverage:node` task.
 
 Same as `test:node` task but it also opens a browser window with TypeScript coverage results.
 
-### `npm run release:check`
+## Releasing the NPM package
 
-Runs linters and tests in Node and Rust worker code.
+Releases are published by GitHub Actions (`mediasoup-npm-publish.yaml`) once a tag with the version arrives. In the main branch:
 
-### `npm run release x.y.z`
+1. Set the version: `npm version x.y.z --no-git-tag-version`.
+2. Add a `### x.y.z` heading below `### NEXT` in `CHANGELOG.md`, so that the unreleased changes belong to it. They are the notes of the GitHub release.
+3. Commit it with "[no-ci]" in the message, which skips the CI of a commit that just bumps versions: `release x.y.z [no-ci]`.
+4. Create the tag `x.y.z`, and push the branch and the tag.
 
-Prepares and triggers the release of a new version "x.y.z" of the `mediasoup` NPM package. The actual GitHub release and NPM publish are done by GitHub Actions (`mediasoup-npm-publish.yaml`) once the pushed tag arrives. It:
-
-- Verifies that the first section of `CHANGELOG.md` is `### NEXT` and that it is not empty.
-- Performs checks (lint + test + build + publish dry-run).
-- Bumps the version to "x.y.z" in `package.json` and `package-lock.json` with `npm version x.y.z --no-git-tag-version`, and sets the top `### NEXT` heading of `CHANGELOG.md` to `### x.y.z`.
-- Commits the bump (with a "release x.y.z [no-ci]" message), creates the "x.y.z" tag, and pushes the branch and the tag.
-
-Requirements for it to work:
-
-- Must be called with a SEMVER version as single argument.
-- Must be in the main branch.
-- Work tree must be clean.
-- Changes for the new version must be under the `### NEXT` heading in `CHANGELOG.md`.
-
-### `npm run release:rust:check`
-
-Runs linters and tests in Rust code (`cargo fmt`, `cargo clippy`, `cargo test` and `cargo doc`). Finally, when the `mediasoup` crate version in `rust/Cargo.toml` is not yet published on crates.io (i.e. it has been bumped and is about to be released), it also runs the publish dry-run (`cargo publish --dry-run` for both crates as a group).
-
-The publish dry-run is skipped when the `mediasoup` crate version is already published, because Cargo would then resolve the dependency between both crates against the already-published copies on crates.io and any schema/API change made since the last release would fail verification spuriously even though nothing is being published.
-
-### `npm run release:rust <crate> x.y.z`
-
-Prepares and triggers the release of a new version "x.y.z" of a mediasoup Rust crate (`mediasoup` or `mediasoup-worker`). The actual GitHub release (if any) and crates.io publish are done by GitHub Actions (`mediasoup-crate-publish.yaml`) once the pushed commit/tag arrives. It:
-
-- For `mediasoup`: verifies that the first section of the crate's CHANGELOG (`rust/CHANGELOG.md`) is `### NEXT` and that it is not empty.
-- Performs checks (lint + test + build + publish dry-run).
-- Bumps the crate version to "x.y.z" in its `Cargo.toml` (`rust/Cargo.toml` or `worker-rs/Cargo.toml`) and reflects it in the (workspace root) `Cargo.lock`. When releasing `mediasoup-worker`, it also bumps the matching `version` requirement of that dependency in `rust/Cargo.toml` and `worker-node/Cargo.toml` (committed together with the release), so the `mediasoup` crate keeps depending on the just-released version.
-- For `mediasoup`: sets the top `### NEXT` heading of the crate's CHANGELOG to `### x.y.z`.
-
-Then, depending on the crate:
-
-- For `mediasoup`: it commits the bump (with a `release rust-x.y.z [no-ci]` message), creates the `rust-x.y.z` tag and pushes the branch and the tag. The tag triggers `mediasoup-crate-publish.yaml`, which creates the GitHub release from `rust/CHANGELOG.md` and publishes the crate.
-- For `mediasoup-worker`: it commits the bump with a `<crate> x.y.z [crate-publish] [no-ci]` message and pushes the branch (no tag). The `[crate-publish]` marker is what `mediasoup-crate-publish.yaml` detects on the branch push to publish that crate (without a GitHub release).
-
-Since `mediasoup` depends on `mediasoup-worker`, when both crates need a new version publish `mediasoup-worker` first and `mediasoup` last, so its dependency is already on crates.io. The releases can be run back to back without waiting for the `mediasoup-worker` GitHub Actions run to complete: `mediasoup-crate-publish.yaml` runs are serialized through a single concurrency queue, so the `mediasoup` one stays queued until `mediasoup-worker` is published (see [Rust-crates.md](Rust-crates.md)). Requirements for it to work:
-
-- Must be called with a crate name and a SEMVER version as the two arguments.
-- Must be in the main branch.
-- Work tree must be clean.
-- `Cargo.lock` must be in sync (run `cargo build` and commit it if needed), otherwise the release aborts before doing anything irreversible.
-- When releasing the `mediasoup` crate, the changes for the new version must be under the `### NEXT` heading in `rust/CHANGELOG.md`.
+The prebuilt workers are built and uploaded later by `mediasoup-worker-prebuild.yaml`.
 
 ## Rust
 
-Other than normal `cargo` commands, see `npm run release:rust:check` and `npm run release:rust` above.
+Use normal `cargo` commands. CI does not check the documentation, so do it before releasing a crate:
+
+```bash
+RUSTDOCFLAGS="-D rustdoc::broken-intra-doc-links -D rustdoc::private_intra_doc_links" cargo doc --locked -p mediasoup-worker -p mediasoup --no-deps --lib
+```
+
+See [Rust-crates.md](Rust-crates.md) to publish the crates.

@@ -13,6 +13,8 @@
   - **Breaking change:** Remove `MEDIASOUP_USE_VALGRIND`, `MEDIASOUP_VALGRIND_BIN` and `MEDIASOUP_VALGRIND_OPTIONS` environment variables.
   - `worker.getResourceUsage()` returns the usage of the Worker threads in Linux (except `ru_maxrss`), just the CPU times of it in Windows, and the one of the whole process in other platforms.
   - Remove the executable of the worker.
+- The name of the prebuilt worker for Linux no longer has the kernel version (`mediasoup-worker-node-X.Y.Z-linux-x64.tgz`), since the Rust worker does not depend on it. Before, there was none for hosts whose kernel was not 6 or 7.
+- Remove the `node-fetch` dependency.
 - Add support for `audio/red` (RFC 2198) with Opus. Consumers whose endpoint does not support RED get the Opus packets that it carries.
 - Add support for `video/H265` (RFC 7798). Its temporal layers can be selected if the sender uses the Dependency Descriptor RTP extension.
 - Add support for congestion control feedback (RFC 8888), including the ECN marks of the received packets (always unmarked in macOS and Windows). It replaces Transport-CC and REMB in Consumers whose endpoint supports it.
@@ -32,8 +34,10 @@
 - Worker: Reduce the memory taken by the RTP packets in the retransmission buffers, up to the half, by not reallocating them when they are received, which also reduces the CPU usage.
 - Worker: Reduce the CPU usage of sending paced RTP packets by reusing their memory even if many of them are waiting, and sharing it between all the Routers.
 - Worker: Reduce the CPU usage of handling transport feedback by keeping just what is needed of the packets with which the acknowledged bitrate is measured.
+- Worker: Reduce the CPU usage of receiving RTP packets by not allocating memory for each of their header extensions.
 - Do not use FlatBuffers to communicate with the worker, so Python and a C++ compiler are no longer needed to build the package from the repository, and the `flatbuffers` dependency is removed.
 - Worker: Reduce system calls by receiving many UDP datagrams at once (`recvmmsg()`, just in Linux) and not waking up the event loop every time that something is sent through UDP.
+- Worker: Reduce the CPU usage of SCTP with endpoints that do not support zero checksum (RFC 9653) by computing it with the instructions that CPUs have for it.
 - Worker: Do not take jitter as congestion so easily, which made Consumers get lower layers than they could. In exchange, the available bitrate is reduced up to about 100 ms later if there is a real congestion.
 - Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), limit the bitrate of video retransmissions to what everything else leaves of the available one, with a minimum of 10%. Before, a full link could be kept full for a long time by retransmissions, which were lost and requested again.
 - Worker: If the endpoint sends transport feedback (transport-wide CC or RFC 8888), pace the packets of video while it is received, rather than sending each frame at once, which filled the queues of slow links. In exchange, they may be delayed for some tens of milliseconds.

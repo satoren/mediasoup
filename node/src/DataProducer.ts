@@ -96,7 +96,7 @@ export class DataProducerImpl<DataProducerAppData extends AppData = AppData>
 	}
 
 	get sctpStreamParameters(): SctpStreamParameters | undefined {
-		return utils.clone(this.#data.sctpStreamParameters);
+		return structuredClone(this.#data.sctpStreamParameters);
 	}
 
 	get label(): string {

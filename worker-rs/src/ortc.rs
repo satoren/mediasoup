@@ -791,7 +791,6 @@ fn get_consumer_header_extensions(
 ///
 /// Payload types and ids of header extensions are the ones in the given RTP capabilities, see
 /// [`get_consumer_rtp_codecs_mapping()`].
-#[allow(clippy::suspicious_operation_groupings)]
 pub fn get_consumer_rtp_parameters(
     consumable_rtp_parameters: &RtpParameters,
     remote_rtp_capabilities: &RtpCapabilities,

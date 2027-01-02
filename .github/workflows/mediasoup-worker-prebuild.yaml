@@ -46,14 +46,11 @@ jobs:
       # Here we want to see all errors, not just the first one.
       fail-fast: false
       matrix:
-        build:
-          # Worker prebuild for Linux hosts with kernel version 6, built on
-          # Ubuntu 22.04.
-          #
+        os:
           # Let's use Ubuntu 22.04 instead of 24.04 so that it builds the
-          # mediasoup-worker binary against an old version of glibc (and
-          # libstdc++) that will also work on Linux hosts running more modern
-          # glibc versions.
+          # mediasoup-worker binary against an old version of glibc that will also
+          # work on Linux hosts running more modern glibc versions. It does not
+          # depend on the kernel version of the build host.
           #
           # This is needed because glibc uses symbol versioning: the linker
           # records the newest version tag available on the *build* host for
@@ -66,48 +63,19 @@ jobs:
           # "version `GLIBC_2.33' not found".
           #
           # See https://github.com/versatica/mediasoup/issues/1089.
-          - os: ubuntu-22.04
-            cc: gcc
-            cxx: g++
-          - os: ubuntu-22.04-arm
-            cc: gcc
-            cxx: g++
-          # Worker prebuild for Linux hosts with kernel version 7, built on
-          # Ubuntu 26.04.
-          #
-          # A separate build is needed because prebuilt tarballs are named
-          # after the kernel major version of the build host (see
-          # `getWorkerPrebuildTarName()` in npm-scripts.mjs), so hosts running
-          # a kernel 7 look for a different tarball than those running a
-          # kernel 6.
-          - os: ubuntu-26.04
-            cc: gcc
-            cxx: g++
-          - os: ubuntu-26.04-arm
-            cc: gcc
-            cxx: g++
+          - ubuntu-22.04
+          - ubuntu-22.04-arm
           # A macOS binary runs on the macOS version it was built on and on any
           # later one, so the prebuild built on macos-15 also covers macos-26
           # and there is no need to add a job for newer macOS versions.
           # Building on a newer version would instead produce a binary that
           # does not run on older ones.
-          - os: macos-15
-            cc: clang
-            cxx: clang++
-          - os: windows-2025
-            cc: cl
-            cxx: cl
+          - macos-15
+          - windows-2025
 
-    runs-on: ${{ matrix.build.os }}
+    runs-on: ${{ matrix.os }}
 
     timeout-minutes: 90
-
-    env:
-      CC: ${{ matrix.build.cc }}
-      CXX: ${{ matrix.build.cxx }}
-      MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD: 'true'
-      MEDIASOUP_LOCAL_DEV: 'true'
-      MEDIASOUP_BUILDTYPE: 'Release'
 
     steps:
       - name: Checkout
@@ -123,9 +91,6 @@ jobs:
       # We need to install some NPM production deps for npm-scripts.mjs to work.
       - name: npm ci --ignore-scripts --omit=dev --foreground-scripts
         run: npm ci --ignore-scripts --omit=dev --foreground-scripts
-
-      - name: npm run worker:prebuild-name
-        run: npm run worker:prebuild-name
 
       - name: npm run worker:build
         run: npm run worker:build

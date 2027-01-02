@@ -349,7 +349,6 @@ mod participant {
         /// Server messages sent to the client
         #[derive(Serialize)]
         #[serde(tag = "action")]
-        #[allow(clippy::large_enum_variant)]
         pub enum ServerMessage {
             /// Initialization message with consumer/producer transport options and Router's RTP
             /// capabilities necessary to establish WebRTC transport connection client-side

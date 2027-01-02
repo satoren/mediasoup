@@ -446,6 +446,43 @@ fn dependency_descriptors_are_rewritten() {
     assert_eq!(tester.sent_seqs(), []);
 }
 
+#[test]
+fn extensions_of_a_packet_do_not_remain_in_the_next_one() {
+    let mut tester = Tester::with_consumer("video/AV1");
+    // All those that a packet may have, and then none.
+    let all: [(Uri, &[u8]); 5] = [
+        (Uri::AbsCaptureTime, &[0xFF; 16]),
+        (Uri::PlayoutDelay, &[0xFF; 3]),
+        (Uri::MediasoupPacketId, &[0xFF; 4]),
+        (Uri::DependencyDescriptor, &L1T2_KEY_FRAME),
+        (Uri::VideoOrientation, &[0b1101]),
+    ];
+
+    for (seq, extensions) in [(10, &all[..]), (11, &[]), (12, &all)] {
+        tester.receive(&with_extensions(
+            packet(SSRC, seq, &[0x18, 1, 2, 3]),
+            extensions,
+        ));
+
+        let output = tester.take();
+        let sent = &output.packets[0];
+
+        for (uri, id) in EXTENSIONS {
+            let expected = match uri {
+                Uri::Mid => Some(&b"7"[..]),
+                Uri::AbsSendTime => Some(&[0; 3][..]),
+                Uri::TransportWideCcDraft01 => Some(&[0; 2][..]),
+                _ => extensions
+                    .iter()
+                    .find(|(received, _)| *received == uri)
+                    .map(|(_, value)| *value),
+            };
+
+            assert_eq!(sent.extension(id), expected, "{seq} {uri:?}");
+        }
+    }
+}
+
 /// The temporal layer changes in a frame of a spatial layer that is not being sent.
 #[test]
 fn temporal_layers_that_change_in_dropped_packets() {

@@ -7,7 +7,6 @@ on:
     paths: &paths
       - 'node/**'
       - 'rust/**'
-      - 'worker/**'
       - 'worker-node/**'
       - 'worker-rs/**'
       - 'e2e/**'
@@ -124,6 +123,9 @@ jobs:
         env:
           MEDIASOUP_LOCAL_DEV: ''
           MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD: 'true'
+          # Build it faster. The optimized worker was already tested above.
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
 
   # The worker with a real browser, whose ICE, DTLS, SRTP and SCTP
   # implementations are not the ones of the worker.
@@ -155,6 +157,10 @@ jobs:
 
       - name: npm ci --foreground-scripts
         run: npm ci --foreground-scripts
+        env:
+          # Build it faster. The optimized worker is tested in the other job.
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
 
       - name: Install Chromium
         run: |

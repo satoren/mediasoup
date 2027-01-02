@@ -160,9 +160,7 @@ impl Consumer {
         let handlers = Arc::<Handlers>::default();
         let score = Arc::new(Mutex::new(score));
         let closed = Arc::new(AtomicBool::new(false));
-        #[allow(clippy::mutex_atomic)]
         let paused = Arc::new(Mutex::new(paused));
-        #[allow(clippy::mutex_atomic)]
         let producer_paused = Arc::new(Mutex::new(producer_paused));
         let current_layers = Arc::<Mutex<Option<ConsumerLayers>>>::default();
 

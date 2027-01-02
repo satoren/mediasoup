@@ -89,7 +89,7 @@ beforeEach(async () => {
 				}
 			}),
 		]),
-		new Promise<void>((resolve, reject) => {
+		new Promise<void>((_, reject) => {
 			connectionTimeoutTimer = setTimeout(
 				() => reject(new Error('SCTP connection timeout')),
 				3000

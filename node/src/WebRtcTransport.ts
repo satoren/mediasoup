@@ -23,7 +23,6 @@ import type {
 	SctpNegotiatedCapabilities,
 } from './sctpTypes';
 import type { AppData } from './types';
-import * as utils from './utils';
 import * as protocolConversions from './protocolConversions';
 
 type WebRtcTransportConstructorOptions<WebRtcTransportAppData> =
@@ -106,7 +105,7 @@ export class WebRtcTransportImpl<
 	}
 
 	get iceCandidates(): IceCandidate[] {
-		return utils.clone(this.#data.iceCandidates);
+		return structuredClone(this.#data.iceCandidates);
 	}
 
 	get iceState(): IceState {
@@ -114,11 +113,11 @@ export class WebRtcTransportImpl<
 	}
 
 	get iceSelectedTuple(): TransportTuple | undefined {
-		return utils.clone(this.#data.iceSelectedTuple);
+		return structuredClone(this.#data.iceSelectedTuple);
 	}
 
 	get dtlsParameters(): DtlsParameters {
-		return utils.clone(this.#data.dtlsParameters);
+		return structuredClone(this.#data.dtlsParameters);
 	}
 
 	get dtlsState(): DtlsState {
@@ -130,7 +129,7 @@ export class WebRtcTransportImpl<
 	}
 
 	get sctpParameters(): SctpParameters | undefined {
-		return utils.clone(this.#data.sctpParameters);
+		return structuredClone(this.#data.sctpParameters);
 	}
 
 	get sctpState(): SctpState | undefined {
@@ -138,7 +137,7 @@ export class WebRtcTransportImpl<
 	}
 
 	get sctpNegotiatedCapabilities(): SctpNegotiatedCapabilities | undefined {
-		return utils.clone(this.#data.sctpNegotiatedCapabilities);
+		return structuredClone(this.#data.sctpNegotiatedCapabilities);
 	}
 
 	protected override handleClosed(): void {
