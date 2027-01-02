@@ -604,7 +604,7 @@ impl WebRtcTransport {
     }
 
     pub(crate) fn send_rtp(&mut self, ecn: Ecn, data: &mut Vec<u8>) -> SendOutcome {
-        let Some((srtp, tuple)) = self.sending_path() else {
+        let Some((shared, srtp, tuple)) = self.sending_path() else {
             return SendOutcome::NotConnected;
         };
 
@@ -612,11 +612,11 @@ impl WebRtcTransport {
             return SendOutcome::EncryptionFailed;
         }
 
-        super::send(&self.shared, &tuple, ecn, data)
+        super::send(shared, tuple, ecn, data)
     }
 
     pub(crate) fn send_rtcp(&mut self, mut data: Vec<u8>) -> SendOutcome {
-        let Some((srtp, tuple)) = self.sending_path() else {
+        let Some((shared, srtp, tuple)) = self.sending_path() else {
             return SendOutcome::NotConnected;
         };
 
@@ -624,17 +624,17 @@ impl WebRtcTransport {
             return SendOutcome::EncryptionFailed;
         }
 
-        super::send(&self.shared, &tuple, Ecn::NotEct, &data)
+        super::send(shared, tuple, Ecn::NotEct, &data)
     }
 
-    fn sending_path(&mut self) -> Option<(&mut SrtpSession, TransportTuple)> {
+    fn sending_path(&mut self) -> Option<(&Shared, &mut SrtpSession, &TransportTuple)> {
         if !self.is_connected() {
             return None;
         }
 
-        let tuple = self.ice.selected_tuple()?.clone();
+        let tuple = self.ice.selected_tuple()?;
 
-        Some((&mut self.srtp.as_mut()?.send, tuple))
+        Some((&self.shared, &mut self.srtp.as_mut()?.send, tuple))
     }
 
     pub(crate) fn send_sctp(&mut self, data: &[u8], now_us: i64) {

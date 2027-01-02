@@ -1677,6 +1677,7 @@ dependencies = [
  "libc",
  "mio",
  "nix",
+ "rustc-hash",
  "serde",
  "serde_json",
  "serde_repr",

@@ -15,9 +15,10 @@ use crate::timers::Timers;
 use mio::event::{Event, Source};
 use mio::net::{TcpListener, TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
+use rustc_hash::FxHashMap;
 use socket2::Socket;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -128,7 +129,9 @@ impl<O> Entry<O> {
 /// `O` identifies the owner of each socket, which receives its events.
 pub(crate) struct Net<O> {
     registry: Registry,
-    entries: RefCell<HashMap<SocketId, Rc<Entry<O>>>>,
+    /// NOTE: It is read for each packet sent, and nobody else chooses the ids, so it does not need a
+    /// hash safe against collisions made on purpose.
+    entries: RefCell<FxHashMap<SocketId, Rc<Entry<O>>>>,
     next_id: Cell<usize>,
     /// Sockets with something else to read, about which the operating system will not tell again.
     /// Each one is just once, since otherwise a socket that receives packets faster than they are
