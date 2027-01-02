@@ -1,4 +1,4 @@
-//! mediasoup prelude.
+//! misosoup prelude.
 //!
 //! Re-exports commonly used traits and structs from this crate.
 //!
@@ -8,10 +8,10 @@
 //!
 //! ```
 //! # #[allow(unused_imports)]
-//! use mediasoup::prelude::*;
+//! use misosoup::prelude::*;
 //! ```
 
-pub use mediasoup_worker::types::*;
+pub use misosoup_worker::types::*;
 
 pub use crate::worker_manager::WorkerManager;
 

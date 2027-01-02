@@ -1,9 +1,9 @@
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { UnsupportedError } from '../errors';
 import * as ortc from '../ortc';
 
 test('generateRouterRtpCapabilities() succeeds', () => {
-	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+	const mediaCodecs: misosoup.types.RouterRtpCodecCapability[] = [
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -122,7 +122,7 @@ test('generateRouterRtpCapabilities() succeeds', () => {
 });
 
 test('generateRouterRtpCapabilities() with unsupported codecs throws UnsupportedError', () => {
-	let mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
+	let mediaCodecs: misosoup.types.RouterRtpCodecCapability[];
 
 	mediaCodecs = [
 		{
@@ -152,7 +152,7 @@ test('generateRouterRtpCapabilities() with unsupported codecs throws Unsupported
 });
 
 test('generateRouterRtpCapabilities() with too many codecs throws', () => {
-	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [];
+	const mediaCodecs: misosoup.types.RouterRtpCodecCapability[] = [];
 
 	for (let i = 0; i < 100; ++i) {
 		mediaCodecs.push({
@@ -167,7 +167,7 @@ test('generateRouterRtpCapabilities() with too many codecs throws', () => {
 });
 
 test('getProducerRtpParametersMapping(), getConsumableRtpParameters(), getConsumerRtpParameters() and getPipeConsumerRtpParameters() succeed', () => {
-	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+	const mediaCodecs: misosoup.types.RouterRtpCodecCapability[] = [
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -189,7 +189,7 @@ test('getProducerRtpParametersMapping(), getConsumableRtpParameters(), getConsum
 
 	const routerRtpCapabilities = ortc.generateRouterRtpCapabilities(mediaCodecs);
 
-	const rtpParameters: mediasoup.types.RtpParameters = {
+	const rtpParameters: misosoup.types.RtpParameters = {
 		codecs: [
 			{
 				mimeType: 'video/H264',
@@ -312,7 +312,7 @@ test('getProducerRtpParametersMapping(), getConsumableRtpParameters(), getConsum
 		reducedSize: true,
 	});
 
-	const remoteRtpCapabilities: mediasoup.types.RtpCapabilities = {
+	const remoteRtpCapabilities: misosoup.types.RtpCapabilities = {
 		codecs: [
 			{
 				kind: 'audio',
@@ -522,7 +522,7 @@ test('getProducerRtpParametersMapping(), getConsumableRtpParameters(), getConsum
 });
 
 test('getProducerRtpParametersMapping() writes the selected H264 profile-level-id into the Producer codec', () => {
-	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+	const mediaCodecs: misosoup.types.RouterRtpCodecCapability[] = [
 		{
 			kind: 'video',
 			mimeType: 'video/H264',
@@ -538,7 +538,7 @@ test('getProducerRtpParametersMapping() writes the selected H264 profile-level-i
 
 	const routerRtpCapabilities = ortc.generateRouterRtpCapabilities(mediaCodecs);
 
-	const rtpParameters: mediasoup.types.RtpParameters = {
+	const rtpParameters: misosoup.types.RtpParameters = {
 		codecs: [
 			{
 				mimeType: 'video/H264',
@@ -598,7 +598,7 @@ test('H265 codecs match if they have the same profile, tier and transmission mod
 				parameters: routerParameters,
 			},
 		]);
-		const rtpParameters: mediasoup.types.RtpParameters = {
+		const rtpParameters: misosoup.types.RtpParameters = {
 			codecs: [
 				{
 					mimeType: 'video/h265',
@@ -649,7 +649,7 @@ test('H265 codecs match if they have the same profile, tier and transmission mod
 });
 
 test('getProducerRtpParametersMapping() with a H264 profile-level-id parsed as a number succeeds', () => {
-	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+	const mediaCodecs: misosoup.types.RouterRtpCodecCapability[] = [
 		{
 			kind: 'video',
 			mimeType: 'video/H264',
@@ -663,7 +663,7 @@ test('getProducerRtpParametersMapping() with a H264 profile-level-id parsed as a
 
 	const routerRtpCapabilities = ortc.generateRouterRtpCapabilities(mediaCodecs);
 
-	const rtpParameters: mediasoup.types.RtpParameters = {
+	const rtpParameters: misosoup.types.RtpParameters = {
 		codecs: [
 			{
 				mimeType: 'video/H264',
@@ -696,12 +696,12 @@ test('getProducerRtpParametersMapping() with a H264 profile-level-id parsed as a
 	});
 });
 
-test('codecs, RTCP feedback fields and RTP header extensions unknown to mediasoup are ignored in the RTP capabilities of an endpoint', () => {
+test('codecs, RTCP feedback fields and RTP header extensions unknown to misosoup are ignored in the RTP capabilities of an endpoint', () => {
 	const routerRtpCapabilities = ortc.generateRouterRtpCapabilities([
 		{ kind: 'video', mimeType: 'video/VP8', clockRate: 90000 },
 	]);
 
-	const rtpParameters: mediasoup.types.RtpParameters = {
+	const rtpParameters: misosoup.types.RtpParameters = {
 		codecs: [
 			{
 				mimeType: 'video/VP8',
@@ -729,7 +729,7 @@ test('codecs, RTCP feedback fields and RTP header extensions unknown to mediasou
 	// What the application gave is not lost.
 	expect(rtpParameters.headerExtensions!.length).toBe(2);
 
-	const remoteRtpCapabilities: mediasoup.types.RtpCapabilities = {
+	const remoteRtpCapabilities: misosoup.types.RtpCapabilities = {
 		codecs: [
 			{
 				kind: 'video',
@@ -803,7 +803,7 @@ test('getProducerRtpParametersMapping() with empty codec parameters succeeds', (
 		const getMapping = (
 			value: unknown
 		): ReturnType<typeof ortc.getProducerRtpParametersMapping> => {
-			const rtpParameters: mediasoup.types.RtpParameters = {
+			const rtpParameters: misosoup.types.RtpParameters = {
 				codecs: [
 					{
 						mimeType,
@@ -831,7 +831,7 @@ test('getProducerRtpParametersMapping() with empty codec parameters succeeds', (
 });
 
 test('getProducerRtpParametersMapping() with incompatible params throws UnsupportedError', () => {
-	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+	const mediaCodecs: misosoup.types.RouterRtpCodecCapability[] = [
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -876,7 +876,7 @@ test('getProducerRtpParametersMapping() with incompatible params throws Unsuppor
 });
 
 test('getProducerRtpParametersMapping() with RTX apt pointing to a non media codec throws', () => {
-	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+	const mediaCodecs: misosoup.types.RouterRtpCodecCapability[] = [
 		{
 			kind: 'video',
 			mimeType: 'video/VP8',
@@ -918,7 +918,7 @@ test('validateAndNormalizeRtpParameters() and validateAndNormalizeRtpCapabilitie
 	const createRtpParameters = (
 		codecValue: number,
 		extValue: number
-	): mediasoup.types.RtpParameters => ({
+	): misosoup.types.RtpParameters => ({
 		codecs: [
 			{
 				mimeType: 'video/VP8',
@@ -942,7 +942,7 @@ test('validateAndNormalizeRtpParameters() and validateAndNormalizeRtpCapabilitie
 
 	const createRtpCapabilities = (
 		codecValue: number
-	): mediasoup.types.RtpCapabilities => ({
+	): misosoup.types.RtpCapabilities => ({
 		codecs: [
 			{
 				kind: 'video',
@@ -1005,7 +1005,7 @@ test('RED codecs reference the payload types of the codec they carry', () => {
 		[{ '111/111/111': '' }, { '101/101/101': '' }],
 		[{}, { '101/101': '' }],
 	]) {
-		const rtpParameters: mediasoup.types.RtpParameters = {
+		const rtpParameters: misosoup.types.RtpParameters = {
 			codecs: [
 				{ ...red, payloadType: 63, parameters },
 				{ ...opus, payloadType: 111 },
@@ -1069,9 +1069,9 @@ test('RED codecs without the codec they carry throw', () => {
 	}
 });
 
-test('getConsumerRtpParameters() does not use congestion control feedback if a codec unknown to mediasoup lacks it', () => {
+test('getConsumerRtpParameters() does not use congestion control feedback if a codec unknown to misosoup lacks it', () => {
 	const ccfb = { type: 'ack', parameter: 'ccfb' };
-	const consumableRtpParameters: mediasoup.types.RtpParameters = {
+	const consumableRtpParameters: misosoup.types.RtpParameters = {
 		codecs: [
 			{
 				mimeType: 'video/VP8',
@@ -1131,7 +1131,7 @@ test('getConsumerRtpParameters() negotiates a single BWE mechanism', () => {
 	const caps = ortc.generateRouterRtpCapabilities([
 		{ kind: 'video', mimeType: 'video/VP8', clockRate: 90000 },
 	]);
-	const rtpParameters: mediasoup.types.RtpParameters = {
+	const rtpParameters: misosoup.types.RtpParameters = {
 		codecs: [
 			{ mimeType: 'video/VP8', payloadType: 111, clockRate: 90000 },
 			{
@@ -1245,7 +1245,7 @@ test('getConsumerRtpParameters() negotiates a single BWE mechanism', () => {
 });
 
 describe('payload types and header extension ids of a Consumer', () => {
-	const mediaCodecs: mediasoup.types.RouterRtpCodecCapability[] = [
+	const mediaCodecs: misosoup.types.RouterRtpCodecCapability[] = [
 		{ kind: 'audio', mimeType: 'audio/opus', clockRate: 48000, channels: 2 },
 		{ kind: 'audio', mimeType: 'audio/red', clockRate: 48000, channels: 2 },
 		{ kind: 'video', mimeType: 'video/VP8', clockRate: 90000 },
@@ -1255,10 +1255,10 @@ describe('payload types and header extension ids of a Consumer', () => {
 		'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01';
 
 	function getConsumableRtpParameters(
-		kind: mediasoup.types.MediaKind,
-		caps: mediasoup.types.RtpCapabilities
-	): mediasoup.types.RtpParameters {
-		const rtpParameters: mediasoup.types.RtpParameters = {
+		kind: misosoup.types.MediaKind,
+		caps: misosoup.types.RtpCapabilities
+	): misosoup.types.RtpParameters {
+		const rtpParameters: misosoup.types.RtpParameters = {
 			codecs:
 				kind === 'audio'
 					? [
@@ -1298,8 +1298,8 @@ describe('payload types and header extension ids of a Consumer', () => {
 	}
 
 	function getResult(
-		consumableRtpParameters: mediasoup.types.RtpParameters,
-		remoteRtpCapabilities: mediasoup.types.RtpCapabilities
+		consumableRtpParameters: misosoup.types.RtpParameters,
+		remoteRtpCapabilities: misosoup.types.RtpCapabilities
 	): {
 		codecs: unknown[];
 		headerExtensions: unknown[];
@@ -1357,7 +1357,7 @@ describe('payload types and header extension ids of a Consumer', () => {
 	test('are the ones of the Router even if other codec of the capabilities matches', () => {
 		const h264 = (
 			profileLevelId: string
-		): mediasoup.types.RouterRtpCodecCapability => ({
+		): misosoup.types.RouterRtpCodecCapability => ({
 			kind: 'video',
 			mimeType: 'video/H264',
 			clockRate: 90000,
@@ -1371,7 +1371,7 @@ describe('payload types and header extension ids of a Consumer', () => {
 			h264('42e01f'),
 			h264('42e034'),
 		]);
-		const consumable: mediasoup.types.RtpParameters = {
+		const consumable: misosoup.types.RtpParameters = {
 			codecs: [
 				{
 					mimeType: 'video/H264',

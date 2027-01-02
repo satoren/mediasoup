@@ -25,7 +25,7 @@ export type * as types from './types';
 export * as errors from './errors';
 
 /**
- * Expose mediasoup version.
+ * Expose misosoup version.
  */
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 export const version: string = require('../../package.json').version;
@@ -38,19 +38,19 @@ const observer: Observer = new EnhancedEventEmitter<ObserverEvents>();
 export { observer };
 
 /**
- * Absolute path of the mediasoup-worker native addon.
+ * Absolute path of the misosoup-worker native addon.
  */
 export { defaultWorkerBin as workerBin } from './nativeWorker';
 
 const logger = new Logger();
 
 /**
- * Set event listeners for mediasoup generated logs. If called with no arguments
+ * Set event listeners for misosoup generated logs. If called with no arguments
  * then no events will be emitted.
  *
  * @example
  * ```ts
- * mediasoup.setLogEventListeners({
+ * misosoup.setLogEventListeners({
  *   ondebug: undefined,
  *   onwarn: (namespace: string, log: string) => {
  *     MyEnterpriseLogger.warn(`${namespace} ${log}`);
@@ -139,7 +139,7 @@ export async function createWorker<WorkerAppData extends AppData = AppData>({
 }
 
 /**
- * Get a cloned copy of the mediasoup supported RTP capabilities.
+ * Get a cloned copy of the misosoup supported RTP capabilities.
  */
 export function getSupportedRtpCapabilities(): RouterRtpCapabilities {
 	return ortc.getSupportedRtpCapabilities();

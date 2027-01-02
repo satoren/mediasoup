@@ -1,5 +1,5 @@
 import { pickPort } from 'pick-port';
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import { NotFoundError } from '../errors';
 import type {
@@ -11,26 +11,26 @@ import type {
 import * as utils from '../utils';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
-	audioProducerOptions: mediasoup.types.ProducerOptions;
-	videoProducerOptions: mediasoup.types.ProducerOptions;
-	dataProducerOptions: mediasoup.types.DataProducerOptions;
-	consumerDeviceCapabilities: mediasoup.types.RtpCapabilities;
-	worker1?: mediasoup.types.Worker;
-	worker2?: mediasoup.types.Worker;
-	router1?: mediasoup.types.Router;
-	router2?: mediasoup.types.Router;
-	webRtcTransport1?: mediasoup.types.WebRtcTransport;
-	webRtcTransport2?: mediasoup.types.WebRtcTransport;
-	audioProducer?: mediasoup.types.Producer;
-	videoProducer?: mediasoup.types.Producer;
-	videoConsumer?: mediasoup.types.Consumer;
-	dataProducer?: mediasoup.types.DataProducer;
-	dataConsumer?: mediasoup.types.DataConsumer;
+	mediaCodecs: misosoup.types.RouterRtpCodecCapability[];
+	audioProducerOptions: misosoup.types.ProducerOptions;
+	videoProducerOptions: misosoup.types.ProducerOptions;
+	dataProducerOptions: misosoup.types.DataProducerOptions;
+	consumerDeviceCapabilities: misosoup.types.RtpCapabilities;
+	worker1?: misosoup.types.Worker;
+	worker2?: misosoup.types.Worker;
+	router1?: misosoup.types.Router;
+	router2?: misosoup.types.Router;
+	webRtcTransport1?: misosoup.types.WebRtcTransport;
+	webRtcTransport2?: misosoup.types.WebRtcTransport;
+	audioProducer?: misosoup.types.Producer;
+	videoProducer?: misosoup.types.Producer;
+	videoConsumer?: misosoup.types.Consumer;
+	dataProducer?: misosoup.types.DataProducer;
+	dataConsumer?: misosoup.types.DataConsumer;
 };
 
 const ctx: TestContext = {
-	mediaCodecs: utils.deepFreeze<mediasoup.types.RouterRtpCodecCapability[]>([
+	mediaCodecs: utils.deepFreeze<misosoup.types.RouterRtpCodecCapability[]>([
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -43,7 +43,7 @@ const ctx: TestContext = {
 			clockRate: 90000,
 		},
 	]),
-	audioProducerOptions: utils.deepFreeze<mediasoup.types.ProducerOptions>({
+	audioProducerOptions: utils.deepFreeze<misosoup.types.ProducerOptions>({
 		kind: 'audio',
 		rtpParameters: {
 			mid: 'AUDIO',
@@ -72,7 +72,7 @@ const ctx: TestContext = {
 		},
 		appData: { foo: 'bar1' },
 	}),
-	videoProducerOptions: utils.deepFreeze<mediasoup.types.ProducerOptions>({
+	videoProducerOptions: utils.deepFreeze<misosoup.types.ProducerOptions>({
 		kind: 'video',
 		rtpParameters: {
 			mid: 'VIDEO',
@@ -111,7 +111,7 @@ const ctx: TestContext = {
 		},
 		appData: { foo: 'bar2' },
 	}),
-	dataProducerOptions: utils.deepFreeze<mediasoup.types.DataProducerOptions>({
+	dataProducerOptions: utils.deepFreeze<misosoup.types.DataProducerOptions>({
 		sctpStreamParameters: {
 			streamId: 666,
 			ordered: false,
@@ -120,66 +120,64 @@ const ctx: TestContext = {
 		label: 'foo',
 		protocol: 'bar',
 	}),
-	consumerDeviceCapabilities: utils.deepFreeze<mediasoup.types.RtpCapabilities>(
-		{
-			codecs: [
-				{
-					kind: 'audio',
-					mimeType: 'audio/opus',
-					preferredPayloadType: 100,
-					clockRate: 48000,
-					channels: 2,
+	consumerDeviceCapabilities: utils.deepFreeze<misosoup.types.RtpCapabilities>({
+		codecs: [
+			{
+				kind: 'audio',
+				mimeType: 'audio/opus',
+				preferredPayloadType: 100,
+				clockRate: 48000,
+				channels: 2,
+			},
+			{
+				kind: 'video',
+				mimeType: 'video/VP8',
+				preferredPayloadType: 101,
+				clockRate: 90000,
+				rtcpFeedback: [
+					{ type: 'nack' },
+					{ type: 'ccm', parameter: 'fir' },
+					{ type: 'transport-cc' },
+				],
+			},
+			{
+				kind: 'video',
+				mimeType: 'video/rtx',
+				preferredPayloadType: 102,
+				clockRate: 90000,
+				parameters: {
+					apt: 101,
 				},
-				{
-					kind: 'video',
-					mimeType: 'video/VP8',
-					preferredPayloadType: 101,
-					clockRate: 90000,
-					rtcpFeedback: [
-						{ type: 'nack' },
-						{ type: 'ccm', parameter: 'fir' },
-						{ type: 'transport-cc' },
-					],
-				},
-				{
-					kind: 'video',
-					mimeType: 'video/rtx',
-					preferredPayloadType: 102,
-					clockRate: 90000,
-					parameters: {
-						apt: 101,
-					},
-					rtcpFeedback: [],
-				},
-			],
-			headerExtensions: [
-				{
-					kind: 'video',
-					uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
-					preferredId: 4,
-					preferredEncrypt: false,
-					direction: 'sendrecv',
-				},
-				{
-					kind: 'video',
-					uri: 'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01',
-					preferredId: 5,
-					preferredEncrypt: false,
-				},
-				{
-					kind: 'audio',
-					uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
-					preferredId: 6,
-					preferredEncrypt: false,
-				},
-			],
-		}
-	),
+				rtcpFeedback: [],
+			},
+		],
+		headerExtensions: [
+			{
+				kind: 'video',
+				uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
+				preferredId: 4,
+				preferredEncrypt: false,
+				direction: 'sendrecv',
+			},
+			{
+				kind: 'video',
+				uri: 'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01',
+				preferredId: 5,
+				preferredEncrypt: false,
+			},
+			{
+				kind: 'audio',
+				uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
+				preferredId: 6,
+				preferredEncrypt: false,
+			},
+		],
+	}),
 };
 
 beforeEach(async () => {
-	ctx.worker1 = await mediasoup.createWorker();
-	ctx.worker2 = await mediasoup.createWorker();
+	ctx.worker1 = await misosoup.createWorker();
+	ctx.worker2 = await misosoup.createWorker();
 	ctx.router1 = await ctx.worker1.createRouter({
 		mediaCodecs: ctx.mediaCodecs,
 	});
@@ -223,8 +221,8 @@ test('router.pipeToRouter() succeeds with audio', async () => {
 		producerId: ctx.audioProducer!.id,
 		router: ctx.router2!,
 	})) as {
-		pipeConsumer: mediasoup.types.Consumer;
-		pipeProducer: mediasoup.types.Producer;
+		pipeConsumer: misosoup.types.Consumer;
+		pipeProducer: misosoup.types.Producer;
 	};
 
 	const dump1 = await ctx.router1!.dump();
@@ -338,8 +336,8 @@ test('router.pipeToRouter() succeeds with video', async () => {
 		producerId: ctx.videoProducer!.id,
 		router: ctx.router2!,
 	})) as {
-		pipeConsumer: mediasoup.types.Consumer;
-		pipeProducer: mediasoup.types.Producer;
+		pipeConsumer: misosoup.types.Consumer;
+		pipeProducer: misosoup.types.Producer;
 	};
 
 	const dump1 = await ctx.router1!.dump();
@@ -469,8 +467,8 @@ test('router.pipeToRouter() gives abs-capture-time to the pipe Consumer if the P
 		producerId: videoProducer2.id,
 		router: ctx.router2!,
 	})) as {
-		pipeConsumer: mediasoup.types.Consumer;
-		pipeProducer: mediasoup.types.Producer;
+		pipeConsumer: misosoup.types.Consumer;
+		pipeProducer: misosoup.types.Producer;
 	};
 
 	expect(pipeConsumer.rtpParameters.headerExtensions).toContainEqual({
@@ -510,8 +508,8 @@ test('router.pipeToRouter() gives dependency-descriptor to the pipe Consumer if 
 		producerId: videoProducer3.id,
 		router: ctx.router2!,
 	})) as {
-		pipeConsumer: mediasoup.types.Consumer;
-		pipeProducer: mediasoup.types.Producer;
+		pipeConsumer: misosoup.types.Consumer;
+		pipeProducer: misosoup.types.Producer;
 	};
 
 	expect(pipeConsumer.rtpParameters.headerExtensions).toContainEqual({
@@ -628,11 +626,11 @@ test.each([
 					return (error as Error).name;
 				}
 			};
-			const pipeTransports: mediasoup.types.Transport[] = [];
+			const pipeTransports: misosoup.types.Transport[] = [];
 			const pipeTransportsConnecting: Promise<void> = new Promise(resolve => {
 				let numConnecting = 0;
 
-				const onNewTransport = (transport: mediasoup.types.Transport): void => {
+				const onNewTransport = (transport: misosoup.types.Transport): void => {
 					pipeTransports.push(transport);
 
 					const connect = transport.connect.bind(transport);
@@ -688,7 +686,7 @@ test.each([
 );
 
 test('router.pipeToRouter() can be called when the PipeTransport pair is closed', async () => {
-	const pipeTransports: mediasoup.types.Transport[] = [];
+	const pipeTransports: misosoup.types.Transport[] = [];
 
 	ctx.router1!.observer.once('newtransport', t => pipeTransports.push(t));
 	ctx.router2!.observer.once('newtransport', t => pipeTransports.push(t));
@@ -707,7 +705,7 @@ test('router.pipeToRouter() can be called when the PipeTransport pair is closed'
 	// Pipe in the opposite direction as soon as any of them is closed.
 	const results = pipeTransports.map(
 		pipeTransport =>
-			new Promise<mediasoup.types.PipeToRouterResult>((resolve, reject) => {
+			new Promise<misosoup.types.PipeToRouterResult>((resolve, reject) => {
 				pipeTransport.observer.once('close', () => {
 					ctx
 						.router2!.pipeToRouter({
@@ -1229,7 +1227,7 @@ test('closing the Worker of the pipe Producer while it is being paused or resume
 
 	try {
 		for (const event of ['pause', 'resume'] as const) {
-			const worker = await mediasoup.createWorker();
+			const worker = await misosoup.createWorker();
 			const router = await worker.createRouter({
 				mediaCodecs: ctx.mediaCodecs,
 			});
@@ -1353,8 +1351,8 @@ test('router.pipeToRouter() succeeds with data', async () => {
 			dataProducerId: ctx.dataProducer!.id,
 			router: ctx.router2!,
 		})) as {
-			pipeDataConsumer: mediasoup.types.DataConsumer;
-			pipeDataProducer: mediasoup.types.DataProducer;
+			pipeDataConsumer: misosoup.types.DataConsumer;
+			pipeDataProducer: misosoup.types.DataProducer;
 		};
 
 	const dump1 = await ctx.router1!.dump();

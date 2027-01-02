@@ -33,7 +33,7 @@ impl Default for AudioLevelObserverOptions {
 
 /// Represents volume of one audio producer.
 ///
-/// The [mediasoup](https://docs.rs/mediasoup) crate uses it with its `Producer` type.
+/// The [misosoup](https://docs.rs/misosoup) crate uses it with its `Producer` type.
 #[derive(Debug, Clone)]
 pub struct AudioLevelObserverVolume<Producer> {
     /// The audio producer instance.

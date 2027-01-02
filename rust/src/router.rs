@@ -1,10 +1,10 @@
 //! A router enables injection, selection and forwarding of media streams through [`Transport`]
 //! instances created on it.
 //!
-//! Developers may think of a mediasoup router as if it were a "multi-party conference room",
-//! although mediasoup is much more low level than that and doesn't constrain itself to specific
+//! Developers may think of a misosoup router as if it were a "multi-party conference room",
+//! although misosoup is much more low level than that and doesn't constrain itself to specific
 //! high level use cases (for instance, a "multi-party conference room" could involve various
-//! mediasoup routers, even in different physicals hosts).
+//! misosoup routers, even in different physicals hosts).
 
 #[cfg(test)]
 mod tests;
@@ -29,9 +29,9 @@ use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use futures_lite::future;
 use hash_hasher::HashedMap;
 use log::{debug, error};
-use mediasoup_worker::ortc;
-use mediasoup_worker::protocol::{self, *};
-use mediasoup_worker::types::{
+use misosoup_worker::ortc;
+use misosoup_worker::protocol::{self, *};
+use misosoup_worker::types::{
     ActiveSpeakerObserverOptions, AppData, AudioLevelObserverOptions, DataConsumerOptions,
     DataProducerId, DataProducerOptions, DirectTransportOptions, PipeConsumerOptions,
     PipeDataProducerToRouterError, PipeProducerToRouterError, PipeToRouterOptions,
@@ -49,14 +49,14 @@ use std::sync::{Arc, Weak};
 
 /// Container for pipe consumer and pipe producer pair.
 pub type PipeProducerToRouterPair =
-    mediasoup_worker::types::PipeProducerToRouterPair<Consumer, PipedProducer>;
+    misosoup_worker::types::PipeProducerToRouterPair<Consumer, PipedProducer>;
 
 /// Container for pipe data consumer and pipe data producer pair.
 pub type PipeDataProducerToRouterPair =
-    mediasoup_worker::types::PipeDataProducerToRouterPair<DataConsumer, NonClosingDataProducer>;
+    misosoup_worker::types::PipeDataProducerToRouterPair<DataConsumer, NonClosingDataProducer>;
 
 /// New transport that was just created.
-pub type NewTransport<'a> = mediasoup_worker::types::NewTransport<
+pub type NewTransport<'a> = misosoup_worker::types::NewTransport<
     'a,
     WebRtcTransport,
     PlainTransport,
@@ -66,7 +66,7 @@ pub type NewTransport<'a> = mediasoup_worker::types::NewTransport<
 
 /// New RTP observer that was just created.
 pub type NewRtpObserver<'a> =
-    mediasoup_worker::types::NewRtpObserver<'a, AudioLevelObserver, ActiveSpeakerObserver>;
+    misosoup_worker::types::NewRtpObserver<'a, AudioLevelObserver, ActiveSpeakerObserver>;
 
 struct PipeTransportPair {
     local: PipeTransport,
@@ -181,10 +181,10 @@ impl Inner {
 /// A router enables injection, selection and forwarding of media streams through [`Transport`]
 /// instances created on it.
 ///
-/// Developers may think of a mediasoup router as if it were a "multi-party conference room",
-/// although mediasoup is much more low level than that and doesn't constrain itself to specific
+/// Developers may think of a misosoup router as if it were a "multi-party conference room",
+/// although misosoup is much more low level than that and doesn't constrain itself to specific
 /// high level use cases (for instance, a "multi-party conference room" could involve various
-/// mediasoup routers, even in different physicals hosts).
+/// misosoup routers, even in different physicals hosts).
 #[derive(Clone)]
 #[must_use = "Router will be closed on drop, make sure to keep it around for as long as needed"]
 pub struct Router {
@@ -308,7 +308,7 @@ impl Router {
     ///
     /// # Example
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     /// use std::net::{IpAddr, Ipv4Addr};
     ///
     /// # async fn f(router: Router) -> Result<(), Box<dyn std::error::Error>> {
@@ -434,7 +434,7 @@ impl Router {
     ///
     /// # Example
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     /// use std::net::{IpAddr, Ipv4Addr};
     ///
     /// # async fn f(router: Router) -> Result<(), Box<dyn std::error::Error>> {
@@ -537,7 +537,7 @@ impl Router {
     ///
     /// # Example
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     /// use std::net::{IpAddr, Ipv4Addr};
     ///
     /// # async fn f(router: Router) -> Result<(), Box<dyn std::error::Error>> {
@@ -628,7 +628,7 @@ impl Router {
     ///
     /// # Example
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     ///
     /// # async fn f(router: Router) -> Result<(), Box<dyn std::error::Error>> {
     /// let transport = router.create_direct_transport(DirectTransportOptions::default()).await?;
@@ -687,7 +687,7 @@ impl Router {
     ///
     /// # Example
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     /// use std::num::NonZeroU16;
     ///
     /// # async fn f(router: Router) -> Result<(), Box<dyn std::error::Error>> {
@@ -752,7 +752,7 @@ impl Router {
     ///
     /// # Example
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     ///
     /// # async fn f(router: Router) -> Result<(), Box<dyn std::error::Error>> {
     /// let observer = router
@@ -814,7 +814,7 @@ impl Router {
     ///
     /// # Example
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     /// use std::net::{IpAddr, Ipv4Addr};
     /// use std::num::{NonZeroU32, NonZeroU8};
     ///
@@ -1102,7 +1102,7 @@ impl Router {
     ///
     /// # Example
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     /// use std::net::{IpAddr, Ipv4Addr};
     ///
     /// # async fn f(worker_manager: WorkerManager) -> Result<(), Box<dyn std::error::Error>> {
@@ -1677,7 +1677,7 @@ impl Router {
     }
 }
 
-/// [`WeakRouter`] doesn't own router instance on mediasoup-worker and will not prevent one from
+/// [`WeakRouter`] doesn't own router instance on misosoup-worker and will not prevent one from
 /// being destroyed once last instance of regular [`Router`] is dropped.
 ///
 /// [`WeakRouter`] vs [`Router`] is similar to [`Weak`] vs [`Arc`].

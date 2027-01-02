@@ -8,7 +8,7 @@ type: Bug
 
 **IMPORTANT:** This is an independent fork. Please tell whether the problem also happens with the original mediasoup, if you know it.
 
-If you got a crash in mediasoup, please try to provide a core dump into the issue report:
+If you got a crash in misosoup, please try to provide a core dump into the issue report:
 
 https://mediasoup.org/support/#crashes-in-mediasoup-get-a-core-dump
 
@@ -16,8 +16,8 @@ https://mediasoup.org/support/#crashes-in-mediasoup-get-a-core-dump
 
 - Operating system:
 - Rust version:
-- mediasoup (Node) version:
-- mediasoup (Rust) version:
+- misosoup (Node) version:
+- misosoup (Rust) version:
 - mediasoup-client version:
 
 ## Issue description

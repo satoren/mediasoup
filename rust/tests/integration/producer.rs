@@ -1,6 +1,6 @@
 use crate::test_utils::{create_rtcp_sender_report_packet, create_rtp_packet};
 use futures_lite::future;
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use parking_lot::Mutex;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};

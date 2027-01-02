@@ -1,8 +1,8 @@
 //! Conversions of what the user gives into what the worker takes, in those cases in which they are
 //! not the same type.
 
-use mediasoup_worker::protocol::{self, KeyValueParameters, ListenInfo, PortRange, SocketFlags};
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::{self, KeyValueParameters, ListenInfo, PortRange, SocketFlags};
+use misosoup_worker::types::{
     RtpCodecParameters, RtpParameters, SctpStreamParameters, TransportListenInfo,
 };
 

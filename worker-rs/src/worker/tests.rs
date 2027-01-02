@@ -93,7 +93,7 @@ impl Tester {
 
     fn with_dtls_context(dtls_context: DtlsContext) -> Self {
         // So that the whole suite can also be run with it.
-        let num_threads = std::env::var("MEDIASOUP_TEST_THREADS")
+        let num_threads = std::env::var("MISOSOUP_TEST_THREADS")
             .map_or(1, |num_threads| num_threads.parse().unwrap());
 
         Self::with_options(num_threads, dtls_context)

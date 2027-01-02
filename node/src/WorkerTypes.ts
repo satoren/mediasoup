@@ -79,8 +79,8 @@ export type WorkerSettings<WorkerAppData extends AppData = AppData> = {
 	numThreads?: number;
 
 	/**
-	 * Absolute path to the mediasoup-worker native addon (`.node` file). If given
-	 * it overrides the default location of the addon and the MEDIASOUP_WORKER_BIN
+	 * Absolute path to the misosoup-worker native addon (`.node` file). If given
+	 * it overrides the default location of the addon and the MISOSOUP_WORKER_BIN
 	 * environment variable.
 	 */
 	workerBin?: string;

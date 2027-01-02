@@ -1,4 +1,4 @@
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use std::str::FromStr;
 
 #[test]

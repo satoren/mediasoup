@@ -1,12 +1,12 @@
-//! Functions of [`mediasoup_worker::ortc`] for JavaScript, whose arguments and results are JSON.
+//! Functions of [`misosoup_worker::ortc`] for JavaScript, whose arguments and results are JSON.
 //!
-//! JavaScript applications may give codecs, RTP header extensions, etc. that mediasoup does not
+//! JavaScript applications may give codecs, RTP header extensions, etc. that misosoup does not
 //! know, which the types of the worker cannot represent. Those in RTP capabilities are ignored since
 //! there is nothing to match them with.
 
-use mediasoup_worker::ortc;
-use mediasoup_worker::supported_rtp_capabilities::get_supported_rtp_capabilities;
-use mediasoup_worker::types::{
+use misosoup_worker::ortc;
+use misosoup_worker::supported_rtp_capabilities::get_supported_rtp_capabilities;
+use misosoup_worker::types::{
     ConsumerRtpParametersError, MediaKind, MimeTypeAudio, MimeTypeVideo, RouterRtpCodecCapability,
     RtpCapabilities, RtpCapabilitiesError, RtpCodecCapability, RtpCodecParameters,
     RtpCodecParametersParametersValue, RtpCodecsEncodingsMapping, RtpEncodingParameters,
@@ -85,7 +85,7 @@ fn stringify(value: &impl Serialize) -> Result<String> {
     serde_json::to_string(value).map_err(|error| Error::new(ErrorCode::Other, error.to_string()))
 }
 
-/// The one of the codec, unless mediasoup does not know it.
+/// The one of the codec, unless misosoup does not know it.
 fn check_mime_type(codec: &Value) -> Result<()> {
     let mime_type = codec["mimeType"].as_str().unwrap_or_default();
 
@@ -198,7 +198,7 @@ struct ProducerRtpParameters {
     #[serde(default)]
     encodings: Vec<RtpEncodingParameters>,
     #[serde(default)]
-    rtcp: mediasoup_worker::types::RtcpParameters,
+    rtcp: misosoup_worker::types::RtcpParameters,
     #[serde(default)]
     msid: Option<String>,
 }
@@ -217,7 +217,7 @@ fn parse_producer_rtp_parameters(json: &str) -> Result<RtpParameters> {
     let header_extensions = params
         .header_extensions
         .into_iter()
-        // The ones that mediasoup does not know are not given to the Consumers.
+        // The ones that misosoup does not know are not given to the Consumers.
         .filter(|ext| {
             ext["uri"]
                 .as_str()

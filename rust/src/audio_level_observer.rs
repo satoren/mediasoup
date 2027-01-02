@@ -12,8 +12,8 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
 use parking_lot::Mutex;
@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 /// Represents volume of one audio producer.
-pub type AudioLevelObserverVolume = mediasoup_worker::types::AudioLevelObserverVolume<Producer>;
+pub type AudioLevelObserverVolume = misosoup_worker::types::AudioLevelObserverVolume<Producer>;
 
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
@@ -377,7 +377,7 @@ impl AudioLevelObserver {
         Self { inner }
     }
 
-    /// Callback is called at most every interval (see [`mediasoup_worker::types::AudioLevelObserverOptions`]).
+    /// Callback is called at most every interval (see [`misosoup_worker::types::AudioLevelObserverOptions`]).
     ///
     /// Audio volumes entries ordered by volume (louder ones go first).
     pub fn on_volumes<F: Fn(&[AudioLevelObserverVolume]) + Send + Sync + 'static>(
@@ -407,7 +407,7 @@ impl AudioLevelObserver {
     }
 }
 
-/// [`WeakAudioLevelObserver`] doesn't own audio level observer instance on mediasoup-worker and
+/// [`WeakAudioLevelObserver`] doesn't own audio level observer instance on misosoup-worker and
 /// will not prevent one from being destroyed once last instance of regular [`AudioLevelObserver`]
 /// is dropped.
 ///

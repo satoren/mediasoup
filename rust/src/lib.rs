@@ -20,7 +20,7 @@
 //! It is recommended to visit mediasoup website and read
 //! [design overview](https://mediasoup.org/documentation/v3/mediasoup/design/) first.
 //!
-//! The underlying worker is written in Rust (`mediasoup-worker` crate), so nothing else is needed to
+//! The underlying worker is written in Rust (`misosoup-worker` crate), so nothing else is needed to
 //! build it. The DTLS certificate given in the worker settings, if any, must be an ECDSA one.
 //!
 //! # Examples
@@ -48,7 +48,7 @@
 //! Please check integration and unit tests for usage examples, they cover all major functionality
 //! and are a good place to start until we have demo apps built in Rust).
 
-pub use mediasoup_worker::types;
+pub use misosoup_worker::types;
 
 pub mod active_speaker_observer;
 pub mod audio_level_observer;
@@ -72,5 +72,5 @@ pub mod webrtc_transport;
 pub mod worker;
 pub mod worker_manager;
 
-pub use mediasoup_worker::supported_rtp_capabilities;
-pub use mediasoup_worker::types::parse_scalability_mode;
+pub use misosoup_worker::supported_rtp_capabilities;
+pub use misosoup_worker::types::parse_scalability_mode;

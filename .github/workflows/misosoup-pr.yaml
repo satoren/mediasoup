@@ -1,4 +1,4 @@
-name: mediasoup-pr
+name: misosoup-pr
 
 # Triggered when a pull request is opened, reopened or gets new commits
 # ('synchronize'). It replaces the `XXXX` placeholder in the PR CHANGELOG

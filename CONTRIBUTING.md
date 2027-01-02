@@ -10,7 +10,7 @@ By contributing, you agree that your contributions will be licensed under its IS
 
 Report them in the [repository of this fork](https://github.com/satoren/mediasoup). Do not report them to the original project, unless they also happen with it.
 
-If you got a crash in mediasoup, please try to provide a core dump into the issue report:
+If you got a crash in misosoup, please try to provide a core dump into the issue report:
 
 - https://mediasoup.org/support/#crashes-in-mediasoup-get-a-core-dump
 
@@ -28,7 +28,7 @@ Once all changes are done, run the following commands to verify that the code in
 - `npm run typescript:build`: Compile TypeScript code (under `src` folder) into JavaScript code (under `lib` folder).
 - `npm run test`: Run JavaScript test units.
 - Instead, you can run `npm run release:check` which will run all those steps.
-- `cargo fmt`, `cargo clippy` and `cargo test` to ensure that everything is good in Rust side. Add `-p mediasoup-worker` to check the Rust worker.
+- `cargo fmt`, `cargo clippy` and `cargo test` to ensure that everything is good in Rust side. Add `-p misosoup-worker` to check the Rust worker.
 
 The full list of `npm` scripts and `cargo` commands is available in the [doc/Building.md](/doc/Building.md) file.
 

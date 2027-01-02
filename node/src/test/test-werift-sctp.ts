@@ -5,16 +5,16 @@ import {
 	WEBRTC_PPID,
 	createUdpTransport as createSctpUdpTransport,
 } from 'werift-sctp';
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { WorkerEvents } from '../types';
 
 type TestContext = {
-	worker?: mediasoup.types.Worker;
-	router?: mediasoup.types.Router;
-	plainTransport?: mediasoup.types.PlainTransport;
-	dataProducer?: mediasoup.types.DataProducer;
-	dataConsumer?: mediasoup.types.DataConsumer;
+	worker?: misosoup.types.Worker;
+	router?: misosoup.types.Router;
+	plainTransport?: misosoup.types.PlainTransport;
+	dataProducer?: misosoup.types.DataProducer;
+	dataConsumer?: misosoup.types.DataConsumer;
 	sctpClient?: SCTP;
 	sctpSendStreamId?: number;
 };
@@ -22,7 +22,7 @@ type TestContext = {
 const ctx: TestContext = {};
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 
 	ctx.router = await ctx.worker.createRouter();
 
@@ -70,7 +70,7 @@ beforeEach(async () => {
 			ctx.sctpClient.start(5000),
 			// This resolves once connected too.
 			ctx.sctpClient.stateChanged.connected.asPromise(),
-			// Wait for SCTP state in the mediasoup PlainTransport to be "connected".
+			// Wait for SCTP state in the misosoup PlainTransport to be "connected".
 			new Promise<void>((resolve, reject) => {
 				if (ctx.plainTransport?.sctpState === 'connected') {
 					resolve();
@@ -297,10 +297,10 @@ test('ordered DataProducer delivers all SCTP messages to the DataConsumer', asyn
 	]);
 
 	const transportStats = stats.find(
-		(stat): stat is mediasoup.types.TransportStats => stat.type === 'transport'
+		(stat): stat is misosoup.types.TransportStats => stat.type === 'transport'
 	)!;
 	const sctpTransportStats = stats.find(
-		(stat): stat is mediasoup.types.SctpTransportStats =>
+		(stat): stat is misosoup.types.SctpTransportStats =>
 			stat.type === 'sctp-transport'
 	)!;
 

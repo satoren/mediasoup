@@ -8,7 +8,7 @@ export type SctpState =
  *
  * - 'sctp-over-dtls': SCTP over DTLS, as defined in RFC 9653.
  * - 'trusted-network': mediasoup specific method (not assigned by IANA), only
- *   meant to be used between mediasoup endpoints over a trusted network path
+ *   meant to be used between misosoup endpoints over a trusted network path
  *   (such as localhost).
  * - 'none': Zero Checksum is not announced.
  */

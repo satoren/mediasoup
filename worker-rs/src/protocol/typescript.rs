@@ -15,7 +15,7 @@ const UPDATE_ENV: &str = "UPDATE_TYPESCRIPT";
 const HEADER: &str =
     "// Generated from `worker-rs/src/protocol.rs`, do not edit it. To update it run:
 //
-//     UPDATE_TYPESCRIPT=1 cargo test -p mediasoup-worker --lib typescript
+//     UPDATE_TYPESCRIPT=1 cargo test -p misosoup-worker --lib typescript
 ";
 
 /// Declarations of the visited types and of those that they depend on, by name.

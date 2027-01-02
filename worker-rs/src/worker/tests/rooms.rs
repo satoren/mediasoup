@@ -182,7 +182,7 @@ fn thread_times() -> Vec<[Duration; 2]> {
         let path = task.unwrap().path();
         let read = |name| fs::read_to_string(path.join(name)).unwrap_or_default();
 
-        if let Some(index) = read("comm").trim().strip_prefix("mediasoup-") {
+        if let Some(index) = read("comm").trim().strip_prefix("misosoup-") {
             let stat = read("schedstat");
             let mut fields = stat.split(' ').map(|it| it.parse().unwrap());
 

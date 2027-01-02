@@ -6,29 +6,29 @@ import fetch from 'node-fetch';
 const GH_OWNER = 'satoren';
 const GH_REPO = 'mediasoup';
 const MAIN_BRANCH = 'main';
-// The two publishable mediasoup Rust crates. For each one: `manifest` is the
+// The two publishable misosoup Rust crates. For each one: `manifest` is the
 // Cargo.toml that holds its `[package].version`, `changelog` (if any) is the
 // CHANGELOG whose "### NEXT" section becomes the released version, and
 // `dependents` lists the workspace manifests that declare it as a dependency
 // (whose `version` requirement is bumped to the released version too). The
-// 'mediasoup' crate is special: releasing it creates a 'rust-X.Y.Z' Git tag and
+// 'misosoup' crate is special: releasing it creates a 'rust-X.Y.Z' Git tag and
 // a GitHub release built from its CHANGELOG; the other ones are published
-// without a tag or a GitHub release (the 'mediasoup-crate-publish.yaml'
+// without a tag or a GitHub release (the 'misosoup-crate-publish.yaml'
 // workflow detects them from the commit message).
 const CRATES = [
 	{
-		name: 'mediasoup',
+		name: 'misosoup',
 		manifest: 'rust/Cargo.toml',
 		changelog: 'rust/CHANGELOG.md',
 	},
 	{
-		name: 'mediasoup-worker',
+		name: 'misosoup-worker',
 		manifest: 'worker-rs/Cargo.toml',
 		dependents: ['rust/Cargo.toml', 'worker-node/Cargo.toml'],
 	},
 ];
-// The 'mediasoup' crate.
-const MEDIASOUP_CRATE = CRATES[0];
+// The 'misosoup' crate.
+const MISOSOUP_CRATE = CRATES[0];
 
 const task = process.argv[2];
 const taskArgs = process.argv.slice(3).join(' ');
@@ -86,7 +86,7 @@ function doc() {
 }
 
 /**
- * Validates packaging of all mediasoup Rust crates without uploading anything.
+ * Validates packaging of all misosoup Rust crates without uploading anything.
  * They are passed as a single group so cargo resolves the dependencies among
  * them against the locally packaged copies instead of crates.io (works even if
  * the new versions are not published yet).
@@ -94,10 +94,10 @@ function doc() {
 function publishDryRun() {
 	logInfo('publishDryRun()');
 
-	executeCmd('cargo publish --dry-run -p mediasoup-worker -p mediasoup');
+	executeCmd('cargo publish --dry-run -p misosoup-worker -p misosoup');
 }
 
-async function checkRelease(crate = MEDIASOUP_CRATE) {
+async function checkRelease(crate = MISOSOUP_CRATE) {
 	logInfo(`checkRelease() [crate:${crate.name}]`);
 
 	const { version } = readCrate(crate.manifest);
@@ -195,10 +195,10 @@ async function release({ args = '' } = {}) {
 
 	// Keep every workspace manifest that depends on this crate pointing at the
 	// just-released version (e.g. the `version` requirement on
-	// 'mediasoup-worker' in rust/Cargo.toml). These are `path` + `version` dependencies, so the requirement must keep accepting the
+	// 'misosoup-worker' in rust/Cargo.toml). These are `path` + `version` dependencies, so the requirement must keep accepting the
 	// sibling's actual version (otherwise a breaking bump would fail the
 	// `cargo metadata` in syncCargoLock()); bumping it here also makes the next
-	// 'mediasoup' release depend on the new version, and it is committed together
+	// 'misosoup' release depend on the new version, and it is committed together
 	// with this release commit.
 	for (const dependent of crate.dependents ?? []) {
 		updateDependencyVersion(dependent, crate.name, version);
@@ -212,9 +212,9 @@ async function release({ args = '' } = {}) {
 		await updateChangelog(crate.changelog, version);
 	}
 
-	if (crate.name === 'mediasoup') {
-		// The 'mediasoup' crate is released via a 'rust-X.Y.Z' Git tag, whose push
-		// triggers 'mediasoup-crate-publish.yaml' to create the GitHub release and
+	if (crate.name === 'misosoup') {
+		// The 'misosoup' crate is released via a 'rust-X.Y.Z' Git tag, whose push
+		// triggers 'misosoup-crate-publish.yaml' to create the GitHub release and
 		// publish the crate to crates.io.
 		const tag = `rust-${version}`;
 
@@ -226,17 +226,17 @@ async function release({ args = '' } = {}) {
 		// and the release is driven by the tag-triggered workflows instead.
 		//
 		// NOTE: "[no-ci]" (with a hyphen) is a custom marker, NOT GitHub's native
-		// "[skip ci]"/"[no ci]" (which would also skip mediasoup-crate-publish,
+		// "[skip ci]"/"[no ci]" (which would also skip misosoup-crate-publish,
 		// since the tag push shares this same commit).
 		executeCmd(`git commit -am 'release ${tag} [no-ci]'`);
 		executeCmd(`git tag -a ${tag} -m '${tag}'`);
 		executeCmd(`git push origin ${MAIN_BRANCH}`);
 		executeCmd(`git push origin '${tag}'`);
 	} else {
-		// The 'mediasoup-worker' crate is released without a Git
+		// The 'misosoup-worker' crate is released without a Git
 		// tag or GitHub release. The commit message
 		// '<crate> <version> [crate-publish] [no-ci]' is the signal that
-		// 'mediasoup-crate-publish.yaml' parses on the branch push: the
+		// 'misosoup-crate-publish.yaml' parses on the branch push: the
 		// "[crate-publish]" marker opts the commit into the workflow, and the crate
 		// name and version are read from the start of the message.
 		//
@@ -417,8 +417,8 @@ function bumpCargoVersion(manifestPath, version) {
 /**
  * Rewrites the `version` key of every `[dependencies.<depName>]` table of the
  * given Cargo.toml (the table form used across the workspace, e.g.
- * `[dependencies.mediasoup-worker]`), leaving its `path` and any other keys
- * untouched. Used to keep the `mediasoup` crate's requirement on a sibling crate
+ * `[dependencies.misosoup-worker]`), leaving its `path` and any other keys
+ * untouched. Used to keep the `misosoup` crate's requirement on a sibling crate
  * in sync when that sibling is released.
  */
 function updateDependencyVersion(manifestPath, depName, version) {

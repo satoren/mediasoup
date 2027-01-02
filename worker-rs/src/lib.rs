@@ -1,4 +1,4 @@
-//! Pure Rust implementation of the mediasoup worker.
+//! Pure Rust implementation of the misosoup worker.
 //!
 //! It is the worker of the Node and Rust libraries, see `README.md`.
 
@@ -36,7 +36,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
 use types::ExitError;
 
-const MS_CLASS: &str = "mediasoup-worker";
+const MS_CLASS: &str = "misosoup-worker";
 
 /// Runs a Worker in the current thread until it is closed. It only fails if it terminates before.
 ///
@@ -68,7 +68,7 @@ fn run_with_channel(
     input: impl WorkerInput,
     channel: &Rc<ChannelSocket>,
 ) -> Result<(), ExitError> {
-    const FUNC: &str = "mediasoup_worker_run";
+    const FUNC: &str = "misosoup_worker_run";
 
     if let Err(error) = settings::apply(settings) {
         logger::ms_error_std!(FUNC, "settings error: {error}");
@@ -82,7 +82,7 @@ fn run_with_channel(
     logger::ms_debug_tag!(
         Info,
         FUNC,
-        "starting mediasoup-worker process [version:{version}]"
+        "starting misosoup-worker process [version:{version}]"
     );
     logger::ms_debug_tag!(
         Info,

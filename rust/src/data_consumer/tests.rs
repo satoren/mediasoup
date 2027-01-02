@@ -1,6 +1,6 @@
 use crate::prelude::*;
 use futures_lite::future;
-use mediasoup_worker::protocol::WorkerNotification;
+use misosoup_worker::protocol::WorkerNotification;
 use parking_lot::Mutex;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};

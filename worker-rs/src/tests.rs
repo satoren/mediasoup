@@ -280,7 +280,7 @@ fn logs_go_through_the_channel() {
     let logs = tester.logs();
 
     for expected in [
-        "starting mediasoup-worker process [version:test]",
+        "starting misosoup-worker process [version:test]",
         "  logLevel: debug",
         "  logTags: info",
         "  rtcMinPort: 10000",

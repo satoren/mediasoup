@@ -1,4 +1,4 @@
-//! A data producer represents an endpoint capable of injecting data messages into a mediasoup
+//! A data producer represents an endpoint capable of injecting data messages into a misosoup
 //! [`Router`](crate::router::Router).
 //!
 //! A data producer can use [SCTP](https://tools.ietf.org/html/rfc4960) (AKA DataChannel) to
@@ -15,8 +15,8 @@ use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
 use event_listener_primitives::{BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, DataMessage, DataProducerDump, DataProducerId, DataProducerStats, DataProducerType,
     NotificationError, RequestError, SctpStreamParameters, Stats, TransportId,
 };
@@ -159,7 +159,7 @@ impl From<DirectDataProducer> for DataProducer {
     }
 }
 
-/// A data producer represents an endpoint capable of injecting data messages into a mediasoup
+/// A data producer represents an endpoint capable of injecting data messages into a misosoup
 /// [`Router`](crate::router::Router).
 ///
 /// A data producer can use [SCTP](https://tools.ietf.org/html/rfc4960) (AKA DataChannel) to deliver
@@ -547,7 +547,7 @@ impl NonClosingDataProducer {
     }
 }
 
-/// [`WeakDataProducer`] doesn't own data producer instance on mediasoup-worker and will not prevent
+/// [`WeakDataProducer`] doesn't own data producer instance on misosoup-worker and will not prevent
 /// one from being destroyed once last instance of regular [`DataProducer`] is dropped.
 ///
 /// [`WeakDataProducer`] vs [`DataProducer`] is similar to [`Weak`] vs [`Arc`].

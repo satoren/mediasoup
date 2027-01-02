@@ -3,14 +3,14 @@ use crate::room::RoomId;
 use crate::rooms_registry::RoomsRegistry;
 use actix_web::web::{Data, Payload, Query};
 use actix_web::{web, App, Error, HttpRequest, HttpResponse, HttpServer};
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use serde::Deserialize;
 use std::num::{NonZeroU32, NonZeroU8};
 
 mod room {
     use crate::participant::ParticipantId;
     use event_listener_primitives::{Bag, BagOnce, HandlerId};
-    use mediasoup::prelude::*;
+    use misosoup::prelude::*;
     use parking_lot::Mutex;
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
@@ -229,7 +229,7 @@ mod room {
 mod rooms_registry {
     use crate::room::{Room, RoomId, WeakRoom};
     use async_lock::Mutex;
-    use mediasoup::prelude::*;
+    use misosoup::prelude::*;
     use std::collections::hash_map::Entry;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -321,7 +321,7 @@ mod participant {
     use actix_ws::{Message, MessageStream, ProtocolError, Session};
     use event_listener_primitives::HandlerId;
     use futures_lite::future;
-    use mediasoup::prelude::*;
+    use misosoup::prelude::*;
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
     use std::fmt;
@@ -332,7 +332,7 @@ mod participant {
     mod messages {
         use crate::participant::ParticipantId;
         use crate::room::RoomId;
-        use mediasoup::prelude::*;
+        use misosoup::prelude::*;
         use serde::{Deserialize, Serialize};
 
         /// Data structure containing all the necessary information about transport options required

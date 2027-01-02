@@ -1,17 +1,17 @@
-name: mediasoup-crate-publish
+name: misosoup-crate-publish
 
-# Publishes a mediasoup Rust crate to crates.io. Triggered by the `release` task
+# Publishes a misosoup Rust crate to crates.io. Triggered by the `release` task
 # in rust-scripts.mjs in one of two ways:
 #
-# - `mediasoup` crate: a pushed `rust-X.Y.Z` Git tag. A GitHub release is created
+# - `misosoup` crate: a pushed `rust-X.Y.Z` Git tag. A GitHub release is created
 #   from the matching rust/CHANGELOG.md entry and the crate is published.
-# - `mediasoup-worker` crate: a pushed commit on the main
+# - `misosoup-worker` crate: a pushed commit on the main
 #   branch whose message is `<crate> X.Y.Z [crate-publish] [no-ci]` (no tag, no
 #   GitHub release). The "[crate-publish]" marker opts the commit in and the
 #   crate name and version are read from the start of the message.
 #
 # Publishing uses crates.io OIDC trusted publishing (no long-lived token secret),
-# mirroring the NPM trusted publishing in mediasoup-npm-publish.yaml.
+# mirroring the NPM trusted publishing in misosoup-npm-publish.yaml.
 #
 # Pushes to the main branch that are not crate-publish commits leave the `setup`
 # job (and thus the whole run) skipped.
@@ -25,18 +25,18 @@ on:
 
 # Every crate publish goes through a single serialized queue, so a run never
 # starts while another one is still publishing. This is what makes it safe to
-# release several crates back to back (e.g. `mediasoup-worker` and right after
-# `mediasoup`): the `mediasoup` crate depends on its siblings by `path` +
+# release several crates back to back (e.g. `misosoup-worker` and right after
+# `misosoup`): the `misosoup` crate depends on its siblings by `path` +
 # `version`, but `cargo publish` drops the `path` and resolves them from
 # crates.io, so their new versions must already be published by the time the
-# `mediasoup` run publishes. `cargo publish` polls the index and only returns
+# `misosoup` run publishes. `cargo publish` polls the index and only returns
 # once the crate is visible there, hence "previous run finished" means "its
 # crate is resolvable".
 concurrency:
   group: ${{ github.workflow }}
   # Queue every run instead of keeping just one pending (the default, which would
-  # cancel a pending `mediasoup` run when another one arrives while
-  # `mediasoup-worker` is still publishing). FIFO, up to 100 pending runs.
+  # cancel a pending `misosoup` run when another one arrives while
+  # `misosoup-worker` is still publishing). FIFO, up to 100 pending runs.
   queue: max
   # Don't cancel an in-progress publish if a new run lands in the same group.
   cancel-in-progress: false
@@ -49,7 +49,7 @@ permissions:
 
 jobs:
   # Decide whether this push is a crate publish and, if so, for which crate and
-  # version. A `rust-X.Y.Z` tag publishes the `mediasoup` crate (with a GitHub
+  # version. A `rust-X.Y.Z` tag publishes the `misosoup` crate (with a GitHub
   # release). A `<crate> X.Y.Z [crate-publish] [no-ci]` commit on the branch
   # publishes that sibling crate (without a GitHub release). Any other push to
   # the branch skips this job (the `if` below), which skips every downstream job
@@ -61,7 +61,7 @@ jobs:
   setup:
     if: >-
       ${{ github.ref_type == 'tag' ||
-      (startsWith(github.event.head_commit.message, 'mediasoup-worker ') &&
+      (startsWith(github.event.head_commit.message, 'misosoup-worker ') &&
       contains(github.event.head_commit.message, '[crate-publish]')) }}
     runs-on: ubuntu-26.04
     outputs:
@@ -79,8 +79,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${REF_TYPE}" = "tag" ]; then
-            # `rust-X.Y.Z` tag releases the `mediasoup` crate (with a GitHub release).
-            crate=mediasoup
+            # `rust-X.Y.Z` tag releases the `misosoup` crate (with a GitHub release).
+            crate=misosoup
             version="${REF_NAME#rust-}"
             release=true
           else
@@ -91,7 +91,7 @@ jobs:
             version=$(printf '%s' "${line}" | awk '{ print $2 }')
             release=false
             case "${crate}" in
-              mediasoup-worker) ;;
+              misosoup-worker) ;;
               *)
                 echo "unexpected crate '${crate}' in crate-publish commit: ${line}"
                 exit 1
@@ -124,8 +124,8 @@ jobs:
         run: |
           set -euo pipefail
           case "${CRATE}" in
-            mediasoup) manifest=rust/Cargo.toml ;;
-            mediasoup-worker) manifest=worker-rs/Cargo.toml ;;
+            misosoup) manifest=rust/Cargo.toml ;;
+            misosoup-worker) manifest=worker-rs/Cargo.toml ;;
             *) echo "unknown crate '${CRATE}'"; exit 1 ;;
           esac
           # First `version =` line in the manifest is the [package] one.
@@ -165,7 +165,7 @@ jobs:
           fi
 
   # Create the GitHub release from the matching rust/CHANGELOG.md entry. Only for
-  # the `mediasoup` crate (tag push); the sibling crates get no GitHub release.
+  # the `misosoup` crate (tag push); the sibling crates get no GitHub release.
   release:
     needs: [setup, check]
     if: ${{ !cancelled() && needs.check.result == 'success' && needs.setup.outputs.release == 'true' }}
@@ -201,7 +201,7 @@ jobs:
   # Publish the crate to crates.io via OIDC trusted publishing.
   publish:
     needs: [setup, check, release]
-    # Run after a passing check, and (for `mediasoup`) only once its GitHub
+    # Run after a passing check, and (for `misosoup`) only once its GitHub
     # release succeeded. The sibling crates set release=false and their `release`
     # job is skipped, so they don't require it.
     if: ${{ !cancelled() && needs.check.result == 'success' && (needs.setup.outputs.release != 'true' || needs.release.result == 'success') }}
@@ -230,7 +230,7 @@ jobs:
 
       # Exchange the GitHub OIDC token for a short-lived crates.io token. This
       # mirrors the OIDC trusted publishing used for NPM in
-      # mediasoup-npm-publish.yaml (no long-lived registry token secret needed).
+      # misosoup-npm-publish.yaml (no long-lived registry token secret needed).
       #
       # Pinned to a commit SHA (a tag can be moved) since it gets the crates.io
       # token.

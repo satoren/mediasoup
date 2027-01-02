@@ -19,7 +19,7 @@ export type RtpHeaderExtensionUri =
 /**
  * Provides information on RTCP feedback messages for a specific codec. Those
  * messages can be transport layer feedback messages or codec-specific feedback
- * messages. The list of RTCP feedbacks supported by mediasoup is defined in the
+ * messages. The list of RTCP feedbacks supported by misosoup is defined in the
  * worker-rs/src/supported_rtp_capabilities.rs file.
  */
 export type RtcpFeedback = {
@@ -36,7 +36,7 @@ export type RtcpFeedback = {
 
 /**
  * Provides information on codec settings within the RTP parameters. The list
- * of media codecs supported by mediasoup and their settings is defined in the
+ * of media codecs supported by misosoup and their settings is defined in the
  * worker-rs/src/supported_rtp_capabilities.rs file.
  */
 export type RtpCodecParameters = {
@@ -104,7 +104,7 @@ export type RtpEncodingParameters = {
 	/**
 	 * It indicates whether discontinuous RTP transmission will be used. Useful
 	 * for audio (if the codec supports it) and for video screen sharing (when
-	 * static content is being transmitted). If set, mediasoup waits longer (5
+	 * static content is being transmitted). If set, misosoup waits longer (5
 	 * seconds instead of 1.5) without RTP traffic before considering the stream
 	 * as inactive. Default false.
 	 */
@@ -146,10 +146,10 @@ export type ScalabilityMode = {
 
 /**
  * Defines a RTP header extension within the RTP parameters. The list of RTP
- * header extensions supported by mediasoup is defined in the
+ * header extensions supported by misosoup is defined in the
  * worker-rs/src/supported_rtp_capabilities.rs file.
  *
- * mediasoup does not currently support encrypted RTP header extensions and no
+ * misosoup does not currently support encrypted RTP header extensions and no
  * parameters are currently considered.
  */
 export type RtpHeaderExtensionParameters = {
@@ -177,11 +177,11 @@ export type RtpHeaderExtensionParameters = {
 /**
  * Provides information on RTCP settings within the RTP parameters.
  *
- * If no cname is given in a producer's RTP parameters, the mediasoup transport
+ * If no cname is given in a producer's RTP parameters, the misosoup transport
  * will choose a random one that will be used into RTCP SDES messages sent to
  * all its associated consumers.
  *
- * mediasoup assumes reducedSize to always be true.
+ * misosoup assumes reducedSize to always be true.
  */
 export type RtcpParameters = {
 	/**
@@ -197,19 +197,19 @@ export type RtcpParameters = {
 };
 
 /**
- * The RTP send parameters describe a media stream received by mediasoup from
- * an endpoint through its corresponding mediasoup Producer. These parameters
- * may include a mid value that the mediasoup transport will use to match
+ * The RTP send parameters describe a media stream received by misosoup from
+ * an endpoint through its corresponding misosoup Producer. These parameters
+ * may include a mid value that the misosoup transport will use to match
  * received RTP packets based on their MID RTP extension value.
  *
- * mediasoup allows RTP send parameters with a single encoding and with multiple
+ * misosoup allows RTP send parameters with a single encoding and with multiple
  * encodings (simulcast). In the latter case, each entry in the encodings array
  * must include a ssrc field or a rid field (the RID RTP extension value). Check
  * the Simulcast and SVC sections for more information.
  *
- * The RTP receive parameters describe a media stream as sent by mediasoup to
- * an endpoint through its corresponding mediasoup Consumer. The mid value is
- * unset (mediasoup does not include the MID RTP extension into RTP packets
+ * The RTP receive parameters describe a media stream as sent by misosoup to
+ * an endpoint through its corresponding misosoup Consumer. The mid value is
+ * unset (misosoup does not include the MID RTP extension into RTP packets
  * being sent to endpoints).
  *
  * There is a single entry in the encodings array (even if the corresponding
@@ -280,7 +280,7 @@ export type RtpExtensionMapping = {
 
 /**
  * Provides information on the capabilities of a codec within the RTP
- * capabilities. The list of media codecs supported by mediasoup and their
+ * capabilities. The list of media codecs supported by misosoup and their
  * settings is defined in the worker-rs/src/supported_rtp_capabilities.rs file.
  *
  * Exactly one RtpCodecCapability will be present for each supported combination
@@ -292,7 +292,7 @@ export type RtpExtensionMapping = {
  * - Multiple VP9 codecs, each with their own distinct 'profile-id' value.
  *
  * RtpCodecCapability entries in the mediaCodecs array of RouterOptions do not
- * require preferredPayloadType field (if unset, mediasoup will choose a random
+ * require preferredPayloadType field (if unset, misosoup will choose a random
  * one). If given, make sure it's in the 96-127 range.
  */
 export type RtpCodecCapability = {
@@ -357,12 +357,12 @@ export type RtpHeaderExtensionDirection =
 
 /**
  * Provides information relating to supported header extensions. The list of
- * RTP header extensions supported by mediasoup is defined in the
+ * RTP header extensions supported by misosoup is defined in the
  * worker-rs/src/supported_rtp_capabilities.rs file.
  *
- * mediasoup does not currently support encrypted RTP header extensions. The
- * direction field is just present in mediasoup RTP capabilities (retrieved via
- * router.rtpCapabilities or mediasoup.getSupportedRtpCapabilities()). It's
+ * misosoup does not currently support encrypted RTP header extensions. The
+ * direction field is just present in misosoup RTP capabilities (retrieved via
+ * router.rtpCapabilities or misosoup.getSupportedRtpCapabilities()). It's
  * ignored if present in endpoints' RTP capabilities.
  */
 export type RtpHeaderExtension = {
@@ -389,15 +389,15 @@ export type RtpHeaderExtension = {
 	preferredEncrypt?: boolean;
 
 	/**
-	 * If 'sendrecv', mediasoup supports sending and receiving this RTP extension.
-	 * 'sendonly' means that mediasoup can send (but not receive) it. 'recvonly'
-	 * means that mediasoup can receive (but not send) it.
+	 * If 'sendrecv', misosoup supports sending and receiving this RTP extension.
+	 * 'sendonly' means that misosoup can send (but not receive) it. 'recvonly'
+	 * means that misosoup can receive (but not send) it.
 	 */
 	direction?: RtpHeaderExtensionDirection;
 };
 
 /**
- * The RTP capabilities define what mediasoup or an endpoint can receive at
+ * The RTP capabilities define what misosoup or an endpoint can receive at
  * media level.
  */
 export type RtpCapabilities = {

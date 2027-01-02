@@ -11,7 +11,7 @@ const IS_WINDOWS = os.platform() === 'win32';
 const MAIN_BRANCH = 'main';
 const WORKER_RELEASE_DIR = 'worker/out/Release';
 // It's a native addon rather than an executable.
-const WORKER_RELEASE_BIN = 'mediasoup-worker.node';
+const WORKER_RELEASE_BIN = 'misosoup-worker.node';
 const WORKER_RELEASE_BIN_PATH = `${WORKER_RELEASE_DIR}/${WORKER_RELEASE_BIN}`;
 // Name that Cargo gives to it.
 const WORKER_CARGO_LIB = getWorkerCargoLib();
@@ -75,43 +75,43 @@ async function run() {
 		}
 
 		case 'postinstall': {
-			// If the user/app provides us with a custom mediasoup-worker binary then
+			// If the user/app provides us with a custom misosoup-worker binary then
 			// don't do anything.
-			if (process.env.MEDIASOUP_WORKER_BIN) {
-				logInfo('MEDIASOUP_WORKER_BIN environment variable given, skipping');
+			if (process.env.MISOSOUP_WORKER_BIN) {
+				logInfo('MISOSOUP_WORKER_BIN environment variable given, skipping');
 
 				break;
 			}
 
-			// If MEDIASOUP_LOCAL_DEV is given, or if MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD
-			// env is given, or if mediasoup package is being installed via git+ssh
-			// (instead of via npm), and if MEDIASOUP_FORCE_PREBUILT_WORKER_DOWNLOAD
-			// env is not set, then skip mediasoup-worker prebuilt download.
+			// If MISOSOUP_LOCAL_DEV is given, or if MISOSOUP_SKIP_WORKER_PREBUILT_DOWNLOAD
+			// env is given, or if misosoup package is being installed via git+ssh
+			// (instead of via npm), and if MISOSOUP_FORCE_PREBUILT_WORKER_DOWNLOAD
+			// env is not set, then skip misosoup-worker prebuilt download.
 			if (
-				(process.env.MEDIASOUP_LOCAL_DEV ||
-					process.env.MEDIASOUP_SKIP_WORKER_PREBUILT_DOWNLOAD ||
+				(process.env.MISOSOUP_LOCAL_DEV ||
+					process.env.MISOSOUP_SKIP_WORKER_PREBUILT_DOWNLOAD ||
 					process.env.npm_package_resolved?.startsWith('git+ssh://')) &&
-				!process.env.MEDIASOUP_FORCE_WORKER_PREBUILT_DOWNLOAD
+				!process.env.MISOSOUP_FORCE_WORKER_PREBUILT_DOWNLOAD
 			) {
 				logInfo(
-					'skipping mediasoup-worker prebuilt download, building it locally'
+					'skipping misosoup-worker prebuilt download, building it locally'
 				);
 
 				buildWorker();
 
-				if (!process.env.MEDIASOUP_LOCAL_DEV) {
+				if (!process.env.MISOSOUP_LOCAL_DEV) {
 					cleanWorkerArtifacts();
 				}
 			}
 			// Attempt to download a prebuilt binary. Fallback to building locally.
 			else if (!(await downloadPrebuiltWorker())) {
 				logInfo(
-					`couldn't fetch any mediasoup-worker prebuilt binary, building it locally`
+					`couldn't fetch any misosoup-worker prebuilt binary, building it locally`
 				);
 
 				buildWorker();
 
-				if (!process.env.MEDIASOUP_LOCAL_DEV) {
+				if (!process.env.MISOSOUP_LOCAL_DEV) {
 					cleanWorkerArtifacts();
 				}
 			}
@@ -214,21 +214,21 @@ async function run() {
 function getWorkerCargoLib() {
 	switch (os.platform()) {
 		case 'darwin': {
-			return 'libmediasoup_worker_node.dylib';
+			return 'libmisosoup_worker_node.dylib';
 		}
 
 		case 'win32': {
-			return 'mediasoup_worker_node.dll';
+			return 'misosoup_worker_node.dll';
 		}
 
 		default: {
-			return 'libmediasoup_worker_node.so';
+			return 'libmisosoup_worker_node.so';
 		}
 	}
 }
 
 function getWorkerPrebuildTarName() {
-	let workerPrebuildTarName = `mediasoup-worker-node-${pkg.version}-${os.platform()}-${os.arch()}`;
+	let workerPrebuildTarName = `misosoup-worker-node-${pkg.version}-${os.platform()}-${os.arch()}`;
 
 	// In Linux we want to know about kernel version.
 	if (os.platform() === 'linux') {
@@ -321,7 +321,7 @@ function buildWorker() {
 	process.env.CARGO_PROFILE_RELEASE_LTO ??= 'fat';
 	process.env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ??= '1';
 
-	const isDebug = process.env.MEDIASOUP_BUILDTYPE === 'Debug';
+	const isDebug = process.env.MISOSOUP_BUILDTYPE === 'Debug';
 	const outDir = `worker/out/${isDebug ? 'Debug' : 'Release'}`;
 
 	executeCmd(
@@ -342,7 +342,7 @@ function buildWorker() {
 function cleanWorkerArtifacts() {
 	logInfo('cleanWorkerArtifacts()');
 
-	// Clean build artifacts except `mediasoup-worker`.
+	// Clean build artifacts except `misosoup-worker`.
 	fs.rmSync(WORKER_CARGO_TARGET_DIR, { recursive: true, force: true });
 }
 
@@ -407,9 +407,9 @@ function installNodeDeps() {
 
 /**
  * `prepublishOnly` is run by NPM only on `npm publish` (not on `npm pack`,
- * `npm install` or `npm ci`). We use it to forbid publishing mediasoup from a
+ * `npm install` or `npm ci`). We use it to forbid publishing misosoup from a
  * local machine. The package must only be published by the
- * `mediasoup-npm-publish` workflow, which runs inside GitHub Actions (where
+ * `misosoup-npm-publish` workflow, which runs inside GitHub Actions (where
  * GITHUB_ACTIONS environment variable is set to 'true') and uses OIDC trusted
  * publishing.
  */
@@ -418,7 +418,7 @@ function prepublishOnly() {
 
 	if (process.env.GITHUB_ACTIONS !== 'true') {
 		logError(
-			"prepublishOnly() | refusing to 'npm publish' outside of GitHub Actions: mediasoup is published only by the mediasoup-npm-publish workflow (triggered by pushing a release tag via 'npm run release')"
+			"prepublishOnly() | refusing to 'npm publish' outside of GitHub Actions: misosoup is published only by the misosoup-npm-publish workflow (triggered by pushing a release tag via 'npm run release')"
 		);
 
 		exitWithError();
@@ -450,13 +450,11 @@ async function checkRelease() {
 	lintNode();
 	testNode();
 	// Same with the worker.
+	executeCmd('cargo fmt -p misosoup-worker -p misosoup-worker-node -- --check');
 	executeCmd(
-		'cargo fmt -p mediasoup-worker -p mediasoup-worker-node -- --check'
+		'cargo clippy -p misosoup-worker -p misosoup-worker-node --all-targets -- -D warnings'
 	);
-	executeCmd(
-		'cargo clippy -p mediasoup-worker -p mediasoup-worker-node --all-targets -- -D warnings'
-	);
-	executeCmd('cargo test -p mediasoup-worker');
+	executeCmd('cargo test -p misosoup-worker');
 	// Validate packaging (the `files` list in package.json) before the
 	// irreversible release steps (git push, GitHub release, npm publish).
 	publishDryRun();
@@ -509,8 +507,8 @@ async function release({ args = '' } = {}) {
 	await updateChangelog(version);
 
 	// Commit the bump, tag it, and push both. The pushed tag triggers
-	// `mediasoup-npm-publish` workflow, which checks, creates the GitHub release
-	// and publishes to NPM; on its success `mediasoup-worker-prebuild` builds
+	// `misosoup-npm-publish` workflow, which checks, creates the GitHub release
+	// and publishes to NPM; on its success `misosoup-worker-prebuild` builds
 	// and uploads the prebuilt binaries.
 	//
 	// The commit message carries a "[no-ci]" marker so the regular branch CI
@@ -519,7 +517,7 @@ async function release({ args = '' } = {}) {
 	// and the release is driven by the tag-triggered workflows instead.
 	//
 	// NOTE: "[no-ci]" (with a hyphen) is a custom marker, NOT GitHub's native
-	// "[skip ci]"/"[no ci]" (which would also skip `mediasoup-npm-publish`
+	// "[skip ci]"/"[no ci]" (which would also skip `misosoup-npm-publish`
 	// workflow, since the tag push shares this same commit).
 	executeCmd(`git commit -am 'release ${version} [no-ci]'`);
 	executeCmd(`git tag -a ${version} -m '${version}'`);
@@ -544,7 +542,7 @@ async function prebuildWorker() {
 	const workerPrebuildTarPath = `${WORKER_PREBUILD_DIR}/${workerPrebuildTar}`;
 
 	try {
-		// Generate a gzip file which just contains mediasoup-worker binary
+		// Generate a gzip file which just contains misosoup-worker binary
 		// without any folder.
 		await tar.create(
 			{
@@ -557,7 +555,7 @@ async function prebuildWorker() {
 		);
 	} catch (error) {
 		logError(
-			'prebuildWorker() | failed to create mediasoup-worker prebuilt tar file:',
+			'prebuildWorker() | failed to create misosoup-worker prebuilt tar file:',
 			error
 		);
 
@@ -566,12 +564,12 @@ async function prebuildWorker() {
 }
 
 /**
- * Returns a Promise resolving to true if a mediasoup-worker prebuilt binary was
+ * Returns a Promise resolving to true if a misosoup-worker prebuilt binary was
  * downloaded and uncompressed, false otherwise.
  */
 async function downloadPrebuiltWorker() {
 	const releaseBase =
-		process.env.MEDIASOUP_WORKER_PREBUILT_DOWNLOAD_BASE_URL ||
+		process.env.MISOSOUP_WORKER_PREBUILT_DOWNLOAD_BASE_URL ||
 		`${pkg.repository.url
 			.replace(/^git\+/, '')
 			.replace(/\.git$/, '')}/releases/download`;
@@ -591,20 +589,20 @@ async function downloadPrebuiltWorker() {
 
 		if (res.status === 404) {
 			logInfo(
-				'downloadPrebuiltWorker() | no available mediasoup-worker prebuilt binary for current architecture'
+				'downloadPrebuiltWorker() | no available misosoup-worker prebuilt binary for current architecture'
 			);
 
 			return false;
 		} else if (!res.ok) {
 			logError(
-				`downloadPrebuiltWorker() | failed to download mediasoup-worker prebuilt binary: ${res.status} ${res.statusText}`
+				`downloadPrebuiltWorker() | failed to download misosoup-worker prebuilt binary: ${res.status} ${res.statusText}`
 			);
 
 			return false;
 		}
 	} catch (error) {
 		logError(
-			`downloadPrebuiltWorker() | failed to download mediasoup-worker prebuilt binary: ${error}`
+			`downloadPrebuiltWorker() | failed to download misosoup-worker prebuilt binary: ${error}`
 		);
 
 		return false;
@@ -613,7 +611,7 @@ async function downloadPrebuiltWorker() {
 	ensureDir(WORKER_RELEASE_DIR);
 
 	try {
-		// Extract mediasoup-worker in the official mediasoup-worker path.
+		// Extract misosoup-worker in the official misosoup-worker path.
 		await tar.extract({
 			input: res.body,
 			cwd: WORKER_RELEASE_DIR,
@@ -622,22 +620,22 @@ async function downloadPrebuiltWorker() {
 		});
 	} catch (error) {
 		logError(
-			`downloadPrebuiltWorker() | failed to extract downloaded mediasoup-worker prebuilt binary:`,
+			`downloadPrebuiltWorker() | failed to extract downloaded misosoup-worker prebuilt binary:`,
 			error
 		);
 
 		return false;
 	}
 
-	logInfo('downloadPrebuiltWorker() | got mediasoup-worker prebuilt binary');
+	logInfo('downloadPrebuiltWorker() | got misosoup-worker prebuilt binary');
 
-	// Let's confirm that the fetched mediasoup-worker prebuit native addon can be
+	// Let's confirm that the fetched misosoup-worker prebuit native addon can be
 	// loaded in current host. This is to prevent weird issues related to
 	// different versions of libc in the system and so on. Do it in another process
 	// since otherwise it could not be replaced if it is not valid.
 
 	logInfo(
-		'downloadPrebuiltWorker() | checking fetched mediasoup-worker prebuilt binary in current host'
+		'downloadPrebuiltWorker() | checking fetched misosoup-worker prebuilt binary in current host'
 	);
 
 	let status;
@@ -658,7 +656,7 @@ async function downloadPrebuiltWorker() {
 		);
 
 		logInfo(
-			'downloadPrebuiltWorker() | fetched mediasoup-worker prebuilt binary is valid for current host'
+			'downloadPrebuiltWorker() | fetched misosoup-worker prebuilt binary is valid for current host'
 		);
 
 		return true;
@@ -667,7 +665,7 @@ async function downloadPrebuiltWorker() {
 	}
 
 	logError(
-		`downloadPrebuiltWorker() | fetched mediasoup-worker prebuilt binary fails to run in this host [status:${status}]`
+		`downloadPrebuiltWorker() | fetched misosoup-worker prebuilt binary fails to run in this host [status:${status}]`
 	);
 
 	try {

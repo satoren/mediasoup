@@ -25,8 +25,8 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::HandlerId;
 use log::debug;
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, ConsumeError, ConsumerOptions, PipeConsumerOptions, PipeTransportDump,
     PipeTransportRemoteParameters, RequestError, RtpCapabilities, SctpNegotiatedCapabilities,
     SctpParameters, SctpState, SrtpParameters, TransportId, TransportTuple, TransportType,
@@ -265,7 +265,7 @@ impl PipeTransport {
     }
 }
 
-/// [`WeakPipeTransport`] doesn't own pipe transport instance on mediasoup-worker and will not
+/// [`WeakPipeTransport`] doesn't own pipe transport instance on misosoup-worker and will not
 /// prevent one from being destroyed once last instance of regular [`PipeTransport`] is dropped.
 ///
 /// [`WeakPipeTransport`] vs [`PipeTransport`] is similar to [`Weak`] vs [`Arc`].

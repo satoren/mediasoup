@@ -121,7 +121,7 @@ pub enum RtpHeaderExtensionUriParseError {
 
 /// Provides information on RTCP feedback messages for a specific codec. Those messages can be
 /// transport layer feedback messages or codec-specific feedback messages. The list of RTCP
-/// feedbacks supported by mediasoup is defined in the `supported_rtp_capabilities.rs` file.
+/// feedbacks supported by misosoup is defined in the `supported_rtp_capabilities.rs` file.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum RtcpFeedback {
     /// NACK.
@@ -136,7 +136,7 @@ pub enum RtcpFeedback {
     TransportCc,
     /// Congestion control feedback (RFC 8888).
     AckCcfb,
-    /// Any other one, which mediasoup just announces as it was given.
+    /// Any other one, which misosoup just announces as it was given.
     Unsupported {
         /// RTCP feedback type.
         type_: String,
@@ -679,7 +679,7 @@ impl From<f64> for RtpCodecParametersParametersValue {
 }
 
 /// Provides information on codec settings within the RTP parameters. The list of media codecs
-/// supported by mediasoup and their settings is defined in the `supported_rtp_capabilities.rs`
+/// supported by misosoup and their settings is defined in the `supported_rtp_capabilities.rs`
 /// file.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
 #[serde(untagged)]
@@ -806,7 +806,7 @@ pub struct RtpEncodingParameters {
     pub rtx: Option<RtpEncodingParametersRtx>,
     /// It indicates whether discontinuous RTP transmission will be used. Useful for audio (if the
     /// codec supports it) and for video screen sharing (when static content is being transmitted).
-    /// If set, mediasoup waits longer (5 seconds instead of 1.5) without RTP traffic before
+    /// If set, misosoup waits longer (5 seconds instead of 1.5) without RTP traffic before
     /// considering the stream as inactive. Default false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dtx: Option<bool>,
@@ -893,9 +893,9 @@ pub fn parse_scalability_mode(scalability_mode: Option<&str>) -> ScalabilityMode
 }
 
 /// Defines a RTP header extension within the RTP parameters. The list of RTP header extensions
-/// supported by mediasoup is defined in the `supported_rtp_capabilities.rs` file.
+/// supported by misosoup is defined in the `supported_rtp_capabilities.rs` file.
 ///
-/// mediasoup does not currently support encrypted RTP header extensions and no parameters are
+/// misosoup does not currently support encrypted RTP header extensions and no parameters are
 /// currently considered.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
@@ -915,10 +915,10 @@ pub struct RtpHeaderExtensionParameters {
 
 /// Provides information on RTCP settings within the RTP parameters.
 ///
-/// If no cname is given in a producer's RTP parameters, the mediasoup transport will choose a
+/// If no cname is given in a producer's RTP parameters, the misosoup transport will choose a
 /// random one that will be used into RTCP SDES messages sent to all its associated consumers.
 ///
-/// mediasoup assumes `reduced_size` to always be true.
+/// misosoup assumes `reduced_size` to always be true.
 #[derive(Debug, Default, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "camelCase")]
@@ -932,18 +932,18 @@ pub struct RtcpParameters {
     pub reduced_size: Option<bool>,
 }
 
-/// The RTP send parameters describe a media stream received by mediasoup from an endpoint through
-/// its corresponding mediasoup Producer. These parameters may include a mid value that the
-/// mediasoup transport will use to match received RTP packets based on their MID RTP extension
+/// The RTP send parameters describe a media stream received by misosoup from an endpoint through
+/// its corresponding misosoup Producer. These parameters may include a mid value that the
+/// misosoup transport will use to match received RTP packets based on their MID RTP extension
 /// value.
 ///
-/// mediasoup allows RTP send parameters with a single encoding and with multiple encodings
+/// misosoup allows RTP send parameters with a single encoding and with multiple encodings
 /// (simulcast). In the latter case, each entry in the encodings array must include a ssrc field or
 /// a rid field (the RID RTP extension value). Check the Simulcast and SVC sections for more
 /// information.
 ///
-/// The RTP receive parameters describe a media stream as sent by mediasoup to an endpoint through
-/// its corresponding mediasoup Consumer. The mid value is unset (mediasoup does not include the MID
+/// The RTP receive parameters describe a media stream as sent by misosoup to an endpoint through
+/// its corresponding misosoup Consumer. The mid value is unset (misosoup does not include the MID
 /// RTP extension into RTP packets being sent to endpoints).
 ///
 /// There is a single entry in the encodings array (even if the corresponding producer uses
@@ -1104,7 +1104,7 @@ pub struct RtpHeaderExtensionParametersDump {
 }
 
 /// Provides information on the capabilities of a codec within the RTP capabilities. The list of
-/// media codecs supported by mediasoup and their settings is defined in the
+/// media codecs supported by misosoup and their settings is defined in the
 /// `supported_rtp_capabilities.rs` file.
 ///
 /// Exactly one [`RtpCodecCapability`] will be present for each supported combination of
@@ -1115,7 +1115,7 @@ pub struct RtpHeaderExtensionParametersDump {
 /// - Multiple VP9 codecs, each with their own distinct `profile-id` value.
 ///
 /// [`RouterRtpCodecCapability`] entries in the `media_codecs` vector of `RouterOptions` do not
-/// require `preferred_payload_type` field (if unset, mediasoup will choose a random one). If
+/// require `preferred_payload_type` field (if unset, misosoup will choose a random one). If
 /// given, make sure it's in the 96-127 range.
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -1311,10 +1311,10 @@ pub enum RtpHeaderExtensionDirection {
 }
 
 /// Provides information relating to supported header extensions. The list of RTP header extensions
-/// supported by mediasoup is defined in the `supported_rtp_capabilities.rs` file.
+/// supported by misosoup is defined in the `supported_rtp_capabilities.rs` file.
 ///
-/// mediasoup does not currently support encrypted RTP header extensions. The direction field is
-/// just present in mediasoup RTP capabilities (retrieved via `Router::rtp_capabilities()` or
+/// misosoup does not currently support encrypted RTP header extensions. The direction field is
+/// just present in misosoup RTP capabilities (retrieved via `Router::rtp_capabilities()` or
 /// `get_supported_rtp_capabilities()`). It's ignored if present in endpoints' RTP capabilities.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1329,14 +1329,14 @@ pub struct RtpHeaderExtension {
     /// Default false.
     #[serde(default)]
     pub preferred_encrypt: bool,
-    /// If `SendRecv`, mediasoup supports sending and receiving this RTP extension. `SendOnly`
-    /// means that mediasoup can send (but not receive) it. `RecvOnly` means that mediasoup can
+    /// If `SendRecv`, misosoup supports sending and receiving this RTP extension. `SendOnly`
+    /// means that misosoup can send (but not receive) it. `RecvOnly` means that misosoup can
     /// receive (but not send) it. Default `SendRecv`.
     #[serde(default)]
     pub direction: RtpHeaderExtensionDirection,
 }
 
-/// The RTP capabilities define what mediasoup or an endpoint can receive at media level.
+/// The RTP capabilities define what misosoup or an endpoint can receive at media level.
 #[derive(Debug, Default, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RtpCapabilities {

@@ -51,7 +51,7 @@ const MAX_MESSAGES_AT_ONCE: usize = 32;
 /// Runs a Worker until it is closed.
 pub(crate) fn run(channel: &Rc<ChannelSocket>, input: impl WorkerInput) -> io::Result<()> {
     // NOTE: It is just to run any test with several threads, so it is not a setting.
-    let test_threads = std::env::var("MEDIASOUP_TEST_THREADS")
+    let test_threads = std::env::var("MISOSOUP_TEST_THREADS")
         .ok()
         .and_then(|value| value.parse().ok());
     let placement = if test_threads.is_some() {
@@ -150,7 +150,7 @@ impl OtherThreads {
             let (settings, threads) = (settings.clone(), Arc::clone(threads));
             let ready = ready_sender.clone();
             let handle = thread::Builder::new()
-                .name(format!("mediasoup-{index}"))
+                .name(format!("misosoup-{index}"))
                 .spawn(move || run_other_thread(settings, threads, index, poll, ready))?;
 
             self.handles.push(handle);

@@ -156,7 +156,7 @@ export type TransportStats = BaseStats & {
 	 */
 	availableOutgoingBitrate?: number;
 	/**
-	 * Incoming bitrate estimated by mediasoup, in bits per second, the one it
+	 * Incoming bitrate estimated by misosoup, in bits per second, the one it
 	 * announces to the sender in REMB. Only with RTP streams that carry the
 	 * 'abs-send-time' header extension.
 	 *

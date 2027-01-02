@@ -1,4 +1,4 @@
-name: mediasoup-fuzz
+name: misosoup-fuzz
 
 # Fuzzes the worker every night. The corpus is kept in the cache, so each run
 # goes on from the inputs found by the previous ones.

@@ -28,7 +28,7 @@ pub struct ConsumerOptions {
     /// Consumer parameters to the consuming endpoint and, once the consuming endpoint has created
     /// its local side Consumer, unpause the server side Consumer using the resume() method. This is
     /// an optimization to make it possible for the consuming endpoint to render the video as far as
-    /// possible. If the server side Consumer was created with paused: false, mediasoup will
+    /// possible. If the server side Consumer was created with paused: false, misosoup will
     /// immediately request a key frame to the remote Producer and such a key frame may reach the
     /// consuming endpoint even before it's ready to consume it, generating “black” video until the
     /// device requests a keyframe by itself.
@@ -42,7 +42,7 @@ pub struct ConsumerOptions {
     pub preferred_layers: Option<ConsumerLayers>,
     /// Whether this Consumer should enable RTP retransmissions, storing sent RTP and processing the
     /// incoming RTCP NACK from the remote Consumer. If not set it's true by default for video codecs
-    /// and false for audio codecs. If set to true, NACK will be enabled if both endpoints (mediasoup
+    /// and false for audio codecs. If set to true, NACK will be enabled if both endpoints (misosoup
     /// and the remote Consumer) support NACK for this codec. When it comes to audio codecs, just
     /// OPUS supports NACK.
     pub enable_rtx: Option<bool>,

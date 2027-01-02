@@ -1,20 +1,20 @@
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { WorkerEvents } from '../types';
 import { UnsupportedError } from '../errors';
 import * as utils from '../utils';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RtpCodecCapability[];
-	audioProducerOptions: mediasoup.types.ProducerOptions;
-	consumerDeviceCapabilities: mediasoup.types.RtpCapabilities;
-	worker?: mediasoup.types.Worker;
-	router?: mediasoup.types.Router;
-	webRtcTransport?: mediasoup.types.WebRtcTransport;
+	mediaCodecs: misosoup.types.RtpCodecCapability[];
+	audioProducerOptions: misosoup.types.ProducerOptions;
+	consumerDeviceCapabilities: misosoup.types.RtpCapabilities;
+	worker?: misosoup.types.Worker;
+	router?: misosoup.types.Router;
+	webRtcTransport?: misosoup.types.WebRtcTransport;
 };
 
 const ctx: TestContext = {
-	mediaCodecs: utils.deepFreeze<mediasoup.types.RtpCodecCapability[]>([
+	mediaCodecs: utils.deepFreeze<misosoup.types.RtpCodecCapability[]>([
 		{
 			kind: 'audio',
 			mimeType: 'audio/multiopus',
@@ -29,7 +29,7 @@ const ctx: TestContext = {
 			},
 		},
 	]),
-	audioProducerOptions: utils.deepFreeze<mediasoup.types.ProducerOptions>({
+	audioProducerOptions: utils.deepFreeze<misosoup.types.ProducerOptions>({
 		kind: 'audio',
 		rtpParameters: {
 			mid: 'AUDIO',
@@ -59,48 +59,46 @@ const ctx: TestContext = {
 			],
 		},
 	}),
-	consumerDeviceCapabilities: utils.deepFreeze<mediasoup.types.RtpCapabilities>(
-		{
-			codecs: [
-				{
-					mimeType: 'audio/multiopus',
-					kind: 'audio',
-					preferredPayloadType: 100,
-					clockRate: 48000,
-					channels: 6,
-					parameters: {
-						channel_mapping: '0,4,1,2,3,5',
-						num_streams: 4,
-						coupled_streams: 2,
-					},
+	consumerDeviceCapabilities: utils.deepFreeze<misosoup.types.RtpCapabilities>({
+		codecs: [
+			{
+				mimeType: 'audio/multiopus',
+				kind: 'audio',
+				preferredPayloadType: 100,
+				clockRate: 48000,
+				channels: 6,
+				parameters: {
+					channel_mapping: '0,4,1,2,3,5',
+					num_streams: 4,
+					coupled_streams: 2,
 				},
-			],
-			headerExtensions: [
-				{
-					kind: 'audio',
-					uri: 'urn:ietf:params:rtp-hdrext:sdes:mid',
-					preferredId: 1,
-					preferredEncrypt: false,
-				},
-				{
-					kind: 'audio',
-					uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
-					preferredId: 4,
-					preferredEncrypt: false,
-				},
-				{
-					kind: 'audio',
-					uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
-					preferredId: 10,
-					preferredEncrypt: false,
-				},
-			],
-		}
-	),
+			},
+		],
+		headerExtensions: [
+			{
+				kind: 'audio',
+				uri: 'urn:ietf:params:rtp-hdrext:sdes:mid',
+				preferredId: 1,
+				preferredEncrypt: false,
+			},
+			{
+				kind: 'audio',
+				uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
+				preferredId: 4,
+				preferredEncrypt: false,
+			},
+			{
+				kind: 'audio',
+				uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
+				preferredId: 10,
+				preferredEncrypt: false,
+			},
+		],
+	}),
 };
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 	ctx.router = await ctx.worker.createRouter({ mediaCodecs: ctx.mediaCodecs });
 	ctx.webRtcTransport = await ctx.router.createWebRtcTransport({
 		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
@@ -216,7 +214,7 @@ test('fails to consume wrong channels', async () => {
 		ctx.audioProducerOptions
 	);
 
-	const localConsumerDeviceCapabilities: mediasoup.types.RtpCapabilities = {
+	const localConsumerDeviceCapabilities: misosoup.types.RtpCapabilities = {
 		codecs: [
 			{
 				mimeType: 'audio/multiopus',

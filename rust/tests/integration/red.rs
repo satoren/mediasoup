@@ -1,6 +1,6 @@
 use crate::test_utils::create_rtp_packet;
 use futures_lite::future;
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use std::env;
 use std::num::{NonZeroU32, NonZeroU8};
 

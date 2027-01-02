@@ -34,7 +34,7 @@ export type TransportListenInfo = {
 	ip: string;
 
 	/**
-	 * Announced IPv4, IPv6 or hostname (useful when running mediasoup behind NAT
+	 * Announced IPv4, IPv6 or hostname (useful when running misosoup behind NAT
 	 * with private IP).
 	 */
 	announcedAddress?: string;

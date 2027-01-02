@@ -147,7 +147,7 @@ impl PipeToRouterOptions {
 
 /// Container for pipe consumer and pipe producer pair.
 ///
-/// The [mediasoup](https://docs.rs/mediasoup) crate uses it with its `Consumer` and
+/// The [misosoup](https://docs.rs/misosoup) crate uses it with its `Consumer` and
 /// `PipedProducer` types.
 ///
 /// # Notes on usage
@@ -167,7 +167,7 @@ pub struct PipeProducerToRouterPair<Consumer, PipedProducer> {
 
 /// Container for pipe data consumer and pipe data producer pair.
 ///
-/// The [mediasoup](https://docs.rs/mediasoup) crate uses it with its `DataConsumer` and
+/// The [misosoup](https://docs.rs/misosoup) crate uses it with its `DataConsumer` and
 /// `NonClosingDataProducer` types.
 ///
 /// # Notes on usage
@@ -211,7 +211,7 @@ pub struct RouterDump {
 
 /// New transport that was just created.
 ///
-/// The [mediasoup](https://docs.rs/mediasoup) crate uses it with its `WebRtcTransport`,
+/// The [misosoup](https://docs.rs/misosoup) crate uses it with its `WebRtcTransport`,
 /// `PlainTransport`, `PipeTransport` and `DirectTransport` types, and it dereferences into
 /// `dyn Transport`.
 #[derive(Debug)]
@@ -248,7 +248,7 @@ where
 
 /// New RTP observer that was just created.
 ///
-/// The [mediasoup](https://docs.rs/mediasoup) crate uses it with its `AudioLevelObserver` and
+/// The [misosoup](https://docs.rs/misosoup) crate uses it with its `AudioLevelObserver` and
 /// `ActiveSpeakerObserver` types, and it dereferences into `dyn RtpObserver`.
 #[derive(Debug)]
 pub enum NewRtpObserver<'a, AudioLevelObserver, ActiveSpeakerObserver> {

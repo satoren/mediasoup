@@ -89,7 +89,7 @@ pub struct TransportStats {
     /// W3C stats define it in 'candidate-pair'.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_outgoing_bitrate: Option<u64>,
-    /// Incoming bitrate estimated by mediasoup, in bits per second, the one it announces to the
+    /// Incoming bitrate estimated by misosoup, in bits per second, the one it announces to the
     /// sender in REMB. Only with RTP streams that carry the 'abs-send-time' header extension.
     ///
     /// W3C stats define it in 'candidate-pair'.

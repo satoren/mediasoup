@@ -2,7 +2,7 @@ use crate::transport::Transport;
 use crate::worker::Worker;
 use crate::worker_manager::WorkerManager;
 use futures_lite::future;
-use mediasoup_worker::types::{
+use misosoup_worker::types::{
     CreateRouterError, DirectTransportOptions, MimeTypeAudio, MimeTypeVideo, RequestError,
     RouterOptions, RouterRtpCodecCapability, RtpCodecParametersParameters, WorkerSettings,
 };

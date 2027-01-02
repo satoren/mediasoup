@@ -970,7 +970,7 @@ export abstract class TransportImpl<
 		//
 		// NOTE: This is not an issue in real world because nowadays all the
 		// WebRTC browsers negotiate 65535 (max value) for their inbound
-		// number of streams and mediasoup always negotiates 65565 (max value)
+		// number of streams and misosoup always negotiates 65565 (max value)
 		// for its outbound number of streams.
 		if (
 			this.#sctpNegotiatedMaxOutboundStreams !== undefined &&

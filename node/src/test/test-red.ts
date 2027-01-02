@@ -1,13 +1,13 @@
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { WorkerEvents } from '../types';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
-	audioProducerOptions: mediasoup.types.ProducerOptions;
-	worker?: mediasoup.types.Worker;
-	router?: mediasoup.types.Router;
-	directTransport?: mediasoup.types.DirectTransport;
+	mediaCodecs: misosoup.types.RouterRtpCodecCapability[];
+	audioProducerOptions: misosoup.types.ProducerOptions;
+	worker?: misosoup.types.Worker;
+	router?: misosoup.types.Router;
+	directTransport?: misosoup.types.DirectTransport;
 };
 
 const ctx: TestContext = {
@@ -143,7 +143,7 @@ function getPayload(rtpPacket: Buffer): Buffer {
 }
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 	ctx.router = await ctx.worker.createRouter({ mediaCodecs: ctx.mediaCodecs });
 	ctx.directTransport = await ctx.router.createDirectTransport();
 });
@@ -588,7 +588,7 @@ test('padding-only RED packets are not treated as invalid RED packets', async ()
 	});
 
 	// Collect all packets until two packets with payload are received.
-	const collect = (consumer: mediasoup.types.Consumer): Promise<Buffer[]> =>
+	const collect = (consumer: misosoup.types.Consumer): Promise<Buffer[]> =>
 		new Promise<Buffer[]>(resolve => {
 			const packets: Buffer[] = [];
 

@@ -5,14 +5,14 @@ use atomic_take::AtomicTake;
 use hash_hasher::HashedMap;
 use log::{debug, error, warn};
 use lru::LruCache;
-use mediasoup_worker::protocol::{
+use misosoup_worker::protocol::{
     ConsumerIdRequest, DataConsumerIdRequest, DataProducerIdRequest, ErrorKind, OwnerMessage,
     OwnerMessageBody, OwnerNotification, ProducerIdRequest, RequestBody, ResponseData,
     RouterIdRequest, RtpObserverIdRequest, TransportIdRequest, WebRtcServerIdRequest,
     WorkerMessage, WorkerNotification,
 };
-use mediasoup_worker::types::{NotificationError, RequestError, WorkerId};
-use mediasoup_worker::{Waker, WorkerInput};
+use misosoup_worker::types::{NotificationError, RequestError, WorkerId};
+use misosoup_worker::{Waker, WorkerInput};
 use nohash_hasher::IntMap;
 use parking_lot::Mutex;
 use std::any::Any;
@@ -179,15 +179,15 @@ macro_rules! impl_subscription_target_from_id {
 }
 
 impl_subscription_target_from_id!(
-    mediasoup_worker::types::WorkerId,
-    mediasoup_worker::types::RouterId,
-    mediasoup_worker::types::WebRtcServerId,
-    mediasoup_worker::types::TransportId,
-    mediasoup_worker::types::RtpObserverId,
-    mediasoup_worker::types::ProducerId,
-    mediasoup_worker::types::ConsumerId,
-    mediasoup_worker::types::DataProducerId,
-    mediasoup_worker::types::DataConsumerId,
+    misosoup_worker::types::WorkerId,
+    misosoup_worker::types::RouterId,
+    misosoup_worker::types::WebRtcServerId,
+    misosoup_worker::types::TransportId,
+    misosoup_worker::types::RtpObserverId,
+    misosoup_worker::types::ProducerId,
+    misosoup_worker::types::ConsumerId,
+    misosoup_worker::types::DataProducerId,
+    misosoup_worker::types::DataConsumerId,
 );
 
 /// Subscription handler, will remove corresponding subscription when dropped
@@ -210,7 +210,7 @@ impl Drop for SubscriptionHandler {
     }
 }
 
-type ResponseResult = Result<ResponseData, mediasoup_worker::protocol::Error>;
+type ResponseResult = Result<ResponseData, misosoup_worker::protocol::Error>;
 
 /// Keeps the notifications for a target while the target is being created, and delivers them
 /// when dropped, so that none is lost because it arrived before the target subscribed to them.

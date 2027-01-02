@@ -27,7 +27,7 @@ pub enum SctpState {
 pub enum SctpZeroChecksum {
     /// SCTP over DTLS, as defined in RFC 9653.
     SctpOverDtls,
-    /// mediasoup specific method (not assigned by IANA), only meant to be used between mediasoup
+    /// mediasoup specific method (not assigned by IANA), only meant to be used between misosoup
     /// endpoints over a trusted network path (such as localhost).
     TrustedNetwork,
     /// Zero Checksum is not announced.

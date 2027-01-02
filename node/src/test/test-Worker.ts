@@ -4,7 +4,7 @@ import process from 'node:process';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import { WorkerClosedError } from '../errors';
 import type { WorkerEvents } from '../types';
@@ -12,10 +12,10 @@ import type { WorkerImpl } from '../Worker';
 
 const execFileAsync = promisify(execFile);
 
-test('mediasoup.workerBin matches mediasoup-worker absolute path', () => {
-	const workerBin = process.env['MEDIASOUP_WORKER_BIN']
-		? process.env['MEDIASOUP_WORKER_BIN']
-		: process.env['MEDIASOUP_BUILDTYPE'] === 'Debug'
+test('misosoup.workerBin matches misosoup-worker absolute path', () => {
+	const workerBin = process.env['MISOSOUP_WORKER_BIN']
+		? process.env['MISOSOUP_WORKER_BIN']
+		: process.env['MISOSOUP_BUILDTYPE'] === 'Debug'
 			? path.join(
 					__dirname,
 					'..',
@@ -24,7 +24,7 @@ test('mediasoup.workerBin matches mediasoup-worker absolute path', () => {
 					'worker',
 					'out',
 					'Debug',
-					'mediasoup-worker.node'
+					'misosoup-worker.node'
 				)
 			: path.join(
 					__dirname,
@@ -34,21 +34,21 @@ test('mediasoup.workerBin matches mediasoup-worker absolute path', () => {
 					'worker',
 					'out',
 					'Release',
-					'mediasoup-worker.node'
+					'misosoup-worker.node'
 				);
 
-	expect(mediasoup.workerBin).toBe(workerBin);
+	expect(misosoup.workerBin).toBe(workerBin);
 });
 
 test('logs tell the id of the Worker', async () => {
 	const onDebug = jest.fn();
 
-	mediasoup.setLogEventListeners({ ondebug: onDebug });
+	misosoup.setLogEventListeners({ ondebug: onDebug });
 
 	try {
 		const workers = await Promise.all(
 			[1, 2].map(() =>
-				mediasoup.createWorker({ logLevel: 'debug', logTags: ['info'] })
+				misosoup.createWorker({ logLevel: 'debug', logTags: ['info'] })
 			)
 		);
 		const [worker1, worker2] = workers;
@@ -58,7 +58,7 @@ test('logs tell the id of the Worker', async () => {
 		for (const worker of workers) {
 			// This is logged by the worker thread.
 			expect(onDebug).toHaveBeenCalledWith(
-				'mediasoup:Channel',
+				'misosoup:Channel',
 				expect.stringMatching(`^\\[id:${worker.id}\\] .*<configuration>`)
 			);
 
@@ -67,16 +67,16 @@ test('logs tell the id of the Worker', async () => {
 			await enhancedOnce<WorkerEvents>(worker, 'subprocessclose');
 		}
 	} finally {
-		mediasoup.setLogEventListeners();
+		misosoup.setLogEventListeners();
 	}
 }, 2000);
 
-test('mediasoup.createWorker() succeeds', async () => {
+test('misosoup.createWorker() succeeds', async () => {
 	const onObserverNewWorker = jest.fn();
 
-	mediasoup.observer.once('newworker', onObserverNewWorker);
+	misosoup.observer.once('newworker', onObserverNewWorker);
 
-	const worker1 = await mediasoup.createWorker();
+	const worker1 = await misosoup.createWorker();
 
 	expect(onObserverNewWorker).toHaveBeenCalledTimes(1);
 	expect(onObserverNewWorker).toHaveBeenCalledWith(worker1);
@@ -95,7 +95,7 @@ test('mediasoup.createWorker() succeeds', async () => {
 	expect(worker1.subprocessClosed).toBe(true);
 	expect(worker1.died).toBe(false);
 
-	const worker2 = await mediasoup.createWorker<{ foo: number; bar?: string }>({
+	const worker2 = await misosoup.createWorker<{ foo: number; bar?: string }>({
 		logLevel: 'debug',
 		logTags: ['info'],
 		rtcMinPort: 1,
@@ -121,8 +121,8 @@ test('mediasoup.createWorker() succeeds', async () => {
 	expect(worker2.died).toBe(false);
 }, 2000);
 
-test('mediasoup.createWorker() with numThreads succeeds', async () => {
-	const worker = await mediasoup.createWorker({ numThreads: 3 });
+test('misosoup.createWorker() with numThreads succeeds', async () => {
+	const worker = await misosoup.createWorker({ numThreads: 3 });
 	const webRtcServer = await worker.createWebRtcServer({
 		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
 	});
@@ -183,47 +183,47 @@ test('mediasoup.createWorker() with numThreads succeeds', async () => {
 	expect(worker.died).toBe(false);
 }, 2000);
 
-test('mediasoup.createWorker() with wrong settings rejects with TypeError', async () => {
+test('misosoup.createWorker() with wrong settings rejects with TypeError', async () => {
 	// @ts-expect-error --- Testing purposes.
-	await expect(mediasoup.createWorker({ logLevel: 'chicken' })).rejects.toThrow(
+	await expect(misosoup.createWorker({ logLevel: 'chicken' })).rejects.toThrow(
 		TypeError
 	);
 
 	await expect(
-		mediasoup.createWorker({ rtcMinPort: 1000, rtcMaxPort: 999 })
+		misosoup.createWorker({ rtcMinPort: 1000, rtcMaxPort: 999 })
 	).rejects.toThrow(TypeError);
 
 	// Port is from 0 to 65535.
 	await expect(
-		mediasoup.createWorker({ rtcMinPort: 1000, rtcMaxPort: 65536 })
+		misosoup.createWorker({ rtcMinPort: 1000, rtcMaxPort: 65536 })
 	).rejects.toThrow(TypeError);
 
 	await expect(
-		mediasoup.createWorker({ dtlsCertificateFile: '/notfound/cert.pem' })
+		misosoup.createWorker({ dtlsCertificateFile: '/notfound/cert.pem' })
 	).rejects.toThrow(TypeError);
 
 	await expect(
-		mediasoup.createWorker({ dtlsPrivateKeyFile: '/notfound/priv.pem' })
+		misosoup.createWorker({ dtlsPrivateKeyFile: '/notfound/priv.pem' })
 	).rejects.toThrow(TypeError);
 
-	await expect(mediasoup.createWorker({ numThreads: 0 })).rejects.toThrow(
+	await expect(misosoup.createWorker({ numThreads: 0 })).rejects.toThrow(
 		/numThreads/
 	);
 
-	await expect(mediasoup.createWorker({ numThreads: 1.5 })).rejects.toThrow(
+	await expect(misosoup.createWorker({ numThreads: 1.5 })).rejects.toThrow(
 		/numThreads/
 	);
 
 	// The error tells what is wrong.
 	await expect(
-		mediasoup.createWorker({
+		misosoup.createWorker({
 			dtlsCertificateFile: '/notfound/cert.pem',
 			dtlsPrivateKeyFile: 'node/src/test/data/dtls-key.pem',
 		})
 	).rejects.toThrow(/dtlsCertificateFile/);
 
 	await expect(
-		mediasoup.createWorker({
+		misosoup.createWorker({
 			dtlsCertificateFile: 'node/src/test/data/dtls-cert.pem',
 			dtlsPrivateKeyFile: '/notfound/priv.pem',
 		})
@@ -231,19 +231,19 @@ test('mediasoup.createWorker() with wrong settings rejects with TypeError', asyn
 
 	await expect(
 		// @ts-expect-error --- Testing purposes.
-		mediasoup.createWorker({ appData: 'NOT-AN-OBJECT' })
+		misosoup.createWorker({ appData: 'NOT-AN-OBJECT' })
 	).rejects.toBeInstanceOf(TypeError);
 }, 2000);
 
-test('mediasoup.createWorker() with wrong `workerBin` rejects with Error', async () => {
+test('misosoup.createWorker() with wrong `workerBin` rejects with Error', async () => {
 	await expect(
-		mediasoup.createWorker({ workerBin: '/tmp/foo/mediasoup-worker.node' })
+		misosoup.createWorker({ workerBin: '/tmp/foo/misosoup-worker.node' })
 	).rejects.toBeInstanceOf(Error);
 }, 2000);
 
-test('mediasoup.createWorker() with `workerBin` relative to the current directory succeeds', async () => {
-	const worker = await mediasoup.createWorker({
-		workerBin: path.relative(process.cwd(), mediasoup.workerBin),
+test('misosoup.createWorker() with `workerBin` relative to the current directory succeeds', async () => {
+	const worker = await misosoup.createWorker({
+		workerBin: path.relative(process.cwd(), misosoup.workerBin),
 	});
 
 	expect(worker.closed).toBe(false);
@@ -252,7 +252,7 @@ test('mediasoup.createWorker() with `workerBin` relative to the current director
 }, 2000);
 
 test('worker.updateSettings() succeeds', async () => {
-	const worker = await mediasoup.createWorker();
+	const worker = await misosoup.createWorker();
 
 	await expect(
 		worker.updateSettings({ logLevel: 'debug', logTags: ['ice'] })
@@ -264,7 +264,7 @@ test('worker.updateSettings() succeeds', async () => {
 }, 2000);
 
 test('worker.updateSettings() with wrong settings rejects with TypeError', async () => {
-	const worker = await mediasoup.createWorker();
+	const worker = await misosoup.createWorker();
 
 	// @ts-expect-error --- Testing purposes.
 	await expect(worker.updateSettings({ logLevel: 'chicken' })).rejects.toThrow(
@@ -277,7 +277,7 @@ test('worker.updateSettings() with wrong settings rejects with TypeError', async
 }, 2000);
 
 test('worker.updateSettings() rejects with WorkerClosedError if closed', async () => {
-	const worker = await mediasoup.createWorker();
+	const worker = await misosoup.createWorker();
 
 	worker.close();
 
@@ -289,10 +289,10 @@ test('worker.updateSettings() rejects with WorkerClosedError if closed', async (
 }, 2000);
 
 test('worker.dump() succeeds', async () => {
-	const worker = await mediasoup.createWorker({
+	const worker = await misosoup.createWorker({
 		// Just for testing purposes. This does nothing since by default
-		// `mediasoup.workerBin` is used.
-		workerBin: mediasoup.workerBin,
+		// `misosoup.workerBin` is used.
+		workerBin: misosoup.workerBin,
 	});
 
 	await expect(worker.dump()).resolves.toMatchObject({
@@ -309,7 +309,7 @@ test('worker.dump() succeeds', async () => {
 }, 2000);
 
 test('worker.dump() rejects with WorkerClosedError if closed', async () => {
-	const worker = await mediasoup.createWorker();
+	const worker = await misosoup.createWorker();
 
 	worker.close();
 
@@ -319,7 +319,7 @@ test('worker.dump() rejects with WorkerClosedError if closed', async () => {
 }, 2000);
 
 test('worker.getResourceUsage() succeeds', async () => {
-	const worker = await mediasoup.createWorker();
+	const worker = await misosoup.createWorker();
 
 	await expect(worker.getResourceUsage()).resolves.toMatchObject({});
 
@@ -329,7 +329,7 @@ test('worker.getResourceUsage() succeeds', async () => {
 }, 2000);
 
 test('worker.close() succeeds', async () => {
-	const worker = await mediasoup.createWorker({ logLevel: 'warn' });
+	const worker = await misosoup.createWorker({ logLevel: 'warn' });
 	const onObserverClose = jest.fn();
 
 	worker.observer.once('close', onObserverClose);
@@ -349,7 +349,7 @@ test('worker.getResourceUsage() does not include the usage of other threads', as
 		return;
 	}
 
-	const worker = await mediasoup.createWorker();
+	const worker = await misosoup.createWorker();
 	const { ru_utime: before } = await worker.getResourceUsage();
 	const end = Date.now() + 500;
 
@@ -367,7 +367,7 @@ test('worker.getResourceUsage() does not include the usage of other threads', as
 }, 2000);
 
 test('many concurrent requests get their responses, even if big', async () => {
-	const worker = await mediasoup.createWorker();
+	const worker = await misosoup.createWorker();
 	const routers = await Promise.all(
 		Array.from({ length: 1000 }, () => worker.createRouter())
 	);
@@ -387,8 +387,8 @@ test('many concurrent requests get their responses, even if big', async () => {
 }, 20000);
 
 test('Worker emits "died" if the worker thread terminated unexpectedly', async () => {
-	const worker1 = await mediasoup.createWorker({ logLevel: 'warn' });
-	const worker2 = await mediasoup.createWorker({ logLevel: 'warn' });
+	const worker1 = await misosoup.createWorker({ logLevel: 'warn' });
+	const worker2 = await misosoup.createWorker({ logLevel: 'warn' });
 	const router = await worker1.createRouter();
 	const onObserverClose = jest.fn();
 	const onDied = jest.fn(() => {
@@ -435,7 +435,7 @@ test('Workers do not handle the signals of the process', async () => {
 		process.listenerCount('SIGTERM'),
 	];
 	const listenerCounts = getListenerCounts();
-	const worker = await mediasoup.createWorker();
+	const worker = await misosoup.createWorker();
 	const listenerCountsWithWorker = getListenerCounts();
 
 	worker.close();
@@ -448,7 +448,7 @@ test('Workers do not handle the signals of the process', async () => {
 
 test('process.exit() and worker_threads termination do not hang nor crash with running Workers', async () => {
 	const script = (end: string): string => `
-		const { NativeWorker } = require(${JSON.stringify(mediasoup.workerBin)});
+		const { NativeWorker } = require(${JSON.stringify(misosoup.workerBin)});
 		let running = 0;
 
 		for (let i = 0; i < 4; ++i) {

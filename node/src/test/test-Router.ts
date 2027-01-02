@@ -1,4 +1,4 @@
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { WorkerImpl } from '../Worker';
 import { UnsupportedError, WorkerClosedError, NotFoundError } from '../errors';
@@ -6,13 +6,13 @@ import type { WorkerEvents, RouterEvents } from '../types';
 import * as utils from '../utils';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
-	unsupportedMediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
-	worker?: mediasoup.types.Worker;
+	mediaCodecs: misosoup.types.RouterRtpCodecCapability[];
+	unsupportedMediaCodecs: misosoup.types.RouterRtpCodecCapability[];
+	worker?: misosoup.types.Worker;
 };
 
 const ctx: TestContext = {
-	mediaCodecs: utils.deepFreeze<mediasoup.types.RouterRtpCodecCapability[]>([
+	mediaCodecs: utils.deepFreeze<misosoup.types.RouterRtpCodecCapability[]>([
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -41,7 +41,7 @@ const ctx: TestContext = {
 		},
 	]),
 	unsupportedMediaCodecs: utils.deepFreeze<
-		mediasoup.types.RouterRtpCodecCapability[]
+		misosoup.types.RouterRtpCodecCapability[]
 	>([
 		{
 			kind: 'audio',
@@ -58,7 +58,7 @@ const ctx: TestContext = {
 };
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 });
 
 afterEach(async () => {
@@ -252,7 +252,7 @@ test('creating something in a Router rejects if the Router is closed in the mean
 	const router = await ctx.worker!.createRouter({
 		mediaCodecs: ctx.mediaCodecs,
 	});
-	const listenInfo: mediasoup.types.TransportListenInfo = {
+	const listenInfo: misosoup.types.TransportListenInfo = {
 		protocol: 'udp',
 		ip: '127.0.0.1',
 	};
@@ -286,7 +286,7 @@ test('creating something in a Transport rejects if the Transport is closed in th
 	const router = await ctx.worker!.createRouter({
 		mediaCodecs: ctx.mediaCodecs,
 	});
-	const audioProducerOptions: mediasoup.types.ProducerOptions = {
+	const audioProducerOptions: misosoup.types.ProducerOptions = {
 		kind: 'audio',
 		rtpParameters: {
 			codecs: [

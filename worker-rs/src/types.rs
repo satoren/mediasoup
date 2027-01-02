@@ -1,4 +1,4 @@
-//! Types that are shared with the [mediasoup](https://docs.rs/mediasoup) crate, which exposes them.
+//! Types that are shared with the [misosoup](https://docs.rs/misosoup) crate, which exposes them.
 
 #[macro_use]
 mod macros;
@@ -55,7 +55,7 @@ use std::any::Any;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-/// Container for arbitrary data attached to mediasoup entities.
+/// Container for arbitrary data attached to misosoup entities.
 #[derive(Debug, Clone)]
 pub struct AppData(Arc<dyn Any + Send + Sync>);
 
@@ -88,7 +88,7 @@ impl AppData {
 
 /// Conversion of a concrete type into the trait object it implements.
 ///
-/// The [mediasoup](https://docs.rs/mediasoup) crate implements it for its transports (into
+/// The [misosoup](https://docs.rs/misosoup) crate implements it for its transports (into
 /// `dyn Transport`) and its RTP observers (into `dyn RtpObserver`), so that generic types of this
 /// module such as [`NewTransport`] can dereference into them.
 pub trait AsDyn {

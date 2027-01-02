@@ -116,7 +116,7 @@ pub(crate) struct DtlsContext {
 impl DtlsContext {
     /// Generates a self-signed certificate.
     pub(crate) fn generate() -> Result<Self> {
-        let subject = format!("mediasoup{}", 100_000 + random_index(900_000));
+        let subject = format!("misosoup{}", 100_000 + random_index(900_000));
 
         Self::generate_with_subject(&subject)
     }

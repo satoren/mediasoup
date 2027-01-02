@@ -1,5 +1,5 @@
 [package]
-name = "mediasoup"
+name = "misosoup"
 version = "1.0.0"
 description = "Cutting Edge WebRTC Video Conferencing in Rust"
 categories = ["api-bindings", "multimedia", "network-programming"]
@@ -11,7 +11,7 @@ authors = [
 edition = "2021"
 license = "ISC"
 keywords = ["webrtc", "ortc", "sfu"]
-documentation = "https://docs.rs/mediasoup"
+documentation = "https://docs.rs/misosoup"
 repository = "https://github.com/satoren/mediasoup"
 readme = "README.md"
 include = ["/benches", "/src", "/README.md"]
@@ -39,7 +39,7 @@ nohash-hasher = "0.2.0"
 default-features = false
 version = "0.19.2"
 
-[dependencies.mediasoup-worker]
+[dependencies.misosoup-worker]
 path = "../worker-rs"
 version = "0.1.0"
 

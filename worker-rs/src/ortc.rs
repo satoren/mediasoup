@@ -72,7 +72,7 @@ pub fn validate_and_normalize_rtp_parameters(
     Ok(())
 }
 
-/// Generate RTP capabilities for the Router based on the given media codecs and mediasoup supported
+/// Generate RTP capabilities for the Router based on the given media codecs and misosoup supported
 /// RTP capabilities.
 pub fn generate_router_rtp_capabilities(
     mut media_codecs: Vec<RouterRtpCodecCapability>,

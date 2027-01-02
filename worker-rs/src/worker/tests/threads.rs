@@ -123,7 +123,7 @@ pub(super) fn start_worker(
     tester.received = received;
 
     let worker = thread::Builder::new()
-        .name(format!("mediasoup-{index}"))
+        .name(format!("misosoup-{index}"))
         .spawn(move || {
             let channel = Rc::new(ChannelSocket::new(move |message| {
                 // NOTE: The Tester may be gone when the Worker terminates.

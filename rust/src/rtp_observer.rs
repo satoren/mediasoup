@@ -1,19 +1,19 @@
 //! An RTP observer inspects the media received by a set of selected producers.
 //!
-//! mediasoup implements the following RTP observers:
+//! misosoup implements the following RTP observers:
 //! * [`AudioLevelObserver`](crate::audio_level_observer::AudioLevelObserver)
 //! * [`ActiveSpeakerObserver`](crate::active_speaker_observer::ActiveSpeakerObserver)
 
 use crate::producer::Producer;
 use async_trait::async_trait;
 use event_listener_primitives::HandlerId;
-use mediasoup_worker::types::{
+use misosoup_worker::types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
 
 /// An RTP observer inspects the media received by a set of selected producers.
 ///
-/// mediasoup implements the following RTP observers:
+/// misosoup implements the following RTP observers:
 /// * [`AudioLevelObserver`](crate::audio_level_observer::AudioLevelObserver)
 /// * [`ActiveSpeakerObserver`](crate::active_speaker_observer::ActiveSpeakerObserver)
 #[async_trait]

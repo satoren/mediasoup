@@ -33,7 +33,7 @@ pub struct TransportListenInfo {
     pub protocol: TransportProtocol,
     /// Listening IPv4 or IPv6.
     pub ip: IpAddr,
-    /// Announced IPv4, IPv6 or hostname (useful when running mediasoup behind NAT with private
+    /// Announced IPv4, IPv6 or hostname (useful when running misosoup behind NAT with private
     /// IP).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub announced_address: Option<String>,

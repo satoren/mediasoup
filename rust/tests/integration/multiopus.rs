@@ -1,5 +1,5 @@
 use futures_lite::future;
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::{NonZeroU32, NonZeroU8};

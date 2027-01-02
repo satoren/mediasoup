@@ -24,7 +24,7 @@ impl Default for ActiveSpeakerObserverOptions {
 
 /// Represents dominant speaker.
 ///
-/// The [mediasoup](https://docs.rs/mediasoup) crate uses it with its `Producer` type.
+/// The [misosoup](https://docs.rs/misosoup) crate uses it with its `Producer` type.
 #[derive(Debug, Clone)]
 pub struct ActiveSpeakerObserverDominantSpeaker<Producer> {
     /// The audio producer instance.

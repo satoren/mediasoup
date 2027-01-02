@@ -1,7 +1,7 @@
 //! Utils.
 
 use base64::prelude::*;
-use mediasoup_worker::types::DataMessage;
+use misosoup_worker::types::DataMessage;
 use std::borrow::Cow;
 
 /// Generates a random RTCP CNAME as RFC 7022 recommends: 96 random bits encoded in Base64 (16

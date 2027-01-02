@@ -1,4 +1,4 @@
-//! A worker represents a mediasoup thread that runs on a single CPU core and handles
+//! A worker represents a misosoup thread that runs on a single CPU core and handles
 //! [`Router`] instances.
 
 #[cfg(test)]
@@ -14,14 +14,14 @@ use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use futures_lite::{future, FutureExt};
 use hash_hasher::HashedMap;
 use log::{debug, warn};
-use mediasoup_worker::ortc;
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::ortc;
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, CreateRouterError, CreateWebRtcServerError, ExitError, RequestError, RouterId,
     RouterOptions, WebRtcServerId, WebRtcServerOptions, WorkerDump, WorkerId, WorkerSettings,
     WorkerUpdateableSettings,
 };
-use mediasoup_worker::Settings;
+use misosoup_worker::Settings;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -64,20 +64,20 @@ where
         channel.buffer_messages_for(SubscriptionTarget::String(std::process::id().to_string()));
 
     let thread_id = std::thread::Builder::new()
-        .name(format!("mediasoup-worker-{id}"))
+        .name(format!("misosoup-worker-{id}"))
         .spawn(move || {
             if let Some(thread_initializer) = thread_initializer {
                 thread_initializer();
             }
 
-            on_exit(mediasoup_worker::run(
+            on_exit(misosoup_worker::run(
                 settings,
                 env!("CARGO_PKG_VERSION"),
                 input,
                 on_message,
             ));
         })
-        .expect("Failed to spawn mediasoup-worker thread")
+        .expect("Failed to spawn misosoup-worker thread")
         .thread()
         .id();
 
@@ -269,7 +269,7 @@ impl Inner {
     }
 }
 
-/// A worker represents a mediasoup thread that runs on a single CPU core and handles
+/// A worker represents a misosoup thread that runs on a single CPU core and handles
 /// [`Router`] instances.
 #[derive(Clone)]
 #[must_use = "Worker will be destroyed on drop, make sure to keep it around for as long as needed"]

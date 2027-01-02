@@ -11,7 +11,7 @@ export type ObserverEvents = {
 export type Observer = EnhancedEventEmitter<ObserverEvents>;
 
 /**
- * Event listeners for mediasoup generated logs.
+ * Event listeners for misosoup generated logs.
  */
 export type LogEventListeners = {
 	ondebug?: (namespace: string, log: string) => void;

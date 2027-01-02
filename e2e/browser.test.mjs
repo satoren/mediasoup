@@ -2,7 +2,7 @@
 // and SCTP implementations are not the ones of the worker.
 //
 // NOTE: The worker is the one that the Node library uses by default, unless the
-// MEDIASOUP_WORKER_BIN environment variable is given.
+// MISOSOUP_WORKER_BIN environment variable is given.
 /* global window */
 import * as assert from 'node:assert/strict';
 import * as dgram from 'node:dgram';
@@ -14,7 +14,7 @@ import { after, before, describe, test } from 'node:test';
 import * as esbuild from 'esbuild';
 import { chromium } from 'playwright';
 
-const mediasoup = createRequire(import.meta.url)('../node/lib/index.js');
+const misosoup = createRequire(import.meta.url)('../node/lib/index.js');
 
 const IP = '127.0.0.1';
 const TIMEOUT_MS = 30000;
@@ -108,7 +108,7 @@ async function startCall(
 		workerDtlsRole = 'auto',
 	}
 ) {
-	const worker = await mediasoup.createWorker({ logLevel: 'warn' });
+	const worker = await misosoup.createWorker({ logLevel: 'warn' });
 	const transports = new Map();
 	const producers = {};
 	const consumers = {};
@@ -370,7 +370,7 @@ async function checkRetransmissions({ producers, consumers, getState }) {
 	);
 }
 
-describe('mediasoup with Chromium', { timeout: 10 * 60000 }, () => {
+describe('misosoup with Chromium', { timeout: 10 * 60000 }, () => {
 	before(async () => {
 		for (const client of ['client.mjs', 'raw-client.mjs']) {
 			const { outputFiles } = await esbuild.build({

@@ -1,4 +1,4 @@
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import type { DataProducerImpl } from '../DataProducer';
 import { enhancedOnce } from '../enhancedEvents';
 import { NotFoundError } from '../errors';
@@ -6,16 +6,16 @@ import type { WorkerEvents, DataProducerEvents } from '../types';
 import * as utils from '../utils';
 
 type TestContext = {
-	dataProducerOptions1: mediasoup.types.DataProducerOptions;
-	dataProducerOptions2: mediasoup.types.DataProducerOptions;
-	worker?: mediasoup.types.Worker;
-	router?: mediasoup.types.Router;
-	webRtcTransport1?: mediasoup.types.WebRtcTransport;
-	webRtcTransport2?: mediasoup.types.WebRtcTransport;
+	dataProducerOptions1: misosoup.types.DataProducerOptions;
+	dataProducerOptions2: misosoup.types.DataProducerOptions;
+	worker?: misosoup.types.Worker;
+	router?: misosoup.types.Router;
+	webRtcTransport1?: misosoup.types.WebRtcTransport;
+	webRtcTransport2?: misosoup.types.WebRtcTransport;
 };
 
 const ctx: TestContext = {
-	dataProducerOptions1: utils.deepFreeze<mediasoup.types.DataProducerOptions>({
+	dataProducerOptions1: utils.deepFreeze<misosoup.types.DataProducerOptions>({
 		sctpStreamParameters: {
 			streamId: 666,
 		},
@@ -23,7 +23,7 @@ const ctx: TestContext = {
 		protocol: 'bar',
 		appData: { foo: 1, bar: '2' },
 	}),
-	dataProducerOptions2: utils.deepFreeze<mediasoup.types.DataProducerOptions>({
+	dataProducerOptions2: utils.deepFreeze<misosoup.types.DataProducerOptions>({
 		sctpStreamParameters: {
 			streamId: 777,
 			maxRetransmits: 3,
@@ -36,7 +36,7 @@ const ctx: TestContext = {
 };
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 	ctx.router = await ctx.worker.createRouter();
 	ctx.webRtcTransport1 = await ctx.router.createWebRtcTransport({
 		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],

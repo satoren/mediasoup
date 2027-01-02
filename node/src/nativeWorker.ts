@@ -139,50 +139,50 @@ export function getNativeOrtc(): NativeOrtc {
 }
 
 function getDefaultWorkerBin(): string {
-	// If MEDIASOUP_WORKER_BIN env is given, use it as worker native addon.
-	if (process.env['MEDIASOUP_WORKER_BIN']) {
+	// If MISOSOUP_WORKER_BIN env is given, use it as worker native addon.
+	if (process.env['MISOSOUP_WORKER_BIN']) {
 		logger.debug(
-			`getDefaultWorkerBin() | using MEDIASOUP_WORKER_BIN environment variable: ${process.env['MEDIASOUP_WORKER_BIN']}`
+			`getDefaultWorkerBin() | using MISOSOUP_WORKER_BIN environment variable: ${process.env['MISOSOUP_WORKER_BIN']}`
 		);
 
-		return process.env['MEDIASOUP_WORKER_BIN'];
+		return process.env['MISOSOUP_WORKER_BIN'];
 	}
 
-	// Obtain the path of the mediasoup module.
-	let mediasoupModulePath: string | undefined;
+	// Obtain the path of the misosoup module.
+	let misosoupModulePath: string | undefined;
 
 	try {
-		// NOTE: This will throw `MODULE_NOT_FOUND` if mediasoup is installed
+		// NOTE: This will throw `MODULE_NOT_FOUND` if misosoup is installed
 		// globally.
-		mediasoupModulePath = require.resolve('mediasoup');
+		misosoupModulePath = require.resolve('misosoup');
 
 		// NOTE: Returned path will include 'node/lib/index.js' since that's the
 		// main entry point in package.json, so remove it.
-		mediasoupModulePath = path.join(
-			path.dirname(mediasoupModulePath),
+		misosoupModulePath = path.join(
+			path.dirname(misosoupModulePath),
 			'..',
 			'..'
 		);
 	} catch (error) {
 		logger.warn(
-			`getDefaultWorkerBin() | require.resolve('mediasoup') failed, using __dirname: ${error}`
+			`getDefaultWorkerBin() | require.resolve('misosoup') failed, using __dirname: ${error}`
 		);
 
-		// mediasoup module path is two folders above this file.
-		mediasoupModulePath = path.join(__dirname, '..', '..');
+		// misosoup module path is two folders above this file.
+		misosoupModulePath = path.join(__dirname, '..', '..');
 	}
 
-	// If env MEDIASOUP_BUILDTYPE is 'Debug' use the Debug addon. Otherwise use
+	// If env MISOSOUP_BUILDTYPE is 'Debug' use the Debug addon. Otherwise use
 	// the Release addon.
 	const buildType: 'Release' | 'Debug' =
-		process.env['MEDIASOUP_BUILDTYPE'] === 'Debug' ? 'Debug' : 'Release';
+		process.env['MISOSOUP_BUILDTYPE'] === 'Debug' ? 'Debug' : 'Release';
 
 	const defaultWorkerBinPath = path.join(
-		mediasoupModulePath,
+		misosoupModulePath,
 		'worker',
 		'out',
 		buildType,
-		'mediasoup-worker.node'
+		'misosoup-worker.node'
 	);
 
 	logger.debug(

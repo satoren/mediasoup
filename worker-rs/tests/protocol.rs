@@ -3,8 +3,8 @@
 //! NOTE: These are not unit tests because the implementations of `PartialEq` of serde_json make the types
 //! of many other assertions ambiguous.
 
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     ConsumerScore, DtlsRole, RtpCodecParametersParametersValue, SctpState, TransportProtocol,
 };
 use serde_json::{from_value, json, to_value};

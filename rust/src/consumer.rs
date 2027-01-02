@@ -1,4 +1,4 @@
-//! A consumer represents an audio or video source being forwarded from a mediasoup router to an
+//! A consumer represents an audio or video source being forwarded from a misosoup router to an
 //! endpoint. It's created on top of a transport that defines how the media packets are carried.
 
 #[cfg(test)]
@@ -11,8 +11,8 @@ use crate::transport::TransportChildren;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, ConsumerDump, ConsumerId, ConsumerLayers, ConsumerScore, ConsumerTraceEventData,
     ConsumerTraceEventType, ConsumerType, MediaKind, ProducerId, RequestError, RtpParameters,
     Stats,
@@ -111,7 +111,7 @@ impl Inner {
     }
 }
 
-/// A consumer represents an audio or video source being forwarded from a mediasoup router to an
+/// A consumer represents an audio or video source being forwarded from a misosoup router to an
 /// endpoint. It's created on top of a transport that defines how the media packets are carried.
 #[derive(Clone)]
 #[must_use = "Consumer will be closed on drop, make sure to keep it around for as long as needed"]
@@ -657,7 +657,7 @@ impl Consumer {
     }
 }
 
-/// [`WeakConsumer`] doesn't own consumer instance on mediasoup-worker and will not prevent one from
+/// [`WeakConsumer`] doesn't own consumer instance on misosoup-worker and will not prevent one from
 /// being destroyed once last instance of regular [`Consumer`] is dropped.
 ///
 /// [`WeakConsumer`] vs [`Consumer`] is similar to [`Weak`] vs [`Arc`].

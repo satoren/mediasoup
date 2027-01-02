@@ -3,7 +3,7 @@
 //! in Node, in which nothing is closed when it is not referenced anymore.
 
 use futures_lite::future;
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::sync::{mpsc, Arc};

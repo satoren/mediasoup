@@ -1,4 +1,4 @@
-//! A data consumer represents an endpoint capable of receiving data messages from a mediasoup
+//! A data consumer represents an endpoint capable of receiving data messages from a misosoup
 //! [`Router`](crate::router::Router).
 //!
 //! A data consumer can use [SCTP](https://tools.ietf.org/html/rfc4960) (AKA
@@ -17,8 +17,8 @@ use crate::utils::data_message_ppid_and_payload;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, DataConsumerDump, DataConsumerId, DataConsumerStats, DataConsumerType, DataMessage,
     DataProducerId, RequestError, SctpStreamParameters, Stats,
 };
@@ -180,7 +180,7 @@ impl From<DirectDataConsumer> for DataConsumer {
     }
 }
 
-/// A data consumer represents an endpoint capable of receiving data messages from a mediasoup
+/// A data consumer represents an endpoint capable of receiving data messages from a misosoup
 /// [`Router`](crate::router::Router).
 ///
 /// A data consumer can use [SCTP](https://tools.ietf.org/html/rfc4960) (AKA
@@ -786,7 +786,7 @@ impl RegularDataConsumer {
     }
 }
 
-/// [`WeakDataConsumer`] doesn't own data consumer instance on mediasoup-worker and will not prevent
+/// [`WeakDataConsumer`] doesn't own data consumer instance on misosoup-worker and will not prevent
 /// one from being destroyed once last instance of regular [`DataConsumer`] is dropped.
 ///
 /// [`WeakDataConsumer`] vs [`DataConsumer`] is similar to [`Weak`] vs [`Arc`].

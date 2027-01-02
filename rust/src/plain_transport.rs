@@ -14,8 +14,8 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, HandlerId};
 use log::debug;
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, ConsumeError, ConsumerOptions, PlainTransportDump, PlainTransportRemoteParameters,
     RequestError, SctpNegotiatedCapabilities, SctpParameters, SctpState, SrtpParameters,
     TransportId, TransportTuple, TransportType,
@@ -129,7 +129,7 @@ impl PlainTransport {
     }
 
     /// Instructs the router to send audio or video RTP (or SRTP depending on the transport).
-    /// This is the way to extract media from mediasoup.
+    /// This is the way to extract media from misosoup.
     ///
     /// Transport will be kept alive as long as at least one consumer instance is alive.
     ///
@@ -152,7 +152,7 @@ impl PlainTransport {
     ///   * Related [issue](https://github.com/versatica/libmediasoupclient/issues/57).
     /// * Also, when creating a video consumer, this is an optimization to make it possible for the
     ///   consuming endpoint to render the video as far as possible. If the server side consumer was
-    ///   created with `paused: false`, mediasoup will immediately request a key frame to the
+    ///   created with `paused: false`, misosoup will immediately request a key frame to the
     ///   producer and that key frame may reach the consuming endpoint even before it's ready to
     ///   consume it, generating "black" video until the device requests a keyframe by itself.
     pub async fn consume(
@@ -178,7 +178,7 @@ impl PlainTransport {
     ///
     /// # Examples
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     ///
     /// # async fn f(
     /// #     plain_transport: PlainTransport,
@@ -197,7 +197,7 @@ impl PlainTransport {
     /// # }
     /// ```
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     ///
     /// # async fn f(
     /// #     plain_transport: PlainTransport,
@@ -216,7 +216,7 @@ impl PlainTransport {
     /// # }
     /// ```
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     ///
     /// # async fn f(
     /// #     plain_transport: PlainTransport,
@@ -238,7 +238,7 @@ impl PlainTransport {
     /// # }
     /// ```
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     ///
     /// # async fn f(
     /// #     plain_transport: PlainTransport,
@@ -433,7 +433,7 @@ impl PlainTransport {
     }
 }
 
-/// [`WeakPlainTransport`] doesn't own pipe transport instance on mediasoup-worker and will not
+/// [`WeakPlainTransport`] doesn't own pipe transport instance on misosoup-worker and will not
 /// prevent one from being destroyed once last instance of regular [`PlainTransport`] is dropped.
 ///
 /// [`WeakPlainTransport`] vs [`PlainTransport`] is similar to [`Weak`] vs [`Arc`].

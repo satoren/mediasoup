@@ -1,6 +1,6 @@
-# mediasoup (independent fork)
+# misosoup
 
-This is an independently maintained fork of [mediasoup](https://github.com/versatica/mediasoup), a WebRTC SFU for Node.js and Rust. Its main difference is that the media worker is written in Rust.
+misosoup is an independently maintained fork of [mediasoup](https://github.com/versatica/mediasoup), a WebRTC SFU for Node.js and Rust. Its main difference is that the media worker is written in Rust.
 
 **It is not affiliated with nor endorsed by the authors of mediasoup.** Do not report problems of this fork to them.
 
@@ -16,9 +16,17 @@ This is an independently maintained fork of [mediasoup](https://github.com/versa
 
 The API of both libraries is the same as in the original, starting from version 3.40.0 of the Node one and 1.0.0 of the Rust one.
 
+To migrate from mediasoup, rename these things in your application:
+
+- The package and the crate: `mediasoup` is `misosoup`.
+- The environment variables: `MEDIASOUP_*` are `MISOSOUP_*`.
+- The logs: `DEBUG=mediasoup*` is `DEBUG=misosoup*`.
+
+What is part of the API or sent to the endpoints keeps its name, such as `enableMediasoupPacketIdHeaderExtension` and the `urn:mediasoup:params:rtp-hdrext:packet-id` header extension.
+
 ## Installation
 
-This fork is not published in NPM nor in crates.io: the `mediasoup` packages in there are the original ones.
+It is not published in NPM nor in crates.io yet.
 
 [Rust](https://rustup.rs) is required to build the worker.
 
@@ -29,18 +37,18 @@ Create the package from a clone of this repository and install it in your applic
 ```bash
 git clone https://github.com/satoren/mediasoup.git
 cd mediasoup
-MEDIASOUP_LOCAL_DEV=true npm ci
+MISOSOUP_LOCAL_DEV=true npm ci
 npm pack
 
 cd /path/to/your/app
-npm install /path/to/mediasoup/mediasoup-3.40.0.tgz
+npm install /path/to/mediasoup/misosoup-3.40.0.tgz
 ```
 
 ### Rust
 
 ```toml
 [dependencies]
-mediasoup = { git = "https://github.com/satoren/mediasoup" }
+misosoup = { git = "https://github.com/satoren/mediasoup" }
 ```
 
 ## Documentation
@@ -60,9 +68,9 @@ mediasoup-client is not required: A plain `RTCPeerConnection`, or any other WebR
 - `transport.produce()`: Give the values in the offer, but just the codecs and the header extensions in `router.rtpCapabilities`. The answer must not have the other ones.
 - `transport.consume()`: Give the codecs and the header extensions in the offer as `rtpCapabilities`, and the MID of the section as `mid`. The answer must have the ones in `consumer.rtpParameters`, whose payload types and ids are the ones in the offer.
 - In the answer, the `a=ssrc` lines of a Consumer must have the SSRC of the media before the one of RTX.
-- mediasoup is ICE Lite, so the answer must have `a=ice-lite`.
+- misosoup is ICE Lite, so the answer must have `a=ice-lite`.
 - `transport.produceData()`: The data channel can be created as usual. Give its `id`, which is known once it is open, as `streamId`.
-- `transport.consumeData()`: mediasoup does not open data channels in-band, so create them in the client with `negotiated: true` and the `streamId` in `dataConsumer.sctpStreamParameters` as `id`.
+- `transport.consumeData()`: misosoup does not open data channels in-band, so create them in the client with `negotiated: true` and the `streamId` in `dataConsumer.sctpStreamParameters` as `id`.
 
 ## Features
 
@@ -95,6 +103,6 @@ If it is useful to you, consider [sponsoring the original project](https://media
 
 The SCTP implementations derive from the dcSCTP library of WebRTC, under its [own license](https://github.com/satoren/mediasoup/blob/main/worker-rs/src/rtc/sctp/LICENSE).
 
-[badge-ci]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-ci.yaml/badge.svg?branch=main
-[workflow-ci]: https://github.com/satoren/mediasoup/actions/workflows/mediasoup-ci.yaml?query=branch%3Amain
+[badge-ci]: https://github.com/satoren/mediasoup/actions/workflows/misosoup-ci.yaml/badge.svg?branch=main
+[workflow-ci]: https://github.com/satoren/mediasoup/actions/workflows/misosoup-ci.yaml?query=branch%3Amain
 [mediasoup-architecture]: https://raw.githubusercontent.com/satoren/mediasoup/main/art/mediasoup-v3-architecture-02.png

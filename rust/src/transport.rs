@@ -1,8 +1,8 @@
-//! A transport connects an endpoint with a mediasoup router and enables transmission of media
+//! A transport connects an endpoint with a misosoup router and enables transmission of media
 //! in both directions by means of [`Producer`], [`Consumer`], [`DataProducer`] and
 //! [`DataConsumer`] instances created on it.
 //!
-//! mediasoup implements the following transports:
+//! misosoup implements the following transports:
 //! * [`WebRtcTransport`](crate::webrtc_transport::WebRtcTransport)
 //! * [`PlainTransport`](crate::plain_transport::PlainTransport)
 //! * [`PipeTransport`](crate::pipe_transport::PipeTransport)
@@ -21,9 +21,9 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error, warn};
-use mediasoup_worker::ortc;
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::ortc;
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, ConsumeDataError, ConsumeError, ConsumerId, ConsumerOptions, ConsumerType,
     DataConsumerId, DataConsumerOptions, DataConsumerType, DataProducerId, DataProducerOptions,
     DataProducerType, MediaKind, ProduceDataError, ProduceError, ProducerId, ProducerOptions,
@@ -38,11 +38,11 @@ use std::fmt::{self, Debug};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// A transport connects an endpoint with a mediasoup router and enables transmission of media in
+/// A transport connects an endpoint with a misosoup router and enables transmission of media in
 /// both directions by means of [`Producer`], [`Consumer`], [`DataProducer`] and [`DataConsumer`]
 /// instances created on it.
 ///
-/// mediasoup implements the following transports:
+/// misosoup implements the following transports:
 /// * [`WebRtcTransport`](crate::webrtc_transport::WebRtcTransport)
 /// * [`PlainTransport`](crate::plain_transport::PlainTransport)
 /// * [`PipeTransport`](crate::pipe_transport::PipeTransport)
@@ -67,7 +67,7 @@ pub trait Transport: Debug + Send + Sync {
     async fn get_stats(&self) -> Result<Vec<Stats>, RequestError>;
 
     /// Instructs the router to receive audio or video RTP (or SRTP depending on the transport).
-    /// This is the way to inject media into mediasoup.
+    /// This is the way to inject media into misosoup.
     ///
     /// Transport will be kept alive as long as at least one producer instance is alive.
     ///

@@ -1,6 +1,6 @@
-# mediasoup-worker (Rust)
+# misosoup-worker (Rust)
 
-Pure Rust implementation of the mediasoup worker. No C or C++ code is compiled: it depends on neither libuv, OpenSSL nor libsrtp.
+Pure Rust implementation of the misosoup worker. No C or C++ code is compiled: it depends on neither libuv, OpenSSL nor libsrtp.
 
 It implements everything that the original C++ worker does, except what is listed in [Limitations](#limitations). It is the one that the Node and Rust libraries use.
 
@@ -43,17 +43,17 @@ See `src/threads.rs`, `src/worker/dispatch.rs` and `src/rtc/router/links.rs`.
 ## Development
 
 ```bash
-cargo fmt -p mediasoup-worker -- --check
-cargo clippy -p mediasoup-worker --all-targets -- -D warnings
-cargo test -p mediasoup-worker
+cargo fmt -p misosoup-worker -- --check
+cargo clippy -p misosoup-worker --all-targets -- -D warnings
+cargo test -p misosoup-worker
 ```
 
-The tests of the Node library (`npm run worker:build` and `npm run test:node`) and the ones of the Rust library (`cargo test -p mediasoup`) also run with this worker.
+The tests of the Node library (`npm run worker:build` and `npm run test:node`) and the ones of the Rust library (`cargo test -p misosoup`) also run with this worker.
 
-To run the tests with several threads, being each Transport in a different one than the previous one, set `MEDIASOUP_TEST_THREADS`. It also works with the tests of the Node and Rust libraries, although a few of them fail: the ones that check the sockets of a WebRtcServer, since there is one per thread, and one that expects notifications before the reply:
+To run the tests with several threads, being each Transport in a different one than the previous one, set `MISOSOUP_TEST_THREADS`. It also works with the tests of the Node and Rust libraries, although a few of them fail: the ones that check the sockets of a WebRtcServer, since there is one per thread, and one that expects notifications before the reply:
 
 ```bash
-MEDIASOUP_TEST_THREADS=3 cargo test -p mediasoup-worker
+MISOSOUP_TEST_THREADS=3 cargo test -p misosoup-worker
 ```
 
 Parsers and the whole path of the packets through a Router are fuzzed with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which needs a nightly toolchain. The targets are in `fuzz/fuzz_targets`:
@@ -63,11 +63,11 @@ cd worker-rs/fuzz
 cargo +nightly fuzz run router
 ```
 
-All of them are also fuzzed every night by `.github/workflows/mediasoup-fuzz.yaml`. If it finds a crash, the input is in the artifacts of the run.
+All of them are also fuzzed every night by `.github/workflows/misosoup-fuzz.yaml`. If it finds a crash, the input is in the artifacts of the run.
 
 There are benchmarks of the forwarding of RTP packets, which go through real sockets, of their encryption, and of the DTLS 1.3 handshake with and without the post-quantum key exchange. Run them with the same optimizations that `npm run worker:build` uses:
 
 ```bash
 CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
-  cargo test --release -p mediasoup-worker --lib -- --ignored --nocapture --test-threads=1 bench_
+  cargo test --release -p misosoup-worker --lib -- --ignored --nocapture --test-threads=1 bench_
 ```

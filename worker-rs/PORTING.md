@@ -28,7 +28,7 @@ How the original C++ worker is ported to this crate. It is no longer in this rep
 ## Checks
 
 ```bash
-cargo fmt -p mediasoup-worker -- --check
-cargo clippy -p mediasoup-worker --all-targets -- -D warnings
-cargo test -p mediasoup-worker
+cargo fmt -p misosoup-worker -- --check
+cargo clippy -p misosoup-worker --all-targets -- -D warnings
+cargo test -p misosoup-worker
 ```

@@ -3,7 +3,7 @@
 //! cancelled and are resolved in the order of the responses.
 
 use futures_lite::future;
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use std::future::Future;
 use std::mem;
 use std::num::{NonZeroU32, NonZeroU8};

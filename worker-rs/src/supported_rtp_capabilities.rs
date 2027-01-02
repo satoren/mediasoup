@@ -1,4 +1,4 @@
-//! RTP capabilities supported by mediasoup.
+//! RTP capabilities supported by misosoup.
 
 use crate::types::{
     MediaKind, MimeTypeAudio, MimeTypeVideo, RouterRtpCapabilities, RouterRtpCodecCapability,
@@ -7,7 +7,7 @@ use crate::types::{
 };
 use std::num::{NonZeroU32, NonZeroU8};
 
-/// Get a mediasoup supported RTP capabilities.
+/// Get a misosoup supported RTP capabilities.
 ///
 /// # Notes on usage
 /// Those are NOT the RTP capabilities needed by mediasoup-client's

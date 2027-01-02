@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::error::Error;
 use thiserror::Error;
 
-/// Error that caused request to mediasoup-worker request to fail.
+/// Error that caused request to misosoup-worker request to fail.
 #[derive(Debug, Error)]
 pub enum RequestError {
     /// Channel already closed.
@@ -49,7 +49,7 @@ pub enum RequestError {
     ResponseConversion(Box<dyn Error + Send + Sync>),
 }
 
-/// Error that caused a notification to mediasoup-worker to fail.
+/// Error that caused a notification to misosoup-worker to fail.
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum NotificationError {
     /// Channel already closed.

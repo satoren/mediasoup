@@ -1,4 +1,4 @@
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { ProducerImpl } from '../Producer';
 import { UnsupportedError, NotFoundError } from '../errors';
@@ -13,17 +13,17 @@ import * as utils from '../utils';
 import { createRtpPacket, createRtcpSenderReportPacket } from './testUtils';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
-	audioProducerOptions: mediasoup.types.ProducerOptions;
-	videoProducerOptions: mediasoup.types.ProducerOptions;
-	worker?: mediasoup.types.Worker;
-	router?: mediasoup.types.Router;
-	webRtcTransport1?: mediasoup.types.WebRtcTransport;
-	webRtcTransport2?: mediasoup.types.WebRtcTransport;
+	mediaCodecs: misosoup.types.RouterRtpCodecCapability[];
+	audioProducerOptions: misosoup.types.ProducerOptions;
+	videoProducerOptions: misosoup.types.ProducerOptions;
+	worker?: misosoup.types.Worker;
+	router?: misosoup.types.Router;
+	webRtcTransport1?: misosoup.types.WebRtcTransport;
+	webRtcTransport2?: misosoup.types.WebRtcTransport;
 };
 
 const ctx: TestContext = {
-	mediaCodecs: utils.deepFreeze<mediasoup.types.RouterRtpCodecCapability[]>([
+	mediaCodecs: utils.deepFreeze<misosoup.types.RouterRtpCodecCapability[]>([
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -51,7 +51,7 @@ const ctx: TestContext = {
 			rtcpFeedback: [], // Will be ignored.
 		},
 	]),
-	audioProducerOptions: utils.deepFreeze<mediasoup.types.ProducerOptions>({
+	audioProducerOptions: utils.deepFreeze<misosoup.types.ProducerOptions>({
 		kind: 'audio',
 		rtpParameters: {
 			mid: 'AUDIO',
@@ -86,7 +86,7 @@ const ctx: TestContext = {
 		},
 		appData: { foo: 1, bar: '2' },
 	}),
-	videoProducerOptions: utils.deepFreeze<mediasoup.types.ProducerOptions>({
+	videoProducerOptions: utils.deepFreeze<misosoup.types.ProducerOptions>({
 		kind: 'video',
 		rtpParameters: {
 			mid: 'VIDEO',
@@ -142,7 +142,7 @@ const ctx: TestContext = {
 };
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 	ctx.router = await ctx.worker.createRouter({ mediaCodecs: ctx.mediaCodecs });
 	ctx.webRtcTransport1 = await ctx.router.createWebRtcTransport({
 		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
@@ -501,7 +501,7 @@ test('webRtcTransport1.produce() with unsupported codecs rejects with Unsupporte
 }, 2000);
 
 test('transport.produce() with already used MID or SSRC rejects with Error', async () => {
-	const audioProducerOptions: mediasoup.types.ProducerOptions = {
+	const audioProducerOptions: misosoup.types.ProducerOptions = {
 		kind: 'audio',
 		rtpParameters: {
 			mid: 'AUDIO',
@@ -517,7 +517,7 @@ test('transport.produce() with already used MID or SSRC rejects with Error', asy
 		},
 	};
 
-	const videoProducerOptions: mediasoup.types.ProducerOptions = {
+	const videoProducerOptions: misosoup.types.ProducerOptions = {
 		kind: 'video',
 		rtpParameters: {
 			mid: 'VIDEO2',
@@ -1070,18 +1070,18 @@ test('producer.enableTraceEvent() succeed', async () => {
 
 	const onWarn = jest.fn();
 
-	mediasoup.setLogEventListeners({ onwarn: onWarn });
+	misosoup.setLogEventListeners({ onwarn: onWarn });
 
 	try {
 		// @ts-expect-error --- Testing purposes.
 		await audioProducer.enableTraceEvent(['nack', 'FOO', 'fir']);
 	} finally {
-		mediasoup.setLogEventListeners();
+		misosoup.setLogEventListeners();
 	}
 
 	expect(onWarn).toHaveBeenCalledTimes(1);
 	expect(onWarn).toHaveBeenCalledWith(
-		'mediasoup:WARN:Producer',
+		'misosoup:WARN:Producer',
 		expect.stringContaining('FOO')
 	);
 
@@ -1161,7 +1161,7 @@ test('Producer emits "wantedlayerschange"', async () => {
 	videoProducer.observer.on('wantedlayerschange', onObserverWantedLayersChange);
 
 	const waitForWantedLayers = async (
-		layers?: mediasoup.types.ProducerLayers
+		layers?: misosoup.types.ProducerLayers
 	): Promise<void> => {
 		await enhancedOnce<ProducerEvents>(videoProducer, 'wantedlayerschange');
 

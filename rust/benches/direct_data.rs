@@ -1,5 +1,5 @@
 use criterion::{criterion_group, criterion_main, Criterion};
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use std::sync::mpsc;
 
 async fn create_data_producer_consumer_pair(

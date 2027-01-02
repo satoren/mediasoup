@@ -1,4 +1,4 @@
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { ConsumerImpl } from '../Consumer';
 import { UnsupportedError, NotFoundError } from '../errors';
@@ -13,24 +13,24 @@ import * as utils from '../utils';
 import { createRtpPacket, createRtcpReceiverReportPacket } from './testUtils';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
-	audioProducerOptions: mediasoup.types.ProducerOptions;
-	videoProducerOptions: mediasoup.types.ProducerOptions;
-	consumerDeviceCapabilities: mediasoup.types.RtpCapabilities;
-	vpxMediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
-	vp9SvcProducerOptions: mediasoup.types.ProducerOptions;
-	vp8SimulcastProducerOptions: mediasoup.types.ProducerOptions;
-	vpxConsumerDeviceCapabilities: mediasoup.types.RtpCapabilities;
-	worker?: mediasoup.types.Worker;
-	router?: mediasoup.types.Router;
-	webRtcTransport1?: mediasoup.types.WebRtcTransport;
-	webRtcTransport2?: mediasoup.types.WebRtcTransport;
-	audioProducer?: mediasoup.types.Producer;
-	videoProducer?: mediasoup.types.Producer;
+	mediaCodecs: misosoup.types.RouterRtpCodecCapability[];
+	audioProducerOptions: misosoup.types.ProducerOptions;
+	videoProducerOptions: misosoup.types.ProducerOptions;
+	consumerDeviceCapabilities: misosoup.types.RtpCapabilities;
+	vpxMediaCodecs: misosoup.types.RouterRtpCodecCapability[];
+	vp9SvcProducerOptions: misosoup.types.ProducerOptions;
+	vp8SimulcastProducerOptions: misosoup.types.ProducerOptions;
+	vpxConsumerDeviceCapabilities: misosoup.types.RtpCapabilities;
+	worker?: misosoup.types.Worker;
+	router?: misosoup.types.Router;
+	webRtcTransport1?: misosoup.types.WebRtcTransport;
+	webRtcTransport2?: misosoup.types.WebRtcTransport;
+	audioProducer?: misosoup.types.Producer;
+	videoProducer?: misosoup.types.Producer;
 };
 
 const ctx: TestContext = {
-	mediaCodecs: utils.deepFreeze<mediasoup.types.RouterRtpCodecCapability[]>([
+	mediaCodecs: utils.deepFreeze<misosoup.types.RouterRtpCodecCapability[]>([
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -57,7 +57,7 @@ const ctx: TestContext = {
 			},
 		},
 	]),
-	audioProducerOptions: utils.deepFreeze<mediasoup.types.ProducerOptions>({
+	audioProducerOptions: utils.deepFreeze<misosoup.types.ProducerOptions>({
 		kind: 'audio',
 		rtpParameters: {
 			mid: 'AUDIO',
@@ -94,7 +94,7 @@ const ctx: TestContext = {
 		},
 		appData: { foo: 1, bar: '2' },
 	}),
-	videoProducerOptions: utils.deepFreeze<mediasoup.types.ProducerOptions>({
+	videoProducerOptions: utils.deepFreeze<misosoup.types.ProducerOptions>({
 		kind: 'video',
 		rtpParameters: {
 			mid: 'VIDEO',
@@ -142,92 +142,90 @@ const ctx: TestContext = {
 		},
 		appData: { foo: 1, bar: '2' },
 	}),
-	consumerDeviceCapabilities: utils.deepFreeze<mediasoup.types.RtpCapabilities>(
-		{
-			codecs: [
-				{
-					mimeType: 'audio/opus',
-					kind: 'audio',
-					preferredPayloadType: 100,
-					clockRate: 48000,
-					channels: 2,
-					rtcpFeedback: [{ type: 'nack', parameter: '' }],
+	consumerDeviceCapabilities: utils.deepFreeze<misosoup.types.RtpCapabilities>({
+		codecs: [
+			{
+				mimeType: 'audio/opus',
+				kind: 'audio',
+				preferredPayloadType: 100,
+				clockRate: 48000,
+				channels: 2,
+				rtcpFeedback: [{ type: 'nack', parameter: '' }],
+			},
+			{
+				mimeType: 'video/H264',
+				kind: 'video',
+				preferredPayloadType: 101,
+				clockRate: 90000,
+				parameters: {
+					'level-asymmetry-allowed': 1,
+					'packetization-mode': 1,
+					'profile-level-id': '4d0032',
 				},
-				{
-					mimeType: 'video/H264',
-					kind: 'video',
-					preferredPayloadType: 101,
-					clockRate: 90000,
-					parameters: {
-						'level-asymmetry-allowed': 1,
-						'packetization-mode': 1,
-						'profile-level-id': '4d0032',
-					},
-					rtcpFeedback: [
-						{ type: 'nack', parameter: '' },
-						{ type: 'nack', parameter: 'pli' },
-						{ type: 'ccm', parameter: 'fir' },
-						{ type: 'goog-remb', parameter: '' },
-					],
+				rtcpFeedback: [
+					{ type: 'nack', parameter: '' },
+					{ type: 'nack', parameter: 'pli' },
+					{ type: 'ccm', parameter: 'fir' },
+					{ type: 'goog-remb', parameter: '' },
+				],
+			},
+			{
+				mimeType: 'video/rtx',
+				kind: 'video',
+				preferredPayloadType: 102,
+				clockRate: 90000,
+				parameters: {
+					apt: 101,
 				},
-				{
-					mimeType: 'video/rtx',
-					kind: 'video',
-					preferredPayloadType: 102,
-					clockRate: 90000,
-					parameters: {
-						apt: 101,
-					},
-					rtcpFeedback: [],
-				},
-			],
-			headerExtensions: [
-				{
-					kind: 'audio',
-					uri: 'urn:ietf:params:rtp-hdrext:sdes:mid',
-					preferredId: 1,
-					preferredEncrypt: false,
-				},
-				{
-					kind: 'video',
-					uri: 'urn:ietf:params:rtp-hdrext:sdes:mid',
-					preferredId: 1,
-					preferredEncrypt: false,
-				},
-				{
-					kind: 'video',
-					uri: 'urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id',
-					preferredId: 2,
-					preferredEncrypt: false,
-				},
-				{
-					kind: 'audio',
-					uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
-					preferredId: 4,
-					preferredEncrypt: false,
-				},
-				{
-					kind: 'video',
-					uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
-					preferredId: 4,
-					preferredEncrypt: false,
-				},
-				{
-					kind: 'audio',
-					uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
-					preferredId: 6,
-					preferredEncrypt: false,
-				},
-				{
-					kind: 'video',
-					uri: 'urn:3gpp:video-orientation',
-					preferredId: 8,
-					preferredEncrypt: false,
-				},
-			],
-		}
-	),
-	vpxMediaCodecs: utils.deepFreeze<mediasoup.types.RouterRtpCodecCapability[]>([
+				rtcpFeedback: [],
+			},
+		],
+		headerExtensions: [
+			{
+				kind: 'audio',
+				uri: 'urn:ietf:params:rtp-hdrext:sdes:mid',
+				preferredId: 1,
+				preferredEncrypt: false,
+			},
+			{
+				kind: 'video',
+				uri: 'urn:ietf:params:rtp-hdrext:sdes:mid',
+				preferredId: 1,
+				preferredEncrypt: false,
+			},
+			{
+				kind: 'video',
+				uri: 'urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id',
+				preferredId: 2,
+				preferredEncrypt: false,
+			},
+			{
+				kind: 'audio',
+				uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
+				preferredId: 4,
+				preferredEncrypt: false,
+			},
+			{
+				kind: 'video',
+				uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time',
+				preferredId: 4,
+				preferredEncrypt: false,
+			},
+			{
+				kind: 'audio',
+				uri: 'urn:ietf:params:rtp-hdrext:ssrc-audio-level',
+				preferredId: 6,
+				preferredEncrypt: false,
+			},
+			{
+				kind: 'video',
+				uri: 'urn:3gpp:video-orientation',
+				preferredId: 8,
+				preferredEncrypt: false,
+			},
+		],
+	}),
+	vpxMediaCodecs: utils.deepFreeze<misosoup.types.RouterRtpCodecCapability[]>([
 		{
 			kind: 'video',
 			mimeType: 'video/VP8',
@@ -251,7 +249,7 @@ const ctx: TestContext = {
 			],
 		},
 	]),
-	vp9SvcProducerOptions: utils.deepFreeze<mediasoup.types.ProducerOptions>({
+	vp9SvcProducerOptions: utils.deepFreeze<misosoup.types.ProducerOptions>({
 		kind: 'video',
 		rtpParameters: {
 			mid: 'VIDEOSVC',
@@ -275,8 +273,8 @@ const ctx: TestContext = {
 		},
 		appData: { foo: 1, bar: '2' },
 	}),
-	vp8SimulcastProducerOptions:
-		utils.deepFreeze<mediasoup.types.ProducerOptions>({
+	vp8SimulcastProducerOptions: utils.deepFreeze<misosoup.types.ProducerOptions>(
+		{
 			kind: 'video',
 			rtpParameters: {
 				mid: 'VIDEOVP8',
@@ -303,9 +301,10 @@ const ctx: TestContext = {
 				rtcp: { cname: 'FOOBAR' },
 			},
 			appData: { foo: 1, bar: '2' },
-		}),
+		}
+	),
 	vpxConsumerDeviceCapabilities:
-		utils.deepFreeze<mediasoup.types.RtpCapabilities>({
+		utils.deepFreeze<misosoup.types.RtpCapabilities>({
 			codecs: [
 				{
 					kind: 'video',
@@ -337,7 +336,7 @@ const ctx: TestContext = {
 };
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 	ctx.router = await ctx.worker.createRouter({ mediaCodecs: ctx.mediaCodecs });
 	ctx.webRtcTransport1 = await ctx.router.createWebRtcTransport({
 		listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
@@ -750,7 +749,7 @@ test('transport.consume() treats an empty mid as no mid', async () => {
 }, 2000);
 
 test('transport.consume() with incompatible rtpCapabilities rejects with UnsupportedError', async () => {
-	let invalidDeviceCapabilities: mediasoup.types.RtpCapabilities;
+	let invalidDeviceCapabilities: misosoup.types.RtpCapabilities;
 
 	invalidDeviceCapabilities = {
 		codecs: [
@@ -1606,18 +1605,18 @@ test('consumer.enableTraceEvent() succeed', async () => {
 
 	const onWarn = jest.fn();
 
-	mediasoup.setLogEventListeners({ onwarn: onWarn });
+	misosoup.setLogEventListeners({ onwarn: onWarn });
 
 	try {
 		// @ts-expect-error --- Testing purposes.
 		await audioConsumer.enableTraceEvent(['nack', 'FOO', 'fir']);
 	} finally {
-		mediasoup.setLogEventListeners();
+		misosoup.setLogEventListeners();
 	}
 
 	expect(onWarn).toHaveBeenCalledTimes(1);
 	expect(onWarn).toHaveBeenCalledWith(
-		'mediasoup:WARN:Consumer',
+		'misosoup:WARN:Consumer',
 		expect.stringContaining('FOO')
 	);
 

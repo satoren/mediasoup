@@ -63,7 +63,7 @@ function parseNativeError({ code, message }: NodeJS.ErrnoException): Error {
 }
 
 /**
- * Get the RTP capabilities supported by mediasoup. Each call returns new ones.
+ * Get the RTP capabilities supported by misosoup. Each call returns new ones.
  */
 export function getSupportedRtpCapabilities(): RouterRtpCapabilities {
 	return JSON.parse(
@@ -238,7 +238,7 @@ export function validateAndNormalizeSctpStreamParameters(
 
 /**
  * Generate RTP capabilities for the Router based on the given media codecs and
- * mediasoup supported RTP capabilities.
+ * misosoup supported RTP capabilities.
  */
 export function generateRouterRtpCapabilities(
 	mediaCodecs: RouterRtpCodecCapability[] = []

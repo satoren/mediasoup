@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { WorkerEvents } from '../types';
 
@@ -10,22 +10,22 @@ const PKG = JSON.parse(
 	})
 );
 
-const { version, getSupportedRtpCapabilities } = mediasoup;
+const { version, getSupportedRtpCapabilities } = misosoup;
 
-test('mediasoup.version matches version field in package.json', () => {
+test('misosoup.version matches version field in package.json', () => {
 	expect(version).toBe(PKG.version);
 });
 
-test('mediasoup.setLoggerEventListeners() succeeds', async () => {
+test('misosoup.setLoggerEventListeners() succeeds', async () => {
 	const onDebug = jest.fn();
 
-	mediasoup.setLogEventListeners({
+	misosoup.setLogEventListeners({
 		ondebug: onDebug,
 		onwarn: undefined,
 		onerror: undefined,
 	});
 
-	const worker = await mediasoup.createWorker();
+	const worker = await misosoup.createWorker();
 
 	worker.close();
 
@@ -36,7 +36,7 @@ test('mediasoup.setLoggerEventListeners() succeeds', async () => {
 	}
 }, 2000);
 
-test('mediasoup.getSupportedRtpCapabilities() returns the mediasoup RTP capabilities', () => {
+test('misosoup.getSupportedRtpCapabilities() returns the misosoup RTP capabilities', () => {
 	const rtpCapabilities = getSupportedRtpCapabilities();
 
 	expect(typeof rtpCapabilities).toBe('object');

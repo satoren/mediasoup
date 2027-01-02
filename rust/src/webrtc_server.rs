@@ -3,7 +3,7 @@
 //!
 //! A WebRTC server exists within the context of a [`Worker`], meaning that if your app launches N
 //! workers it also needs to create N WebRTC servers listening on different ports (to not collide).
-//! The WebRTC transport implementation of mediasoup is
+//! The WebRTC transport implementation of misosoup is
 //! [ICE Lite](https://tools.ietf.org/html/rfc5245#section-2.7), meaning that it does not initiate
 //! ICE connections but expects ICE Binding Requests from endpoints.
 
@@ -17,8 +17,8 @@ use crate::worker::Worker;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, RequestError, TransportId, WebRtcServerDump, WebRtcServerId,
 };
 use parking_lot::Mutex;
@@ -95,7 +95,7 @@ impl Inner {
 ///
 /// A WebRTC server exists within the context of a [`Worker`], meaning that if your app launches N
 /// workers it also needs to create N WebRTC servers listening on different ports (to not collide).
-/// The WebRTC transport implementation of mediasoup is
+/// The WebRTC transport implementation of misosoup is
 /// [ICE Lite](https://tools.ietf.org/html/rfc5245#section-2.7), meaning that it does not initiate
 /// ICE connections but expects ICE Binding Requests from endpoints.
 #[derive(Clone)]
@@ -275,7 +275,7 @@ impl WebRtcServer {
     }
 }
 
-/// [`WeakWebRtcServer`] doesn't own WebRTC server instance on mediasoup-worker and will not
+/// [`WeakWebRtcServer`] doesn't own WebRTC server instance on misosoup-worker and will not
 /// prevent one from being destroyed once last instance of regular [`WebRtcServer`] is dropped.
 ///
 /// [`WeakWebRtcServer`] vs [`WebRtcServer`] is similar to [`Weak`] vs [`Arc`].

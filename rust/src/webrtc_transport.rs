@@ -1,11 +1,11 @@
 //! A WebRTC transport represents a network path negotiated by both, a WebRTC endpoint and
-//! mediasoup, via ICE and DTLS procedures. A WebRTC transport may be used to receive media, to
-//! send media or to both receive and send. There is no limitation in mediasoup. However, due to
+//! misosoup, via ICE and DTLS procedures. A WebRTC transport may be used to receive media, to
+//! send media or to both receive and send. There is no limitation in misosoup. However, due to
 //! their design, mediasoup-client and libmediasoupclient require separate WebRTC transports for
 //! sending and receiving.
 //!
 //! # Notes on usage
-//! The WebRTC transport implementation of mediasoup is
+//! The WebRTC transport implementation of misosoup is
 //! [ICE Lite](https://tools.ietf.org/html/rfc5245#section-2.7), meaning that it does not
 //! initiate ICE connections but expects ICE Binding Requests from endpoints.
 
@@ -23,8 +23,8 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::debug;
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, ConsumeError, ConsumerOptions, DtlsParameters, DtlsState, IceCandidate, IceParameters,
     IceRole, IceState, RequestError, SctpNegotiatedCapabilities, SctpParameters, SctpState,
     TransportId, TransportTuple, TransportType, WebRtcTransportDump,
@@ -101,13 +101,13 @@ impl TransportState for State {
 }
 
 /// A [`WebRtcTransport`] represents a network path negotiated by both, a WebRTC endpoint and
-/// mediasoup, via ICE and DTLS procedures. A [`WebRtcTransport`] may be used to receive media, to
-/// send media or to both receive and send. There is no limitation in mediasoup. However, due to
+/// misosoup, via ICE and DTLS procedures. A [`WebRtcTransport`] may be used to receive media, to
+/// send media or to both receive and send. There is no limitation in misosoup. However, due to
 /// their design, mediasoup-client and libmediasoupclient require separate [`WebRtcTransport`]s for
 /// sending and receiving.
 ///
 /// # Notes on usage
-/// The [`WebRtcTransport`] implementation of mediasoup is
+/// The [`WebRtcTransport`] implementation of misosoup is
 /// [ICE Lite](https://tools.ietf.org/html/rfc5245#section-2.7), meaning that it does not initiate
 /// ICE connections but expects ICE Binding Requests from endpoints.
 #[derive(Clone)]
@@ -204,7 +204,7 @@ impl WebRtcTransport {
     }
 
     /// Instructs the router to send audio or video RTP (or SRTP depending on the transport).
-    /// This is the way to extract media from mediasoup.
+    /// This is the way to extract media from misosoup.
     ///
     /// Transport will be kept alive as long as at least one consumer instance is alive.
     ///
@@ -227,7 +227,7 @@ impl WebRtcTransport {
     ///   * Related [issue](https://github.com/versatica/libmediasoupclient/issues/57).
     /// * Also, when creating a video consumer, this is an optimization to make it possible for the
     ///   consuming endpoint to render the video as far as possible. If the server side consumer was
-    ///   created with `paused: false`, mediasoup will immediately request a key frame to the
+    ///   created with `paused: false`, misosoup will immediately request a key frame to the
     ///   producer and that key frame may reach the consuming endpoint even before it's ready to
     ///   consume it, generating "black" video until the device requests a keyframe by itself.
     pub async fn consume(
@@ -243,7 +243,7 @@ impl WebRtcTransport {
     ///
     /// # Example
     /// ```rust
-    /// use mediasoup::prelude::*;
+    /// use misosoup::prelude::*;
     ///
     /// # async fn f(
     /// #     webrtc_transport: WebRtcTransport,
@@ -319,7 +319,7 @@ impl WebRtcTransport {
         self.set_min_outgoing_bitrate_impl(bitrate).await
     }
 
-    /// Local ICE role. Due to the mediasoup ICE Lite design, this is always `Controlled`.
+    /// Local ICE role. Due to the misosoup ICE Lite design, this is always `Controlled`.
     #[must_use]
     pub fn ice_role(&self) -> IceRole {
         self.inner.shared.state.ice_role
@@ -498,7 +498,7 @@ impl WebRtcTransport {
     }
 }
 
-/// [`WeakWebRtcTransport`] doesn't own [`WebRtcTransport`] instance on mediasoup-worker and will
+/// [`WeakWebRtcTransport`] doesn't own [`WebRtcTransport`] instance on misosoup-worker and will
 /// not prevent one from being destroyed once last instance of regular [`WebRtcTransport`] is
 /// dropped.
 ///

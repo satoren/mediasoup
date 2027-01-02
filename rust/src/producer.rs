@@ -1,4 +1,4 @@
-//! A producer represents an audio or video source being injected into a mediasoup router. It's
+//! A producer represents an audio or video source being injected into a misosoup router. It's
 //! created on top of a transport that defines how the media packets are carried.
 
 #[cfg(test)]
@@ -10,8 +10,8 @@ use crate::transport::TransportChildren;
 use async_executor::Executor;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, MediaKind, NotificationError, ProducerDump, ProducerId, ProducerLayers, ProducerScore,
     ProducerTraceEventData, ProducerTraceEventType, ProducerType, ProducerVideoOrientation,
     RequestError, RtpParameters, Stats, TransportId,
@@ -171,7 +171,7 @@ impl From<DirectProducer> for Producer {
     }
 }
 
-/// A producer represents an audio or video source being injected into a mediasoup router. It's
+/// A producer represents an audio or video source being injected into a misosoup router. It's
 /// created on top of a transport that defines how the media packets are carried.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -641,7 +641,7 @@ impl PipedProducer {
     }
 }
 
-/// [`WeakProducer`] doesn't own producer instance on mediasoup-worker and will not prevent one from
+/// [`WeakProducer`] doesn't own producer instance on misosoup-worker and will not prevent one from
 /// being destroyed once last instance of regular [`Producer`] is dropped.
 ///
 /// [`WeakProducer`] vs [`Producer`] is similar to [`Weak`] vs [`Arc`].

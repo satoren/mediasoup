@@ -1,5 +1,5 @@
-//! A direct transport represents a direct connection between the mediasoup Rust process and a
-//! [`Router`] instance in a mediasoup-worker thread.
+//! A direct transport represents a direct connection between the misosoup Rust process and a
+//! [`Router`] instance in a misosoup-worker thread.
 //!
 //! A direct transport can be used to directly send and receive data messages from/to Rust by
 //! means of [`DataProducer`]s and [`DataConsumer`]s of type `Direct` created on a direct
@@ -34,8 +34,8 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, HandlerId};
 use log::debug;
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, ConsumeError, ConsumerOptions, DirectTransportDump, NotificationError, RequestError,
     TransportId, TransportType,
 };
@@ -66,8 +66,8 @@ impl TransportState for State {
     }
 }
 
-/// A direct transport represents a direct connection between the mediasoup Rust process and a
-/// [`Router`] instance in a mediasoup-worker thread.
+/// A direct transport represents a direct connection between the misosoup Rust process and a
+/// [`Router`] instance in a misosoup-worker thread.
 ///
 /// A direct transport can be used to directly send and receive data messages from/to Rust by means
 /// of [`DataProducer`]s and [`DataConsumer`]s of type `Direct` created on a direct transport.
@@ -145,7 +145,7 @@ impl DirectTransport {
     }
 
     /// Instructs the router to send audio or video RTP (or SRTP depending on the transport).
-    /// This is the way to extract media from mediasoup.
+    /// This is the way to extract media from misosoup.
     ///
     /// Transport will be kept alive as long as at least one consumer instance is alive.
     ///
@@ -168,7 +168,7 @@ impl DirectTransport {
     ///   * Related [issue](https://github.com/versatica/libmediasoupclient/issues/57).
     /// * Also, when creating a video consumer, this is an optimization to make it possible for the
     ///   consuming endpoint to render the video as far as possible. If the server side consumer was
-    ///   created with `paused: false`, mediasoup will immediately request a key frame to the
+    ///   created with `paused: false`, misosoup will immediately request a key frame to the
     ///   producer and that key frame may reach the consuming endpoint even before it's ready to
     ///   consume it, generating "black" video until the device requests a keyframe by itself.
     pub async fn consume(
@@ -209,7 +209,7 @@ impl DirectTransport {
     }
 }
 
-/// [`WeakDirectTransport`] doesn't own direct transport instance on mediasoup-worker and will not
+/// [`WeakDirectTransport`] doesn't own direct transport instance on misosoup-worker and will not
 /// prevent one from being destroyed once last instance of regular [`DirectTransport`] is dropped.
 ///
 /// [`WeakDirectTransport`] vs [`DirectTransport`] is similar to [`Weak`] vs [`Arc`].

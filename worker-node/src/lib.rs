@@ -3,11 +3,11 @@
 
 pub mod ortc;
 
-use mediasoup_worker::protocol::{
+use misosoup_worker::protocol::{
     ErrorKind, OwnerMessage, OwnerMessageBody, OwnerNotification, RequestBody, WorkerMessage,
 };
-use mediasoup_worker::types::{ExitError, WorkerDtlsFiles};
-use mediasoup_worker::{Settings, Waker, WorkerInput};
+use misosoup_worker::types::{ExitError, WorkerDtlsFiles};
+use misosoup_worker::{Settings, Waker, WorkerInput};
 use napi::bindgen_prelude::{Buffer, FnArgs, Function, Uint8ArraySlice};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::{Error, Result, Status};
@@ -246,7 +246,7 @@ fn run(settings: WorkerSettings, version: &str, output: &Arc<OutputSender>) {
         position: 0,
     };
     let result = settings.try_into().and_then(|settings| {
-        mediasoup_worker::run(settings, version, input, {
+        misosoup_worker::run(settings, version, input, {
             let output = Arc::clone(output);
             // It is reused.
             let mut json = Vec::new();
@@ -439,7 +439,7 @@ impl NativeWorker {
                 })?
         };
         let thread = thread::Builder::new()
-            .name("mediasoup-worker".to_owned())
+            .name("misosoup-worker".to_owned())
             .spawn({
                 let output = Arc::new(OutputSender {
                     shared: Arc::clone(&shared),

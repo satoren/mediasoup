@@ -6,7 +6,7 @@ import {
 import debug from 'debug';
 import type { EnhancedEventEmitter } from './enhancedEvents';
 
-const APP_NAME = 'mediasoup';
+const APP_NAME = 'misosoup';
 
 type LoggerEmitterEvents = {
 	debuglog: [string, string];

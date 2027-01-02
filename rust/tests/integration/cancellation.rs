@@ -2,7 +2,7 @@
 //! the worker. There is no counterpart in Node, whose promises cannot be cancelled.
 
 use futures_lite::future;
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::{NonZeroU32, NonZeroU8};

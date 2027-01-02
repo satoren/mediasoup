@@ -1,6 +1,6 @@
 import * as net from 'node:net';
 import { pickPort } from 'pick-port';
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { TransportTuple } from '../TransportTypes';
 import type { WebRtcTransportImpl } from '../WebRtcTransport';
@@ -9,13 +9,13 @@ import type { WorkerEvents, WebRtcTransportEvents } from '../types';
 import * as utils from '../utils';
 
 type TestContext = {
-	mediaCodecs: mediasoup.types.RouterRtpCodecCapability[];
-	worker?: mediasoup.types.Worker;
-	router?: mediasoup.types.Router;
+	mediaCodecs: misosoup.types.RouterRtpCodecCapability[];
+	worker?: misosoup.types.Worker;
+	router?: misosoup.types.Router;
 };
 
 const ctx: TestContext = {
-	mediaCodecs: utils.deepFreeze<mediasoup.types.RouterRtpCodecCapability[]>([
+	mediaCodecs: utils.deepFreeze<misosoup.types.RouterRtpCodecCapability[]>([
 		{
 			kind: 'audio',
 			mimeType: 'audio/opus',
@@ -46,7 +46,7 @@ const ctx: TestContext = {
 };
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 	ctx.router = await ctx.worker.createRouter({ mediaCodecs: ctx.mediaCodecs });
 });
 
@@ -370,7 +370,7 @@ test('webRtcTransport.getStats() succeeds', async () => {
 
 	const stats = await webRtcTransport.getStats();
 	const certificateStats = stats.find(
-		(stat): stat is mediasoup.types.CertificateStats =>
+		(stat): stat is misosoup.types.CertificateStats =>
 			stat.type === 'certificate'
 	);
 
@@ -435,7 +435,7 @@ test('webRtcTransport.connect() succeeds', async () => {
 		],
 	});
 
-	const dtlsRemoteParameters: mediasoup.types.DtlsParameters = {
+	const dtlsRemoteParameters: misosoup.types.DtlsParameters = {
 		fingerprints: [
 			{
 				algorithm: 'sha-256',
@@ -474,7 +474,7 @@ test('webRtcTransport.connect() with wrong arguments rejects with TypeError', as
 		],
 	});
 
-	let dtlsRemoteParameters: mediasoup.types.DtlsParameters;
+	let dtlsRemoteParameters: misosoup.types.DtlsParameters;
 
 	// @ts-expect-error --- Testing purposes.
 	await expect(webRtcTransport.connect({})).rejects.toThrow(TypeError);

@@ -2,12 +2,15 @@
 
 ### NEXT
 
+- **Breaking change:** Rename the package from `mediasoup` to `misosoup`.
+  - Rename the `MEDIASOUP_*` environment variables to `MISOSOUP_*`.
+  - Rename the namespace of the logs from `mediasoup` to `misosoup`, so use `DEBUG=misosoup*`.
 - Use the Rust worker (`worker-rs`) rather than the C++ one ([PR #3](https://github.com/satoren/mediasoup/pull/3)).
   - **Breaking change:** `dtlsCertificateFile` must be an ECDSA certificate (P-256 or P-384). RSA ones are not supported.
   - Building it requires Rust rather than Python and a C++ compiler.
   - Remove the C++ worker.
 - Run Workers in threads of the Node process by means of a native addon, rather than in child processes.
-  - **Breaking change:** `workerBin` and `MEDIASOUP_WORKER_BIN` must be the path of the native addon (`mediasoup-worker.node`) rather than the one of an executable.
+  - **Breaking change:** `workerBin` and `MISOSOUP_WORKER_BIN` must be the path of the native addon (`misosoup-worker.node`) rather than the one of an executable.
   - **Breaking change:** `worker.pid` is the PID of the Node process, so Workers cannot be killed by sending signals to it.
   - **Breaking change:** Workers are no longer closed when the Node process receives `SIGINT` or `SIGTERM`, so those signals terminate the process unless the application handles them. To tell remote endpoints about it, handle them and call `process.exit()`, or close the Workers and wait for their `subprocessclose` event.
   - **Breaking change:** Remove `MEDIASOUP_USE_VALGRIND`, `MEDIASOUP_VALGRIND_BIN` and `MEDIASOUP_VALGRIND_OPTIONS` environment variables.
@@ -51,9 +54,9 @@
 - Use the layers of a `Producer` soon after they start again. It took up to 5 seconds if they had been stopped for longer than 2.5.
 - `DataConsumer`: Add `remoteclose` event, emitted when the remote endpoint closes the data channel, which also closes the DataConsumer. Before, it was closed in the worker without telling the application.
 - `DataProducer`: Add `remoteclose` event, emitted when the remote endpoint closes the data channel, which also closes the DataProducer. Before, the data channel remained in `closing` state in the remote endpoint until the application closed the DataProducer.
-- `mediasoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
+- `misosoup.createWorker()`: Tell what is wrong in the `TypeError` thrown with wrong settings.
 - `ortc`: Use the implementation of the Rust library, which is in the worker, rather than having another one.
-  - **Breaking change:** `mediasoup.getSupportedRtpCapabilities()` and `mediasoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.
+  - **Breaking change:** `misosoup.getSupportedRtpCapabilities()` and `misosoup.ortc` functions need the native addon. If there is none in the default path, call them once a Worker was created with its `workerBin`.
   - Codec parameters in RTP capabilities and RTP parameters are sorted by name.
   - If the payload type of a codec in the RTP capabilities of an endpoint is not valid, just that codec uses the one of the Router. Before, all of them did.
   - Match a H264 `profile-level-id` that was parsed as a number.

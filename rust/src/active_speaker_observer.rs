@@ -12,8 +12,8 @@ use async_executor::Executor;
 use async_trait::async_trait;
 use event_listener_primitives::{Bag, BagOnce, HandlerId};
 use log::{debug, error};
-use mediasoup_worker::protocol::*;
-use mediasoup_worker::types::{
+use misosoup_worker::protocol::*;
+use misosoup_worker::types::{
     AppData, ProducerId, RequestError, RtpObserverAddProducerOptions, RtpObserverId,
 };
 use parking_lot::Mutex;
@@ -23,7 +23,7 @@ use std::sync::{Arc, Weak};
 
 /// Represents dominant speaker.
 pub type ActiveSpeakerObserverDominantSpeaker =
-    mediasoup_worker::types::ActiveSpeakerObserverDominantSpeaker<Producer>;
+    misosoup_worker::types::ActiveSpeakerObserverDominantSpeaker<Producer>;
 
 #[derive(Default)]
 #[allow(clippy::type_complexity)]
@@ -373,7 +373,7 @@ impl ActiveSpeakerObserver {
         Self { inner }
     }
 
-    /// Callback is called at most every interval (see [`mediasoup_worker::types::ActiveSpeakerObserverOptions`]).
+    /// Callback is called at most every interval (see [`misosoup_worker::types::ActiveSpeakerObserverOptions`]).
     pub fn on_dominant_speaker<
         F: Fn(&ActiveSpeakerObserverDominantSpeaker) + Send + Sync + 'static,
     >(
@@ -397,7 +397,7 @@ impl ActiveSpeakerObserver {
     }
 }
 
-/// [`WeakActiveSpeakerObserver`] doesn't own active speaker observer instance on mediasoup-worker
+/// [`WeakActiveSpeakerObserver`] doesn't own active speaker observer instance on misosoup-worker
 /// and will not prevent one from being destroyed once last instance of regular
 /// [`ActiveSpeakerObserver`] is dropped.
 ///

@@ -1,5 +1,5 @@
 use futures_lite::future;
-use mediasoup::prelude::*;
+use misosoup::prelude::*;
 use parking_lot::Mutex;
 use std::env;
 use std::net::{IpAddr, Ipv4Addr};

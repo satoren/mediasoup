@@ -395,7 +395,7 @@ fn screen_in_narrow_links() {
 /// cameras. To see just one set `SIMULATION` to its seed, and `TRACE` to know what happens in it.
 /// `DETAILS` prints all of them:
 ///
-///     SIMULATIONS=300 cargo test --release -p mediasoup-worker --lib simulate_many -- --ignored --nocapture
+///     SIMULATIONS=300 cargo test --release -p misosoup-worker --lib simulate_many -- --ignored --nocapture
 #[test]
 #[ignore = "it takes long"]
 fn simulate_many() {

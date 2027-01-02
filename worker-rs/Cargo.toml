@@ -1,7 +1,7 @@
 [package]
-name = "mediasoup-worker"
+name = "misosoup-worker"
 version = "0.1.0"
-description = "Pure Rust implementation of the mediasoup worker"
+description = "Pure Rust implementation of the misosoup worker"
 edition = "2021"
 # NOTE: The SCTP implementation derives from the dcSCTP library of libwebrtc.
 license = "ISC AND BSD-3-Clause"
@@ -9,7 +9,7 @@ repository = "https://github.com/satoren/mediasoup"
 include = ["/src", "/README.md"]
 
 [lib]
-name = "mediasoup_worker"
+name = "misosoup_worker"
 
 [dependencies]
 aes = "0.9"

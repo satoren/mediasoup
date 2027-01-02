@@ -1,6 +1,6 @@
 import * as net from 'node:net';
 import { pickPort } from 'pick-port';
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { WorkerImpl } from '../Worker';
 import type { WebRtcServerImpl } from '../WebRtcServer';
@@ -9,13 +9,13 @@ import { WorkerClosedError, NotFoundError } from '../errors';
 import type { WorkerEvents, WebRtcServerEvents } from '../types';
 
 type TestContext = {
-	worker?: mediasoup.types.Worker;
+	worker?: misosoup.types.Worker;
 };
 
 const ctx: TestContext = {};
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 });
 
 afterEach(async () => {
@@ -238,7 +238,7 @@ test('worker.createWebRtcServer() with wrong arguments rejects with TypeError', 
 }, 2000);
 
 test('worker.createWebRtcServer() with unavailable listenInfos rejects with Error', async () => {
-	const worker2 = await mediasoup.createWorker();
+	const worker2 = await misosoup.createWorker();
 	const port1 = await pickPort({
 		type: 'udp',
 		ip: '127.0.0.1',

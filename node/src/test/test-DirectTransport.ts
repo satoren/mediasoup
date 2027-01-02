@@ -1,18 +1,18 @@
-import * as mediasoup from '../';
+import * as misosoup from '../';
 import { enhancedOnce } from '../enhancedEvents';
 import type { DirectTransportEvents } from '../DirectTransportTypes';
 import { WorkerClosedError, NotFoundError } from '../errors';
 import type { WorkerEvents } from '../types';
 
 type TestContext = {
-	worker?: mediasoup.types.Worker;
-	router?: mediasoup.types.Router;
+	worker?: misosoup.types.Worker;
+	router?: misosoup.types.Router;
 };
 
 const ctx: TestContext = {};
 
 beforeEach(async () => {
-	ctx.worker = await mediasoup.createWorker();
+	ctx.worker = await misosoup.createWorker();
 	ctx.router = await ctx.worker.createRouter();
 });
 
