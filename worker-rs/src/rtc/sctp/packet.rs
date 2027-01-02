@@ -22,7 +22,7 @@ pub(crate) mod user_data;
 
 use crate::logger::ms_warn_tag;
 use crate::utils::bytes::{get_u16, get_u32, is_padded_to_4_bytes, set_u32};
-use crate::utils::crypto::crc32c;
+use crate::utils::crypto::{crc32c, crc32c_of_parts};
 use chunk::Chunk;
 
 const MS_CLASS: &str = "RTC::SCTP::Packet";
@@ -66,14 +66,17 @@ impl<'a> Packet<'a> {
 
     pub(crate) fn has_valid_checksum(&self) -> bool {
         // The fuzzer could hardly guess it.
-        cfg!(fuzzing) || self.checksum == compute_checksum(self.data.to_vec())
+        cfg!(fuzzing) || self.checksum == compute_checksum(self.data)
     }
 }
 
-fn compute_checksum(mut data: Vec<u8>) -> u32 {
-    set_u32(&mut data, CHECKSUM_OFFSET, 0);
-
-    crc32c(&data)
+/// It is computed as if the checksum of the packet was zero.
+fn compute_checksum(data: &[u8]) -> u32 {
+    crc32c_of_parts(&[
+        &data[..CHECKSUM_OFFSET],
+        &[0; 4],
+        &data[CHECKSUM_OFFSET + 4..],
+    ])
 }
 
 /// Packet to be sent.
@@ -238,7 +241,7 @@ pub(crate) mod tests {
         assert_eq!(packet.verification_tag, 4_294_967_285);
         assert_eq!(packet.checksum, 5);
         assert!(!packet.has_valid_checksum());
-        assert_eq!(compute_checksum(header.to_vec()), 3_098_504_256);
+        assert_eq!(compute_checksum(&header), 3_098_504_256);
 
         let chunks = [
             0, 0b1011, 0, 18, 0x11, 0x22, 0x33, 0x44, 0xFF, 0, 0x66, 0x77, 0x12, 0x34, 0x12, 0x34,
