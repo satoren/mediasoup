@@ -10,6 +10,7 @@ use crate::rtc::rtp::codecs::{
 #[cfg(test)]
 use crate::rtc::rtp::codecs::{EncodingContext, Processed};
 use crate::rtc::rtp::parameters::{ExtensionMapping, RtpHeaderExtensionUri};
+use crate::rtc::srtp::GCM_TAG_LEN;
 use crate::types::{ProducerVideoOrientation, Rotation, RtpPacketDump};
 #[cfg(test)]
 use crate::utils::bytes::set_u64;
@@ -31,6 +32,9 @@ const MAX_LEN: usize = INCOMING_RTP_PACKET_MAX_SIZE;
 /// Room for the header extensions that the Producer adds to the packets that it receives. It is enough for
 /// all of them but the Dependency Descriptor, which if present is already in the packet.
 const RECEIVED_PACKET_ROOM: usize = 64;
+
+/// Room for what is added to the packets sent to Consumers: what makes them RTX ones and the SRTP tag.
+const SENT_PACKET_ROOM: usize = RTX_OVERHEAD + GCM_TAG_LEN;
 
 const ONE_BYTE_EXTENSIONS_ID: u16 = 0xBEDE;
 const TWO_BYTE_EXTENSIONS_ID: u16 = 0x1000;
@@ -232,13 +236,29 @@ impl Packet {
     }
 
     /// Its data, to encrypt it in place. The packet must not be used once it is modified, other than by
-    /// [`Self::copy_from()`].
+    /// [`Self::copy_to_send_from()`].
     pub(crate) fn buffer_mut(&mut self) -> &mut Vec<u8> {
         &mut self.data
     }
 
-    /// Same as replacing it with a clone, but it reuses its memory.
-    pub(crate) fn copy_from(&mut self, other: &Self) {
+    /// Clones it to be sent, so that neither turning it into a RTX one nor encrypting it reallocate it.
+    pub(crate) fn clone_to_send(&self) -> Self {
+        let mut data = Vec::with_capacity(self.data.len() + SENT_PACKET_ROOM);
+
+        data.extend_from_slice(&self.data);
+
+        Self {
+            data,
+            extensions: self.extensions.clone(),
+            extension_mapping: self.extension_mapping,
+            capture_at_us: self.capture_at_us,
+            media_ssrc: self.media_ssrc,
+            payload_descriptors: self.payload_descriptors.clone(),
+        }
+    }
+
+    /// Same as replacing it with the result of [`Self::clone_to_send()`], but it reuses its memory.
+    pub(crate) fn copy_to_send_from(&mut self, other: &Self) {
         let Self {
             data,
             extensions,
@@ -248,7 +268,9 @@ impl Packet {
             payload_descriptors,
         } = self;
 
-        data.clone_from(&other.data);
+        data.clear();
+        data.reserve(other.data.len() + SENT_PACKET_ROOM);
+        data.extend_from_slice(&other.data);
         extensions.clone_from(&other.extensions);
         *extension_mapping = other.extension_mapping;
         *capture_at_us = other.capture_at_us;

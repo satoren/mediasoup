@@ -36,6 +36,29 @@ impl Default for RobustThroughputEstimatorOptions {
     }
 }
 
+/// What is needed of a received packet. The whole window is read for each feedback, so it is kept small.
+#[derive(Debug, Clone, Copy)]
+struct Received {
+    receive_time_us: i64,
+    send_time_us: i64,
+    size: i64,
+    /// Including the ones sent before it that are not part of any feedback.
+    size_with_unacked: i64,
+}
+
+impl From<&ReceivedPacket> for Received {
+    fn from(packet: &ReceivedPacket) -> Self {
+        let sent_packet = &packet.sent_packet;
+
+        Self {
+            receive_time_us: packet.receive_time_us,
+            send_time_us: sent_packet.send_time_us,
+            size: sent_packet.size as i64,
+            size_with_unacked: (sent_packet.size + sent_packet.prior_unacked_data) as i64,
+        }
+    }
+}
+
 /// The estimate is the lowest of the send and receive rates over a sliding window of packets. The
 /// largest gap between arrivals is replaced by the second largest one, so that a pause followed by a
 /// burst of delayed packets does not reduce it.
@@ -43,7 +66,7 @@ impl Default for RobustThroughputEstimatorOptions {
 pub(crate) struct RobustThroughputEstimator {
     options: RobustThroughputEstimatorOptions,
     /// Sorted by arrival time.
-    window: VecDeque<ReceivedPacket>,
+    window: VecDeque<Received>,
     latest_discarded_send_time_us: Option<i64>,
 }
 
@@ -66,7 +89,7 @@ impl RobustThroughputEstimator {
                 .rposition(|other| other.receive_time_us <= packet.receive_time_us)
                 .map_or(0, |index| index + 1);
 
-            self.window.insert(index, *packet);
+            self.window.insert(index, packet.into());
 
             let receive_delta_us = self.window.back().map_or(0, |last| {
                 last.receive_time_us.saturating_sub(packet.receive_time_us)
@@ -88,7 +111,7 @@ impl RobustThroughputEstimator {
                 // NOTE: `None` is lower than any value.
                 self.latest_discarded_send_time_us = self
                     .latest_discarded_send_time_us
-                    .max(Some(packet.sent_packet.send_time_us));
+                    .max(Some(packet.send_time_us));
             }
         }
     }
@@ -101,14 +124,21 @@ impl RobustThroughputEstimator {
 
         let first = self.window.front()?;
         let last = self.window.back()?;
-        let size_of = |packet: &ReceivedPacket| {
-            (packet.sent_packet.size + packet.sent_packet.prior_unacked_data) as i64
-        };
         let mut largest_gap_us = 0;
         let mut second_largest_gap_us = 0;
+        let mut previous_receive_time_us = first.receive_time_us;
+        let mut recv_size = 0;
+        // Ignore reordered packets, whose send time may be too old.
+        let oldest_send_time_us = self.latest_discarded_send_time_us.unwrap_or(i64::MIN);
+        let mut send_size = 0;
+        let mut num_sent_packets = 0;
+        let mut first_send_time_us = i64::MAX;
+        let mut last_send: Option<(i64, i64)> = None;
 
-        for (previous, packet) in self.window.iter().zip(self.window.iter().skip(1)) {
-            let gap_us = packet.receive_time_us - previous.receive_time_us;
+        for packet in &self.window {
+            let gap_us = packet.receive_time_us - previous_receive_time_us;
+
+            previous_receive_time_us = packet.receive_time_us;
 
             if gap_us > largest_gap_us {
                 second_largest_gap_us = largest_gap_us;
@@ -116,38 +146,31 @@ impl RobustThroughputEstimator {
             } else if gap_us > second_largest_gap_us {
                 second_largest_gap_us = gap_us;
             }
+
+            recv_size += packet.size_with_unacked;
+
+            if packet.send_time_us < oldest_send_time_us {
+                continue;
+            }
+
+            if last_send.is_none_or(|(last_us, _)| packet.send_time_us > last_us) {
+                last_send = Some((packet.send_time_us, packet.size_with_unacked));
+            }
+
+            first_send_time_us = first_send_time_us.min(packet.send_time_us);
+            send_size += packet.size_with_unacked;
+            num_sent_packets += 1;
         }
 
         // The time between N packets is the one needed to send N - 1, so ignore one of them: the
         // first one when receiving, and the last one when sending.
-        let recv_size = self.window.iter().skip(1).map(size_of).sum();
+        recv_size -= first.size_with_unacked;
+
         // NOTE: It may overestimate, but the send rate limits the result.
         let recv_duration_us = (last.receive_time_us - first.receive_time_us - largest_gap_us
             + second_largest_gap_us)
             .max(MIN_DURATION_US);
         let recv_bitrate = bitrate_of(recv_size, recv_duration_us);
-
-        // Ignore reordered packets, whose send time may be too old.
-        let mut send_size = 0;
-        let mut num_sent_packets = 0;
-        let mut first_send_time_us = i64::MAX;
-        let mut last_send: Option<(i64, i64)> = None;
-
-        for packet in &self.window {
-            let send_time_us = packet.sent_packet.send_time_us;
-
-            if Some(send_time_us) < self.latest_discarded_send_time_us {
-                continue;
-            }
-
-            if last_send.is_none_or(|(last_us, _)| send_time_us > last_us) {
-                last_send = Some((send_time_us, size_of(packet)));
-            }
-
-            first_send_time_us = first_send_time_us.min(send_time_us);
-            send_size += size_of(packet);
-            num_sent_packets += 1;
-        }
 
         match last_send {
             Some((last_send_time_us, last_send_size))
@@ -171,9 +194,9 @@ impl RobustThroughputEstimator {
                 .rev()
                 .take_while(|packet| last_us - packet.receive_time_us <= RECENT_DURATION_US)
         };
-        let received = |packet: &ReceivedPacket| packet.receive_time_us;
+        let received = |packet: &Received| packet.receive_time_us;
         // Backwards, since the last ones are the ones to ignore when sending.
-        let sent = |packet: &ReceivedPacket| -packet.sent_packet.send_time_us;
+        let sent = |packet: &Received| -packet.send_time_us;
         // As above, packets that were held by the network and arrive together say nothing about its
         // capacity, so the send rate limits the result.
         let recv_bitrate = rate_after_first(recent(), received)?;
@@ -197,14 +220,14 @@ impl RobustThroughputEstimator {
 
 /// Rate of the packets without the ones with the lowest time. `None` if they are too close to each other.
 fn rate_after_first<'a>(
-    packets: impl Iterator<Item = &'a ReceivedPacket> + Clone,
-    time_us: impl Fn(&ReceivedPacket) -> i64,
+    packets: impl Iterator<Item = &'a Received> + Clone,
+    time_us: impl Fn(&Received) -> i64,
 ) -> Option<i64> {
     let first_us = packets.clone().map(&time_us).min()?;
     let last_us = packets.clone().map(&time_us).max()?;
     let size = packets
         .filter(|packet| time_us(packet) > first_us)
-        .map(|packet| packet.sent_packet.size as i64)
+        .map(|packet| packet.size)
         .sum();
 
     (last_us - first_us > RECENT_DURATION_US / 2).then(|| bitrate_of(size, last_us - first_us))

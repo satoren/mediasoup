@@ -32,6 +32,8 @@
 - Worker: Halve the memory taken by each packet in the retransmission buffers of the Consumers, which reduces the CPU usage.
 - Worker: Reduce the CPU usage of sending RTP packets by hashing the keys of timers and sockets in a faster way, and not copying addresses.
 - Worker: Reduce the memory taken by the RTP packets in the retransmission buffers, up to the half, by not reallocating them when they are received, which also reduces the CPU usage.
+- Worker: Reduce the CPU usage of sending paced RTP packets by reusing their memory even if many of them are waiting, and sharing it between all the Routers.
+- Worker: Reduce the CPU usage of handling transport feedback by keeping just what is needed of the packets with which the acknowledged bitrate is measured.
 - Worker: Reduce the CPU usage of receiving RTP packets by not allocating memory for each of their header extensions.
 - Do not use FlatBuffers to communicate with the worker, so Python and a C++ compiler are no longer needed to build the package from the repository, and the `flatbuffers` dependency is removed.
 - Worker: Reduce system calls by receiving many UDP datagrams at once (`recvmmsg()`, just in Linux) and not waking up the event loop every time that something is sent through UDP.

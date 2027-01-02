@@ -581,7 +581,7 @@ impl Router {
                             transport,
                             consumer,
                             packet,
-                            &mut self.packet_pool,
+                            &mut self.shared.packet_pool.borrow_mut(),
                             now_us,
                         ),
                         None => has_paced_packets = true,
@@ -630,9 +630,15 @@ impl Router {
                 // NOTE: Sending packets does not make it have events nor another deadline.
                 let consumer = self.consumers.get_mut_unmarked(paced.consumer);
 
-                send_consumer_packet(transport, consumer, paced, &mut self.packet_pool, now_us);
+                send_consumer_packet(
+                    transport,
+                    consumer,
+                    paced,
+                    &mut self.shared.packet_pool.borrow_mut(),
+                    now_us,
+                );
             } else {
-                self.packet_pool.recycle(paced.packet);
+                self.shared.packet_pool.borrow_mut().recycle(paced.packet);
             }
         }
     }
@@ -801,7 +807,7 @@ impl Router {
             self.consumers[consumer_key].send_rtp_packet(
                 producer,
                 &packet,
-                &mut self.packet_pool,
+                &mut self.shared.packet_pool.borrow_mut(),
                 now_us,
             );
             self.flush_consumer(consumer_key, now_us);

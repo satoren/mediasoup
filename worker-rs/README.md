@@ -65,9 +65,11 @@ cargo +nightly fuzz run router
 
 All of them are also fuzzed every night by `.github/workflows/mediasoup-fuzz.yaml`. If it finds a crash, the input is in the artifacts of the run.
 
-There are benchmarks of the forwarding of RTP packets, which go through real sockets, of their encryption, and of the DTLS 1.3 handshake with and without the post-quantum key exchange. Run them with the same optimizations that `npm run worker:build` uses:
+There are benchmarks of the forwarding of RTP packets, which go through real sockets, with and without pacing them, of their encryption, and of the DTLS 1.3 handshake with and without the post-quantum key exchange. Run them with the same optimizations that `npm run worker:build` uses:
 
 ```bash
 CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
   cargo test --release -p mediasoup-worker --lib -- --ignored --nocapture --test-threads=1 bench_
 ```
+
+The one that paces packets runs in real time, so its results vary about 10% from run to run. To compare two versions, alternate several runs of each.

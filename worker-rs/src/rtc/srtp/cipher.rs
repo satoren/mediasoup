@@ -8,7 +8,8 @@ use hmac::{Hmac, Mac};
 use sha1::Sha1;
 
 const AUTH_KEY_LEN: usize = 20;
-const GCM_TAG_LEN: usize = 16;
+/// It is the longest one.
+pub(crate) const GCM_TAG_LEN: usize = 16;
 
 /// First label of the key derivation, which are followed by those of the authentication key and
 /// salt.

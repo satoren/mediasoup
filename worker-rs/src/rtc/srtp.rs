@@ -6,6 +6,7 @@ mod session;
 
 pub(crate) use crate::types::SrtpCryptoSuite;
 use crate::types::TransportStatsSrtpCipher;
+pub(crate) use cipher::GCM_TAG_LEN;
 pub(crate) use session::SrtpSession;
 
 impl SrtpCryptoSuite {
