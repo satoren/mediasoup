@@ -865,6 +865,8 @@ struct SingleStream {
     has_feedback: bool,
     /// How long packets wait in the link.
     queue_us: i64,
+    /// How many packets are lost before each one that is received.
+    num_lost: u16,
 }
 
 impl SingleStream {
@@ -888,6 +890,7 @@ impl SingleStream {
             payload_len: 1238,
             has_feedback,
             queue_us: 0,
+            num_lost: 0,
         };
 
         this.consume("consumer", CONSUMER_SSRC);
@@ -951,14 +954,16 @@ impl SingleStream {
     fn send_feedback(&mut self) {
         let end = self.controller().next_wire_sequence_number();
 
-        while self.wide_seq != end {
+        while end.wrapping_sub(self.wide_seq) > self.num_lost {
             let received_at_us = self.tester.now_us + self.queue_us;
             let mut builder = rtcp::TransportWideCcBuilder::new(1200, true);
 
+            let received_seq = self.wide_seq.wrapping_add(self.num_lost);
+
             builder.set_base(self.wide_seq, received_at_us);
-            assert!(builder.add_received_packet(self.wide_seq, received_at_us));
+            assert!(builder.add_received_packet(received_seq, received_at_us));
             self.tester.receive_rtcp("plain", builder.build());
-            self.wide_seq += 1;
+            self.wide_seq = received_seq.wrapping_add(1);
         }
     }
 
@@ -1064,6 +1069,26 @@ fn video_without_layers_starts_if_the_link_is_not_congested() {
 
     assert!(num_sent >= 240, "{num_sent}");
     assert!(layers.is_empty(), "{layers:?}");
+}
+
+/// If it takes many times what the link delivers almost everything is lost, as in an outage. But audio is lost as well
+/// until it is stopped.
+#[test]
+fn video_without_layers_stops_if_it_floods_the_link() {
+    let mut stream = SingleStream::new(true);
+
+    stream.fix_estimate(200_000);
+    stream.assert_sent();
+
+    // What is lost during an outage is reported at once when it is over.
+    stream.num_lost = 19;
+    assert!(stream.send(500).1.is_empty());
+    stream.num_lost = 0;
+    stream.assert_sent();
+
+    stream.num_lost = 19;
+    assert_eq!(stream.send(2000).1, ["consumer layers none"]);
+    assert_eq!(stream.send(5000).1, [""; 0]);
 }
 
 /// Nothing else tells about it if the estimate remains the same.

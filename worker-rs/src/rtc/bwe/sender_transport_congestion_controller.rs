@@ -762,11 +762,14 @@ impl SenderTransportCongestionController {
     ///
     /// NOTE: [`StandingQueue::is_long()`] is not enough. A key frame that was just sent looks like a queue if the
     /// estimate is low, no matter what the link delivers. And what is lost during an outage says nothing about the
-    /// capacity that the link will have once it is back.
+    /// capacity that the link will have once it is back, unless they do not end.
     pub(crate) fn is_link_full(&self, now_us: i64) -> bool {
-        !self.outage_detector.is_link_down(now_us)
-            && (self.standing_queue.is_draining()
-                || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing)
+        if self.outage_detector.is_link_down(now_us) {
+            return self.outage_detector.is_link_flooded(now_us);
+        }
+
+        self.standing_queue.is_draining()
+            || self.target_rate_controller.loss_based_state() == LossBasedState::Decreasing
     }
 
     fn is_congested(&self) -> bool {
