@@ -88,7 +88,7 @@ The prebuilt workers are built and uploaded later by `mediasoup-worker-prebuild.
 Use normal `cargo` commands. CI does not check the documentation, so do it before releasing a crate:
 
 ```bash
-RUSTDOCFLAGS="-D rustdoc::broken-intra-doc-links -D rustdoc::private_intra_doc_links" cargo doc --locked --all --no-deps --lib
+RUSTDOCFLAGS="-D rustdoc::broken-intra-doc-links -D rustdoc::private_intra_doc_links" cargo doc --locked -p mediasoup-worker -p mediasoup --no-deps --lib
 ```
 
 See [Rust-crates.md](Rust-crates.md) to publish the crates.
