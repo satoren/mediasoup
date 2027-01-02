@@ -338,23 +338,26 @@ fn data_channels_over_web_rtc() {
             Sent::Reply(_) => None,
         })
         .collect();
+    // NOTE: There is no order between both groups if the Transports are in different threads.
+    let (direct, others): (Vec<_>, Vec<_>) = notifications
+        .into_iter()
+        .partition(|(id, _)| id == "dcdirect");
 
     assert_eq!(
-        notifications,
+        direct.into_iter().map(|(_, body)| body).collect::<Vec<_>>(),
         [
-            (
-                "dcdirect".to_owned(),
-                Notification::DataConsumerMessage {
-                    ppid: 51,
-                    data: b"last".to_vec()
-                }
-            ),
+            Notification::DataConsumerMessage {
+                ppid: 51,
+                data: b"last".to_vec()
+            },
+            Notification::DataConsumerDataProducerClose,
+        ]
+    );
+    assert_eq!(
+        others,
+        [
             ("dct".to_owned(), Notification::DataConsumerRemoteClose),
             ("dpt".to_owned(), Notification::DataProducerRemoteClose),
-            (
-                "dcdirect".to_owned(),
-                Notification::DataConsumerDataProducerClose
-            ),
         ]
     );
 
